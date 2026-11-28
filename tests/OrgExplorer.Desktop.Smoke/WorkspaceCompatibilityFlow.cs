@@ -343,7 +343,8 @@ internal static partial class Program
         }
         catch (TimeoutException error)
         {
-            throw new TimeoutException($"[DEBUG-release-row] {email}: {lastObservation}", error);
+            throw new TimeoutException($"[DEBUG-release-row] {email}: {lastObservation}; " +
+                $"productReveal={observedTree?.Current.HelpText}", error);
         }
         foreach (var emailOfAncestor in ancestors)
         {

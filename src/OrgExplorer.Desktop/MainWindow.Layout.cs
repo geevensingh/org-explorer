@@ -19,6 +19,26 @@ public partial class MainWindow
     private bool draggingPane;
     private string? pendingPeopleRevealEmail;
     private int peopleBrowseRequest;
+    private readonly List<object> peopleRevealDiagnosticFrames = [];
+
+    private void ObservePeopleReveal(string stage, string email, FrameworkElement row)
+    {
+        var scroll = FindScrollViewer(PeopleList);
+        var descendant = row.IsDescendantOf(PeopleList);
+        var header = row is TreeViewItem item ? item.Template.FindName("PART_Header", item) as FrameworkElement : row;
+        peopleRevealDiagnosticFrames.Add(new
+        {
+            stage, email, peopleBrowseRequest, pendingPeopleRevealEmail, IsActive, IsVisible, descendant, row.IsLoaded,
+            selected = row is TreeViewItem treeRow && treeRow.IsSelected,
+            treeWidth = PeopleList.ActualWidth, treeHeight = PeopleList.ActualHeight,
+            rowBounds = descendant ? row.TransformToAncestor(PeopleList).TransformBounds(new Rect(row.RenderSize)).ToString() : null,
+            headerBounds = descendant && header is not null
+                ? header.TransformToAncestor(PeopleList).TransformBounds(new Rect(header.RenderSize)).ToString() : null,
+            scroll?.VerticalOffset, scroll?.HorizontalOffset, scroll?.ViewportHeight, scroll?.ExtentHeight, scroll?.CanContentScroll
+        });
+        System.Windows.Automation.AutomationProperties.SetHelpText(PeopleList,
+            "[DEBUG-release-reveal] " + System.Text.Json.JsonSerializer.Serialize(peopleRevealDiagnosticFrames));
+    }
 
     private void ResizeWorkspace(object sender, SizeChangedEventArgs e) => ArrangeWorkspace();
     private void ResizePersonBody(object sender, SizeChangedEventArgs e) => ArrangePersonBody();
@@ -270,7 +290,10 @@ public partial class MainWindow
                 }
                 // Preserve leading-edge reveal without including the expanded subtree or trailing blank width.
                 var target = new Rect(0, 0, 1, Math.Min(28, row.ActualHeight));
+                peopleRevealDiagnosticFrames.Clear();
+                ObservePeopleReveal("before-request", email, row);
                 row.BringIntoView(target);
+                ObservePeopleReveal("after-request", email, row);
                 if (wideWorkspace)
                 {
                     FocusManager.SetFocusedElement(this, row);
@@ -280,7 +303,11 @@ public partial class MainWindow
                 // Capture browsing only after the one queued scroll request has applied.
                 Dispatcher.BeginInvoke(() =>
                 {
-                    if (IsPeopleRevealCurrent(request, email)) RememberPeopleBrowsing();
+                    if (IsPeopleRevealCurrent(request, email))
+                    {
+                        RememberPeopleBrowsing();
+                        ObservePeopleReveal("remembered", email, row);
+                    }
                 }, DispatcherPriority.ContextIdle);
             }, DispatcherPriority.ContextIdle);
         }, DispatcherPriority.Loaded);

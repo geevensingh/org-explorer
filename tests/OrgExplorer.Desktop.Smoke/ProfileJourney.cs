@@ -446,9 +446,29 @@ internal static partial class Program
     private static void BeginProfileEditing(AutomationElement window)
     {
         Click(window, "EditProfile");
-        Await(() => Find(window, "DirectoryNameEditor").Current.IsEnabled &&
-            !Find(window, "DirectoryNameEditor").Current.IsOffscreen &&
-            Find(window, "DirectoryNameEditor").Current.HasKeyboardFocus);
+        var lastObservation = "No editor observation completed.";
+        try
+        {
+            Await(() =>
+            {
+                var enabled = Find(window, "DirectoryNameEditor").Current.IsEnabled;
+                lastObservation = $"enabled={enabled}";
+                if (!enabled) return false;
+                var offscreen = Find(window, "DirectoryNameEditor").Current.IsOffscreen;
+                lastObservation += $"; offscreen={offscreen}";
+                if (offscreen) return false;
+                var focused = Find(window, "DirectoryNameEditor").Current.HasKeyboardFocus;
+                lastObservation += $"; keyboardFocused={focused}";
+                return focused;
+            });
+        }
+        catch (TimeoutException error)
+        {
+            var focused = AutomationElement.FocusedElement.Current;
+            throw new TimeoutException($"[DEBUG-release-editor] {lastObservation}; " +
+                $"ownedProcess={window.Current.ProcessId}; focusedProcess={focused.ProcessId}; " +
+                $"focusedId={focused.AutomationId}; focusedClass={focused.ClassName}", error);
+        }
     }
 
     private static void AssertPersonCategory(AutomationElement window, string expected)
