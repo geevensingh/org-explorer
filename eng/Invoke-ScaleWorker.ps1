@@ -48,8 +48,10 @@ if ($Stage -ceq 'Start') {
     . "$PSScriptRoot\TimingPolicy.ps1"
     $policy = Get-ApprovedTimingPolicy (Get-SourceTimingPolicyVersion $ExpectedRevision)
     $ceiling = if ($Worker -ceq 'prefix') { $policy.prefixSafetySeconds } else { $policy.tailSafetySeconds }
+    $observationSeconds = if ($ExtendedObservation -or $Worker -ceq 'prefix') { 900 } else { $ceiling }
     $started = if ($env:SCALE_STARTED_AT) { [DateTimeOffset]::Parse($env:SCALE_STARTED_AT) } else { [DateTimeOffset]::UtcNow }
-    $deadline = $started.AddSeconds($ceiling)
+    $acceptanceDeadline = $started.AddSeconds($ceiling)
+    $observationDeadline = $started.AddSeconds($observationSeconds)
     $arguments = @('-NoProfile', '-File', $PSCommandPath, '-Stage', 'Execute', '-Worker', $Worker,
         '-ExpectedRevision', $ExpectedRevision, '-ResultsDirectory', $results)
     if ($PrefixResultsDirectory) { $arguments += @('-PrefixResultsDirectory', $PrefixResultsDirectory) }
@@ -64,11 +66,12 @@ if ($Stage -ceq 'Start') {
     } finally { $env:SCALE_STARTED_AT = $previousStarted }
     try {
         $metadata = @{ processId = $process.Id; processStartedAt = $process.StartTime.ToUniversalTime().ToString('O')
-            worker = $Worker; revision = $ExpectedRevision; deadlineAt = $deadline.ToString('O') }
+            worker = $Worker; revision = $ExpectedRevision; deadlineAt = $acceptanceDeadline.ToString('O')
+            observationDeadlineAt = $observationDeadline.ToString('O') }
         $metadata | ConvertTo-Json | Set-Content -LiteralPath $handle
-        $remaining = ($deadline - [DateTimeOffset]::UtcNow).TotalMilliseconds
-        if ($remaining -le 0) { throw 'Scale setup exhausted its original worker budget.' }
-        if (!$process.WaitForExit([int]$remaining)) { throw 'Scale worker did not exit within its original budget.' }
+        $remaining = ($observationDeadline - [DateTimeOffset]::UtcNow).TotalMilliseconds
+        if ($remaining -le 0) { throw 'Scale setup exhausted its observation budget.' }
+        if (!$process.WaitForExit([int]$remaining)) { throw 'Scale worker did not exit within its observation budget.' }
         $metadata.observedExitCode = $process.ExitCode
         $metadata | ConvertTo-Json | Set-Content -LiteralPath $handle
         if ($process.ExitCode -ne 0) {

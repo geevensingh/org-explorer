@@ -353,6 +353,11 @@ survive the workflow step boundary. Missing receipts, failed work, unsigned proo
 and expired authentication still fail. `ScaleWorkerStep.Tests.ps1` exercises
 separate controllers with explicitly non-accepting data; HostedCleanup invokes
 that contract and tests real signed preparation/completion separately.
+The supervisor separately retains observation and acceptance deadlines. Extended
+tail diagnostics can finish real controlled work after 660s within 900s and retain
+their failed exit and raw evidence; completion still refuses that non-accepting
+work. Normal tail waits remain 660s, and an expired observation window still stops
+the owned process tree.
 `CleanupRecord.Tests.ps1`, also run by that suite, covers the public sample
 reader's mandatory v4 cleanup metadata and rejects artifact-supplied collection
 verification modes on worker records. Union collectors validate housekeeping
