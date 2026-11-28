@@ -62,6 +62,8 @@ public enum WorkspaceOpenMode { OpenOrCreate, ExistingOnly }
 
 public partial interface IApplicationWorkflow : IDisposable
 {
+    event EventHandler? WorkspaceOpeningChanged;
+    WorkspaceOpening? Opening { get; }
     event EventHandler? WorkspaceChanged;
     bool IsWorkspaceCurrent { get; }
     bool CanSafelyClose { get; }
@@ -180,13 +182,50 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
     public bool OpenWorkspace(string path) => OpenWorkspace(path, WorkspaceOpenMode.OpenOrCreate);
 
     public bool OpenWorkspace(string path, WorkspaceOpenMode mode)
-    { lock (workspaceGate) return OpenWorkspaceCore(path, mode); }
+    {
+        if (Interlocked.CompareExchange(ref openingActive, 1, 0) != 0)
+        {
+            const string error = "Workspace opening is already in progress. Wait for the current attempt to finish.";
+            Volatile.Write(ref operationErrorSnapshot, error);
+            Volatile.Write(ref statusSnapshot, error);
+            return false;
+        }
+        try { lock (workspaceGate) return OpenWorkspaceCore(path, mode); }
+        finally { Volatile.Write(ref openingActive, 0); }
+    }
+
+    private int openingActive;
+    private WorkspaceOpening? opening;
+    public WorkspaceOpening? Opening => Volatile.Read(ref opening);
+    public event EventHandler? WorkspaceOpeningChanged;
+
+    private void PublishOpening(WorkspaceOpening value)
+    {
+        Volatile.Write(ref opening, value);
+        WorkspaceOpeningChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void AdvanceOpening(WorkspaceOpeningStep next)
+    {
+        if (Opening is not { Outcome: WorkspaceOpeningOutcome.Opening } current) return;
+        PublishOpening(current with { Step = next,
+            CompletedSteps = Array.AsReadOnly(current.CompletedSteps.Append(current.Step).ToArray()) });
+    }
+
+    private void FinishOpening(WorkspaceOpeningOutcome outcome, string? error = null)
+    {
+        if (Opening is not { Outcome: WorkspaceOpeningOutcome.Opening } current) return;
+        PublishOpening(current with { Outcome = outcome, Error = error,
+            CompletedSteps = outcome == WorkspaceOpeningOutcome.Ready
+                ? Array.AsReadOnly(current.CompletedSteps.Append(current.Step).ToArray()) : current.CompletedSteps });
+    }
 
     private bool OpenWorkspaceCore(string path, WorkspaceOpenMode mode)
     {
         if (disposed) return Fail("The Workspace workflow is closed.");
         if (HasUnsavedProfiles)
             return Fail("Unsaved profile: Save, Discard or Stay before switching Workspaces.");
+        PublishOpening(new(Guid.NewGuid(), path, mode, WorkspaceOpeningStep.Checking, []));
         CancelProfileEdit();
         lock (profileDraftGate) localProfileEdits.Clear();
         workspaceCurrent = false;
@@ -222,14 +261,18 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
             if (localSqlite)
             {
                 var create = mode == WorkspaceOpenMode.OpenOrCreate && !Directory.EnumerateFileSystemEntries(fullPath).Any();
-                OpenLocalSqlite(create);
+                OpenLocalSqlite(create, openingAttempt: true);
                 Status = localWalFault?.Message ?? (create
                     ? "SQLite Workspace created and saved locally."
                     : "Local SQLite Workspace opened.");
+                FinishOpening(WorkspaceOpeningOutcome.Ready);
                 return true;
             }
+            AdvanceOpening(WorkspaceOpeningStep.Reading);
             OpenInMemoryWorkspace();
+            AdvanceOpening(WorkspaceOpeningStep.Preparing);
             Status = "Workspace opened.";
+            FinishOpening(WorkspaceOpeningOutcome.Ready);
             return true;
         }
         catch (Exception ex) when (StorageError(ex))
@@ -245,7 +288,14 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
             teamContextRevisions.Clear();
             photos.Clear();
             InvalidateProjections();
-            return Fail("Workspace could not be opened: " + ex.Message);
+            var failed = Fail("Workspace could not be opened: " + ex.Message);
+            // Storage messages may contain private record values. Diagnostics retain the type/code only.
+            FinishOpening(WorkspaceOpeningOutcome.Failed, $"{ex.GetType().Name} (0x{ex.HResult:X8})");
+            return failed;
+        }
+        finally
+        {
+            FinishOpening(WorkspaceOpeningOutcome.Failed, "Opening did not complete.");
         }
     }
 

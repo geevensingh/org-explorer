@@ -9,6 +9,7 @@ internal static partial class Program
 {
     private static void RunWorkspaceCompatibilityFlow(string executable, string root)
     {
+        HarnessRuntime.Run("native-workspace-opening", () => VerifyHostedWorkspaceOpening(executable, root));
         var workspace = Path.Combine(root, "current");
         WorkspaceFixtures.CopyCurrent(workspace);
         using var process = Launch(executable);
@@ -16,6 +17,8 @@ internal static partial class Program
         {
             var window = Window(process);
             Await(() => Status(window) == "Choose a Workspace.");
+            Await(() => !Find(window, "SettingsTitle").Current.IsOffscreen &&
+                Find(window, "OpenWorkspace").Current.IsEnabled);
             AssertEverydayChrome(window, "No Workspace open");
             ShowTechnicalSettings(window);
             if (Find(window, "WorkspacePath").Current.Name != "No Workspace open")

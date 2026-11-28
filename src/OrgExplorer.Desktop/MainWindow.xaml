@@ -439,6 +439,11 @@
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
+    <Grid x:Name="ExplorerChrome" Grid.RowSpan="3">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
     <StackPanel>
       <DockPanel Margin="0,0,0,12">
         <Button x:Name="OpenSettingsButton" DockPanel.Dock="Right" Style="{StaticResource QuietButton}"
@@ -1288,6 +1293,52 @@
       </ScrollViewer>
       </Expander>
     </StackPanel>
+    </GroupBox>
+    </Grid>
+    <GroupBox x:Name="OpeningPanel" Grid.RowSpan="3" Visibility="Collapsed" BorderThickness="0"
+            HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="600" Margin="20"
+            AutomationProperties.AutomationId="WorkspaceOpening" AutomationProperties.Name="Opening workspace">
+      <GroupBox.Template>
+        <ControlTemplate TargetType="GroupBox"><ContentPresenter/></ControlTemplate>
+      </GroupBox.Template>
+      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+          <TextBlock Text="Opening workspace" FontSize="28" FontWeight="SemiBold" Margin="0,0,0,16"/>
+          <TextBlock x:Name="OpeningLocation" Text="{Binding Attempt.Path}" TextWrapping="Wrap" Margin="0,0,0,16"
+                     AutomationProperties.AutomationId="OpeningLocation"/>
+          <ProgressBar IsIndeterminate="True" Height="3" Width="120" HorizontalAlignment="Left" Margin="0,0,0,16"/>
+          <TextBlock x:Name="OpeningStep" Text="{Binding CurrentStep}" TextWrapping="Wrap"
+                     AutomationProperties.AutomationId="OpeningStep" AutomationProperties.LiveSetting="Polite"/>
+          <TextBlock x:Name="OpeningCompleted" Text="{Binding CompletedSteps}" TextWrapping="Wrap"
+                     Foreground="{StaticResource MutedBrush}" Margin="0,8,0,8"
+                     AutomationProperties.AutomationId="OpeningCompleted"/>
+          <TextBlock x:Name="OpeningElapsed" Text="{Binding ElapsedText}" Margin="0,0,0,8"
+                     AutomationProperties.AutomationId="OpeningElapsed"/>
+          <TextBlock x:Name="OpeningSlow" Text="Opening is taking longer than usual" TextWrapping="Wrap"
+                     AutomationProperties.AutomationId="OpeningSlow" AutomationProperties.LiveSetting="Polite">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding IsTakingLonger}" Value="True">
+                    <Setter Property="Visibility" Value="Visible"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+          <Expander x:Name="OpeningDetails" Header="_Details" IsExpanded="False" Margin="0,16,0,8"
+                    AutomationProperties.AutomationId="OpeningDetails">
+            <TextBox x:Name="OpeningDiagnostics" Text="{Binding Diagnostics, Mode=OneWay}" IsReadOnly="True"
+                     TextWrapping="Wrap" MaxHeight="180" VerticalScrollBarVisibility="Auto"
+                     AutomationProperties.AutomationId="OpeningDiagnostics" AutomationProperties.Name="Opening diagnostics"/>
+          </Expander>
+          <Button x:Name="CopyOpeningDiagnosticsButton" Content="Copy _diagnostics" HorizontalAlignment="Left"
+                  Click="CopyOpeningDiagnostics" AutomationProperties.AutomationId="CopyOpeningDiagnostics"/>
+          <TextBlock x:Name="OpeningCopyFeedback" TextWrapping="Wrap" Margin="0,8,0,0"
+                     AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
+      </ScrollViewer>
     </GroupBox>
     <GroupBox x:Name="ExitDecision" Grid.Row="3" Visibility="Collapsed" Background="#FFF4DC"
             BorderBrush="#E6D3AB" BorderThickness="1" Padding="12" Margin="0,8,0,0"

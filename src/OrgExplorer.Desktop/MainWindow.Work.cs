@@ -56,10 +56,10 @@ public partial class MainWindow
             localImportPending = false;
             recoveryWorkPending = false;
             completion.TrySetResult();
-            WorkflowActivity.Text = "Ready";
-            OpenWorkspaceButton.IsEnabled = PreviewButton.IsEnabled = ImportPath.IsEnabled = true;
-            CreateLocalSqliteWorkspaceButton.IsEnabled = true;
-            PersonNotes.IsEnabled = TeamNotes.IsEnabled = true;
+            if (!openingViewPending) WorkflowActivity.Text = "Ready";
+            OpenWorkspaceButton.IsEnabled = CreateLocalSqliteWorkspaceButton.IsEnabled = !openingViewPending;
+            PreviewButton.IsEnabled = ImportPath.IsEnabled = true;
+            PersonNotes.IsEnabled = TeamNotes.IsEnabled = !openingViewPending;
             UpdateProfileMode();
             var person = selectedEmail is null ? null : workflow.GetRelationships(selectedEmail)?.Person;
             FavoriteButton.IsEnabled = CanEditCurrentWorkspace && person is not null;

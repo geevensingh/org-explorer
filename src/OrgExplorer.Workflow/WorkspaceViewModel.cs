@@ -17,13 +17,15 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
     private readonly Dictionary<(string Email, PersonTextField Field), int> personTextSaveRequests = [];
     private bool HasLocalPersonTextDrafts { get { lock (personTextDraftGate) return personTextDrafts.Count != 0; } }
     public WorkspaceViewModel(IApplicationWorkflow workflow, WorkspaceSettings? settings = null, TimeProvider? timeProvider = null,
-        TimeProvider? synchronizationTimeProvider = null)
+        TimeProvider? synchronizationTimeProvider = null, TimeProvider? openingTimeProvider = null)
     {
         this.workflow = workflow;
         this.settings = settings;
+        openingClock = openingTimeProvider ?? TimeProvider.System;
         synchronizationClock = synchronizationTimeProvider ?? timeProvider ?? TimeProvider.System;
         localSaveRequests = new(timeProvider ?? TimeProvider.System, NotifyLocalNoteDrafts);
         workflow.WorkspaceChanged += ForwardWorkspaceChange;
+        workflow.WorkspaceOpeningChanged += ForwardOpeningChange;
         UpdateSynchronizationSchedule();
     }
     public event EventHandler? WorkspaceChanged;
@@ -73,6 +75,7 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
         }
         localSaveRequests.Dispose();
         workflow.WorkspaceChanged -= ForwardWorkspaceChange;
+        workflow.WorkspaceOpeningChanged -= ForwardOpeningChange;
         void DisposeWorkflow()
         {
             lock (noteDraftGate)
@@ -125,46 +128,67 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
         return true;
     });
     public bool OpenWorkspace(string path) => OpenWorkspace(path, WorkspaceOpenMode.OpenOrCreate);
-    public bool OpenWorkspace(string path, WorkspaceOpenMode mode) =>
-        Observe(() =>
+    public bool OpenWorkspace(string path, WorkspaceOpenMode mode)
+    {
+        if (Interlocked.CompareExchange(ref openingRequest, 1, 0) != 0)
         {
-            LastWorkspaceOpenWasRejected = false;
-            if (LocalSave.HasUnresolvedOutcome || HasLocalPersonTextDrafts ||
-                !workflow.CanSafelyClose && workflow.ProfileEdit is not { IsDirty: true })
+            LastWorkspaceOpenWasRejected = true;
+            navigationError = "Workspace opening is already in progress. Wait for the current attempt to finish.";
+            PropertyChanged?.Invoke(this, new(nameof(Status)));
+            return false;
+        }
+        try
+        {
+            return Observe(() =>
             {
-                LastWorkspaceOpenWasRejected = true;
-                navigationError = "Workspace navigation blocked: local writing is pending or was NOT saved. " +
-                    "Save, retry or discard the independent draft before reopening a Workspace. " +
-                    (workflow.LocalSaveError ?? workflow.Status);
-                return false;
-            }
-            // Invalidate ranking before I/O and again when the replacement is published.
-            lock (destinationGate) destinationGeneration++;
-            var opened = workflow.OpenWorkspace(path, mode);
-            lock (destinationGate)
-            {
-                if (opened || !IsWorkspaceCurrent)
+                LastWorkspaceOpenWasRejected = false;
+                if (LocalSave.HasUnresolvedOutcome || HasLocalPersonTextDrafts ||
+                    !workflow.CanSafelyClose && workflow.ProfileEdit is not { IsDirty: true })
                 {
-                    destinationGeneration++;
-                    IsImportOpen = false;
-                    noteViews.Clear();
-                    retainedNoteViews.Clear();
-                    ongoingPreferenceError = null;
-                    ResetPeopleSearch();
-                    PeopleNavigation = new("", false, null, null, [], 0);
-                    LayoutPreferenceFeedback = null;
-                    ViewPreferenceFeedback = null;
-                    ViewRecoveryFeedback = null;
-                    if (opened && IsWorkspaceCurrent)
+                    LastWorkspaceOpenWasRejected = true;
+                    navigationError = "Workspace navigation blocked: local writing is pending or was NOT saved. " +
+                        "Save, retry or discard the independent draft before reopening a Workspace. " +
+                        (workflow.LocalSaveError ?? workflow.Status);
+                    return false;
+                }
+                // Invalidate ranking before I/O and again when the replacement is published.
+                lock (destinationGate) destinationGeneration++;
+                var opened = workflow.OpenWorkspace(path, mode);
+                navigationError = null;
+                LastWorkspaceOpenWasRejected = false;
+                lock (destinationGate)
+                {
+                    if (opened || !IsWorkspaceCurrent)
                     {
-                        ResetPeopleTreeExpansion();
-                        RestoreRememberedView();
-                        EnsurePeopleSelection();
+                        destinationGeneration++;
+                        IsImportOpen = false;
+                        noteViews.Clear();
+                        retainedNoteViews.Clear();
+                        ongoingPreferenceError = null;
+                        ResetPeopleSearch();
+                        PeopleNavigation = new("", false, null, null, [], 0);
+                        LayoutPreferenceFeedback = null;
+                        ViewPreferenceFeedback = null;
+                        ViewRecoveryFeedback = null;
+                        if (opened && IsWorkspaceCurrent)
+                        {
+                            ResetPeopleTreeExpansion();
+                            RestoreRememberedView();
+                            EnsurePeopleSelection();
+                        }
                     }
                 }
-            }
-            return opened;
-        });
+                return opened;
+            });
+        }
+        finally
+        {
+            if (workflow.Opening is { } attempt && attempt.AttemptId == Opening?.AttemptId &&
+                attempt.Outcome != WorkspaceOpeningOutcome.Opening && Opening?.Outcome == WorkspaceOpeningOutcome.Opening)
+                AcceptOpening(attempt);
+            Volatile.Write(ref openingRequest, 0);
+        }
+    }
     public ImportPreview PreviewImport(string json) => Observe(() => workflow.PreviewImport(json));
     public ImportPreview PreviewImportFile(string path) => Observe(() => workflow.PreviewImportFile(path));
     public bool ApplyImport(Guid previewId) => Observe(() =>

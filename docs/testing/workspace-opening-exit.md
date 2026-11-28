@@ -6,6 +6,39 @@ Open this reference when changing Create/Open, compatibility, startup preference
 
 For real local Commit, reader locks and unknown outcomes, read [storage and recovery](workspace-storage-recovery.md). For publication, adoption or divergent versions, read [synchronization](workspace-synchronization.md). For safe updater handoff, read [application updates](application-updates.md). For retained writing, read [Person profiles](person-profiles.md) and [note writing](note-writing.md).
 
+## Dedicated opening gate (#171)
+
+`WorkspaceOpeningTests` observes real Create/Open through `IApplicationWorkflow`
+and `WorkspaceViewModel`, including actual completed stages, terminal results,
+overlap rejection, remembered preferences and draft guards. Its held actual
+SQLite reader proves unfinished reading cannot become completed progress.
+The framework `TimeProvider` controls the presentation immediately below, at
+and above ten seconds without wall-clock sleeps. `WalWorkspaceTests` retains
+the genuine WAL-refusal matrix and additionally requires read-only browsing
+to reach the same Ready result.
+
+The invisible `--verify-workspace-opening` contract loads the actual BAML,
+replays normal Loaded startup with a held real read, and checks first-run
+Settings, initial automatic-reopen gating, current/completed progress outside
+collapsed Details, the exact elapsed threshold, diagnostic Copy, logical focus,
+manual reopen, chooser cancellation and explicit failure. It is included in
+the existing full `--verify-profile-refresh` selection. Remembered-Workspace
+compiled picker preparation now settles the actual Loaded lifecycle before
+entering Settings; it does not set view state to bypass the gate.
+These isolated fixtures disable startup update checks before replaying Loaded.
+
+The existing hosted `compatibility-settings` journey also requires first-run
+Settings and a representative native opening host using the same compiled
+MainWindow and real SQLite workflow. It holds the actual read while checking
+the first rendered frame, pointer/keyboard exclusion, Details/Copy, focus and
+normal restored browsing. First-frame JSON and named opening captures are
+hosted evidence only; invisible success does not attest to them. Scenario
+selections, ordinary fixtures and whole-execution budgets are unchanged.
+
+This first unmerged slice intentionally has no Cancel control. Cooperative
+cancellation and full Settings recovery remain later slices of #170, not
+capabilities claimed by these checks.
+
 ## Create/Open and current-format compatibility
 
 `SqliteWorkspaceTests` observes the normal shipping path through the same real-storage

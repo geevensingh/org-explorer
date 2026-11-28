@@ -60,13 +60,13 @@ internal static partial class Program
     private static int VerifyCompiledXaml(string executable, bool verifyProfileRefresh = false, bool verifyUpdateYield = false,
         bool verifyLegacySaveFeedback = false, bool verifySnapshotAdoption = false, bool verifyExit = false,
         bool verifyExitStartup = false, bool verifyProfileNoteRefresh = false, bool verifyPreferredNameRetention = false,
-        bool verifyPreferredSnapshotDeferral = false, bool verifyTreePresentation = false)
+        bool verifyPreferredSnapshotDeferral = false, bool verifyTreePresentation = false, bool verifyWorkspaceOpening = false)
     {
         AssertDisplayInterop();
         VerifyProfileCaptureStateNames();
         if (verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
             verifySnapshotAdoption || verifyExit || verifyExitStartup || verifyPreferredNameRetention ||
-            verifyPreferredSnapshotDeferral || verifyTreePresentation)
+            verifyPreferredSnapshotDeferral || verifyTreePresentation || verifyWorkspaceOpening)
             Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
         using var heldPublisher = verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield ? new HeldNotePublisher() : null;
         var assemblyPath = Path.ChangeExtension(executable, ".dll");
@@ -76,6 +76,8 @@ internal static partial class Program
         var previousSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
         var settings = Path.GetFullPath(Path.Combine(".test-workspaces", "OrgExplorer-Xaml-" + Guid.NewGuid().ToString("N")));
         Directory.CreateDirectory(settings);
+        File.WriteAllText(Path.Combine(settings, "update-settings.json"),
+            """{"schemaVersion":1,"checkOnStartup":false}""");
         Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settings);
         AssemblyLoadContext.Default.Resolving += Resolve;
         var previousContext = SynchronizationContext.Current;
@@ -86,9 +88,11 @@ internal static partial class Program
             application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             if (verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
                 verifySnapshotAdoption || verifyExit || verifyExitStartup || verifyPreferredNameRetention ||
-                verifyPreferredSnapshotDeferral || verifyTreePresentation)
+                verifyPreferredSnapshotDeferral || verifyTreePresentation || verifyWorkspaceOpening)
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
             var type = assembly.GetType("OrgExplorer.Desktop.MainWindow", throwOnError: true)!;
+            if (verifyProfileRefresh || verifyWorkspaceOpening)
+                HarnessRuntime.Run("compiled-workspace-opening", () => VerifyCompiledWorkspaceOpening(type, settings));
             Func<Window, string?> chooseFolder = _ => CompiledWorkspaceChoices.Dequeue();
             var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
                 [ApplicationWorkflow.CreateFileBacked(filePublisher: heldPublisher, fileObserver: heldPublisher), chooseFolder], null)!;
@@ -780,6 +784,7 @@ internal static partial class Program
             PumpUntil(() => settled);
         }
 
+        if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility == Visibility.Visible) Toggle();
         Toggle();
         Settle();
         if (!ReferenceEquals(FocusManager.GetFocusedElement(window), folder))
@@ -795,12 +800,27 @@ internal static partial class Program
 
     private static void ChooseCompiledWorkspace(Window window, string? folder)
     {
+        PrepareCompiledSettings(window);
         if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility != Visibility.Visible)
             throw new InvalidOperationException("The compiled picker action requires explicit Settings preparation.");
         CompiledWorkspaceChoices.Enqueue(folder);
         ((Button)window.FindName("OpenWorkspaceButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (CompiledWorkspaceChoices.Count != 0)
             throw new InvalidOperationException("Open Workspace did not reach its external folder-picker boundary.");
+        PumpUntil(() => ((FrameworkElement)window.FindName("OpeningPanel")).Visibility == Visibility.Collapsed);
+    }
+
+    private static void PrepareCompiledSettings(Window window)
+    {
+        // A freshly constructed remembered-Workspace window starts behind the real startup gate.
+        if (((FrameworkElement)window.FindName("OpeningPanel")).Visibility == Visibility.Visible)
+        {
+            var model = (WorkspaceViewModel)((TreeView)window.FindName("PeopleList")).DataContext;
+            if (model.Opening is null) window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            PumpUntil(() => ((FrameworkElement)window.FindName("OpeningPanel")).Visibility == Visibility.Collapsed);
+        }
+        if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility != Visibility.Visible)
+            ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
 
     private static void VerifyProfileCaptureStateNames()

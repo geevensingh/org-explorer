@@ -59,7 +59,7 @@ public sealed partial class ApplicationWorkflow
             throw new IOException("Local SQLite WAL mode could not be established. The validated data is unchanged; close other local clients and reopen. No rollback-journal fallback is used.");
     }
 
-    private bool OpenLocalSqlite(bool create)
+    private bool OpenLocalSqlite(bool create, bool openingAttempt = false)
     {
         RequireLocalSqliteLocation(workspace!);
         if (File.Exists(Path.Combine(workspace!, "workspace.json")))
@@ -70,6 +70,7 @@ public sealed partial class ApplicationWorkflow
         {
             if (Directory.EnumerateFileSystemEntries(workspace!).Any())
                 throw new IOException("Create a local SQLite Workspace in a new empty folder. Existing Workspaces are never converted or overwritten.");
+            if (openingAttempt) AdvanceOpening(WorkspaceOpeningStep.Creating);
             // The immutable discriminator prevents an interrupted creation or missing database
             // from being interpreted as an empty legacy Workspace.
             WriteDurablyBytes(Path.Combine(workspace!, SqliteDiscriminator),
@@ -103,6 +104,7 @@ public sealed partial class ApplicationWorkflow
         if (!File.Exists(Path.Combine(workspace!, SqliteDiscriminator)) ||
             File.ReadAllText(Path.Combine(workspace!, SqliteDiscriminator)) != SqliteFormat)
             throw new FormatException("Incompatible local SQLite Workspace discriminator. No migration or fallback is performed.");
+        if (openingAttempt) AdvanceOpening(WorkspaceOpeningStep.Reading);
         var loaded = new Dictionary<string, PersonProfile>(StringComparer.OrdinalIgnoreCase);
         var history = new Dictionary<string, PersonHistory>(StringComparer.OrdinalIgnoreCase);
         var accepted = new Dictionary<string, AcceptedBatch>();
@@ -269,6 +271,7 @@ public sealed partial class ApplicationWorkflow
             }
         }
         readObservation?.Released();
+        if (openingAttempt) AdvanceOpening(WorkspaceOpeningStep.Preparing);
         var walReady = false;
         try { EstablishLocalWal(); walReady = true; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SqliteException)

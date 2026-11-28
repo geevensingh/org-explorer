@@ -20,6 +20,7 @@ public partial class MainWindow
         {
             var opened = false;
             string? failure = null;
+            if (updateWorkspace is not null) BeginOpeningView(updateWorkspace, WorkspaceOpenMode.ExistingOnly);
             try
             {
                 await RunWorkflowAsync(() =>
@@ -42,6 +43,7 @@ public partial class MainWindow
             {
                 ShowWorkspaceOpenOutcome(updateWorkspace, WorkspaceOpenMode.ExistingOnly, opened, failure);
                 PresentWorkspaceOpen();
+                EndOpeningView();
                 return;
             }
         }
@@ -66,19 +68,28 @@ public partial class MainWindow
         {
             StatusText.Text = error.Message;
             ShowWorkspaceOpenOutcome(path, mode, false, error.Message);
+            if (openingViewPending) EndOpeningView();
             return;
         }
+        SettingsPanel.Visibility = Visibility.Collapsed;
         if (!TryLeaveLocalEdits()) return;
-        var opened = await RunWorkflowAsync(() => mode == WorkspaceOpenMode.ExistingOnly
-            ? workspaceSettings.RestoreWorkspace(workflow, path)
-            : workspaceSettings.OpenWorkspace(workflow, path, mode), "Opening Workspace...");
-        if (!opened && (workflow.LastWorkspaceOpenWasRejected || workflow.ProfileEdit is not null))
+        var previousSettings = SettingsPanel.Visibility;
+        BeginOpeningView(path, mode);
+        try
         {
-            ShowStatus();
-            return;
+            var opened = await RunWorkflowAsync(() => mode == WorkspaceOpenMode.ExistingOnly
+                ? workspaceSettings.RestoreWorkspace(workflow, path)
+                : workspaceSettings.OpenWorkspace(workflow, path, mode), "Opening Workspace...");
+            if (!opened && (workflow.LastWorkspaceOpenWasRejected || workflow.ProfileEdit is not null))
+            {
+                SettingsPanel.Visibility = previousSettings;
+                ShowStatus();
+                return;
+            }
+            ShowWorkspaceOpenOutcome(path, mode, opened);
+            PresentWorkspaceOpen();
         }
-        ShowWorkspaceOpenOutcome(path, mode, opened);
-        PresentWorkspaceOpen();
+        finally { EndOpeningView(); }
     }
 
     private void ShowWorkspaceOpenOutcome(string path, WorkspaceOpenMode mode, bool opened, string? failure = null)
@@ -118,16 +129,13 @@ public partial class MainWindow
     {
         if (CreateLocalSqliteWorkspaceButton.Visibility != Visibility.Visible || workPending) return;
         var path = Path.Combine(SettingsDirectory, "LocalWorkspaces", Guid.NewGuid().ToString("D"));
-        SettingsPanel.Visibility = Visibility.Collapsed;
-        UpdateMainViews();
         await OpenWorkspaceAtPathAsync(path);
     }
 
     private async void ChooseAnotherWorkspace(object sender, RoutedEventArgs e)
     {
+        if (workPending) return;
         if (chooseWorkspaceFolder(this) is not { } path) return;
-        SettingsPanel.Visibility = Visibility.Collapsed;
-        UpdateMainViews();
         await OpenWorkspaceAtPathAsync(path);
     }
 }
