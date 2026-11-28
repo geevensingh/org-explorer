@@ -463,10 +463,7 @@ internal static partial class Program
         }
         catch (TimeoutException error)
         {
-            var focused = AutomationElement.FocusedElement.Current;
-            throw new TimeoutException($"[DEBUG-release-editor] {lastObservation}; " +
-                $"ownedProcess={window.Current.ProcessId}; focusedProcess={focused.ProcessId}; " +
-                $"focusedId={focused.AutomationId}; focusedClass={focused.ClassName}", error);
+            throw new TimeoutException($"Profile editor was not ready: {lastObservation}", error);
         }
     }
 

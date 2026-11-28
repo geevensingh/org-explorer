@@ -114,7 +114,6 @@ public partial class MainWindow
         if (wasBrowsing && !string.IsNullOrWhiteSpace(SearchQuery.Text) && PeoplePanel.Visibility == Visibility.Visible)
             RememberPeopleBrowsing();
         workflow.BeginPeopleSearch(SearchQuery.Text);
-        ObservePeopleReveal("query-change", pendingPeopleRevealEmail ?? "", null);
         if (!wideWorkspace && !workflow.PeopleNavigation.IsBrowsing) workflow.ShowPeopleOverlay(true);
         UpdatePeopleNavigation();
         if (!wasBrowsing && workflow.PeopleNavigation.IsBrowsing)

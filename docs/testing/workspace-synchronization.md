@@ -128,7 +128,11 @@ reading. `heldAdoption` records the real phase/action timestamps and boundaries;
 no busy-time extension or new latency claim is used.
 The native driver prepares only actual control/pattern references before starting
 Sync now. It does not cache ready values: post-request adoption phase and disabled
-Sync now are observed first. Before the one input, fresh exact Avery identity and
+Sync now are observed first. Its one Edit-profile request follows that admission;
+the editable provider is discovered only after the real editor opens. A clean
+pre-request session is not the post-seal draft being proved and must not stand in
+for it. Editor discovery and all later actions remain inside the same unchanged
+one-second held-Commit horizon. Before the one input, fresh exact Avery identity and
 heading must both be visible with finite positive bounds; JobTitle must be enabled,
 onscreen, finite positive size and expose a supported writable ValuePattern with
 actual `IsReadOnly=false`. Fresh post-input owner/heading/editor/value observations

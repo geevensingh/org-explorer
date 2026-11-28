@@ -19,31 +19,6 @@ public partial class MainWindow
     private bool draggingPane;
     private string? pendingPeopleRevealEmail;
     private int peopleBrowseRequest;
-    private readonly List<object> peopleRevealDiagnosticFrames = [];
-
-    private void ObservePeopleReveal(string stage, string email, FrameworkElement? row, int? requested = null)
-    {
-        var scroll = FindScrollViewer(PeopleList);
-        var descendant = row?.IsDescendantOf(PeopleList) == true;
-        var header = row is TreeViewItem item ? item.Template.FindName("PART_Header", item) as FrameworkElement : row;
-        if (peopleRevealDiagnosticFrames.Count == 12) peopleRevealDiagnosticFrames.RemoveAt(0);
-        peopleRevealDiagnosticFrames.Add(new
-        {
-            stage, email, requested, peopleBrowseRequest, pendingPeopleRevealEmail, selectedEmail,
-            modelSelected = workflow.PeopleNavigation.SelectedEmail, workflow.PeopleNavigation.IsBrowsing,
-            workflow.IsImportOpen, explorerVisibility = ExplorerPanel.Visibility.ToString(),
-            peopleVisibility = PeoplePanel.Visibility.ToString(), IsActive, IsVisible, descendant,
-            loaded = row?.IsLoaded,
-            selected = row is TreeViewItem treeRow && treeRow.IsSelected,
-            treeWidth = PeopleList.ActualWidth, treeHeight = PeopleList.ActualHeight,
-            rowBounds = descendant ? row!.TransformToAncestor(PeopleList).TransformBounds(new Rect(row.RenderSize)).ToString() : null,
-            headerBounds = descendant && header is not null
-                ? header.TransformToAncestor(PeopleList).TransformBounds(new Rect(header.RenderSize)).ToString() : null,
-            scroll?.VerticalOffset, scroll?.HorizontalOffset, scroll?.ViewportHeight, scroll?.ExtentHeight, scroll?.CanContentScroll
-        });
-        System.Windows.Automation.AutomationProperties.SetHelpText(PeopleList,
-            "[DEBUG-release-reveal] " + System.Text.Json.JsonSerializer.Serialize(peopleRevealDiagnosticFrames));
-    }
 
     private void ResizeWorkspace(object sender, SizeChangedEventArgs e) => ArrangeWorkspace();
     private void ResizePersonBody(object sender, SizeChangedEventArgs e) => ArrangePersonBody();
@@ -254,7 +229,6 @@ public partial class MainWindow
 
     private void RevealSelectedPerson()
     {
-        ObservePeopleReveal("attempt", pendingPeopleRevealEmail ?? "", null);
         if (!workflow.PeopleNavigation.IsBrowsing || ExplorerPanel.Visibility != Visibility.Visible ||
             PeoplePanel.Visibility != Visibility.Visible || workflow.IsImportOpen) return;
         var email = pendingPeopleRevealEmail;
@@ -262,11 +236,7 @@ public partial class MainWindow
         var request = ++peopleBrowseRequest;
         Dispatcher.BeginInvoke(() =>
         {
-            if (!IsPeopleRevealCurrent(request, email))
-            {
-                ObservePeopleReveal("initial-callback-rejected", email, null, request);
-                return;
-            }
+            if (!IsPeopleRevealCurrent(request, email)) return;
             FrameworkElement? row;
             if (workflow.GetRelationships(email)?.Person is { Archived: true } person)
             {
@@ -285,20 +255,16 @@ public partial class MainWindow
             }
             if (row is null)
             {
-                ObservePeopleReveal("row-unavailable", email, null, request);
                 StatusText.Text = "The Person is open, but their People row could not be revealed. Reopen People to try again.";
                 return;
             }
             // Expanded realization can publish its scroll extent after the current layout callback.
             Dispatcher.BeginInvoke(() =>
             {
-                if (!IsPeopleRevealCurrent(request, email))
-                {
-                    ObservePeopleReveal("scroll-callback-rejected", email, row, request);
-                    return;
-                }
+                if (!IsPeopleRevealCurrent(request, email)) return;
                 if (row is TreeViewItem)
                 {
+                    // Layout can recycle the first container before this queued scroll.
                     row = FindReportingRow(email, realize: false);
                     if (row is null || !row.IsDescendantOf(PeopleList))
                     {
@@ -308,10 +274,7 @@ public partial class MainWindow
                 }
                 // Preserve leading-edge reveal without including the expanded subtree or trailing blank width.
                 var target = new Rect(0, 0, 1, Math.Min(28, row.ActualHeight));
-                peopleRevealDiagnosticFrames.Clear();
-                ObservePeopleReveal("before-request", email, row);
                 row.BringIntoView(target);
-                ObservePeopleReveal("after-request", email, row);
                 if (wideWorkspace)
                 {
                     FocusManager.SetFocusedElement(this, row);
@@ -321,11 +284,7 @@ public partial class MainWindow
                 // Capture browsing only after the one queued scroll request has applied.
                 Dispatcher.BeginInvoke(() =>
                 {
-                    if (IsPeopleRevealCurrent(request, email))
-                    {
-                        RememberPeopleBrowsing();
-                        ObservePeopleReveal("remembered", email, row);
-                    }
+                    if (IsPeopleRevealCurrent(request, email)) RememberPeopleBrowsing();
                 }, DispatcherPriority.ContextIdle);
             }, DispatcherPriority.ContextIdle);
         }, DispatcherPriority.Loaded);

@@ -16,6 +16,11 @@ on:
         required: false
         default: false
         type: boolean
+      diagnose_adoption_only:
+        description: Select only the temporary held-adoption diagnosis
+        required: false
+        default: false
+        type: boolean
       run_scale_verification:
         description: Run separate scale verification at this dispatch commit
         required: false
@@ -189,7 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [responsive-workspace, compatibility-settings]
+        scenario: ${{ fromJSON(inputs.diagnose_adoption_only && '["compatibility-settings"]' || '["responsive-workspace","compatibility-settings"]') }}
     env:
       DESKTOP_RESULTS_DIRECTORY: ${{ github.workspace }}\.ci-results\diagnostic-${{ matrix.scenario }}
     steps:

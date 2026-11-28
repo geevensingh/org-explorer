@@ -44,24 +44,9 @@ public partial class MainWindow
     {
         if (workPending) return false;
         if (workflow.ProfileEdit is not { } submitted) return false;
-        var requestedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-        long workerStartedAt = 0, workerFinishedAt = 0;
-        var saved = await RunWorkflowAsync(() =>
-        {
-            workerStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-            try { return workflow.SaveProfileEdit(submitted); }
-            finally { workerFinishedAt = System.Diagnostics.Stopwatch.GetTimestamp(); }
-        }, "Saving complete profile…", ordinarySave: true);
-        var resumedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        var saved = await RunWorkflowAsync(() => workflow.SaveProfileEdit(submitted), "Saving complete profile…", ordinarySave: true);
         RefreshExternalWorkspace();
-        var refreshedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         if (saved && selectedEmail == submitted.Basis.Email) FocusProfileControl(editing: workflow.ProfileEdit is not null);
-        AutomationProperties.SetHelpText(EditProfileButton, "[DEBUG-release-profile-work] " +
-            System.Text.Json.JsonSerializer.Serialize(new
-            {
-                requestedAt, workerStartedAt, workerFinishedAt, resumedAt, refreshedAt, saved,
-                frequency = System.Diagnostics.Stopwatch.Frequency
-            }));
         return saved;
     }
 
