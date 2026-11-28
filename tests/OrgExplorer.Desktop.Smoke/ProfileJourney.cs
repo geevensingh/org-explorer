@@ -445,21 +445,20 @@ internal static partial class Program
 
     private static void BeginProfileEditing(AutomationElement window)
     {
+        var request = new CacheRequest { TreeScope = TreeScope.Element };
+        request.Add(AutomationElement.IsEnabledProperty);
+        request.Add(AutomationElement.IsOffscreenProperty);
+        request.Add(AutomationElement.HasKeyboardFocusProperty);
         Click(window, "EditProfile");
         var lastObservation = "No editor observation completed.";
         try
         {
             Await(() =>
             {
-                var enabled = Find(window, "DirectoryNameEditor").Current.IsEnabled;
-                lastObservation = $"enabled={enabled}";
-                if (!enabled) return false;
-                var offscreen = Find(window, "DirectoryNameEditor").Current.IsOffscreen;
-                lastObservation += $"; offscreen={offscreen}";
-                if (offscreen) return false;
-                var focused = Find(window, "DirectoryNameEditor").Current.HasKeyboardFocus;
-                lastObservation += $"; keyboardFocused={focused}";
-                return focused;
+                var editor = Find(window, "DirectoryNameEditor").GetUpdatedCache(request).Cached;
+                lastObservation = $"enabled={editor.IsEnabled}; offscreen={editor.IsOffscreen}; " +
+                    $"keyboardFocused={editor.HasKeyboardFocus}";
+                return editor.IsEnabled && !editor.IsOffscreen && editor.HasKeyboardFocus;
             });
         }
         catch (TimeoutException error)

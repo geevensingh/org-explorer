@@ -62,6 +62,13 @@ container while the People width settles; a retained stale container is not
 the current Person row. The exact header, ancestor, writing and preference
 assertions and original observation deadline remain.
 
+Native keyboard-query preparation waits for one fresh visible Person/email and
+note-heading snapshot after each resize. A resize can temporarily remove those
+providers; window bounds alone do not establish rendered readiness. The accepted
+snapshot supplies the unchanged owner/note baseline without a second unguarded
+lookup. The full size matrix, subsequent keyboard inputs, exact retained context
+and existing 20-second readiness deadline remain.
+
 ## Grouped Person search and retained writing
 
 The bounded shared-Team-note excerpt regression measures allocations through
