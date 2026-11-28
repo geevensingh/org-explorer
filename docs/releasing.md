@@ -85,7 +85,7 @@ strict union collector. The tail joins the prefix's actual complete logical
 snapshot; it does not reseed equivalent data. Source-bound `ci-timing-v2`,
 `ci-timing-v3` and `ci-timing-v4` use900s prefix safety/30m watchdog, while tail/non-UI keep660s/13m. Original candidate
 sources retain their original660s/1050ms policy; artifacts cannot grant a newer
-or higher ceiling. See the [canonical commands and artifact contract](testing.md#separate-scale-commands-and-results);
+or higher ceiling. See the [canonical commands and artifact contract](testing/scale-verification.md#separate-scale-commands-and-results);
 one rich worker cannot establish complete verification.
 
 V4 changes only narrowly scoped post-verification native build-housekeeping
@@ -117,7 +117,7 @@ three-second stall and same-held capture proof remain unchanged. A known goal
 miss within1,500ms is yellow even without a reference, not an absolute failure.
 The release gate retains separate active timing records; no comparison or
 collection availability replaces fresh proof or introduces a wait. See
-[the exact result contract](testing.md#separate-scale-commands-and-results).
+[the exact result contract](testing/scale-verification.md#separate-scale-commands-and-results).
 
 For active sources, `timing-comparison.json` retains the single fresh execution,
 the already available compatible canonical reference (or explicit absence/read

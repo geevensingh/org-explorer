@@ -5,7 +5,7 @@ $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root ('.ci-results\core contracts ' + [guid]::NewGuid().ToString('N'))
 $names = @('CiGate.Tests.ps1', 'CiRunner.Tests.ps1', 'FilesystemHealth.Tests.ps1',
     'LaneHealth.Tests.ps1', 'MixedHealth.Tests.ps1', 'ImplementationBaseline.Tests.ps1',
-    'DocumentationHandoff.Tests.ps1', 'DraftDiscard.Tests.ps1', 'Performance.Tests.ps1',
+    'DocumentationHandoff.Tests.ps1', 'TestingDocumentation.Tests.ps1', 'DraftDiscard.Tests.ps1', 'Performance.Tests.ps1',
     'HostedCleanup.Tests.ps1', 'NonUiCohort.Tests.ps1', 'DesktopResults.Tests.ps1', 'UiScale.Tests.ps1',
     'Release.Tests.ps1', 'Release.Gates.Tests.ps1', 'Release.Publication.Tests.ps1',
     'Release.Renewal.Tests.ps1', 'Release.Workflow.Tests.ps1', 'Release.Payload.Tests.ps1',
@@ -18,7 +18,7 @@ function Assert-TerminalCoreBudget {
         $terminal = Invoke-ControlledCore $mode
         Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
             $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
-        Assert ($terminal.execution.steps.Count -eq 23 -and
+        Assert ($terminal.execution.steps.Count -eq $names.Count + 2 -and
             @($terminal.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -eq 0) 'Terminal refusal lost earlier complete successful receipts.'
         $projection = Export-LocalCoreHealth (Join-Path $fixture '.ci-results\core') (Join-Path $fixture 'terminal projection') $terminal.exitCode
         Assert ($projection.validation -cne 'success') 'Terminal expiry acquired successful local acceptance.'
@@ -198,7 +198,7 @@ if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tes
     Assert ($serial.execution.configuration.processors -eq 1 -and
         $serial.execution.configuration.coreContracts.maxParallelism -eq 1) 'One-CPU execution did not retain its resolved serial scheduling bound.'
     Assert (($serial.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $names) -join "`n") -and
-        @([regex]::Matches($serial.output, 'CONTROLLED-COMPANION ')).Count -eq 21) 'Serial execution lost complete ordered receipts or repeated a companion.'
+        @([regex]::Matches($serial.output, 'CONTROLLED-COMPANION ')).Count -eq $names.Count) 'Serial execution lost complete ordered receipts or repeated a companion.'
     for ($index = 2; $index -lt $serial.execution.steps.Count; $index++) {
         $record = $serial.execution.steps[$index]
         Assert ($record.status -ceq 'Passed' -and $record.exitCode -eq 0) 'A serial companion did not complete successfully.'
@@ -222,7 +222,7 @@ if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tes
     Assert (($execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $names) -join "`n")) 'Required receipts lost manifest order.'
     $first = $execution.steps[2]; $second = $execution.steps[3]
     Assert ([DateTimeOffset]$second.startedAt -lt [DateTimeOffset]$first.finishedAt) 'Required companion clocks do not overlap.'
-    Assert (@([regex]::Matches($success.output, 'CONTROLLED-COMPANION ')).Count -eq 21) 'A companion was omitted or repeated.'
+    Assert (@([regex]::Matches($success.output, 'CONTROLLED-COMPANION ')).Count -eq $names.Count) 'A companion was omitted or repeated.'
     foreach ($record in @($execution.steps | Select-Object -Skip 2)) {
         $overlapping = @($execution.steps | Select-Object -Skip 2 | Where-Object {
             [DateTimeOffset]$_.startedAt -le [DateTimeOffset]$record.startedAt -and
