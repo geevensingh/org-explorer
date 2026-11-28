@@ -52,6 +52,10 @@ internal static partial class Program
                 return VerifyHostedCutoverContracts(executable, VerifyIndependentNoteLeaveContract);
             if (args.Length == 2 && args[1] == "--verify-import-recovery-admission")
                 return VerifyHostedCutoverContracts(executable, VerifyImportRecoveryAdmission);
+            if (args.Length == 2 && args[1] == "--verify-import-review")
+                return VerifyHostedCutoverContracts(executable, VerifyCompiledImportReview);
+            if (args.Length == 2 && args[1] == "--verify-import-review-reused")
+                return VerifyHostedCutoverContracts(executable, VerifyCompiledReusedImportReview);
             if (args.Length == 2 && args[1] == "--diagnose-rich-navigation")
                 return VerifyHostedCutoverContracts(executable, DiagnoseCompiledRichNavigation);
             if (args.Length == 2 && args[1] == "--verify-manager-choice-demand")
@@ -103,6 +107,9 @@ internal static partial class Program
             if (args.Length == 2 && args[1] == "--verify-profile-refresh")
                 return HarnessRuntime.Run("compiled-profile-refresh",
                     () => VerifyCompiledXaml(executable, verifyProfileRefresh: true));
+            if (args.Length == 2 && args[1] == "--verify-tree-presentation")
+                return HarnessRuntime.Run("compiled-tree-presentation",
+                    () => VerifyCompiledXaml(executable, verifyTreePresentation: true));
             if (args.Length == 2 && args[1] == "--verify-update-yield")
                 return HarnessRuntime.Run("compiled-update-yield",
                     () => VerifyCompiledXaml(executable, verifyUpdateYield: true));

@@ -60,11 +60,14 @@ internal static partial class Program
     private static int VerifyCompiledXaml(string executable, bool verifyProfileRefresh = false, bool verifyUpdateYield = false,
         bool verifyLegacySaveFeedback = false, bool verifySnapshotAdoption = false, bool verifyExit = false,
         bool verifyExitStartup = false, bool verifyProfileNoteRefresh = false, bool verifyPreferredNameRetention = false,
-        bool verifyPreferredSnapshotDeferral = false)
+        bool verifyPreferredSnapshotDeferral = false, bool verifyTreePresentation = false)
     {
         AssertDisplayInterop();
         VerifyProfileCaptureStateNames();
-        if (verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback || verifySnapshotAdoption || verifyExit || verifyExitStartup || verifyPreferredNameRetention || verifyPreferredSnapshotDeferral) Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
+        if (verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
+            verifySnapshotAdoption || verifyExit || verifyExitStartup || verifyPreferredNameRetention ||
+            verifyPreferredSnapshotDeferral || verifyTreePresentation)
+            Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
         using var heldPublisher = verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield ? new HeldNotePublisher() : null;
         var assemblyPath = Path.ChangeExtension(executable, ".dll");
         var resolver = new AssemblyDependencyResolver(assemblyPath);
@@ -81,7 +84,9 @@ internal static partial class Program
         {
             var assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(assemblyPath);
             application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            if (verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback || verifySnapshotAdoption || verifyExit || verifyExitStartup || verifyPreferredNameRetention || verifyPreferredSnapshotDeferral)
+            if (verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
+                verifySnapshotAdoption || verifyExit || verifyExitStartup || verifyPreferredNameRetention ||
+                verifyPreferredSnapshotDeferral || verifyTreePresentation)
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
             var type = assembly.GetType("OrgExplorer.Desktop.MainWindow", throwOnError: true)!;
             Func<Window, string?> chooseFolder = _ => CompiledWorkspaceChoices.Dequeue();
@@ -209,6 +214,13 @@ internal static partial class Program
                 HarnessRuntime.Run("compiled-legacy-save-feedback", () => VerifyLegacySaveFeedback(type, settings, chooseFolder));
             if (verifyProfileRefresh || verifyPreferredNameRetention)
                 HarnessRuntime.Run("compiled-preferred-name-retention", () => VerifyPreferredNameRetention(type, settings, chooseFolder));
+            if (verifyProfileRefresh || verifyTreePresentation)
+            {
+                var treeWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
+                try { VerifyTreePresentation(treeWindow, settings); }
+                finally { ClosePublishedCompiledWindow(treeWindow); }
+            }
             if (verifyProfileRefresh)
             {
                 HarnessRuntime.Run("compiled-cutover-publication", () =>
@@ -252,10 +264,6 @@ internal static partial class Program
                 HarnessRuntime.Run("compiled-current1eee-note-contexts", () =>
                     VerifyCurrent1eeeNoteContracts(type, Path.Combine(settings, "nc")));
                 HarnessRuntime.Run("compiled-copy", () => VerifyProfileCopyControls(type, settings));
-                var treeWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
-                try { VerifyTreePresentation(treeWindow, settings); }
-                finally { ClosePublishedCompiledWindow(treeWindow); }
                 var unavailableNameWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
                 try { VerifyPreferredNameSnapshotDeferral(unavailableNameWindow, settings); }
@@ -268,7 +276,7 @@ internal static partial class Program
                 HarnessRuntime.Run("compiled-sqlite", () => VerifySqliteCreationNavigation(type, settings, chooseFolder));
                 HarnessRuntime.Run("compiled-snapshots", () => VerifySnapshotSynchronization(type, settings, chooseFolder));
                 HarnessRuntime.Run("compiled-local-recovery", () => VerifyLocalRecoveryCleanup(type, settings));
-                // The empty 44-Person probe must not warm the separate cold browsing window.
+                // The empty reading probe must not warm the separate cold browsing window.
                 var emptyReadingWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
                 try { VerifyEmptyReadingScroll(emptyReadingWindow, settings); }
@@ -281,6 +289,7 @@ internal static partial class Program
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
                 try { VerifyOwnedTeamNameProfile(teamNameWindow, Path.Combine(settings, "team-name-workspace")); }
                 finally { ClosePublishedCompiledWindow(teamNameWindow); }
+                VerifyCompiledAdaptiveImportDisclosure(type, Path.Combine(settings, "adaptive-import"));
                 VerifyProfileSaveRefresh(window, settings, heldPublisher!);
                 VerifyPeopleSearchRestoration(window, settings);
                 VerifyCompactSearchActivation(type, Path.Combine(settings, "compact-activation"));
@@ -823,7 +832,7 @@ internal static partial class Program
     }
 
     private static void VerifyProfileSaveRefresh(Window window, string settings, HeldNotePublisher publisher,
-        bool noteRefreshOnly = false, bool compactIdentityOnly = false)
+        bool noteRefreshOnly = false, bool compactIdentityOnly = false, bool importReviewOnly = false)
     {
         var folder = Path.Combine(settings, "workspace");
         using (var seed = ApplicationWorkflow.CreateFileBacked())
@@ -867,7 +876,8 @@ internal static partial class Program
         if (!noteRefreshOnly)
         {
             VerifyRejectedPickerChoice(window, folder, preferences);
-            VerifyImportPreviewKey(window, folder);
+            VerifyImportPreviewKey(window, folder, archivedBuildingBefore: "Juniper");
+            if (importReviewOnly) return;
             Invoke("OpenSettingsButton");
             if (Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Collapsed ||
                 Control<FrameworkElement>("ImportPanel").Visibility != Visibility.Collapsed ||
@@ -1291,13 +1301,266 @@ internal static partial class Program
         Console.WriteLine("PASS: actual compiled long Person/owned/current/frozen reading stays bounded in one scroll at 700/1100/maximized sizes, with collapsed attributed warnings.");
     }
 
-    private static void VerifyImportPreviewKey(Window window, string folder)
+    private static void VerifyCompiledImportReview(Type windowType, string root)
+    {
+        var folder = Path.Combine(root, "workspace");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(folder) || !seed.ApplyImport(seed.PreviewImport("""
+                {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000072",
+                 "observedAt":"2026-11-01T17:00:00Z","people":[
+                 {"email":"avery@example.com","displayName":"Avery","managerEmail":null,
+                  "department":"Research","officeCountry":"Canada","officeNumber":"007B"},
+                 {"email":"zara@example.com","displayName":"Zara","managerEmail":null},
+                 {"email":"header-archived@example.com","displayName":"Archived example","managerEmail":null,"archived":true}]}
+                """).Id))
+                throw new InvalidOperationException("Import review fixture failed: " + seed.Status);
+        }
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => folder)], null)!;
+        try
+        {
+            ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ((Button)window.FindName("OpenWorkspaceButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => ((Button)window.FindName("OpenWorkspaceButton")).IsEnabled &&
+                ((TextBlock)window.FindName("StatusText")).Text == "Local SQLite Workspace opened.");
+            VerifyImportPreviewKey(window, folder);
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Import review verification must not show a window or create a native handle.");
+        }
+        finally { ClosePublishedCompiledWindow(window); }
+        VerifyCompiledAdaptiveImportDisclosure(windowType, Path.Combine(root, "adaptive"));
+    }
+
+    private static void SeedProfileJourneyImportHistory(IApplicationWorkflow workflow, string root)
+    {
+        CreatePhotoFixture(Path.Combine(root, "avery.png"));
+        var import = Path.Combine(root, "history-import.json");
+        void Require(bool accepted)
+        {
+            if (!accepted) throw new InvalidOperationException("ProfileJourney history replay failed: " + workflow.Status);
+        }
+        void Apply(string input)
+        {
+            File.WriteAllText(import, input);
+            var preview = workflow.PreviewImportFile(import);
+            Require(preview.CanApply && workflow.ApplyImport(preview.Id));
+        }
+        void SaveText(string email, params (PersonTextField Field, string? Value)[] fields)
+        {
+            Require(workflow.BeginProfileEdit(email));
+            foreach (var (field, value) in fields) Require(workflow.StageProfileText(field, value));
+            Require(workflow.SaveProfileEdit());
+        }
+        void SaveTeam(string email, string? name)
+        {
+            Require(workflow.BeginProfileEdit(email));
+            Require(workflow.StageProfileTeamName(name));
+            Require(workflow.SaveProfileEdit());
+        }
+        Apply(ProfileJourneyInitialImport);
+        const string link = "https://127.0.0.1:12345/profile";
+        SaveText("avery@example.com",
+            (PersonTextField.JobTitle, "Research\r\nengineer with a deliberately long role description"),
+            (PersonTextField.OfficeBuilding, "South campus\r\nResearch and collaboration building"),
+            (PersonTextField.OfficeState, "Ontario"), (PersonTextField.LinkedInProfileUrl, link));
+        SaveText("avery@example.com", (PersonTextField.JobTitle, "Research engineer"),
+            (PersonTextField.OfficeBuilding, null), (PersonTextField.OfficeState, null),
+            (PersonTextField.LinkedInProfileUrl, null));
+        foreach (var name in new string?[] { "Platform", "Renamed platform", null, "Platform" })
+            SaveTeam("morgan@example.com", name);
+        Apply(ProfileJourneyInheritedImport);
+        SaveTeam("rowan@example.com", "Platform");
+        foreach (var name in new string?[] { "Renamed owned label", null, "Platform" })
+            SaveTeam("morgan@example.com", name);
+        var basis = workflow.GetRelationships("avery@example.com")!.Person;
+        Require(workflow.SavePersonTextDraft(basis, PersonTextField.PreferredName, "Ave") is not null);
+        SaveText("avery@example.com", (PersonTextField.LinkedInProfileUrl, link));
+        var avery = workflow.GetRelationships("avery@example.com")!.Person;
+        var morgan = workflow.GetRelationships("morgan@example.com")!.Person;
+        if (workflow.People.Count != 31 || avery.PreferredName != "Ave" || avery.OfficeNumber != "007B" ||
+            avery.OfficeBuilding is not null || avery.OfficeState is not null || avery.JobTitle != "Research engineer" ||
+            workflow.GetPhoto(avery.Email) is null || morgan.ManagerEmail != "rowan@example.com" ||
+            morgan.TeamName != "Platform" || workflow.GetRelationships("rowan@example.com")!.Person.TeamName != "Platform" ||
+            !workflow.GetProfileTimeline(avery.Email)!.Observations.Any(evidence =>
+                evidence.Field == "jobTitle" && evidence.Source == ProfileChangeSource.LocalEdit &&
+                evidence.Value.GetString() == "Research engineer" && evidence.ObservedAt is null &&
+                evidence.RecordedAt == new DateTimeOffset(2026, 11, 4, 17, 0, 0, TimeSpan.Zero)) ||
+            !workflow.GetProfileTimeline(morgan.Email)!.Observations.Any(evidence =>
+                evidence.Field == "managerEmail" && evidence.Source == ProfileChangeSource.Import &&
+                evidence.Value.GetString() == "rowan@example.com" &&
+                evidence.ObservedAt == new DateTimeOffset(2026, 11, 2, 16, 0, 0, TimeSpan.Zero)))
+            throw new InvalidOperationException("ProfileJourney replay did not establish the independently known complete profile/evidence baseline.");
+    }
+
+    private static void VerifyCompiledAdaptiveImportDisclosure(Type windowType, string root)
+    {
+        VerifyCompiledAdaptiveImportDisclosure(windowType, Path.Combine(root, "compact"), profileJourneyHistory: false);
+        VerifyCompiledAdaptiveImportDisclosure(windowType, Path.Combine(root, "profile-journey"), profileJourneyHistory: true);
+    }
+
+    private static void VerifyCompiledAdaptiveImportDisclosure(Type windowType, string root, bool profileJourneyHistory)
+    {
+        var folder = Path.Combine(root, "workspace");
+        Directory.CreateDirectory(folder);
+        var clock = new SnapshotClock();
+        clock.Advance(new DateTimeOffset(2026, 11, 4, 17, 0, 0, TimeSpan.Zero) - DateTimeOffset.UnixEpoch);
+        using (var seed = ApplicationWorkflow.CreateFileBacked(timeProvider: clock))
+        {
+            if (!seed.OpenWorkspace(folder)) throw new InvalidOperationException(seed.Status);
+            if (profileJourneyHistory) SeedProfileJourneyImportHistory(seed, root);
+            else
+            {
+                var initial = seed.PreviewImport("""
+                    {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000077",
+                     "observedAt":"2026-11-01T17:00:00Z","people":[
+                     {"email":"avery@example.com","displayName":"Avery","managerEmail":"morgan@example.com"},
+                     {"email":"morgan@example.com","displayName":"Morgan","managerEmail":null},
+                     {"email":"V-reference@example.com","displayName":"Vendor","managerEmail":"morgan@example.com"},
+                     {"email":"v-child@example.com","displayName":"Vendor child","managerEmail":"V-reference@example.com"},
+                     {"email":"archived.reference@example.com","displayName":"Archived","managerEmail":null,"archived":true}]}
+                    """);
+                if (!initial.CanApply || !seed.ApplyImport(initial.Id))
+                    throw new InvalidOperationException("Adaptive disclosure fixture failed: " + seed.Status);
+            }
+        }
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => folder)], null)!;
+        try
+        {
+            ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ((Button)window.FindName("OpenWorkspaceButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => ((TextBlock)window.FindName("StatusText")).Text == "Local SQLite Workspace opened.");
+            ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ((Button)window.FindName("OpenImportButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var import = Path.Combine(root, "adaptive.json");
+            var longValue = new string('W', 160) + " complete end";
+            var before = WorkspaceFixtures.Bytes(folder);
+            File.WriteAllText(import, profileJourneyHistory ? AdaptiveImportFixture(longValue, "North floor\nSouth floor") : $$"""
+                {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000078",
+                 "observedAt":"2026-11-03T17:00:00Z","people":[
+                 {"email":"avery@example.com","displayName":"Updated Avery","alias":"updated","jobTitle":"Engineer",
+                  "department":"Research","officeNumber":"0099","officeState":"WA","officeCountry":"USA","isFavorite":true},
+                 {"email":"morgan@example.com","officeBuilding":{{JsonSerializer.Serialize(longValue)}}},
+                 {"email":"V-reference@example.com","officeBuilding":"North floor\nSouth floor"},
+                 {"email":"v-child@example.com","officeBuilding":{{JsonSerializer.Serialize(longValue)}},"managerEmail":null,"archived":true,"isFavorite":true},
+                 {"email":"archived.reference@example.com","officeBuilding":{{JsonSerializer.Serialize(longValue)}},"archived":false},
+                 {"email":"new.reference@example.com","displayName":"New reference","managerEmail":null}]}
+                """);
+            if (profileJourneyHistory)
+            {
+                using var workflow = OpenSmokeWorkspace(folder);
+                var adaptive = workflow.PreviewImportFile(import);
+                if (!adaptive.CanApply || adaptive.Impact != new ImportBatchImpact(1, 5, 0, 1, 1, 1, 1, 2) ||
+                    !adaptive.People.Select(person => person.Changes.Count).SequenceEqual(new[] { 10, 1, 1, 4, 2, 0 }))
+                    throw new InvalidOperationException("The complete-history adaptive fixture lost its exact accepted changes/actions.");
+            }
+            ((TextBox)window.FindName("ImportPath")).Text = import;
+            ((Button)window.FindName("PreviewButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => ((Button)window.FindName("ApplyButton")).IsEnabled);
+            var rootVisual = (FrameworkElement)window.Content;
+            var height = profileJourneyHistory ? 700 : 500;
+            rootVisual.Measure(new Size(700, height));
+            rootVisual.Arrange(new Rect(0, 0, 700, height));
+            rootVisual.UpdateLayout();
+            var review = (ListBox)window.FindName("PreviewText");
+            var scrolling = VisualDescendants(review).OfType<ScrollViewer>().First();
+            var viewport = (ScrollContentPresenter)scrolling.Template.FindName("PART_ScrollContentPresenter", scrolling);
+            foreach (var (email, expected) in new[]
+            {
+                ("morgan@example.com", "Office building: (none) → " + longValue),
+                ("V-reference@example.com", "Office building: (none) → North floor\nSouth floor"),
+                ("v-child@example.com", "Archive: Current → Archived; retain profile and local context")
+            })
+            {
+                var disclosure = VisualDescendants(review).OfType<Expander>().Single(entry =>
+                    System.Windows.Automation.AutomationProperties.GetAutomationId(entry) == "ImportPerson:" + email);
+                var toggle = VisualDescendants(disclosure).OfType<ToggleButton>().First();
+                ((IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
+                rootVisual.UpdateLayout();
+                var detail = VisualDescendants(disclosure).OfType<TextBox>().Single(text => text.Text == expected);
+                var provider = (ITextProvider)UIElementAutomationPeer.CreatePeerForElement(detail).GetPattern(PatternInterface.Text);
+                if (provider.DocumentRange.GetText(-1).Replace("\r\n", "\n") != expected ||
+                    !Equals(provider.DocumentRange.GetAttributeValue(System.Windows.Automation.TextPattern.FontNameAttribute.Id), "Segoe UI") ||
+                    !Equals(provider.DocumentRange.GetAttributeValue(System.Windows.Automation.TextPattern.FontSizeAttribute.Id), 10.5d))
+                    throw new InvalidOperationException("Adaptive detail lost its complete native document or typography.");
+                var reading = detail.TransformToAncestor(rootVisual).TransformBounds(new Rect(detail.RenderSize));
+                var currentViewport = viewport.TransformToAncestor(rootVisual).TransformBounds(new Rect(viewport.RenderSize));
+                var scrollProvider = (IScrollProvider)UIElementAutomationPeer.CreatePeerForElement(scrolling).GetPattern(PatternInterface.Scroll);
+                if (!currentViewport.Contains(reading))
+                    scrollProvider.SetScrollPercent(-1, ImportDetailScrollPercent(currentViewport, reading,
+                        scrollProvider.VerticalScrollPercent, scrollProvider.VerticalViewSize));
+                window.Dispatcher.Invoke(rootVisual.UpdateLayout, DispatcherPriority.ContextIdle);
+                var visible = viewport.TransformToAncestor(rootVisual).TransformBounds(new Rect(viewport.RenderSize));
+                for (var index = 0; index < expected.Length; index++)
+                {
+                    if (expected[index] is '\r' or '\n') continue;
+                    var character = detail.GetRectFromCharacterIndex(index);
+                    character.Union(detail.GetRectFromCharacterIndex(index, trailingEdge: true));
+                    var glyph = detail.TransformToAncestor(rootVisual).TransformBounds(character);
+                    if (glyph.IsEmpty || glyph.Width <= 0 || glyph.Height <= 0 || !visible.Contains(glyph))
+                        throw new InvalidOperationException($"Adaptive Import character is not physically reached after expansion: email={email}; index={index}; glyph={glyph}; viewport={visible}; offset={scrolling.VerticalOffset}; expanded={disclosure.IsExpanded}.");
+                }
+                ((IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
+                rootVisual.UpdateLayout();
+            }
+            if (profileJourneyHistory)
+            {
+                VerifyTallImportDetail(window, import);
+                var tallDisclosure = VisualDescendants(review).OfType<Expander>().Single();
+                var tallHeader = VisualDescendants(tallDisclosure).OfType<ToggleButton>().First();
+                FocusManager.SetFocusedElement(window, tallHeader);
+                scrolling.ScrollToTop();
+                ((IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(tallHeader).GetPattern(PatternInterface.Toggle)).Toggle();
+                rootVisual.UpdateLayout();
+                AssertWorkspaceBytes(folder, before);
+                File.WriteAllText(import, ManyImportDiagnosticsFixture);
+                string diagnostics;
+                using (var workflow = OpenSmokeWorkspace(folder))
+                {
+                    var many = workflow.PreviewImportFile(import);
+                    AssertManyImportDiagnosticsFixture(many);
+                    diagnostics = string.Join("\n", many.Errors.Concat(many.Warnings).Concat(many.Messages));
+                }
+                VerifyImportDiagnosticsLayout(window, diagnostics, verifyKeyboardEndpoints: true);
+            }
+            AssertWorkspaceBytes(folder, before);
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Adaptive disclosure verification must remain invisible without a native handle.");
+            Console.WriteLine("PASS: real compact multi-entry Import disclosures reveal complete long/multiline/later Archive glyphs through one outer scroll per detail.");
+            if (profileJourneyHistory)
+                Console.WriteLine("PASS: shared complete ProfileJourney history reaches adaptive, tall and sixteen-warning previews with exact changes/actions and unchanged saved bytes.");
+        }
+        finally { ClosePublishedCompiledWindow(window); }
+    }
+
+    private static void VerifyCompiledReusedImportReview(Type windowType, string root)
+    {
+        using var publisher = new HeldNotePublisher();
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, [ApplicationWorkflow.CreateFileBacked(),
+                (Func<Window, string?>)(_ => CompiledWorkspaceChoices.Dequeue())], null)!;
+        try
+        {
+            VerifyCompiledAdaptiveImportDisclosure(windowType, Path.Combine(root, "adaptive"));
+            VerifySettingsFocus(window);
+            VerifyProfileSaveRefresh(window, root, publisher, importReviewOnly: true);
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Reused Import review must not show a window or create a native handle.");
+        }
+        finally { ClosePublishedCompiledWindow(window); }
+    }
+
+    private static void VerifyImportPreviewKey(Window window, string folder, string archivedBuildingBefore = "(none)")
     {
         var before = WorkspaceFixtures.Bytes(folder);
         var import = Path.Combine(Path.GetDirectoryName(folder)!, "enter-preview.json");
         File.WriteAllText(import, """
             {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000073",
-             "observedAt":"2026-11-02T17:00:00Z","people":[{"email":"avery@example.com","officeNumber":"123"}]}
+             "observedAt":"2026-10-02T17:00:00Z","people":[
+             {"email":"zara@example.com"},
+             {"email":"avery@example.com","officeNumber":"123","department":null},
+             {"email":"header-archived@example.com","archived":true}]}
             """);
         ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         ((Button)window.FindName("OpenImportButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -1307,16 +1570,388 @@ internal static partial class Program
             new UnshownInputSource { RootVisual = (Visual)window.Content }, 0, Key.Enter) { RoutedEvent = Keyboard.KeyDownEvent };
         path.RaiseEvent(enter);
         PumpUntil(() => ((Button)window.FindName("ApplyButton")).IsEnabled);
-        if (!enter.Handled || !((ListBox)window.FindName("PreviewText")).Items.Cast<string>().Any(text =>
-                text.Contains("123", StringComparison.Ordinal)))
+        var review = (ListBox)window.FindName("PreviewText");
+        if (!enter.Handled || review.Items.Count != 2 ||
+            !System.Windows.Automation.AutomationProperties.GetName(review).Contains("123", StringComparison.Ordinal))
             throw new InvalidOperationException("Import-path Enter did not produce the same explicit reviewed preview.");
+        var root = (FrameworkElement)window.Content;
+        root.Measure(new Size(1100, 900));
+        root.Arrange(new Rect(0, 0, 1100, 900));
+        root.UpdateLayout();
+        var impact = window.FindName("ImportImpactText") as TextBlock;
+        var diagnostics = (TextBox)window.FindName("ImportDiagnostics");
+        if (impact is null || impact.Visibility != Visibility.Visible ||
+            impact.Text != "People added: 0; Existing people changed: 1; No Person changes: 2")
+            throw new InvalidOperationException("The compiled Import must show complete zero-inclusive batch impact above the Person list.");
+        var diagnosticText = diagnostics.Text;
+        if (diagnostics.Visibility != Visibility.Visible || !diagnosticText.Contains("older evidence", StringComparison.Ordinal) ||
+            UIElementAutomationPeer.CreatePeerForElement(diagnostics)?.GetName() != diagnosticText ||
+            diagnostics.TransformToAncestor(root).Transform(new Point(0, diagnostics.ActualHeight)).Y >
+                impact.TransformToAncestor(root).Transform(new Point()).Y)
+            throw new InvalidOperationException("Workflow warnings must be accessible and placed above counts, outside all disclosure content.");
+        var disclosures = VisualDescendants(review).OfType<Expander>().ToArray();
+        var disclosure = disclosures.Single(e =>
+            System.Windows.Automation.AutomationProperties.GetAutomationId(e) == "ImportPerson:avery@example.com");
+        var unchanged = disclosures.Single(e =>
+            System.Windows.Automation.AutomationProperties.GetAutomationId(e) == "ImportUnchanged");
+        if (unchanged.IsExpanded ||
+            System.Windows.Automation.AutomationProperties.GetName(unchanged) != "No Person changes: 2" ||
+            review.Items.IndexOf(unchanged.DataContext) != 1)
+            throw new InvalidOperationException("People without changes must occupy one counted, collapsed final section.");
+        unchanged.IsExpanded = true;
+        root.UpdateLayout();
+        var identities = VisualDescendants(unchanged).OfType<ListBox>().Single();
+        if (!identities.Items.Cast<string>().SequenceEqual(new[] { "zara@example.com", "header-archived@example.com" }) ||
+            VisualDescendants(identities).OfType<Expander>().Any() ||
+            !VirtualizingPanel.GetIsVirtualizing(identities) ||
+            VirtualizingPanel.GetVirtualizationMode(identities) != VirtualizationMode.Recycling)
+            throw new InvalidOperationException("The final section must expose only ordered email identities in an efficient native list.");
+        unchanged.IsExpanded = false;
+        if (disclosure.IsExpanded ||
+            System.Windows.Automation.AutomationProperties.GetName(disclosure) != "avery@example.com — 2 changes")
+            throw new InvalidOperationException("The compiled Person review must start collapsed with one semantic change count.");
+        disclosure.ApplyTemplate();
+        var toggle = VisualDescendants(disclosure).OfType<ToggleButton>().First();
+        if (!toggle.Focusable || !KeyboardNavigation.GetIsTabStop(toggle))
+            throw new InvalidOperationException("The native Person disclosure is not keyboard accessible.");
+        ((IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
+        root.UpdateLayout();
+        var detailText = VisualDescendants(disclosure).OfType<TextBox>().Select(t => t.Text).ToArray();
+        if (!disclosure.IsExpanded || review.Items.Count != 2 ||
+            !detailText.Contains("Department: Research → (clear)") ||
+            !detailText.Contains("Office number: 007B → 123") ||
+            diagnostics.Visibility != Visibility.Visible || diagnostics.Text != diagnosticText)
+            throw new InvalidOperationException("Inline expansion lost the complete differences or duplicated the Person entry.");
+        File.WriteAllText(import, """
+            {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000074",
+             "observedAt":"2026-11-02T17:00:00Z","people":[
+             {"email":"zara@example.com"},
+             {"email":"avery@example.com","managerEmail":"missing@example.com"}]}
+            """);
+        ((Button)window.FindName("PreviewButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        PumpUntil(() => ((Button)window.FindName("PreviewButton")).IsEnabled &&
+            ((TextBlock)window.FindName("StatusText")).Text.Contains("Import rejected", StringComparison.Ordinal));
+        if (((Button)window.FindName("ApplyButton")).IsEnabled || review.Items.Count != 0 ||
+            impact.Visibility != Visibility.Collapsed || diagnostics.Visibility != Visibility.Visible ||
+            !diagnostics.Text.Contains("missing@example.com", StringComparison.Ordinal))
+            throw new InvalidOperationException("An invalid complete graph must block the entire Import and show errors without partial/success-shaped impact.");
+        AssertWorkspaceBytes(folder, before);
+        File.WriteAllText(import, """
+            {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000074",
+             "observedAt":"2026-11-02T17:00:00Z","people":[
+             {"email":"avery@example.com","officeState":"Washington","officeCountry":"United States of America"}]}
+            """);
+        ((Button)window.FindName("PreviewButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        PumpUntil(() => ((Button)window.FindName("ApplyButton")).IsEnabled);
+        foreach (var (width, expected) in new[]
+        {
+            (1100, "Office state: (none) → Washington; Office country: Canada → United States of America"),
+            (700, "2 changes"),
+            (1100, "Office state: (none) → Washington; Office country: Canada → United States of America")
+        })
+        {
+            root.Measure(new Size(width, 900));
+            root.Arrange(new Rect(0, 0, width, 900));
+            root.UpdateLayout();
+            disclosure = VisualDescendants(review).OfType<Expander>().Single();
+            var summary = VisualDescendants(disclosure).OfType<TextBox>().SingleOrDefault(text =>
+                System.Windows.Automation.AutomationProperties.GetAutomationId(text) == "ImportSummary");
+            if (summary is null || summary.Text != expected || summary.TextWrapping != TextWrapping.NoWrap ||
+                disclosure.IsExpanded)
+                throw new InvalidOperationException($"The compiled import summary did not adapt at {width}: expected '{expected}', got '{summary?.Text}'; review={review.ActualWidth}, entry={disclosure.ActualWidth}, header={((FrameworkElement)disclosure.Header).ActualWidth}, summary={summary?.ActualWidth}/{summary?.DesiredSize}.");
+            var identity = VisualDescendants(disclosure).OfType<TextBox>().Single(text =>
+                System.Windows.Automation.AutomationProperties.GetAutomationId(text) == "ImportIdentity");
+            foreach (var text in new[] { identity, summary })
+            {
+                for (var index = 0; index < text.Text.Length; index++)
+                {
+                    var glyph = text.GetRectFromCharacterIndex(index);
+                    if (glyph.IsEmpty || glyph.Height <= 0 || glyph.Left < 0 ||
+                        glyph.Right > text.ActualWidth || glyph.Bottom > text.ActualHeight)
+                        throw new InvalidOperationException("Compiled import text is clipped: " + text.Text[index]);
+                }
+            }
+        }
+        var longValue = new string('W', 160) + " complete end";
+        foreach (var (person, email, expected) in new[]
+        {
+            ($$"""{"email":"avery@example.com","officeBuilding":{{JsonSerializer.Serialize(longValue)}}}""",
+                "avery@example.com", "1 change"),
+            ("""{"email":"avery@example.com","officeBuilding":"North floor\nSouth floor"}""",
+                "avery@example.com", "1 change"),
+            ($$"""{"email":"avery@example.com","displayName":"Updated Avery","alias":"updated","jobTitle":"Engineer","department":"New research","officeBuilding":{{JsonSerializer.Serialize(longValue)}},"officeNumber":"999","officeState":"WA","officeCountry":"USA","isFavorite":true}""",
+                "avery@example.com", "9 changes"),
+            ($$"""{"email":"avery@example.com","officeBuilding":{{JsonSerializer.Serialize(longValue)}},"archived":true}""",
+                "avery@example.com", "Archive; 2 changes"),
+            ($$"""{"email":"header-archived@example.com","officeBuilding":{{JsonSerializer.Serialize(longValue)}},"archived":false}""",
+                "header-archived@example.com", "Reactivate; 2 changes"),
+            ("""{"email":"new.reference@example.com","displayName":"New reference","managerEmail":null}""",
+                "new.reference@example.com", "Add")
+        })
+        {
+            File.WriteAllText(import, $$"""
+                {"schemaVersion":1,"batchId":"{{Guid.NewGuid()}}","observedAt":"2026-11-02T17:00:00Z","people":[{{person}}]}
+                """);
+            ((Button)window.FindName("PreviewButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => ((Button)window.FindName("ApplyButton")).IsEnabled);
+            root.Measure(new Size(1100, 900));
+            root.Arrange(new Rect(0, 0, 1100, 900));
+            root.UpdateLayout();
+            disclosure = VisualDescendants(review).OfType<Expander>().Single();
+            var summary = VisualDescendants(disclosure).OfType<TextBox>().Single(text =>
+                System.Windows.Automation.AutomationProperties.GetAutomationId(text) == "ImportSummary");
+            if (summary.Text != expected ||
+                System.Windows.Automation.AutomationProperties.GetName(disclosure) != $"{email} — {expected}" ||
+                disclosure.IsExpanded)
+                throw new InvalidOperationException("Long/multiline/many/lifecycle/Add review lost its complete count or action: " + summary.Text);
+            var provider = (ITextProvider)UIElementAutomationPeer.CreatePeerForElement(summary).GetPattern(PatternInterface.Text);
+            if (provider.DocumentRange.GetText(-1) != expected ||
+                !Equals(provider.DocumentRange.GetAttributeValue(System.Windows.Automation.TextPattern.FontSizeAttribute.Id), 10.5d))
+                throw new InvalidOperationException("The native import text provider lost its readable unchanged typography.");
+            disclosure.IsExpanded = true;
+            root.UpdateLayout();
+            if (person.Contains("officeBuilding", StringComparison.Ordinal))
+            {
+                var building = VisualDescendants(disclosure).OfType<TextBox>().Single(text =>
+                    text.Text.StartsWith("Office building:", StringComparison.Ordinal));
+                var value = person.Contains("North floor", StringComparison.Ordinal) ? "North floor\nSouth floor" : longValue;
+                var beforeBuilding = email == "header-archived@example.com" ? archivedBuildingBefore : "(none)";
+                if (building.Text != $"Office building: {beforeBuilding} → " + value || building.TextWrapping != TextWrapping.Wrap ||
+                    building.GetRectFromCharacterIndex(building.Text.Length - 1).IsEmpty)
+                    throw new InvalidOperationException($"Expanded review lost the full long/multiline supplied value: email={email}; expected=Office building: {beforeBuilding} → {value}; actual={building.Text}; wrap={building.TextWrapping}; final={building.GetRectFromCharacterIndex(building.Text.Length - 1)}.");
+            }
+            AssertWorkspaceBytes(folder, before);
+        }
+        VerifyCompiledImportDetailPeer(disclosure, "Directory name: New reference");
+        VerifyTallImportDetail(window, import);
+        VerifyManyImportDiagnostics(window, folder, import);
         AssertWorkspaceBytes(folder, before);
         var back = LogicalDescendants((DependencyObject)window.FindName("ImportPanel")).OfType<Button>()
             .Single(button => System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "BackToPeople");
         back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (((Button)window.FindName("ApplyButton")).IsEnabled)
             throw new InvalidOperationException("Leaving the preview retained an applicable unreviewed Import.");
-        Console.WriteLine("PASS: compiled Import-path Enter previews without applying or changing saved Workspace bytes.");
+        Console.WriteLine("PASS: compiled Import-path Enter shows complete impact, ordered identity-only unchanged disclosure, independent accessible warnings and whole-batch errors while preserving saved Workspace bytes.");
+        Console.WriteLine("PASS: invisible compiled Import-path Enter retains one native disclosure, complete details and Workspace bytes; actual text layout selects inline/count/inline across 1100/700/1100 widths. Hosted rendering is separate.");
+    }
+
+    private static void VerifyCompiledImportDetailPeer(Expander disclosure, string expected)
+    {
+        AutomationPeer? FindPeer(AutomationPeer peer)
+        {
+            foreach (var child in peer.GetChildren() ?? [])
+            {
+                if (child.GetName() == expected && child.GetAutomationId() == "ImportDetail" &&
+                    child.GetAutomationControlType() == AutomationControlType.Edit) return child;
+                if (FindPeer(child) is { } found) return found;
+            }
+            return null;
+        }
+        var selected = FindPeer(UIElementAutomationPeer.CreatePeerForElement(disclosure))
+            ?? throw new InvalidOperationException("Compiled Import detail is missing from the actual nested automation peer tree.");
+        if (selected.GetPattern(PatternInterface.Text) is not ITextProvider text ||
+            text.DocumentRange.GetText(-1) != expected)
+            throw new InvalidOperationException($"Import reading has no native TextPattern: {expected}; selectedPeer={selected.GetType().Name}; controlType={selected.GetAutomationControlType()}; automationId={selected.GetAutomationId()}.");
+    }
+
+    private static void VerifyTallImportDetail(Window window, string import)
+    {
+        var multiline = string.Join("\n", Enumerable.Range(1, 80).Select(line => $"Floor {line:00} complete value")) +
+            "\nFinal building characters";
+        File.WriteAllText(import, TallImportFixture(multiline));
+        ((Button)window.FindName("PreviewButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        PumpUntil(() => ((Button)window.FindName("ApplyButton")).IsEnabled);
+        var root = (FrameworkElement)window.Content;
+        root.Measure(new Size(700, 700));
+        root.Arrange(new Rect(0, 0, 700, 700));
+        root.UpdateLayout();
+        var review = (ListBox)window.FindName("PreviewText");
+        var disclosure = VisualDescendants(review).OfType<Expander>().Single();
+        disclosure.IsExpanded = true;
+        root.UpdateLayout();
+        var building = VisualDescendants(disclosure).OfType<TextBox>().Single(text =>
+            text.Text.StartsWith("Office building:", StringComparison.Ordinal));
+        var number = VisualDescendants(disclosure).OfType<TextBox>().Single(text =>
+            text.Text == "Office number: 007B → FINAL-0099");
+        var state = VisualDescendants(disclosure).OfType<TextBox>().Single(text =>
+            text.Text == "Office state: (none) → WA");
+        var scroll = VisualDescendants(review).OfType<ScrollViewer>().First();
+        var viewport = (ScrollContentPresenter)scroll.Template.FindName("PART_ScrollContentPresenter", scroll);
+        if (building.Text != "Office building: (none) → " + multiline ||
+            building.ActualHeight <= viewport.ActualHeight)
+            throw new InvalidOperationException("Tall Import regression must contain a complete valid value taller than the actual review viewport.");
+        scroll.ScrollToEnd();
+        window.Dispatcher.Invoke(root.UpdateLayout, DispatcherPriority.ContextIdle);
+        var visible = viewport.TransformToAncestor(root).TransformBounds(new Rect(viewport.RenderSize));
+        foreach (var text in new[] { building, number, state })
+        {
+            var character = text.GetRectFromCharacterIndex(text.Text.Length - 1);
+            character.Union(text.GetRectFromCharacterIndex(text.Text.Length - 1, trailingEdge: true));
+            var final = text.TransformToAncestor(root).TransformBounds(character);
+            if (final.IsEmpty || final.Width <= 0 || final.Height <= 0 || !visible.Contains(final))
+                throw new InvalidOperationException($"Scrolling the tall Import detail must expose its final characters and subsequent field: text={text.Text[^24..]}; glyph={final}; viewport={visible}; offset={scroll.VerticalOffset}.");
+        }
+        Console.WriteLine("PASS: compiled review scroll exposes a viewport-taller multiline value's final characters and the following fields without a native window.");
+    }
+
+    private static void VerifyManyImportDiagnostics(Window window, string folder, string import)
+    {
+        File.WriteAllText(import, """
+            {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000076",
+             "observedAt":"2026-10-02T17:00:00Z","people":[
+             {"email":"avery@example.com","displayName":"Avery","managerEmail":null,
+              "department":"Research","officeCountry":"Canada","officeNumber":"FINAL-0099"},
+             {"email":"zara@example.com","displayName":"Zara","managerEmail":null},
+             {"email":"header-archived@example.com","displayName":"Archived example","managerEmail":null,"archived":true}]}
+            """);
+        string expected;
+        using (var workflow = OpenSmokeWorkspace(folder))
+        {
+            var preview = workflow.PreviewImportFile(import);
+            if (!preview.CanApply || preview.Warnings.Count != 10)
+                throw new InvalidOperationException("Diagnostics regression must supply ten real older-evidence warnings from a valid whole batch.");
+            expected = string.Join("\n", preview.Errors.Concat(preview.Warnings).Concat(preview.Messages));
+        }
+        VerifyImportDiagnosticsLayout(window, expected);
+        Console.WriteLine("PASS: ten complete wrapping diagnostics scroll independently while impact and usable Person review remain inside 700x700/500 compiled layouts.");
+    }
+
+    private static void VerifyImportDiagnosticsLayout(Window window, string expected, bool verifyKeyboardEndpoints = false)
+    {
+        ((Button)window.FindName("PreviewButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        PumpUntil(() => ((Button)window.FindName("ApplyButton")).IsEnabled);
+        var root = (FrameworkElement)window.Content;
+        foreach (var height in new[] { 700, 500 })
+        {
+            root.Measure(new Size(700, height));
+            root.Arrange(new Rect(0, 0, 700, height));
+            root.UpdateLayout();
+            var diagnostics = (FrameworkElement)window.FindName("ImportDiagnostics");
+            var impact = (TextBlock)window.FindName("ImportImpactText");
+            var review = (ListBox)window.FindName("PreviewText");
+            var bounds = diagnostics.TransformToAncestor(root).TransformBounds(new Rect(diagnostics.RenderSize));
+            var counts = impact.TransformToAncestor(root).TransformBounds(new Rect(impact.RenderSize));
+            var list = review.TransformToAncestor(root).TransformBounds(new Rect(review.RenderSize));
+            if (UIElementAutomationPeer.CreatePeerForElement(diagnostics)?.GetName() != expected ||
+                counts.IsEmpty || counts.Bottom > height || bounds.Bottom > counts.Top ||
+                list.Height < 72 || list.Bottom > height)
+                throw new InvalidOperationException($"Many wrapping Import diagnostics must retain every message and usable counts/list space at 700x{height}: diagnostics={bounds}; counts={counts}; list={list}.");
+            var scrolling = UIElementAutomationPeer.CreatePeerForElement(diagnostics)?.GetPattern(PatternInterface.Scroll) as IScrollProvider;
+            if (scrolling is null || !scrolling.VerticallyScrollable)
+                throw new InvalidOperationException("All Import diagnostics must be independently scrollable rather than clipped or hidden by Person disclosures.");
+            var reading = (TextBox)diagnostics;
+            if (verifyKeyboardEndpoints)
+            {
+                var priorFocus = FocusManager.GetFocusedElement(window);
+                Console.WriteLine($"IMPORT-DIAGNOSTICS-KEYBOARD before-focus: logicalFocus={priorFocus?.GetType().Name}; caret={reading.CaretIndex}; selection={reading.SelectionStart}/{reading.SelectionLength}; offset={reading.VerticalOffset}.");
+                FocusManager.SetFocusedElement(window, reading);
+                var inner = VisualDescendants(reading).OfType<ScrollViewer>().First();
+                foreach (var (command, atStart, visible) in new[]
+                {
+                    (EditingCommands.MoveToDocumentStart, true, expected.Split('\n').First()),
+                    (EditingCommands.MoveToDocumentEnd, false, expected.Split('\n').Last())
+                })
+                {
+                    command.Execute(null, reading);
+                    if (reading.SelectionLength != 0 || reading.CaretIndex != (atStart ? 0 : reading.Text.Length))
+                        throw new InvalidOperationException($"Diagnostics command did not move its actual caret: command={command.Name}; canExecute={command.CanExecute(null, reading)}; caret={reading.CaretIndex}; selection={reading.SelectionStart}/{reading.SelectionLength}.");
+                    // An invisible window cannot activate a native caret; reveal its actual rendered rectangle.
+                    var caret = reading.GetRectFromCharacterIndex(atStart ? 0 : reading.CaretIndex - 1, trailingEdge: !atStart);
+                    reading.ScrollToVerticalOffset(reading.VerticalOffset +
+                        (atStart ? caret.Top : caret.Bottom - reading.ViewportHeight));
+                    window.Dispatcher.Invoke(root.UpdateLayout, DispatcherPriority.ContextIdle);
+                    var start = reading.Text.IndexOf(visible, StringComparison.Ordinal);
+                    var glyphs = Enumerable.Range(start, visible.Length).Select(index =>
+                    {
+                        var character = reading.GetRectFromCharacterIndex(index);
+                        character.Union(reading.GetRectFromCharacterIndex(index, trailingEdge: true));
+                        return character;
+                    }).ToArray();
+                    var state = $"command={command.Name}; canExecute={command.CanExecute(null, reading)}; readOnly={reading.IsReadOnly}; caretVisible={reading.IsReadOnlyCaretVisible}; " +
+                        $"logicalFocus={FocusManager.GetFocusedElement(window) == reading}; " +
+                        $"keyboardFocus={reading.IsKeyboardFocused}; selection={reading.SelectionStart}/{reading.SelectionLength}; " +
+                        $"caret={reading.CaretIndex}; offset={inner.VerticalOffset}; extent={inner.ExtentHeight}; " +
+                        $"viewport={inner.ViewportHeight}; percent={scrolling.VerticalScrollPercent}; " +
+                        $"requestedFirst={glyphs.First()}; requestedLast={glyphs.Last()}; reading={reading.RenderSize}.";
+                    Console.WriteLine("IMPORT-DIAGNOSTICS-KEYBOARD " + state);
+                    foreach (var character in glyphs)
+                        if (character.IsEmpty || character.Width <= 0 || character.Height <= 0 ||
+                            character.Left < -1 || character.Right > reading.ActualWidth + 1 ||
+                            character.Top < -1 || character.Bottom > reading.ActualHeight + 1)
+                            throw new InvalidOperationException("Diagnostics keyboard endpoint lost a required visible character: " + state);
+                }
+            }
+            if (!verifyKeyboardEndpoints) scrolling.SetScrollPercent(-1, 100);
+            window.Dispatcher.Invoke(root.UpdateLayout, DispatcherPriority.ContextIdle);
+            var glyph = reading.GetRectFromCharacterIndex(reading.Text.Length - 1);
+            if (reading.Text != expected || glyph.IsEmpty || glyph.Top < 0 || glyph.Bottom > reading.ActualHeight)
+                throw new InvalidOperationException("Independent diagnostics scrolling must expose the final warning characters without suppressing any messages.");
+            if (verifyKeyboardEndpoints)
+            {
+                var disclosure = VisualDescendants(review).OfType<Expander>().Single(entry =>
+                    System.Windows.Automation.AutomationProperties.GetAutomationId(entry) == "ImportPerson:avery@example.com");
+                var semantic = UIElementAutomationPeer.CreatePeerForElement(disclosure).GetName();
+                if (disclosure.IsExpanded || semantic != "avery@example.com — 1 change")
+                    throw new InvalidOperationException("Many-warning Person review lost its collapsed semantic identity/count.");
+                var headerLines = new List<Rect>();
+                foreach (var (id, expectedText) in new[]
+                {
+                    ("ImportIdentity", "avery@example.com"),
+                    ("ImportSummary", ManyImportDiagnosticsRenderedSummary)
+                })
+                {
+                    var text = VisualDescendants(disclosure).OfType<TextBox>().Single(value =>
+                        System.Windows.Automation.AutomationProperties.GetAutomationId(value) == id);
+                    var provider = (ITextProvider)UIElementAutomationPeer.CreatePeerForElement(text).GetPattern(PatternInterface.Text);
+                    var actualText = provider.DocumentRange.GetText(-1);
+                    var fontName = provider.DocumentRange.GetAttributeValue(System.Windows.Automation.TextPattern.FontNameAttribute.Id);
+                    var fontSize = provider.DocumentRange.GetAttributeValue(System.Windows.Automation.TextPattern.FontSizeAttribute.Id);
+                    Console.WriteLine($"IMPORT-MANY-HEADER height={height}; semantic={semantic}; id={id}; expected={expectedText}; actual={actualText}; fontName={fontName}; fontSize={fontSize}.");
+                    if (actualText != expectedText || text.TextWrapping != TextWrapping.NoWrap ||
+                        !Equals(fontName, "Segoe UI") || !Equals(fontSize, 10.5d))
+                        throw new InvalidOperationException($"Many-warning collapsed header lost its complete rendered text or typography: expected={expectedText}; actual={actualText}; fontName={fontName}; fontSize={fontSize}.");
+                    var line = Rect.Empty;
+                    for (var index = 0; index < expectedText.Length; index++)
+                    {
+                        var character = text.GetRectFromCharacterIndex(index);
+                        character.Union(text.GetRectFromCharacterIndex(index, trailingEdge: true));
+                        var rendered = text.TransformToAncestor(root).TransformBounds(character);
+                        if (character.IsEmpty || character.Width <= 0 || character.Height <= 0 ||
+                            !list.Contains(rendered) || !line.IsEmpty &&
+                            (Math.Abs(line.Top - rendered.Top) > 1 || Math.Abs(line.Height - rendered.Height) > 1))
+                            throw new InvalidOperationException("Many-warning collapsed header lost a complete one-line character: " + expectedText[index]);
+                        line.Union(rendered);
+                    }
+                    headerLines.Add(line);
+                }
+                var entryBounds = disclosure.TransformToAncestor(root).TransformBounds(new Rect(disclosure.RenderSize));
+                if (Math.Abs(headerLines[0].Top - headerLines[1].Top) > 1 ||
+                    Math.Abs(headerLines[0].Height - headerLines[1].Height) > 1 ||
+                    headerLines[0].Right > headerLines[1].Left ||
+                    entryBounds.Height > Math.Max(headerLines[0].Height, headerLines[1].Height) + 12)
+                    throw new InvalidOperationException("Many-warning identity and complete inline summary must occupy one collapsed line.");
+                var header = VisualDescendants(disclosure).OfType<ToggleButton>().First();
+                var toggle = (IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(header).GetPattern(PatternInterface.Toggle);
+                FocusManager.SetFocusedElement(window, header);
+                toggle.Toggle();
+                root.UpdateLayout();
+                var detail = VisualDescendants(disclosure).OfType<TextBox>().Single(value =>
+                    System.Windows.Automation.AutomationProperties.GetAutomationId(value) == "ImportDetail" &&
+                    value.Text == "Office number: 007B → FINAL-0099");
+                FocusManager.SetFocusedElement(window, detail);
+                for (var index = 0; index < detail.Text.Length; index++)
+                {
+                    var character = detail.GetRectFromCharacterIndex(index);
+                    character.Union(detail.GetRectFromCharacterIndex(index, trailingEdge: true));
+                    if (character.IsEmpty || character.Width <= 0 || character.Height <= 0 ||
+                        !list.Contains(detail.TransformToAncestor(root).TransformBounds(character)))
+                        throw new InvalidOperationException("Person review lost a character after reading diagnostics.");
+                }
+                FocusManager.SetFocusedElement(window, header);
+                toggle.Toggle();
+                root.UpdateLayout();
+            }
+        }
     }
 
     private static void VerifyRejectedPickerChoice(Window window, string folder, string preferences)
@@ -2103,7 +2738,7 @@ internal static partial class Program
         var provider = (IScrollProvider)UIElementAutomationPeer.CreatePeerForElement(scroll).GetPattern(PatternInterface.Scroll);
         Console.WriteLine($"EMPTY-READING: people={workflow.People.Count}; viewport={scroll.ViewportHeight}; " +
             $"extent={scroll.ExtentHeight}; verticallyScrollable={provider.VerticallyScrollable}; offset={scroll.VerticalOffset}.");
-        if (workflow.People.Count != 44 || workflow.GetPersonNotes("avery@example.com").Count != 0 ||
+        if (workflow.People.Count != 46 || workflow.GetPersonNotes("avery@example.com").Count != 0 ||
             workflow.GetTeamNotes("avery@example.com").Count != 0 || scroll.ViewportHeight <= 0 ||
             provider.VerticallyScrollable || scroll.VerticalOffset != 0)
             throw new InvalidOperationException("The full wide empty-reading fixture did not establish the non-scrollable precondition.");
@@ -3247,19 +3882,24 @@ internal static partial class Program
             if (!seed.OpenWorkspace(folder) || !seed.ApplyImport(seed.PreviewImport("""
                 {"schemaVersion":1,"batchId":"87000000-0000-4000-8000-000000000001",
                  "observedAt":"2026-11-01T17:00:00Z","people":[
-                 {"email":"morgan@example.com","displayName":"Morgan","managerEmail":null},
+                 {"email":"morgan@example.com","displayName":"Morgan","managerEmail":null,"isFavorite":true},
                  {"email":"avery@example.com","displayName":"Avery","managerEmail":"morgan@example.com"},
                  {"email":"alex@example.com","displayName":"Alex","managerEmail":"avery@example.com"},
                  {"email":"casey@example.com","displayName":"Casey","managerEmail":null},
-                 {"email":"jordan@example.com","displayName":"Jordan","managerEmail":"casey@example.com"}]}
+                 {"email":"jordan@example.com","displayName":"Jordan","managerEmail":"casey@example.com"},
+                 {"email":"jordan-leaf@example.com","displayName":"Jordan leaf","managerEmail":"jordan@example.com"},
+                 {"email":"archived-a@example.com","displayName":"Archived A","managerEmail":null,"archived":true},
+                 {"email":"archived-b@example.com","displayName":"Archived B","managerEmail":null,"archived":true},
+                 {"email":"archived-c@example.com","displayName":"Archived C","managerEmail":null,"archived":true},
+                 {"email":"archived-d@example.com","displayName":"Archived D","managerEmail":null,"archived":true}]}
                 """).Id))
                 throw new InvalidOperationException("Tree presentation fixture failed: " + seed.Status);
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         var root = (FrameworkElement)window.Content;
-        void Layout()
+        void Layout(double width = 1100, double height = 900)
         {
-            root.Measure(new Size(1100, 900));
-            root.Arrange(new Rect(0, 0, 1100, 900));
+            root.Measure(new Size(width, height));
+            root.Arrange(new Rect(0, 0, width, height));
             root.UpdateLayout();
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Tree measurements must not show a window or create its native handle.");
@@ -3273,6 +3913,27 @@ internal static partial class Program
         var tree = Control<TreeView>("PeopleList");
         var manager = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "morgan@example.com");
         var container = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(manager);
+        var favorites = Control<ListBox>("FavoritesList");
+        var favorite = (ListBoxItem)favorites.ItemContainerGenerator.ContainerFromItem(favorites.Items.Cast<object>().Single());
+        var favoritePeer = UIElementAutomationPeer.CreatePeerForElement(favorite);
+        var reportingPeer = UIElementAutomationPeer.CreatePeerForElement(container);
+        var capturedTarget = TreeItemRealization.ReportingTarget<AutomationPeer>(
+            [favoritePeer, reportingPeer], "morgan@example.com", peer => peer.GetAutomationId(),
+            peer => peer.GetAutomationControlType() == AutomationControlType.TreeItem);
+        Rect ObservedBounds(FrameworkElement element) =>
+            element.TransformToAncestor(root).TransformBounds(new Rect(element.RenderSize));
+        var capturedBounds = ObservedBounds((FrameworkElement)((UIElementAutomationPeer)capturedTarget).Owner);
+        var treeBounds = ObservedBounds(tree);
+        var reportingBounds = ObservedBounds(container);
+        if (reportingBounds.Top < treeBounds.Top || reportingBounds.Top + 20 > treeBounds.Bottom)
+            throw new InvalidOperationException("The real compiled reporting target is unavailable in the Favorite/People fixture.");
+        if (!ReferenceEquals(capturedTarget, reportingPeer) ||
+            favoritePeer.GetAutomationId() != reportingPeer.GetAutomationId() ||
+            favoritePeer.GetAutomationControlType() != AutomationControlType.ListItem ||
+            capturedBounds.Top < treeBounds.Top || capturedBounds.Top + 20 > treeBounds.Bottom)
+            throw new InvalidOperationException($"Scale subtree expansion changed the open profile or lost its command target: " +
+                $"captured={capturedTarget.GetAutomationControlType()}; target={capturedBounds}; " +
+                $"reporting={reportingBounds}; viewport={treeBounds}.");
         var provider = (IExpandCollapseProvider)UIElementAutomationPeer.CreatePeerForElement(container).GetPattern(PatternInterface.ExpandCollapse);
         var expander = (ToggleButton)container.Template.FindName("Expander", container);
         var chevron = (System.Windows.Shapes.Path)expander.Template.FindName("Chevron", expander);
@@ -3293,6 +3954,21 @@ internal static partial class Program
             $"toggle={collapsedToggle}/{ToggleBounds()}; header={headerBefore}/{headerAfter}.");
         if (collapsedToggle != ToggleBounds() || Math.Abs(centerBefore - centerAfter) > 1 || headerBefore.X != headerAfter.X)
             throw new InvalidOperationException("Expanded and collapsed chevrons must keep the same depth and horizontal center without moving the Person label.");
+        provider.Collapse();
+        Layout();
+        var rowDiscoveries = 0;
+        var liveRows = TreeItemRealization.ReportingRows(email =>
+        {
+            rowDiscoveries++;
+            var item = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == email);
+            return (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(item);
+        }, (row, email) => row.DataContext is ReportingNode node && node.Person.Email == email);
+        if (liveRows("morgan@example.com").IsExpanded)
+            throw new InvalidOperationException("The reporting-row lookup did not observe the collapsed control.");
+        provider.Expand();
+        Layout();
+        if (!liveRows("morgan@example.com").IsExpanded || rowDiscoveries != 1)
+            throw new InvalidOperationException($"Live reporting-row observation repeated discovery or retained stale expansion: discoveries={rowDiscoveries}.");
         provider.Collapse();
         Layout();
         var sibling = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "casey@example.com");
@@ -3346,9 +4022,639 @@ internal static partial class Program
         if (Control<TextBlock>("Email").Text != "avery@example.com" ||
             ((TextBox)notes.FindName("NoteTitle")).Text != "")
             throw new InvalidOperationException("Returning through the tree lost the original Person's exact failed draft.");
+        Control<Button>("EditProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Control<TextBox>("OfficeNumber").Text = "  Compiled independent profile writing\r\n";
+        container.IsExpanded = true;
+        Layout();
+        child = (TreeViewItem)container.ItemContainerGenerator.ContainerFromItem(manager.Reports.Single());
+        child.IsExpanded = true;
+        siblingContainer.IsExpanded = true;
+        Layout();
+        var model = (WorkspaceViewModel)tree.DataContext;
+        var beforeAction = model.PeopleNavigation.SelectedEmail;
+        var profileDraft = model.ProfileEdit;
+        var noteDraft = model.GetRetainedNoteDraft(NoteScope.Person, model.PersonNotesView.SelectedNote!.Id);
+        var beforeError = model.OperationError;
+        var rightClick = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+            { RoutedEvent = UIElement.PreviewMouseRightButtonDownEvent };
+        container.RaiseEvent(rightClick);
+        if (!rightClick.Handled || model.PeopleNavigation.SelectedEmail != beforeAction)
+            throw new InvalidOperationException("Reporting-row right-click must bypass ordinary focus/selection navigation.");
+        var menu = container.ContextMenu;
+        if (menu is null || menu.Items.OfType<MenuItem>().SingleOrDefault(item => Equals(item.Header, "Collapse subtree")) is not { } collapse ||
+            collapse.Command is not RoutedCommand command ||
+            menu.Items.OfType<MenuItem>().SingleOrDefault(item => Equals(item.Header, "Collapse other branches")) is not { } collapseOthers ||
+            collapseOthers.Command is not RoutedCommand outsideCommand ||
+            menu.Items.OfType<MenuItem>().SingleOrDefault(item => Equals(item.Header, "Expand subtree")) is not { } expand ||
+            expand.Command is not RoutedCommand expandCommand)
+            throw new InvalidOperationException("The compiled reporting-row menu must expose all three routed tree actions.");
+        menu.PlacementTarget = container;
+        System.Windows.Data.BindingOperations.GetBindingExpression(collapse, MenuItem.CommandParameterProperty)?.UpdateTarget();
+        System.Windows.Data.BindingOperations.GetBindingExpression(collapse, MenuItem.CommandTargetProperty)?.UpdateTarget();
+        if (!Equals(collapse.CommandParameter, "morgan@example.com") ||
+            collapse.CommandTarget != container || !command.CanExecute(collapse.CommandParameter, container))
+            throw new InvalidOperationException("The real compiled tree command must target its placement row, not the open profile.");
+        command.Execute(collapse.CommandParameter, container);
+        Layout();
+        if (container.IsExpanded || child.IsExpanded || !siblingContainer.IsExpanded ||
+            model.PeopleNavigation.SelectedEmail != beforeAction || Control<TextBlock>("Email").Text != beforeAction ||
+            model.PeopleNavigation.ExpandedPeople.Contains("morgan@example.com") ||
+            model.PeopleNavigation.ExpandedPeople.Contains("avery@example.com"))
+            throw new InvalidOperationException("Recursive compiled collapse must reset logical/current rows while retaining the hidden profile and unrelated expansion.");
+        if (model.ProfileEdit != profileDraft ||
+            model.GetRetainedNoteDraft(NoteScope.Person, model.PersonNotesView.SelectedNote!.Id) != noteDraft ||
+            model.OperationError != beforeError || Control<TextBox>("OfficeNumber").Text != "  Compiled independent profile writing\r\n" ||
+            ((TextBox)notes.FindName("NoteTitle")).Text != "" || model.CanSafelyClose)
+            throw new InvalidOperationException("The compiled tree command submitted or replaced independent profile/note writing or cleared its error.");
+        Layout(700, 500);
+        Control<Button>("OpenPeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(700, 500);
+        if (!model.PeopleNavigation.OverlayOpen || container.IsExpanded || child.IsExpanded || !siblingContainer.IsExpanded)
+            throw new InvalidOperationException("Compact People restoration resurrected recursively reset expansion.");
+        Layout();
+        if (container.IsExpanded || child.IsExpanded || !siblingContainer.IsExpanded || model.ProfileEdit != profileDraft)
+            throw new InvalidOperationException("Returning to wide People resurrected expansion or replaced retained writing.");
+        Control<TextBox>("SearchQuery").Text = "casey";
+        Control<Button>("ClearSearchButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout();
+        if (container.IsExpanded || !siblingContainer.IsExpanded)
+            throw new InvalidOperationException("Search-clear resurrected recursively reset expansion.");
+        container.IsExpanded = true;
+        Layout();
+        child = (TreeViewItem)container.ItemContainerGenerator.ContainerFromItem(manager.Reports.Single());
+        if (child.IsExpanded)
+            throw new InvalidOperationException("Later realization restored old nested expansion after recursive collapse.");
+        child.DataContext = sibling;
+        if (!child.IsExpanded)
+            throw new InvalidOperationException("A recycled row did not adopt the next Person's remembered expansion.");
+        child.DataContext = manager.Reports.Single();
+        if (child.IsExpanded)
+            throw new InvalidOperationException("A recycled row resurrected the recursively reset Person's expansion.");
+        if (command.CanExecute("alex@example.com", child))
+            throw new InvalidOperationException("A leaf must not expose a no-op Collapse subtree command.");
+        Layout();
+        siblingContainer.IsExpanded = true;
+        Layout();
+        var outsideNode = sibling.Reports.Single();
+        var outsideRow = (TreeViewItem)siblingContainer.ItemContainerGenerator.ContainerFromItem(outsideNode);
+        outsideRow.IsExpanded = true;
+        siblingContainer.IsExpanded = false;
+        Layout();
+        menu.PlacementTarget = child;
+        System.Windows.Data.BindingOperations.GetBindingExpression(collapseOthers, MenuItem.CommandParameterProperty)?.UpdateTarget();
+        System.Windows.Data.BindingOperations.GetBindingExpression(collapseOthers, MenuItem.CommandTargetProperty)?.UpdateTarget();
+        if (!Equals(collapseOthers.CommandParameter, "avery@example.com") || collapseOthers.CommandTarget != child ||
+            !outsideCommand.CanExecute(collapseOthers.CommandParameter, child))
+            throw new InvalidOperationException("Hidden outside expansion must offer the actual routed action on a collapsed target.");
+        outsideCommand.Execute(collapseOthers.CommandParameter, child);
+        Layout();
+        if (!container.IsExpanded || child.IsExpanded || siblingContainer.IsExpanded || outsideRow.IsExpanded ||
+            !model.PeopleNavigation.ExpandedPeople.SequenceEqual(["morgan@example.com"]) ||
+            model.PeopleNavigation.SelectedEmail != beforeAction || model.ProfileEdit != profileDraft ||
+            model.GetRetainedNoteDraft(NoteScope.Person, model.PersonNotesView.SelectedNote!.Id) != noteDraft ||
+            model.OperationError != beforeError || Control<TextBox>("OfficeNumber").Text != "  Compiled independent profile writing\r\n")
+            throw new InvalidOperationException("Outside collapse lost its ancestor path, expanded its target, navigated or changed retained writing.");
+        Layout(700, 500);
+        Layout();
+        Control<TextBox>("SearchQuery").Text = "casey";
+        Control<Button>("ClearSearchButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout();
+        if (!container.IsExpanded || child.IsExpanded || siblingContainer.IsExpanded ||
+            model.PeopleNavigation.ExpandedPeople.Contains("jordan@example.com"))
+            throw new InvalidOperationException("Search or layout restoration resurrected outside expansion.");
+        child.IsExpanded = true;
+        siblingContainer.IsExpanded = true;
+        Layout();
+        outsideRow = (TreeViewItem)siblingContainer.ItemContainerGenerator.ContainerFromItem(outsideNode);
+        if (outsideRow.IsExpanded)
+            throw new InvalidOperationException("Reopening an outside root resurrected cleared hidden expansion.");
+        outsideRow.IsExpanded = true;
+        Layout();
+        var leaf = (TreeViewItem)child.ItemContainerGenerator.ContainerFromItem(manager.Reports.Single().Reports.Single());
+        if (!outsideCommand.CanExecute("alex@example.com", leaf))
+            throw new InvalidOperationException("A leaf must offer outside collapse when unrelated expansion exists.");
+        Layout(700, 500);
+        Control<Button>("OpenPeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(700, 500);
+        if (!model.PeopleNavigation.OverlayOpen)
+            throw new InvalidOperationException("The leaf outside-collapse fixture must begin with compact People open.");
+        outsideCommand.Execute("alex@example.com", leaf);
+        Layout(700, 500);
+        if (!container.IsExpanded || !child.IsExpanded || siblingContainer.IsExpanded || outsideRow.IsExpanded ||
+            model.PeopleNavigation.SelectedEmail != beforeAction || model.ProfileEdit != profileDraft ||
+            model.GetRetainedNoteDraft(NoteScope.Person, model.PersonNotesView.SelectedNote!.Id) != noteDraft ||
+            !model.PeopleNavigation.OverlayOpen)
+            throw new InvalidOperationException("Leaf outside collapse changed its protected path/subtree, profile, writing or compact panel.");
+        outsideRow.DataContext = manager.Reports.Single();
+        if (!outsideRow.IsExpanded)
+            throw new InvalidOperationException("The recycled outside row did not adopt protected target expansion.");
+        outsideRow.DataContext = outsideNode;
+        if (outsideRow.IsExpanded || outsideCommand.CanExecute("alex@example.com", leaf))
+            throw new InvalidOperationException("Recycling resurrected cleared outside expansion or offered a no-op leaf action.");
+        menu.PlacementTarget = leaf;
+        foreach (var item in new[] { expand, collapse, collapseOthers })
+        {
+            System.Windows.Data.BindingOperations.GetBindingExpression(item, MenuItem.CommandParameterProperty)?.UpdateTarget();
+            System.Windows.Data.BindingOperations.GetBindingExpression(item, MenuItem.CommandTargetProperty)?.UpdateTarget();
+        }
+        CommandManager.InvalidateRequerySuggested();
+        PumpUntil(() => !expand.IsEnabled && !collapse.IsEnabled && !collapseOthers.IsEnabled);
+        if (expand.Visibility != Visibility.Collapsed || collapse.Visibility != Visibility.Collapsed ||
+            collapseOthers.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Actual no-op leaf menu actions must be omitted, not merely disabled.");
+        var normalTreeHeight = tree.Height;
+        tree.Height = 92;
+        Layout(700, 500);
+        IScrollItemProvider LeafScroll() => (IScrollItemProvider)UIElementAutomationPeer.CreatePeerForElement(tree).GetChildren()
+            .Single(peer => peer.GetAutomationId() == "morgan@example.com").GetChildren()
+            .Single(peer => peer.GetAutomationId() == "avery@example.com").GetChildren()
+            .Single(peer => peer.GetAutomationId() == "alex@example.com").GetPattern(PatternInterface.ScrollItem);
+        (double Left, double Top, double Width, double Height) LeafBounds()
+        {
+            var origin = leaf.TranslatePoint(new Point(), tree);
+            return (origin.X, origin.Y, leaf.ActualWidth, leaf.ActualHeight);
+        }
+        bool ContextVisible()
+        {
+            var row = LeafBounds();
+            var managerTop = container.TranslatePoint(new Point(), tree).Y;
+            return row.Top >= 0 && row.Top + 20 <= tree.ActualHeight &&
+                managerTop >= 0 && managerTop + 20 <= tree.ActualHeight;
+        }
+        void AwaitContext(Func<bool> condition) => PumpUntil(() => { Layout(700, 500); return condition(); });
+        LeafScroll().ScrollIntoView();
+        AwaitContext(ContextVisible);
+        var fixtureInputs = new List<string>();
+        TreeViewItem FixtureBranch(string email) => email == "casey@example.com" ? siblingContainer :
+            (TreeViewItem)siblingContainer.ItemContainerGenerator.ContainerFromItem(outsideNode);
+        TreeItemRealization.PrepareMenuBranches(["casey@example.com", "jordan@example.com"],
+            email => FixtureBranch(email).IsExpanded, (email, input) =>
+            {
+                if (input != TreeItemRealization.MenuBranchInput.DisclosureToggle)
+                    throw new InvalidOperationException("Compiled menu setup must use the identity-owned disclosure.");
+                var row = FixtureBranch(email);
+                var toggle = (ToggleButton)row.Template.FindName("Expander", row);
+                ((IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(toggle)
+                    .GetPattern(PatternInterface.Toggle)).Toggle();
+                fixtureInputs.Add(email);
+            }, AwaitContext);
+        var viewport = (0d, 0d, tree.ActualWidth, tree.ActualHeight);
+        try
+        {
+            TreeItemRealization.ReportingHeaderPoint(LeafBounds(), viewport, 1);
+            throw new InvalidOperationException("The compiled preparation replay did not reproduce its offscreen header.");
+        }
+        catch (InvalidOperationException error) when (error.Message.StartsWith("The reporting row header has no visible content pixel:", StringComparison.Ordinal))
+        {
+            Console.WriteLine("TREE-MENU-PREPARATION-COMPILED expected refusal: " + error.Message);
+        }
+        var menuRealizations = 0;
+        TreeItemRealization.AwaitVisible(() => leaf, _ =>
+        {
+            if (ContextVisible()) return;
+            menuRealizations++;
+            LeafScroll().ScrollIntoView();
+        }, _ => ContextVisible(), AwaitContext);
+        TreeItemRealization.ReportingHeaderPoint(LeafBounds(), viewport, 1);
+        if (!fixtureInputs.SequenceEqual(["casey@example.com", "jordan@example.com"]) || menuRealizations != 1 ||
+            model.PeopleNavigation.SelectedEmail != beforeAction || model.ProfileEdit != profileDraft ||
+            model.GetRetainedNoteDraft(NoteScope.Person, model.PersonNotesView.SelectedNote!.Id) != noteDraft ||
+            model.OperationError != beforeError || !model.PeopleNavigation.OverlayOpen ||
+            Control<TextBox>("OfficeNumber").Text != "  Compiled independent profile writing\r\n")
+            throw new InvalidOperationException("Pre-input menu realization replayed setup or changed retained profile/writing/People.");
+        tree.Height = normalTreeHeight;
+        Layout();
+        command.Execute("morgan@example.com", container);
+        container.IsExpanded = true;
+        siblingContainer.IsExpanded = true;
+        Layout();
+        menu.PlacementTarget = container;
+        System.Windows.Data.BindingOperations.GetBindingExpression(expand, MenuItem.CommandParameterProperty)?.UpdateTarget();
+        System.Windows.Data.BindingOperations.GetBindingExpression(expand, MenuItem.CommandTargetProperty)?.UpdateTarget();
+        if (!Equals(expand.CommandParameter, "morgan@example.com") || expand.CommandTarget != container ||
+            !expandCommand.CanExecute(expand.CommandParameter, container))
+            throw new InvalidOperationException("The compiled Expand subtree binding must target its placement row, not the open profile.");
+        expandCommand.Execute(expand.CommandParameter, container);
+        if (model.PeopleTreeExpansion is not { IsRunning: true } ||
+            Control<Button>("CancelTreeExpansionButton").Visibility != Visibility.Visible)
+            throw new InvalidOperationException("The actual expansion command must expose an actionable cancellation control before unfinished work.");
+        var currentDisclosure = (ToggleButton)siblingContainer.Template.FindName("Expander", siblingContainer);
+        var currentDisclosurePeer = UIElementAutomationPeer.CreatePeerForElement(tree).GetChildren()
+            .Single(peer => peer.GetAutomationId() == "casey@example.com").GetChildren()
+            .Single(peer => peer.GetAutomationId() == "Expander" && peer.GetName() == "Expand or collapse reporting subtree");
+        ((IToggleProvider)currentDisclosurePeer
+            .GetPattern(PatternInterface.Toggle)).Toggle();
+        if (siblingContainer.IsExpanded || model.PeopleTreeExpansion.Status != PeopleTreeExpansionStatus.Cancelled ||
+            !container.IsExpanded || model.ProfileEdit != profileDraft)
+            throw new InvalidOperationException($"Ordinary disclosure must still apply its own state and cancel unfinished recursive expansion without navigating: " +
+                $"expanded={container.IsExpanded}; disclosure={currentDisclosure.IsChecked}; operation={model.PeopleTreeExpansion.Status}; " +
+                $"outside={siblingContainer.IsExpanded}; profileRetained={model.ProfileEdit == profileDraft}.");
+        ((IToggleProvider)currentDisclosurePeer.GetPattern(PatternInterface.Toggle)).Toggle();
+        expandCommand.Execute("morgan@example.com", container);
+        Control<Button>("CancelTreeExpansionButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (model.PeopleTreeExpansion.Status != PeopleTreeExpansionStatus.Cancelled ||
+            !expandCommand.CanExecute("morgan@example.com", container))
+            throw new InvalidOperationException("Actual expansion cancellation must retain partial state and allow another expansion.");
+        expandCommand.Execute("morgan@example.com", container);
+        PumpUntil(() => model.PeopleTreeExpansion is { Status: PeopleTreeExpansionStatus.Completed });
+        Layout();
+        child = (TreeViewItem)container.ItemContainerGenerator.ContainerFromItem(manager.Reports.Single());
+        if (!container.IsExpanded || !child.IsExpanded || !siblingContainer.IsExpanded ||
+            child.ItemContainerGenerator.ContainerFromItem(manager.Reports.Single().Reports.Single()) is not TreeViewItem ||
+            expandCommand.CanExecute("morgan@example.com", container) ||
+            expandCommand.CanExecute("alex@example.com", child) ||
+            model.PeopleNavigation.SelectedEmail != beforeAction || Control<TextBlock>("Email").Text != beforeAction ||
+            model.ProfileEdit != profileDraft ||
+            model.GetRetainedNoteDraft(NoteScope.Person, model.PersonNotesView.SelectedNote!.Id) != noteDraft ||
+            model.OperationError != beforeError || Control<TextBox>("OfficeNumber").Text != "  Compiled independent profile writing\r\n")
+            throw new InvalidOperationException("Compiled full expansion lost nested/current rows, action availability or independent owner writing.");
+        child.DataContext = sibling;
+        child.DataContext = manager.Reports.Single();
+        if (!child.IsExpanded)
+            throw new InvalidOperationException("A recycled row did not retain completed subtree expansion.");
+        Layout(700, 500);
+        Control<Button>("OpenPeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(700, 500);
+        Control<TextBox>("SearchQuery").Text = "casey";
+        Control<Button>("ClearSearchButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(700, 500);
+        if (!model.PeopleNavigation.OverlayOpen || !container.IsExpanded || !child.IsExpanded ||
+            model.ProfileEdit != profileDraft || Control<TextBlock>("Email").Text != beforeAction)
+            throw new InvalidOperationException("Compact search-clear restoration lost completed subtree expansion or owner writing.");
+        Layout();
+        command.Execute("morgan@example.com", container);
+        Layout();
+        container.IsExpanded = true;
+        Layout();
         ((Button)notes.FindName("DiscardButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        PumpUntil(() => ((WorkspaceViewModel)tree.DataContext).CanSafelyClose);
-        Console.WriteLine("PASS: real tree selection expands only immediate reports, retains manual collapse/other branches, reveals search destinations and preserves failed drafts through browsing.");
+        Control<Button>("CancelProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        PumpUntil(() => model.CanSafelyClose);
+        ((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(siblingContainer)
+            .GetPattern(PatternInterface.SelectionItem)).Select();
+        container.IsExpanded = true;
+        Layout();
+        child = (TreeViewItem)container.ItemContainerGenerator.ContainerFromItem(manager.Reports.Single());
+        child.IsExpanded = true;
+        ((IExpandCollapseProvider)UIElementAutomationPeer.CreatePeerForElement(container)
+            .GetPattern(PatternInterface.ExpandCollapse)).Collapse();
+        Layout();
+        if (!child.IsExpanded || !model.PeopleNavigation.ExpandedPeople.Contains("avery@example.com") ||
+            model.PeopleNavigation.ExpandedPeople.Contains("morgan@example.com") ||
+            !command.CanExecute("morgan@example.com", container))
+            throw new InvalidOperationException("Ordinary disclosure collapse must retain actionable hidden nested expansion.");
+        command.Execute("morgan@example.com", container);
+        Layout();
+        if (child.IsExpanded || model.PeopleNavigation.ExpandedPeople.Contains("avery@example.com") ||
+            model.PeopleNavigation.SelectedEmail != "casey@example.com")
+            throw new InvalidOperationException("Recursive collapse failed to clear hidden nested expansion without navigating the unrelated profile.");
+        container.IsExpanded = true;
+        Layout();
+        child = (TreeViewItem)container.ItemContainerGenerator.ContainerFromItem(manager.Reports.Single());
+        ((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(child)
+            .GetPattern(PatternInterface.SelectionItem)).Select();
+        Control<Button>("EditProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var retainedProfile = model.ProfileEdit;
+        Layout(700, 500);
+        Control<Button>("OpenPeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(700, 500);
+        var managerDataPeer = UIElementAutomationPeer.CreatePeerForElement(tree).GetChildren()
+            .Single(peer => peer.GetAutomationId() == "morgan@example.com");
+        var retainedProvider = (IExpandCollapseProvider)managerDataPeer.GetPattern(PatternInterface.ExpandCollapse);
+        command.Execute("morgan@example.com", container);
+        Layout(700, 500);
+        if (container.IsExpanded || !model.PeopleNavigation.OverlayOpen)
+            throw new InvalidOperationException("The compact compiled provider replay did not reach its collapsed/open-panel baseline.");
+        retainedProvider.Expand();
+        Layout(700, 500);
+        if (!container.IsExpanded || model.PeopleNavigation.SelectedEmail != "avery@example.com" ||
+            !model.PeopleNavigation.OverlayOpen || model.ProfileEdit != retainedProfile ||
+            Control<TextBlock>("Email").Text != "avery@example.com")
+            throw new InvalidOperationException("A retained real WPF data-item expansion provider navigated or dismissed compact People after recursive collapse.");
+        command.Execute("morgan@example.com", container);
+        Layout(700, 500);
+        var disclosure = (ToggleButton)container.Template.FindName("Expander", container);
+        var disclosureDataPeer = managerDataPeer.GetChildren().Single(peer =>
+            peer.GetAutomationId() == "Expander" && peer.GetName() == "Expand or collapse reporting subtree");
+        var disclosureProvider = (IToggleProvider)disclosureDataPeer.GetPattern(PatternInterface.Toggle);
+        var ordinaryRequests = 0;
+        var disclosureRequests = 0;
+        TreeItemRealization.PrepareMenuBranch(() => container.IsExpanded, input =>
+        {
+            if (input == TreeItemRealization.MenuBranchInput.ExpandCollapseProvider)
+            {
+                ordinaryRequests++;
+                retainedProvider.Expand();
+            }
+            else if (input == TreeItemRealization.MenuBranchInput.DisclosureToggle)
+            {
+                disclosureRequests++;
+                disclosureProvider.Toggle();
+            }
+            else throw new InvalidOperationException("Menu preparation requested a coordinate-bound disclosure input.");
+        }, condition => PumpUntil(condition));
+        Layout(700, 500);
+        if (disclosure.Focusable || ordinaryRequests != 0 || disclosureRequests != 1 || !container.IsExpanded ||
+            model.PeopleNavigation.SelectedEmail != "avery@example.com" || !model.PeopleNavigation.OverlayOpen ||
+            model.ProfileEdit != retainedProfile || Control<TextBlock>("Email").Text != "avery@example.com")
+            throw new InvalidOperationException("Menu preparation must use the real non-focusable disclosure binding, not ordinary provider expansion/navigation.");
+        Control<Button>("CancelProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        PumpUntil(() => model.CanSafelyClose);
+        Control<CheckBox>("ShowArchivedPeople").IsChecked = true;
+        Layout(700, 500);
+        var archivedList = Control<ListBox>("ArchivedPeopleList");
+        var archivedPerson = archivedList.Items.Cast<PersonProfile>().Single(person => person.Email == "archived-a@example.com");
+        archivedList.SelectedItem = archivedPerson;
+        Control<Button>("EditProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Control<TextBox>("OfficeNumber").Text = "  Exact archived-profile fixture writing\r\n";
+        var archivedDraft = model.ProfileEdit;
+        Layout(700, 500);
+        Control<Button>("OpenPeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(700, 500);
+        var archiveToggle = (IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(Control<CheckBox>("ShowArchivedPeople"))
+            .GetPattern(PatternInterface.Toggle);
+        var archiveInputs = 0;
+        bool ArchiveShown() => Control<CheckBox>("ShowArchivedPeople").IsChecked == true;
+        void ToggleArchive() { archiveInputs++; archiveToggle.Toggle(); }
+        var archiveInitiallyShown = TreeItemRealization.PrepareArchivedListForMenu(ArchiveShown, ToggleArchive, () =>
+        {
+            Layout(700, 500);
+            return tree.ActualHeight > 0;
+        }, condition => PumpUntil(condition));
+        Layout(700, 500);
+        container = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(manager);
+        command.Execute("morgan@example.com", container);
+        Layout(700, 500);
+        if (!archiveInitiallyShown || archiveInputs != 1 || ArchiveShown() || container.IsExpanded ||
+            model.PeopleNavigation.SelectedEmail != archivedPerson.Email || !model.PeopleNavigation.OverlayOpen ||
+            model.ProfileEdit != archivedDraft || Control<TextBox>("OfficeNumber").Text != "  Exact archived-profile fixture writing\r\n")
+            throw new InvalidOperationException("The real archived-list fixture hide/menu action lost its archived profile/draft or changed its input count.");
+        TreeItemRealization.RestoreArchivedListAfterMenu(archiveInitiallyShown, ArchiveShown, ToggleArchive,
+            condition => PumpUntil(condition));
+        Layout(700, 500);
+        if (!ArchiveShown() || archiveInputs != 2 || model.ProfileEdit != archivedDraft ||
+            model.PeopleNavigation.SelectedEmail != archivedPerson.Email || !model.PeopleNavigation.OverlayOpen ||
+            Control<TextBox>("OfficeNumber").Text != "  Exact archived-profile fixture writing\r\n")
+            throw new InvalidOperationException("The real archived-list restoration changed its captured mode, profile/draft or open People panel.");
+        Control<Button>("CancelProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        PumpUntil(() => model.CanSafelyClose);
+        VerifySearchDuringTreeExpansion(window, settings);
+        Console.WriteLine("PASS: real tree selection/disclosure, all three non-navigating tree actions, pre-input menu realization, actual cancellation/disclosure interruption, protected path/leaf scope, hidden/recycled reset, search/layout restoration and exact independent profile/note writing.");
+    }
+
+    private static void VerifySearchDuringTreeExpansion(Window window, string settings)
+    {
+        var folder = Path.Combine(settings, "search-during-tree-expansion");
+        var people = Enumerable.Range(0, 256).SelectMany(index => new[]
+        {
+            new { email = $"branch{index:000}@example.com", displayName = $"Search branch {index:000}", managerEmail = (string?)"root@example.com" },
+            new { email = $"leaf{index:000}@example.com", displayName = $"Search leaf {index:000}", managerEmail = (string?)$"branch{index:000}@example.com" }
+        }).Prepend(new { email = "root@example.com", displayName = "Root", managerEmail = (string?)null })
+          .Append(new { email = "owner@example.com", displayName = "Unrelated owner", managerEmail = (string?)null })
+          .Append(new { email = "destination@example.com", displayName = "Search destination", managerEmail = (string?)null })
+          .Append(new { email = "unrelated@example.com", displayName = "Z separate reporting branch", managerEmail = (string?)null })
+          .Concat(Enumerable.Range(0, 256).Select(index => new
+          {
+              email = $"unrelated{index:000}@example.com", displayName = $"Unrelated report {index:000}",
+              managerEmail = (string?)"unrelated@example.com"
+          }));
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+            if (!seed.OpenWorkspace(folder) || !seed.ApplyImport(seed.PreviewImport(JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, batchId = Guid.NewGuid(), observedAt = "2026-11-01T17:00:00Z", people
+            })).Id))
+                throw new InvalidOperationException("Search during expansion fixture failed: " + seed.Status);
+        T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
+        var surface = (FrameworkElement)window.Content;
+        void Layout(double width, double height)
+        {
+            surface.Measure(new Size(width, height));
+            surface.Arrange(new Rect(0, 0, width, height));
+            surface.UpdateLayout();
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Search during expansion must not show a window or create its native handle.");
+        }
+        bool Presented(FrameworkElement control)
+        {
+            for (DependencyObject? current = control; current is not null && !ReferenceEquals(current, surface);
+                current = VisualTreeHelper.GetParent(current))
+                if (current is FrameworkElement { Visibility: not Visibility.Visible }) return false;
+            var bounds = control.TransformToAncestor(surface).TransformBounds(new Rect(control.RenderSize));
+            return bounds.Width > 0 && bounds.Height > 0 && new Rect(surface.RenderSize).Contains(bounds);
+        }
+        Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ChooseCompiledWorkspace(window, folder);
+        PumpUntil(() => Control<TextBlock>("StatusText").Text == "Local SQLite Workspace opened.");
+        if (Control<FrameworkElement>("SettingsPanel").Visibility == Visibility.Visible)
+            Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(1100, 900);
+        var tree = Control<TreeView>("PeopleList");
+        var model = (WorkspaceViewModel)tree.DataContext;
+        var owner = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "owner@example.com");
+        ((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(
+            (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(owner)).GetPattern(PatternInterface.SelectionItem)).Select();
+        var ownerRevealSettled = false;
+        window.Dispatcher.BeginInvoke(() => ownerRevealSettled = true, DispatcherPriority.ContextIdle);
+        PumpUntil(() => ownerRevealSettled);
+        VisualDescendants(tree).OfType<ScrollViewer>().First().ScrollToTop();
+        Layout(1100, 900);
+        var fixtureScrollSettled = false;
+        window.Dispatcher.BeginInvoke(() => fixtureScrollSettled = true, DispatcherPriority.ContextIdle);
+        PumpUntil(() => fixtureScrollSettled);
+        Layout(1100, 900);
+        Control<Button>("EditProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Control<TextBox>("OfficeNumber").Text = "  Search-time independent profile writing\r\n";
+        var profile = model.ProfileEdit;
+        foreach (var (width, height) in new[] { (1100d, 900d), (700d, 500d) })
+        {
+            Layout(width, height);
+            if (width == 700)
+                Control<Button>("OpenPeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(width, height);
+            var node = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "root@example.com");
+            PumpUntil(() =>
+            {
+                Layout(width, height);
+                return tree.ItemContainerGenerator.ContainerFromItem(node) is TreeViewItem;
+            });
+            var row = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(node);
+            var collapse = (RoutedCommand)row.ContextMenu.Items.OfType<MenuItem>()
+                .Single(item => Equals(item.Header, "Collapse subtree")).Command;
+            var expand = (RoutedCommand)row.ContextMenu.Items.OfType<MenuItem>()
+                .Single(item => Equals(item.Header, "Expand subtree")).Command;
+            if (collapse.CanExecute("root@example.com", row)) collapse.Execute("root@example.com", row);
+            expand.Execute("root@example.com", row);
+            PumpUntil(() => model.PeopleTreeExpansion is { ExpandedBranches: > 0 });
+            if (model.PeopleTreeExpansion is not { IsRunning: true, VisitedPeople: > 0 and < 513 })
+                throw new InvalidOperationException("Query entry must start during genuinely unfinished compiled expansion with retained partial branches.");
+            Control<TextBox>("SearchQuery").Text = "Search branch 255";
+            Layout(width, height);
+            var cancel = Control<Button>("CancelTreeExpansionButton");
+            var status = Control<TextBlock>("TreeExpansionStatus");
+            var results = Control<FrameworkElement>("SearchPanel");
+            if (model.PeopleTreeExpansion is not { IsRunning: true } || model.PeopleNavigation.IsBrowsing ||
+                !Presented(results) || !Presented(cancel) || !cancel.IsEnabled || !Presented(status) ||
+                !status.Text.StartsWith("Expanding subtree:", StringComparison.Ordinal))
+                throw new InvalidOperationException($"Nonempty search must retain visible progress and actionable cancellation during unfinished expansion at {width}x{height}: " +
+                    $"running={model.PeopleTreeExpansion?.IsRunning}; browsing={model.PeopleNavigation.IsBrowsing}; " +
+                    $"results={Presented(results)}; cancel={Presented(cancel)}/{cancel.IsEnabled}; status={Presented(status)}; text={status.Text}.");
+            var partial = model.PeopleNavigation.ExpandedPeople.ToArray();
+            var progress = model.PeopleTreeExpansion;
+            cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => Control<ListBox>("SearchResults").Items.Cast<PersonSearchResult>()
+                .Any(result => result.Person.Email == "branch255@example.com"));
+            Layout(width, height);
+            if (model.PeopleTreeExpansion != progress with { Status = PeopleTreeExpansionStatus.Cancelled } ||
+                !partial.SequenceEqual(model.PeopleNavigation.ExpandedPeople) || !Presented(status) ||
+                !status.Text.StartsWith("Expand subtree cancelled;", StringComparison.Ordinal) ||
+                cancel.Visibility != Visibility.Collapsed || model.ProfileEdit != profile ||
+                Control<TextBox>("OfficeNumber").Text != "  Search-time independent profile writing\r\n" ||
+                Control<TextBlock>("Email").Text != "owner@example.com")
+                throw new InvalidOperationException("Cancelling from search must stop expansion and retain its exact partial state and independent profile writing.");
+            Control<Button>("ClearSearchButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(width, height);
+            row = tree.ItemContainerGenerator.ContainerFromItem(node) as TreeViewItem
+                ?? throw new InvalidOperationException("Search-clear did not restore the current expansion-root row.");
+            if (!partial.SequenceEqual(model.PeopleNavigation.ExpandedPeople) || !row.IsExpanded ||
+                !expand.CanExecute("root@example.com", row) || width == 700 && !model.PeopleNavigation.OverlayOpen)
+                throw new InvalidOperationException($"Search-clear must retain cancelled partial expansion, resumability and compact People: " +
+                    $"width={width}; retained={partial.SequenceEqual(model.PeopleNavigation.ExpandedPeople)}; expanded={row.IsExpanded}; " +
+                    $"row={(row.DataContext as ReportingNode)?.Person.Email ?? "detached"}; resume={expand.CanExecute("root@example.com", row)}; overlay={model.PeopleNavigation.OverlayOpen}.");
+        }
+        Control<Button>("CancelProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        PumpUntil(() => model.CanSafelyClose);
+        Layout(1100, 900);
+        var expansionRoot = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "root@example.com");
+        var expansionRow = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(expansionRoot);
+        var collapseRoot = (RoutedCommand)expansionRow.ContextMenu.Items.OfType<MenuItem>()
+            .Single(item => Equals(item.Header, "Collapse subtree")).Command;
+        var expandRoot = (RoutedCommand)expansionRow.ContextMenu.Items.OfType<MenuItem>()
+            .Single(item => Equals(item.Header, "Expand subtree")).Command;
+        collapseRoot.Execute("root@example.com", expansionRow);
+        VisualDescendants(tree).OfType<ScrollViewer>().First().ScrollToTop();
+        Layout(1100, 900);
+        var unrelated = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "unrelated@example.com");
+        var unrelatedRow = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(unrelated);
+        var unrelatedItems = new ObservedReportingItems(unrelated.Reports);
+        unrelatedRow.ItemsSource = unrelatedItems;
+        unrelatedRow.IsExpanded = true;
+        Layout(1100, 900);
+        unrelatedRow.IsExpanded = false;
+        Layout(1100, 900);
+        int? unrelatedReads = null;
+        void ObserveBatch(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName != nameof(WorkspaceViewModel.PeopleTreeExpansion) ||
+                model.PeopleTreeExpansion is not { IsRunning: true, ExpandedBranches: > 0 }) return;
+            window.Dispatcher.BeginInvoke(() =>
+            {
+                unrelatedReads = unrelatedItems.Reads;
+                Control<Button>("CancelTreeExpansionButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }, DispatcherPriority.Normal);
+        }
+        unrelatedItems.Reads = 0;
+        model.PropertyChanged += ObserveBatch;
+        try
+        {
+            expandRoot.Execute("root@example.com", expansionRow);
+            PumpUntil(() => unrelatedReads.HasValue);
+        }
+        finally { model.PropertyChanged -= ObserveBatch; }
+        if (unrelatedReads != 0 || !expansionRow.IsExpanded ||
+            model.PeopleTreeExpansion is not { Status: PeopleTreeExpansionStatus.Cancelled })
+            throw new InvalidOperationException($"One expansion batch enumerated {unrelatedReads} unrelated collapsed items instead of updating only its affected rows.");
+        unrelatedRow.ItemsSource = unrelated.Reports;
+        foreach (var cancelled in new[] { true, false })
+        {
+            Layout(1100, 900);
+            var query = Control<TextBox>("SearchQuery");
+            var results = Control<ListBox>("SearchResults");
+            void Activate(string email)
+            {
+                PumpUntil(() => results.Items.Cast<PersonSearchResult>().Any(result => result.Person.Email == email));
+                results.SelectedItem = results.Items.Cast<PersonSearchResult>().Single(result => result.Person.Email == email);
+                results.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+                    new UnshownInputSource { RootVisual = surface }, 0, Key.Enter) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                PumpUntil(() => Control<TextBlock>("Email").Text == email && model.PeopleNavigation.IsBrowsing);
+                Layout(1100, 900);
+            }
+            query.Text = "Unrelated owner";
+            Activate("owner@example.com");
+            var settled = false;
+            window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.ContextIdle);
+            PumpUntil(() => settled);
+            var node = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "root@example.com");
+            var row = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(node);
+            var collapse = (RoutedCommand)row.ContextMenu.Items.OfType<MenuItem>()
+                .Single(item => Equals(item.Header, "Collapse subtree")).Command;
+            var expand = (RoutedCommand)row.ContextMenu.Items.OfType<MenuItem>()
+                .Single(item => Equals(item.Header, "Expand subtree")).Command;
+            collapse.Execute("root@example.com", row);
+            expand.Execute("root@example.com", row);
+            PumpUntil(() => model.PeopleTreeExpansion is { ExpandedBranches: > 0 });
+            query.Text = "Search destination";
+            // Advance the actual operation while search hides the tree, not its retained presentation snapshot.
+            model.ContinuePeopleTreeExpansion();
+            model.ContinuePeopleTreeExpansion();
+            if (cancelled) Control<Button>("CancelTreeExpansionButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var completed = model.PeopleNavigation.ExpandedPeople.ToArray();
+            if (!completed.Contains("branch063@example.com") || model.PeopleTreeExpansion is not { VisitedPeople: < 513 })
+                throw new InvalidOperationException($"Search navigation needs genuine partial expansion completed while the tree is hidden: cancelled={cancelled}; progress={model.PeopleTreeExpansion}; feedback={model.PeopleTreeActionFeedback}; count={completed.Length}.");
+            Activate("destination@example.com");
+            var lost = completed.Except(model.PeopleNavigation.ExpandedPeople, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (lost.Length != 0)
+                throw new InvalidOperationException($"Accepted search navigation discarded completed {(cancelled ? "cancelled" : "running")} expansion: {string.Join(", ", lost)}.");
+            if (model.PeopleTreeExpansion is not { Status: PeopleTreeExpansionStatus.Cancelled })
+                throw new InvalidOperationException("Accepted search navigation left recursive expansion running behind the new destination.");
+            var stopped = model.PeopleTreeExpansion;
+            model.ContinuePeopleTreeExpansion();
+            if (model.PeopleTreeExpansion != stopped)
+                throw new InvalidOperationException("A later expansion batch continued after accepted search navigation.");
+        }
+        if (model.PeopleTreeExpansion is not { Status: PeopleTreeExpansionStatus.Cancelled } ||
+            Control<FrameworkElement>("TreeExpansionPanel").Visibility != Visibility.Visible ||
+            string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetItemStatus(tree)))
+            throw new InvalidOperationException("Workspace replacement must begin with observable cancelled expansion from the old Workspace.");
+        Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ChooseCompiledWorkspace(window, Path.Combine(settings, "tree-replacement"));
+        PumpUntil(() => model.Compatibility.WorkspacePath == Path.GetFullPath(Path.Combine(settings, "tree-replacement")) &&
+            model.IsWorkspaceCurrent && Control<Button>("OpenWorkspaceButton").IsEnabled);
+        var replacementSettled = false;
+        window.Dispatcher.BeginInvoke(() => replacementSettled = true, DispatcherPriority.ContextIdle);
+        PumpUntil(() => replacementSettled);
+        if (model.PeopleTreeExpansion is not null || model.PeopleTreeActionFeedback is not null ||
+            Control<FrameworkElement>("TreeExpansionPanel").Visibility != Visibility.Collapsed ||
+            Control<Button>("CancelTreeExpansionButton").Visibility != Visibility.Collapsed ||
+            Control<TextBlock>("TreeExpansionStatus").Text != "" || System.Windows.Automation.AutomationProperties.GetItemStatus(tree) != "")
+            throw new InvalidOperationException("A new Workspace retained the previous tree operation, feedback or accessible status.");
+        Console.WriteLine("PASS: actual nonempty query during unfinished expansion, visible progress/cancel, exact partial-state retention and search-clear in wide/compact compiled People.");
+    }
+
+    private sealed class ObservedReportingItems(IReadOnlyList<ReportingNode> items) : System.Collections.IList
+    {
+        public int Reads { get; set; }
+        public object? this[int index] { get { Reads++; return items[index]; } set => throw new NotSupportedException(); }
+        public int Count => items.Count;
+        public bool IsReadOnly => true;
+        public bool IsFixedSize => true;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+        public System.Collections.IEnumerator GetEnumerator()
+        {
+            for (var index = 0; index < items.Count; index++) { Reads++; yield return items[index]; }
+        }
+        public bool Contains(object? value) => IndexOf(value) >= 0;
+        public int IndexOf(object? value)
+        {
+            for (var index = 0; index < items.Count; index++)
+                if (Equals(items[index], value)) return index;
+            return -1;
+        }
+        public void CopyTo(Array array, int index) { foreach (var item in this) array.SetValue(item, index++); }
+        public int Add(object? value) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public void Insert(int index, object? value) => throw new NotSupportedException();
+        public void Remove(object? value) => throw new NotSupportedException();
+        public void RemoveAt(int index) => throw new NotSupportedException();
     }
 
     private static void VerifyReportsVisibility(Window window, string settings)
