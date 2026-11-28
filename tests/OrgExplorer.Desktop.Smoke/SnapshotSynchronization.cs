@@ -27,7 +27,7 @@ internal static partial class Program
             var window = Window(process);
             SetSettingsVisible(window, true);
             PickWorkspaceFolder(window, source);
-            AwaitRestoredWorkspace(window, source);
+            AwaitRestoredWorkspace(window, source, "morgan@example.com");
             RunSnapshotSynchronizationJourney(window, source, root, expected, executable);
             if (!process.HasExited) Close(process);
         }
