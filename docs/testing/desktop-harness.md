@@ -150,6 +150,13 @@ Feedback reads request name, offscreen state and bounds together in a fresh UIA 
 snapshot per observation; no metadata is reused across gestures, and the same actual
 desktop-pixel check still proves rendering.
 
+Historical Capture evidence requests each disclosure expansion once, then finds
+its exact child/provider inside the existing20-second readiness wait. A delayed
+child cannot race an unguarded immediate lookup; permanent absence and expansion
+refusal remain failures. Read-only capture/batch/version and actual clipboard
+assertions remain. Controlled delayed-discovery/absence/provider-refusal cases
+do not replace the hosted native journey.
+
 ## Clipboard observation
 
 Exact clipboard-copy observation uses the existing bounded STA dispatcher pump,

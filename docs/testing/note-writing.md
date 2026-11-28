@@ -61,7 +61,7 @@ assertions stay intact. Production clocks and separate exact three-second
 queue/stall/unknown-outcome regressions remain unchanged.
 The inherited-secondary-Team-note navigation contract uses the same test-only
 request-clock control while a real in-memory workflow's Person-note writer is
-held. Its delayed-continuation case crosses three wall-clock seconds without
+held. Its delayed-continuation cases cross three wall-clock seconds without
 advancing that request clock, retaining the exact captured base, writing, owners,
 secondary-note destination and Team-note nonmutation assertions. The held save
 remains Pending with an unknown outcome until released and actually completed;
@@ -70,6 +70,36 @@ Without this fixture control, the delayed case reproduces the genuine
 three-second stall at the flush while the backend is still Ready. This identifies
 the fixture interaction, not the historical hosted scheduler delay or feature
 causality. Production deadlines and separate stall/recovery cases are unchanged.
+The integration observes the original save's public completion notification
+after releasing that writer before asserting close/flush readiness, including
+the four-second continuation. No pending outcome is called successful and no
+save is retried. Its unchanged five-second admission refusal retains bounded
+`NOTE-SAVE-CORE-ENTRY-REFUSAL` signal/status and non-atomic worker observations
+before release; reporting does not extend admission or identify a delaying actor.
+
+The small continuous-typing test retains all25 edits/60ms waits, one-second
+first-commit assertion, repeated progress and exact final reopen.
+`NOTE-FIRST-COMMIT-REFUSAL` serializes only after that assertion fails, using its
+existing edit and independent Open/BeginNoteDraft request/return clocks.
+No observer, proxy, delay, retry, status query or I/O probe enters that measured
+path. It is a completed public-read boundary, not an instrumented physical
+Commit. Reporting faults remain secondary; the historical refusal is not
+diagnosed, waived or reclassified.
+The pending-creation/Person-switch contract holds the real first SQLite Commit
+through the existing file observer instead of an external writer transaction.
+The latter could expire the one-second busy interval before a delayed test
+continuation observed `IsSaving`. Both scopes retain their original five-second
+admission wait, exact newer/other-owner writing, restart refusal and reopen
+checks, including two-second delayed continuations. Its held structural request
+uses the existing test-only clock; production busy/stall/latency tests are unchanged.
+The Commit-plus-followup-read refusal contract likewise controls only its
+structural request clock while exercising real WAL failure, byte-range read
+refusal, unknown-outcome retention and explicit recovery/retry. A3200ms retry
+Commit delay reproduces an unrelated elapsed-request stall with the normal
+clock; controlled-clock cases retain both scopes and every failure/nonoverwrite/
+reopen assertion under the same five-second waits. Separate real-clock queued
+creation still must stall before writer admission; production three-second
+rules and one-second durability remain unchanged.
 The in-memory refresh/error-retention contract controls only its view-model
 request clock. Its two-scope delayed-validation cases hold the real public save
 boundary beyond three wall-clock seconds, then require the actual invalid-title

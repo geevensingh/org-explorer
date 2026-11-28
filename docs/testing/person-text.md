@@ -38,6 +38,12 @@ base/retirement. Natural scheduling delay counts toward that held-admission
 delay instead of being extended by another full delay. The five-second
 holds/waits and production stall clocks remain
 unchanged; this non-timing contract must not reject its intended typing as stalled.
+An original retained-draft assertion refusal emits
+`PREFERRED-DRAFT-RETIREMENT-REFUSAL` with existing admission, retention and
+completion clocks plus its held basis/value and later saved name/status.
+Additional reads/serialization occur only after refusal, with reporting errors
+secondary to the assertion. This is bounded diagnostic capture, not a retry,
+draft-retirement change or proof of the historical hosted failure's cause.
 
 ## Older completion and newer writing
 
