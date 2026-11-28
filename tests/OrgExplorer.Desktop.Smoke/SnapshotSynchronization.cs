@@ -19,6 +19,7 @@ internal static partial class Program
     {
         var source = Path.Combine(root, "diagnostic-adoption-source");
         var settings = Path.Combine(root, "sqlite-app-settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settings);
         Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settings);
         var expected = PrepareHeldAdoptionDiagnosis(source, root);
         using var process = Launch(executable);

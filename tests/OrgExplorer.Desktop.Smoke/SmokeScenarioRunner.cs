@@ -9,6 +9,15 @@ internal sealed record SmokeScenario(string Name, Action<string> Execute);
 
 internal sealed class SmokeScenarioRunner(IReadOnlyList<SmokeScenario> scenarios)
 {
+    internal static void DisableStartupUpdates(string settings)
+    {
+        if (!Path.IsPathFullyQualified(settings))
+            throw new ArgumentException("Startup-update isolation requires an absolute settings directory.", nameof(settings));
+        Directory.CreateDirectory(settings);
+        File.WriteAllText(Path.Combine(settings, "update-settings.json"),
+            JsonSerializer.Serialize(new { schemaVersion = 1, checkOnStartup = false }));
+    }
+
     internal bool Run(string fixtureRoot, string resultsPath)
     {
         if (scenarios.Count == 0 || scenarios.Select(s => s.Name).Distinct().Count() != scenarios.Count ||
@@ -31,12 +40,7 @@ internal sealed class SmokeScenarioRunner(IReadOnlyList<SmokeScenario> scenarios
                     throw new InvalidOperationException("Scenario fixture already exists; refusing to reuse state.");
                 Directory.CreateDirectory(result.Fixture);
                 if (result.Name is not ("update-settings" or "installer-update"))
-                {
-                    var settings = Path.Combine(result.Fixture, "app-settings");
-                    Directory.CreateDirectory(settings);
-                    File.WriteAllText(Path.Combine(settings, "update-settings.json"),
-                        JsonSerializer.Serialize(new { schemaVersion = 1, checkOnStartup = false }));
-                }
+                    DisableStartupUpdates(Path.Combine(result.Fixture, "app-settings"));
                 HarnessRuntime.Run("native-" + result.Name, () => scenarios[index].Execute(result.Fixture));
                 Console.WriteLine("SCALE BEGIN fixture-cleanup");
                 var cleanup = Stopwatch.StartNew();

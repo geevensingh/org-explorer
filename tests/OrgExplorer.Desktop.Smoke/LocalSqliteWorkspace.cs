@@ -393,6 +393,7 @@ internal static partial class Program
     {
         var previousSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
         var settingsDirectory = Path.Combine(root, "sqlite-app-settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settingsDirectory);
         var oldWorkspace = Path.Combine(root, "sqlite-preserved-old");
         WorkspaceFixtures.CopyCurrent(oldWorkspace);
         var originals = WorkspaceFixtures.Bytes(oldWorkspace);
