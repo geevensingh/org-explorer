@@ -308,26 +308,43 @@ internal static partial class Program
         var openedOverlay = IsVisible(window, "OpenPeople") && !IsVisible(window, "PeopleNavigation");
         if (openedOverlay) Click(window, "OpenPeople");
         AutomationElement? observedTree = null;
-        ControlReadiness.AwaitSelectedHeader(() =>
+        var lastObservation = "No row observation completed.";
+        try
         {
-            var tree = observedTree = Find(window, "People");
-            var row = tree.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, email));
-            if (tree.Current.IsOffscreen || row is null) return null;
-            var rowOffscreen = row.Current.IsOffscreen;
-            var selected = ((SelectionItemPattern)row.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected;
-            var header = selected ? row.FindFirst(TreeScope.Children,
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)) : null;
-            return new ControlReadiness.SelectedRowHeader<AutomationElement>(rowOffscreen, selected, header);
-        }, text =>
+            ControlReadiness.AwaitSelectedHeader(() =>
+            {
+                var tree = observedTree = Find(window, "People");
+                var row = tree.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, email));
+                var treeOffscreen = tree.Current.IsOffscreen;
+                lastObservation = $"treeOffscreen={treeOffscreen}; rowFound={row is not null}";
+                if (treeOffscreen || row is null) return null;
+                var rowOffscreen = row.Current.IsOffscreen;
+                var selected = ((SelectionItemPattern)row.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected;
+                var header = selected ? row.FindFirst(TreeScope.Children,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)) : null;
+                lastObservation += $"; rowOffscreen={rowOffscreen}; selected={selected}; headerFound={header is not null}";
+                return new ControlReadiness.SelectedRowHeader<AutomationElement>(rowOffscreen, selected, header);
+            }, text =>
+            {
+                var offscreen = text.Current.IsOffscreen;
+                var name = offscreen ? null : text.Current.Name;
+                lastObservation += $"; headerOffscreen={offscreen}; headerName={name}";
+                if (offscreen || string.IsNullOrEmpty(name)) return false;
+                var tree = observedTree!;
+                var viewport = tree.Current.BoundingRectangle;
+                var header = text.Current.BoundingRectangle;
+                lastObservation += $"; viewport={viewport}; headerBounds={header}";
+                if (header.IsEmpty || header.Left < viewport.Left || header.Left >= viewport.Right ||
+                    header.Top < viewport.Top || header.Bottom > viewport.Bottom) return false;
+                var clickable = text.TryGetClickablePoint(out var point);
+                lastObservation += $"; clickable={clickable}; point={point}";
+                return clickable && tree.Current.BoundingRectangle.Contains(point);
+            }, Await);
+        }
+        catch (TimeoutException error)
         {
-            if (text.Current.IsOffscreen || string.IsNullOrEmpty(text.Current.Name)) return false;
-            var tree = observedTree!;
-            var viewport = tree.Current.BoundingRectangle;
-            var header = text.Current.BoundingRectangle;
-            return !header.IsEmpty && header.Left >= viewport.Left && header.Left < viewport.Right &&
-                header.Top >= viewport.Top && header.Bottom <= viewport.Bottom &&
-                text.TryGetClickablePoint(out var point) && tree.Current.BoundingRectangle.Contains(point);
-        }, Await);
+            throw new TimeoutException($"[DEBUG-release-row] {email}: {lastObservation}", error);
+        }
         foreach (var emailOfAncestor in ancestors)
         {
             var ancestor = Find(window, "People").FindFirst(TreeScope.Descendants,

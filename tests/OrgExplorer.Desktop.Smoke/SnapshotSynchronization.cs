@@ -422,12 +422,16 @@ internal static partial class Program
             },
             () =>
             {
+                var observationTimer = Stopwatch.StartNew();
                 Await(() => syncStatus!.GetUpdatedCache(syncState).Cached.Name.Contains("Installing a validated incoming version.") &&
                     !syncButton!.GetUpdatedCache(syncState).Cached.IsEnabled &&
                     adoption.Read() is { Held: true } state && state.ProcessId == controlled.Id);
+                Console.WriteLine($"[DEBUG-release-adoption] uiPhaseObservedMs={observationTimer.Elapsed.TotalMilliseconds:F3}");
+                observationTimer.Restart();
                 using var oldReading = OpenSmokeWorkspace(target);
                 if (oldReading.Synchronization.LocalRevision != normalContinuation)
                     throw new InvalidOperationException("The admitted pre-Commit phase did not retain the old committed reading.");
+                Console.WriteLine($"[DEBUG-release-adoption] independentOldReadingMs={observationTimer.Elapsed.TotalMilliseconds:F3}");
                 heldAdmissionAt = DateTimeOffset.UtcNow;
             },
             () =>
