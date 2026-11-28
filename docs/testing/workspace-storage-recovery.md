@@ -6,6 +6,36 @@ Open this reference when changing local SQLite Commit, WAL readers, storage obse
 
 For Create/Open and exit choices, read [opening and exit](workspace-opening-exit.md). For complete-snapshot publication, adoption or conflict retention, read [synchronization](workspace-synchronization.md). For generations and independent writing, read [Person profiles](person-profiles.md) and [note writing](note-writing.md).
 
+## Favorites ordering and initialization
+
+`SearchFavoritePersistenceTests` uses real isolated SQLite Workspaces for
+one-time supported unordered initialization, initialized-empty/switching behavior,
+exact reopen, Save/Cancel and name/Manager/archive independence, malformed/future
+order refusal, commit-time revalidation, actual writer locks and recovery/retry
+retaining independent failed notes and Preferred-name drafts. Held existing
+storage-phase observations let a separate fixture writer introduce unexpected
+ordering after validation: initialization and adoption must reject it without
+overwriting the old sequence or private content. Legacy stores without an order
+remain browsable through blocked WAL negotiation or unresolved receipts, then
+initialize during explicit recovery before writes resume.
+Confirmed writer-lock initialization cases preserve both populated legacy
+browsing and pristine-seed Join eligibility. Reconciliation before releasing
+the lock must fail, retain the confirmed noncommit and original revision, and
+keep edits and safe close paused; recovery after release must still succeed.
+Successful unchanged retries after
+a second client completes Favorite membership or ordering retire only their own
+failure; the tests retain independent note errors and assert no new revision or
+Profile history.
+Cached no-op cases use separate real local clients: a changed saved revision
+must be refreshed before deciding membership or order. Exact reopened sequences
+and unrelated delivered profile values prove actual changes are saved, while
+self-destination and repeated genuine no-ops add no revision or Profile history.
+Publication metadata changed after legacy validation must be rejected before
+creating write evidence, preserving the complete original file set and bytes.
+
+For refresh/Sync invalidation of an older preview, read [stale Import previews](import-and-producer.md#favorites-and-stale-preview-rejection).
+For original empty-store provenance and Join, read [Favorites snapshots](workspace-synchronization.md#favorites-ordering-in-complete-snapshots).
+
 ## Local Commit outcomes and storage observation
 
 Local SQLite Historical reads reject omitted nested capture fields, including

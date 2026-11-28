@@ -6,6 +6,16 @@ Open this reference when changing reviewed Import, failed-Apply reentry/discard,
 
 For local Commit/refusal and recovery, read [storage and recovery](workspace-storage-recovery.md). For publication/adoption of accepted batches and complete resources, read [synchronization](workspace-synchronization.md). The [Import format](../import-format.md) and [local collection protocol](../../.github/skills/update-org/collection.md) supply supporting format/source rules. For independent writing, read [Person profiles](person-profiles.md) and [note writing](note-writing.md).
 
+## Favorites and stale-preview rejection
+
+Local reloads, including Favorite-triggered refresh and `SyncNow`, must invalidate
+an Import preview built from an older revision before Apply can overwrite its
+population/order. All three paths preserve same-revision previews;
+changed-revision cases reject stale Apply,
+reopen the complete incoming Favorites and accept a fresh preview.
+For local membership/order and exact saved state, read [Favorites storage](workspace-storage-recovery.md#favorites-ordering-and-initialization).
+For complete-snapshot transport, read [Favorites snapshots](workspace-synchronization.md#favorites-ordering-in-complete-snapshots).
+
 ## Producer process, collector policy and fictitious inputs
 
 `OrgExportTests` also run in the core lane with isolated fictitious files. They
