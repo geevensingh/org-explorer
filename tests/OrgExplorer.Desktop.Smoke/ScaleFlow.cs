@@ -491,7 +491,42 @@ internal static partial class Program
         }
     }
 
-    private static void RunScaleMutationTail(string executable, string root)
+    private static void RunRichProfileDiagnosis(string executable, string root)
+    {
+        using var source = new ScaleFixture(Path.Combine(root, "source"));
+        source.Build();
+        var preferences = Path.Combine(root, "source-settings", "workspace-settings.json");
+        using (var app = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!app.OpenWorkspace(source.Workspace, WorkspaceOpenMode.ExistingOnly))
+                throw new InvalidOperationException(app.Status);
+            for (var i = 0; i < 2; i++)
+                ScaleFixture.Check(app.CreatePersonNote(ScaleFixture.Email(11), $"Diagnostic Person {i}", $"# Actual GUID {i}") is not null, app.Status);
+            for (var i = 0; i < 40; i++)
+                ScaleFixture.Check(app.CreateTeamNote(ScaleFixture.Email(11), $"Diagnostic Team {i}", $"# Actual retained Team {i}") is not null, app.Status);
+            ScaleFixture.Check(app.EditPersonText(ScaleFixture.Target, PersonTextField.OfficeNumber, "0009U") && app.SyncNow(), app.Status);
+            ScaleFixture.RequireRichPopulation(app, additionalPersonNotes: 2, additionalTeamNotes: 40);
+            var note = app.GetTeamNotes(ScaleFixture.Email(11)).Last();
+            var settings = new WorkspaceSettings(preferences);
+            ScaleFixture.Check(settings.OpenWorkspace(app, source.Workspace) &&
+                settings.SetLastView(source.Workspace, new(ScaleFixture.Target, SearchSource.InheritedTeamNote,
+                    note.Id, note.OwnerEmail)) &&
+                settings.SetOngoingNote(source.Workspace, NoteScope.Team, note.OwnerEmail, note.Id) &&
+                settings.SetPaneProportions(source.Workspace, new(30, 70)), settings.PreferenceError ?? app.Status);
+        }
+        var handoff = Path.Combine(root, "handoff");
+        UiScaleHandoff.Capture(handoff, source.Workspace, source.SynchronizationFolder, preferences,
+            ReadScaleBinding(executable), "run-" + Guid.NewGuid().ToString("N"));
+        var previous = Environment.GetEnvironmentVariable("UI_SCALE_HANDOFF_DIRECTORY");
+        try
+        {
+            Environment.SetEnvironmentVariable("UI_SCALE_HANDOFF_DIRECTORY", handoff);
+            RunScaleMutationTail(executable, Path.Combine(root, "receiver"), profileOnly: true);
+        }
+        finally { Environment.SetEnvironmentVariable("UI_SCALE_HANDOFF_DIRECTORY", previous); }
+    }
+
+    private static void RunScaleMutationTail(string executable, string root, bool profileOnly = false)
     {
         using var fixture = new ScaleFixture(root);
         Process? process = null;
@@ -515,6 +550,12 @@ internal static partial class Program
             SelectRichNoteReport(window);
             AssertProfileValue(window, "OfficeNumber", "0009U");
             ScaleFixture.Measure("UI-ordinary-profile-latency", () => RunRichProfileLatency(window, fixture, executable));
+            if (profileOnly)
+            {
+                ClosePublishedWorkspace(process, fixture.Workspace);
+                process = null;
+                return;
+            }
             ScaleFixture.Measure("UI-favorite-mutation", () =>
             {
                 Click(window, "ToggleFavorite");

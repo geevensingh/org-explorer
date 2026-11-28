@@ -253,16 +253,31 @@ internal static partial class Program
                 control => (InvokePattern)control.GetCurrentPattern(InvokePattern.Pattern), AwaitScale);
             var request = Stopwatch.StartNew();
             save.Invoke();
+            var invokeMs = request.Elapsed.TotalMilliseconds;
+            double? firstExactReadingMs = null;
+            var valueProbeMs = 0d;
+            var acceptanceProbeMs = 0d;
+            var polls = 0;
             ObserveNoteLatency(() =>
             {
+                polls++;
+                var probe = Stopwatch.StartNew();
                 var current = value.GetUpdatedCache(cache).Cached;
+                valueProbeMs += probe.Elapsed.TotalMilliseconds;
                 if (current.Name != requestedValue || current.IsOffscreen) return false;
+                firstExactReadingMs ??= request.Elapsed.TotalMilliseconds;
+                probe.Restart();
                 var identity = email.GetUpdatedCache(cache).Cached;
                 var entry = edit.GetUpdatedCache(cache).Cached;
-                return identity.Name == ScaleFixture.Target && !identity.IsOffscreen &&
+                var ready = identity.Name == ScaleFixture.Target && !identity.IsOffscreen &&
                     entry.IsEnabled && !entry.IsOffscreen && profileInput.Current.IsOffscreen && Activity(window) == "Ready";
+                acceptanceProbeMs += probe.Elapsed.TotalMilliseconds;
+                return ready;
             });
             samples.Add(request.Elapsed.TotalMilliseconds);
+            Console.WriteLine($"[DEBUG-release-profile] phase={phase}; sample={sample}; invokeMs={invokeMs:F3}; " +
+                $"firstExactReadingMs={firstExactReadingMs:F3}; valueProbeMs={valueProbeMs:F3}; " +
+                $"acceptanceProbeMs={acceptanceProbeMs:F3}; polls={polls}; totalMs={samples[^1]:F3}");
             requireHeldExport?.Invoke();
             expected = expected with { OfficeNumber = requestedValue };
             var verification = Stopwatch.StartNew();

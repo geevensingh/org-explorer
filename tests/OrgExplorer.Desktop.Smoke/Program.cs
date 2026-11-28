@@ -143,13 +143,18 @@ internal static partial class Program
             var diagnoseHeldAdoption = args.Length == 2 && args[1] == "--diagnose-held-adoption";
             if (diagnoseHeldAdoption)
                 actions.Add("diagnostic-held-adoption", root => RunHeldAdoptionDiagnosis(executable, root));
+            var diagnoseRichProfile = args.Length == 2 && args[1] == "--diagnose-rich-profile";
+            if (diagnoseRichProfile)
+                actions.Add("diagnostic-rich-profile", root => RunRichProfileDiagnosis(executable, root));
             if (installer) actions.Add("installer-" + args[2], root =>
             {
                 if (args[2] == "update") RunInstalledAutomaticUpdate(args, root);
                 else RunInstallerFlow(args, root);
             });
             var selected = installer ? ["installer-" + args[2]] : diagnoseHeldAdoption
-                ? ["diagnostic-held-adoption"] : selection.Select(args.Length == 1 ? null : args[1]);
+                ? ["diagnostic-held-adoption"] : diagnoseRichProfile
+                ? ["diagnostic-rich-profile"] : selection.Select(args.Length == 1 ? null : args[1]);
+            if (diagnoseRichProfile) HostedDisplayPreparation.Verify(new WindowsHostedDisplay().Read());
             if (selected.Intersect(selection.HighResolution.Concat(selection.Scale)).Any())
                 HostedDisplayPreparation.Verify(new WindowsHostedDisplay().Read());
             var results = Path.GetFullPath(Environment.GetEnvironmentVariable("DESKTOP_RESULTS_DIRECTORY") ??

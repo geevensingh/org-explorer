@@ -11,6 +11,11 @@ on:
         required: false
         default: false
         type: boolean
+      diagnose_rich_profile:
+        description: Select only the temporary rich profile diagnosis
+        required: false
+        default: false
+        type: boolean
       run_scale_verification:
         description: Run separate scale verification at this dispatch commit
         required: false
@@ -178,7 +183,7 @@ jobs:
 
   targeted-desktop-diagnosis:
     name: Diagnostic only (${{ matrix.scenario }})
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnose_desktop }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnose_desktop && !inputs.diagnose_rich_profile }}
     runs-on: windows-latest
     timeout-minutes: 15
     strategy:
@@ -210,3 +215,31 @@ jobs:
         with:
           name: diagnostic-${{ matrix.scenario }}-${{ github.sha }}-${{ github.run_attempt }}
           path: .ci-results\diagnostic-${{ matrix.scenario }}
+
+  targeted-profile-diagnosis:
+    name: Diagnostic only (rich profile)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnose_desktop && inputs.diagnose_rich_profile }}
+    runs-on: windows-latest
+    timeout-minutes: 11
+    env:
+      DESKTOP_RESULTS_DIRECTORY: ${{ github.workspace }}\.ci-results\diagnostic-rich-profile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build exact diagnostic source
+        run: |
+          dotnet build src\OrgExplorer.Desktop -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Product build failed.' }
+          dotnet build tests\OrgExplorer.Desktop.Smoke -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Harness build failed.' }
+      - name: Prepare isolated hosted display
+        run: dotnet tests\OrgExplorer.Desktop.Smoke\bin\Release\net10.0-windows\OrgExplorer.Desktop.Smoke.dll --prepare-high-resolution
+      - name: Run only actual rich profile saves
+        run: dotnet tests\OrgExplorer.Desktop.Smoke\bin\Release\net10.0-windows\OrgExplorer.Desktop.Smoke.dll src\OrgExplorer.Desktop\bin\Release\net10.0-windows\OrgExplorer.Desktop.exe --diagnose-rich-profile
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: diagnostic-rich-profile-${{ github.sha }}-${{ github.run_attempt }}
+          path: .ci-results\diagnostic-rich-profile
