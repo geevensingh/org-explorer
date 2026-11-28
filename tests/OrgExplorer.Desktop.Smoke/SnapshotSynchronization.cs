@@ -143,7 +143,13 @@ internal static partial class Program
                 {
                     Thread.Sleep(1200);
                     var editor = Control<TextBox>("JobTitle");
-                    return new(() => Invoke("OpenSettingsButton"),
+                    return new(() =>
+                        {
+                            Invoke("OpenSettingsButton");
+                            if (Control<FrameworkElement>("ProfileForm").Visibility != Visibility.Visible ||
+                                !editor.IsEnabled || workflow.ProfileEdit is null)
+                                throw new InvalidOperationException("The post-seal native draft action requires an actual enabled profile editor, not the discarded clean pre-seal session.");
+                        },
                         () => editor.Text = "Compiled later owner draft",
                         () => { Select("morgan@example.com"); Select("avery@example.com"); },
                         () =>
@@ -390,8 +396,14 @@ internal static partial class Program
         inputState.Add(ValuePattern.ValueProperty);
         SnapshotVisiblePerson? lastPerson = null, beforeInputPerson = null, afterInputPerson = null, destinationPerson = null;
         SnapshotWritableEditor? lastEditor = null, beforeInputEditor = null, afterInputEditor = null;
+        SnapshotVisiblePerson? previousReadyPerson = null;
+        SnapshotWritableEditor? previousReadyEditor = null;
+        var readinessFrames = new List<object>();
         object NativeUsability() => new
-        { beforeInputPerson, beforeInputEditor, afterInputPerson, afterInputEditor, destinationPerson, lastPerson, lastEditor };
+        {
+            beforeInputPerson, beforeInputEditor, afterInputPerson, afterInputEditor, destinationPerson, lastPerson, lastEditor,
+            readinessFrames, windowBounds = window.Current.BoundingRectangle.ToString()
+        };
         var heldObservation = HeldSnapshotAdoption.Run(adoption,
             () =>
             {
@@ -429,6 +441,15 @@ internal static partial class Program
                         {
                             var person = Person();
                             var input = Editor();
+                            if ((person != previousReadyPerson || input != previousReadyEditor) && readinessFrames.Count < 8)
+                            {
+                                readinessFrames.Add(new
+                                {
+                                    at = Stopwatch.GetTimestamp(), held = adoption.Read()?.Held, person, input
+                                });
+                                previousReadyPerson = person;
+                                previousReadyEditor = input;
+                            }
                             if (!SnapshotNativeUsability.EditorReady(person, input, "avery@example.com", "Avery reference")) return false;
                             beforeInputPerson = person;
                             beforeInputEditor = input;

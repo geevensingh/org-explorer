@@ -223,6 +223,7 @@ jobs:
     timeout-minutes: 11
     env:
       DESKTOP_RESULTS_DIRECTORY: ${{ github.workspace }}\.ci-results\diagnostic-rich-profile
+      UI_SCALE_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -236,6 +237,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Harness build failed.' }
       - name: Prepare isolated hosted display
         run: dotnet tests\OrgExplorer.Desktop.Smoke\bin\Release\net10.0-windows\OrgExplorer.Desktop.Smoke.dll --prepare-high-resolution
+      - name: Bind exact diagnostic source
+        run: |
+          $bindings = @{
+            UI_SCALE_SOURCE_TREE = 'HEAD:src'
+            UI_SCALE_TEST_TREE = 'HEAD:tests'
+            UI_SCALE_ENG_TREE = 'HEAD:eng'
+            UI_SCALE_WORKFLOW_BLOB = 'HEAD:.github/workflows/scale-verification.yml'
+          }
+          foreach ($name in $bindings.Keys) {
+            $identity = git rev-parse $bindings[$name]
+            if ($LASTEXITCODE -ne 0) { throw "Missing diagnostic source identity: $name" }
+            "$name=$identity" >> $env:GITHUB_ENV
+          }
       - name: Run only actual rich profile saves
         run: dotnet tests\OrgExplorer.Desktop.Smoke\bin\Release\net10.0-windows\OrgExplorer.Desktop.Smoke.dll src\OrgExplorer.Desktop\bin\Release\net10.0-windows\OrgExplorer.Desktop.exe --diagnose-rich-profile
       - uses: actions/upload-artifact@v4

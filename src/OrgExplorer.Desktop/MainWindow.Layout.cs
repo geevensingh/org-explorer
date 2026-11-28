@@ -21,17 +21,22 @@ public partial class MainWindow
     private int peopleBrowseRequest;
     private readonly List<object> peopleRevealDiagnosticFrames = [];
 
-    private void ObservePeopleReveal(string stage, string email, FrameworkElement row)
+    private void ObservePeopleReveal(string stage, string email, FrameworkElement? row, int? requested = null)
     {
         var scroll = FindScrollViewer(PeopleList);
-        var descendant = row.IsDescendantOf(PeopleList);
+        var descendant = row?.IsDescendantOf(PeopleList) == true;
         var header = row is TreeViewItem item ? item.Template.FindName("PART_Header", item) as FrameworkElement : row;
+        if (peopleRevealDiagnosticFrames.Count == 12) peopleRevealDiagnosticFrames.RemoveAt(0);
         peopleRevealDiagnosticFrames.Add(new
         {
-            stage, email, peopleBrowseRequest, pendingPeopleRevealEmail, IsActive, IsVisible, descendant, row.IsLoaded,
+            stage, email, requested, peopleBrowseRequest, pendingPeopleRevealEmail, selectedEmail,
+            modelSelected = workflow.PeopleNavigation.SelectedEmail, workflow.PeopleNavigation.IsBrowsing,
+            workflow.IsImportOpen, explorerVisibility = ExplorerPanel.Visibility.ToString(),
+            peopleVisibility = PeoplePanel.Visibility.ToString(), IsActive, IsVisible, descendant,
+            loaded = row?.IsLoaded,
             selected = row is TreeViewItem treeRow && treeRow.IsSelected,
             treeWidth = PeopleList.ActualWidth, treeHeight = PeopleList.ActualHeight,
-            rowBounds = descendant ? row.TransformToAncestor(PeopleList).TransformBounds(new Rect(row.RenderSize)).ToString() : null,
+            rowBounds = descendant ? row!.TransformToAncestor(PeopleList).TransformBounds(new Rect(row.RenderSize)).ToString() : null,
             headerBounds = descendant && header is not null
                 ? header.TransformToAncestor(PeopleList).TransformBounds(new Rect(header.RenderSize)).ToString() : null,
             scroll?.VerticalOffset, scroll?.HorizontalOffset, scroll?.ViewportHeight, scroll?.ExtentHeight, scroll?.CanContentScroll
@@ -249,6 +254,7 @@ public partial class MainWindow
 
     private void RevealSelectedPerson()
     {
+        ObservePeopleReveal("attempt", pendingPeopleRevealEmail ?? "", null);
         if (!workflow.PeopleNavigation.IsBrowsing || ExplorerPanel.Visibility != Visibility.Visible ||
             PeoplePanel.Visibility != Visibility.Visible || workflow.IsImportOpen) return;
         var email = pendingPeopleRevealEmail;
@@ -256,7 +262,11 @@ public partial class MainWindow
         var request = ++peopleBrowseRequest;
         Dispatcher.BeginInvoke(() =>
         {
-            if (!IsPeopleRevealCurrent(request, email)) return;
+            if (!IsPeopleRevealCurrent(request, email))
+            {
+                ObservePeopleReveal("initial-callback-rejected", email, null, request);
+                return;
+            }
             FrameworkElement? row;
             if (workflow.GetRelationships(email)?.Person is { Archived: true } person)
             {
@@ -275,6 +285,7 @@ public partial class MainWindow
             }
             if (row is null)
             {
+                ObservePeopleReveal("row-unavailable", email, null, request);
                 StatusText.Text = "The Person is open, but their People row could not be revealed. Reopen People to try again.";
                 return;
             }
@@ -286,6 +297,7 @@ public partial class MainWindow
                         (treeRow.DataContext is not ReportingNode node ||
                             !node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase)))
                 {
+                    ObservePeopleReveal("scroll-callback-rejected", email, row, request);
                     return;
                 }
                 // Preserve leading-edge reveal without including the expanded subtree or trailing blank width.

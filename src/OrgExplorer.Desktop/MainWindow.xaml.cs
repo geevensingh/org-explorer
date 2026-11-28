@@ -291,6 +291,7 @@ public partial class MainWindow : Window
         var changedPerson = !string.Equals(selectedEmail, person.Email, StringComparison.OrdinalIgnoreCase);
         if (changedPerson)
         {
+            ObservePeopleReveal("changed-person-clears", person.Email, null);
             pendingPeopleRevealEmail = null;
             peopleBrowseRequest++;
             HistoryAccess.IsExpanded = false;
@@ -323,6 +324,7 @@ public partial class MainWindow : Window
             if (OpenPerson(preparedContext.Person, navigation: false))
             {
                 pendingPeopleRevealEmail = prepared;
+                ObservePeopleReveal("prepared", prepared, null);
                 presentContext = true;
             }
         }
