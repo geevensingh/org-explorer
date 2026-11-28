@@ -6,6 +6,23 @@ Read this for Person-level search, ranking and attributed evidence, accepted/rej
 
 Related guidance: [Exact note destinations](note-reading-context.md), [browsing restoration and layout](person-reading-layout.md), and [required native search selections](required-desktop-scenarios.md).
 
+## Favorites ordering
+
+Favorites ordering extends `SearchFavoriteTests` through `ReorderFavorite(email,
+beforeEmail)`: a null destination appends; other destinations identify the next
+Favorite after removing the mover. Exact identity sequences prove all destinations,
+append/removal/re-addition, input-order ties in Import, replay, unchanged selection,
+People/search/reporting order and absence of order-only Profile evidence.
+
+The existing `search-favorites` and responsive reading journey now
+cancel and complete actual handle drags, observe the exact visible sequence and
+unchanged Person, physically click ordinary rows, and reopen that sequence.
+Compilation and invisible XAML loading do not establish those hosted interactions;
+all existing lane selections, budgets and matrices remain required.
+
+For durability and initialization, read [Favorites storage](workspace-storage-recovery.md#favorites-ordering-and-initialization).
+For portable order and whole-version choice, read [Favorites snapshots](workspace-synchronization.md#favorites-ordering-in-complete-snapshots).
+
 ## Browsing bookmarks and destinations
 
 Adaptive People navigation is observed through `WorkspaceViewModel.PeopleNavigation`
