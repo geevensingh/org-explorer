@@ -15,6 +15,57 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static partial class Program
 {
+    private static void RunHeldAdoptionDiagnosis(string executable, string root)
+    {
+        var source = Path.Combine(root, "diagnostic-adoption-source");
+        var settings = Path.Combine(root, "sqlite-app-settings");
+        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settings);
+        var expected = PrepareHeldAdoptionDiagnosis(source, root);
+        using var process = Launch(executable);
+        try
+        {
+            var window = Window(process);
+            SetSettingsVisible(window, true);
+            PickWorkspaceFolder(window, source);
+            AwaitRestoredWorkspace(window, source);
+            RunSnapshotSynchronizationJourney(window, source, root, expected, executable);
+            if (!process.HasExited) Close(process);
+        }
+        finally { StopApplication(process); }
+    }
+
+    private static LocalPersonJourney PrepareHeldAdoptionDiagnosis(string source, string root)
+    {
+        var photo = Path.Combine(root, "diagnostic-photo.png");
+        CreatePhotoFixture(photo);
+        LocalPersonJourney expected;
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(source) || !seed.ApplyImport(seed.PreviewImport(SearchImport("""
+                {"email":"avery@example.com","displayName":"Avery Example","officeNumber":"008C",
+                 "jobTitle":"Independent researcher","managerEmail":"morgan@example.com"},
+                {"email":"morgan@example.com","displayName":"Morgan Example","managerEmail":null}
+                """, 940)).Id) ||
+                !seed.EditPreferredName("avery@example.com", "Avery reference") ||
+                !seed.BeginProfileEdit("avery@example.com") || !seed.StageProfilePhoto(photo) || !seed.SaveProfileEdit())
+                throw new InvalidOperationException(seed.Status);
+            var note = seed.CreateTeamNote("morgan@example.com", "Exact former note", "Exact frozen writing") ??
+                throw new InvalidOperationException(seed.Status);
+            if (!seed.BeginProfileEdit("morgan@example.com") || !seed.StageProfileTeamName("Platform") ||
+                !seed.SaveProfileEdit() ||
+                !seed.ApplyImport(seed.PreviewImport(SearchImport(
+                    """{"email":"avery@example.com","managerEmail":null}""", 941)).Id))
+                throw new InvalidOperationException(seed.Status);
+            var capture = seed.GetHistoricalTeamContexts("avery@example.com").Single();
+            if (!seed.ApplyImport(seed.PreviewImport(SearchImport(
+                """{"email":"avery@example.com","managerEmail":"morgan@example.com"}""", 942)).Id))
+                throw new InvalidOperationException(seed.Status);
+            expected = new(0, capture.Id, note.Id, capture.TeamNotes.Single(item => item.Id == note.Id).Version,
+                Convert.ToHexString(SHA256.HashData(seed.GetPhoto("avery@example.com")!.Bytes.Span)), [], new { diagnosticOnly = true });
+        }
+        return expected;
+    }
+
     private static void VerifySnapshotSynchronization(Type windowType, string settings, Func<Window, string?> chooseFolder)
     {
         var source = Path.Combine(settings, "snapshot-source");

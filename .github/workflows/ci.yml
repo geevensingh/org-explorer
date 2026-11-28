@@ -186,7 +186,7 @@ jobs:
       matrix:
         scenario: [responsive-workspace, compatibility-settings]
     env:
-      DESKTOP_RESULTS_DIRECTORY: .ci-results\diagnostic-${{ matrix.scenario }}
+      DESKTOP_RESULTS_DIRECTORY: ${{ github.workspace }}\.ci-results\diagnostic-${{ matrix.scenario }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -202,7 +202,9 @@ jobs:
         if: ${{ matrix.scenario == 'responsive-workspace' }}
         run: dotnet tests\OrgExplorer.Desktop.Smoke\bin\Release\net10.0-windows\OrgExplorer.Desktop.Smoke.dll --prepare-high-resolution
       - name: Run only the failed journey
-        run: dotnet tests\OrgExplorer.Desktop.Smoke\bin\Release\net10.0-windows\OrgExplorer.Desktop.Smoke.dll src\OrgExplorer.Desktop\bin\Release\net10.0-windows\OrgExplorer.Desktop.exe ${{ matrix.scenario }}
+        run: |
+          $selector = if ('${{ matrix.scenario }}' -eq 'compatibility-settings') { '--diagnose-held-adoption' } else { '${{ matrix.scenario }}' }
+          dotnet tests\OrgExplorer.Desktop.Smoke\bin\Release\net10.0-windows\OrgExplorer.Desktop.Smoke.dll src\OrgExplorer.Desktop\bin\Release\net10.0-windows\OrgExplorer.Desktop.exe $selector
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
