@@ -6,21 +6,6 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      diagnose_desktop:
-        description: Temporary targeted desktop diagnosis only; not candidate acceptance
-        required: false
-        default: false
-        type: boolean
-      diagnose_rich_profile:
-        description: Select only the temporary rich profile diagnosis
-        required: false
-        default: false
-        type: boolean
-      diagnose_adoption_only:
-        description: Select only the temporary held-adoption diagnosis
-        required: false
-        default: false
-        type: boolean
       run_scale_verification:
         description: Run separate scale verification at this dispatch commit
         required: false
@@ -37,7 +22,6 @@ permissions:
 
 jobs:
   core:
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.diagnose_desktop }}
     name: Core and view models
     runs-on: windows-latest
     timeout-minutes: 5
@@ -61,7 +45,6 @@ jobs:
             .ci-results/core/*.trx
 
   filesystem:
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.diagnose_desktop }}
     name: Real filesystem persistence
     runs-on: windows-latest
     timeout-minutes: 11
@@ -85,7 +68,6 @@ jobs:
             .ci-results/filesystem/*.trx
 
   desktop:
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.diagnose_desktop }}
     name: Actual Windows desktop smoke (${{ matrix.partition }})
     runs-on: windows-latest
     timeout-minutes: 15
@@ -113,7 +95,6 @@ jobs:
             .ci-results/desktop-${{ matrix.partition }}/*.png
 
   high-resolution:
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.diagnose_desktop }}
     name: High-resolution Windows smoke (${{ matrix.partition }})
     runs-on: windows-latest
     timeout-minutes: 15
@@ -142,7 +123,7 @@ jobs:
 
   ci:
     name: CI
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || !inputs.diagnose_desktop) }}
+    if: ${{ always() }}
     needs: [core, filesystem, desktop, high-resolution]
     runs-on: windows-latest
     timeout-minutes: 2
@@ -171,94 +152,17 @@ jobs:
 
   scale-verification:
     name: Optional manual scale verification
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_scale_verification && !inputs.run_release_verification && !inputs.diagnose_desktop }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_scale_verification && !inputs.run_release_verification }}
     uses: ./.github/workflows/scale-verification.yml
     with:
       revision: ${{ github.sha }}
 
   release-verification:
     name: Optional product release rehearsal
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_release_verification && !inputs.diagnose_desktop }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_release_verification }}
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/release-verification.yml
     with:
       revision: ${{ github.sha }}
-
-  targeted-desktop-diagnosis:
-    name: Diagnostic only (${{ matrix.scenario }})
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnose_desktop && !inputs.diagnose_rich_profile }}
-    runs-on: windows-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: ${{ fromJSON(inputs.diagnose_adoption_only && '["compatibility-settings"]' || '["responsive-workspace","compatibility-settings"]') }}
-    env:
-      DESKTOP_RESULTS_DIRECTORY: ${{ github.workspace }}\.ci-results\diagnostic-${{ matrix.scenario }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-      - name: Build exact diagnostic source
-        run: |
-          dotnet build src\OrgExplorer.Desktop -c Release
-          if ($LASTEXITCODE -ne 0) { throw 'Product build failed.' }
-          dotnet build tests\OrgExplorer.Desktop.Smoke -c Release
-          if ($LASTEXITCODE -ne 0) { throw 'Harness build failed.' }
-      - name: Prepare isolated hosted display
-        if: ${{ matrix.scenario == 'responsive-workspace' }}
-        run: dotnet tests\OrgExplorer.Desktop.Smoke\bin\Release\net10.0-windows\OrgExplorer.Desktop.Smoke.dll --prepare-high-resolution
-      - name: Run only the failed journey
-        run: |
-          $selector = if ('${{ matrix.scenario }}' -eq 'compatibility-settings') { '--diagnose-held-adoption' } else { '${{ matrix.scenario }}' }
-          dotnet tests\OrgExplorer.Desktop.Smoke\bin\Release\net10.0-windows\OrgExplorer.Desktop.Smoke.dll src\OrgExplorer.Desktop\bin\Release\net10.0-windows\OrgExplorer.Desktop.exe $selector
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() }}
-        with:
-          name: diagnostic-${{ matrix.scenario }}-${{ github.sha }}-${{ github.run_attempt }}
-          path: .ci-results\diagnostic-${{ matrix.scenario }}
-
-  targeted-profile-diagnosis:
-    name: Diagnostic only (rich profile)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnose_desktop && inputs.diagnose_rich_profile }}
-    runs-on: windows-latest
-    timeout-minutes: 11
-    env:
-      DESKTOP_RESULTS_DIRECTORY: ${{ github.workspace }}\.ci-results\diagnostic-rich-profile
-      UI_SCALE_REVISION: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-      - name: Build exact diagnostic source
-        run: |
-          dotnet build src\OrgExplorer.Desktop -c Release
-          if ($LASTEXITCODE -ne 0) { throw 'Product build failed.' }
-          dotnet build tests\OrgExplorer.Desktop.Smoke -c Release
-          if ($LASTEXITCODE -ne 0) { throw 'Harness build failed.' }
-      - name: Prepare isolated hosted display
-        run: dotnet tests\OrgExplorer.Desktop.Smoke\bin\Release\net10.0-windows\OrgExplorer.Desktop.Smoke.dll --prepare-high-resolution
-      - name: Bind exact diagnostic source
-        run: |
-          $bindings = @{
-            UI_SCALE_SOURCE_TREE = 'HEAD:src'
-            UI_SCALE_TEST_TREE = 'HEAD:tests'
-            UI_SCALE_ENG_TREE = 'HEAD:eng'
-            UI_SCALE_WORKFLOW_BLOB = 'HEAD:.github/workflows/scale-verification.yml'
-          }
-          foreach ($name in $bindings.Keys) {
-            $identity = git rev-parse $bindings[$name]
-            if ($LASTEXITCODE -ne 0) { throw "Missing diagnostic source identity: $name" }
-            "$name=$identity" >> $env:GITHUB_ENV
-          }
-      - name: Run only actual rich profile saves
-        run: dotnet tests\OrgExplorer.Desktop.Smoke\bin\Release\net10.0-windows\OrgExplorer.Desktop.Smoke.dll src\OrgExplorer.Desktop\bin\Release\net10.0-windows\OrgExplorer.Desktop.exe --diagnose-rich-profile
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() }}
-        with:
-          name: diagnostic-rich-profile-${{ github.sha }}-${{ github.run_attempt }}
-          path: .ci-results\diagnostic-rich-profile

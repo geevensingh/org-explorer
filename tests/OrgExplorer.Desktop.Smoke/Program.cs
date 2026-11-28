@@ -66,12 +66,6 @@ internal static partial class Program
                 return VerifyHostedCutoverContracts(executable, VerifyRetainedInheritedTeamNoteMode);
             if (args.Length == 2 && args[1] == "--verify-people-opening")
                 return VerifyHostedCutoverContracts(executable, VerifyAutomaticPeopleReading);
-            if (args.Length == 2 && args[1] == "--verify-held-adoption-fixture")
-                return VerifyHostedCutoverContracts(executable, (_, root) =>
-                {
-                    PrepareHeldAdoptionDiagnosis(Path.Combine(root, "diagnostic-source"), root);
-                    Console.WriteLine("PASS: diagnostic adoption seed has a real photo, reporting history and frozen note version.");
-                });
             if (args.Length == 2 && args[1] == "--verify-actual39-functional")
                 return VerifyHostedCutoverContracts(executable, VerifyActual39FunctionalContracts);
             if (args.Length == 2 && args[1] == "--verify-note-read-demand")
@@ -140,21 +134,12 @@ internal static partial class Program
             };
             if (!selection.All.Order().SequenceEqual(actions.Keys.Order()))
                 throw new InvalidOperationException("The desktop manifests and real scenario implementations differ.");
-            var diagnoseHeldAdoption = args.Length == 2 && args[1] == "--diagnose-held-adoption";
-            if (diagnoseHeldAdoption)
-                actions.Add("diagnostic-held-adoption", root => RunHeldAdoptionDiagnosis(executable, root));
-            var diagnoseRichProfile = args.Length == 2 && args[1] == "--diagnose-rich-profile";
-            if (diagnoseRichProfile)
-                actions.Add("diagnostic-rich-profile", root => RunRichProfileDiagnosis(executable, root));
             if (installer) actions.Add("installer-" + args[2], root =>
             {
                 if (args[2] == "update") RunInstalledAutomaticUpdate(args, root);
                 else RunInstallerFlow(args, root);
             });
-            var selected = installer ? ["installer-" + args[2]] : diagnoseHeldAdoption
-                ? ["diagnostic-held-adoption"] : diagnoseRichProfile
-                ? ["diagnostic-rich-profile"] : selection.Select(args.Length == 1 ? null : args[1]);
-            if (diagnoseRichProfile) HostedDisplayPreparation.Verify(new WindowsHostedDisplay().Read());
+            var selected = installer ? ["installer-" + args[2]] : selection.Select(args.Length == 1 ? null : args[1]);
             if (selected.Intersect(selection.HighResolution.Concat(selection.Scale)).Any())
                 HostedDisplayPreparation.Verify(new WindowsHostedDisplay().Read());
             var results = Path.GetFullPath(Environment.GetEnvironmentVariable("DESKTOP_RESULTS_DIRECTORY") ??
