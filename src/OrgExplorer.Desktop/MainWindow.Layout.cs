@@ -281,7 +281,7 @@ public partial class MainWindow
             else
             {
                 expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
-                row = RevealReportingRow(email);
+                row = FindReportingRow(email, realize: true);
             }
             if (row is null)
             {
@@ -292,13 +292,19 @@ public partial class MainWindow
             // Expanded realization can publish its scroll extent after the current layout callback.
             Dispatcher.BeginInvoke(() =>
             {
-                if (!IsPeopleRevealCurrent(request, email) ||
-                    row is TreeViewItem treeRow &&
-                        (treeRow.DataContext is not ReportingNode node ||
-                            !node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase)))
+                if (!IsPeopleRevealCurrent(request, email))
                 {
                     ObservePeopleReveal("scroll-callback-rejected", email, row, request);
                     return;
+                }
+                if (row is TreeViewItem)
+                {
+                    row = FindReportingRow(email, realize: false);
+                    if (row is null || !row.IsDescendantOf(PeopleList))
+                    {
+                        StatusText.Text = "The Person is open, but their People row could not be revealed. Reopen People to try again.";
+                        return;
+                    }
                 }
                 // Preserve leading-edge reveal without including the expanded subtree or trailing blank width.
                 var target = new Rect(0, 0, 1, Math.Min(28, row.ActualHeight));
@@ -330,7 +336,7 @@ public partial class MainWindow
         workflow.IsWorkspaceCurrent && workflow.PeopleNavigation.IsBrowsing && !workflow.IsImportOpen &&
         ExplorerPanel.Visibility == Visibility.Visible && PeoplePanel.Visibility == Visibility.Visible;
 
-    private TreeViewItem? RevealReportingRow(string email)
+    private TreeViewItem? FindReportingRow(string email, bool realize)
     {
         var path = new Stack<string>();
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -344,22 +350,28 @@ public partial class MainWindow
             var index = parent.Items.Cast<ReportingNode>().ToList().FindIndex(n =>
                 n.Person.Email.Equals(person, StringComparison.OrdinalIgnoreCase));
             if (index < 0) return null;
-            parent.ApplyTemplate();
-            parent.UpdateLayout();
-            if (parent.ItemContainerGenerator.ContainerFromIndex(index) is not TreeViewItem)
+            if (realize)
             {
-                FindItemsHost(parent, parent)?.BringIndexIntoViewPublic(index);
+                parent.ApplyTemplate();
                 parent.UpdateLayout();
+                if (parent.ItemContainerGenerator.ContainerFromIndex(index) is not TreeViewItem)
+                {
+                    FindItemsHost(parent, parent)?.BringIndexIntoViewPublic(index);
+                    parent.UpdateLayout();
+                }
             }
             if (parent.ItemContainerGenerator.ContainerFromIndex(index) is not TreeViewItem container) return null;
-            var wasLoading = loading;
-            loading = true;
-            try
+            if (realize)
             {
-                container.IsExpanded = expandedPeople.Contains(person);
-                container.IsSelected = path.Count == 0;
+                var wasLoading = loading;
+                loading = true;
+                try
+                {
+                    container.IsExpanded = expandedPeople.Contains(person);
+                    container.IsSelected = path.Count == 0;
+                }
+                finally { loading = wasLoading; }
             }
-            finally { loading = wasLoading; }
             row = container;
             parent = container;
         }

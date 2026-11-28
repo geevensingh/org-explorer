@@ -2752,6 +2752,7 @@ internal static partial class Program
     {
         VerifyAutomaticRefreshSearch(windowType, root, compact: false);
         VerifyAutomaticRefreshSearch(windowType, root, compact: true);
+        VerifyAutomaticRefreshSearch(windowType, root, compact: true, recycleDeferredReveal: true);
         VerifyAutomaticRefreshSearch(windowType, root, compact: false, reviewedImport: true);
         foreach (var historical in new[] { false, true })
             foreach (var import in new[] { false, true })
@@ -2907,10 +2908,12 @@ internal static partial class Program
         }
     }
 
-    private static void VerifyAutomaticRefreshSearch(Type windowType, string root, bool compact, bool reviewedImport = false)
+    private static void VerifyAutomaticRefreshSearch(Type windowType, string root, bool compact, bool reviewedImport = false,
+        bool recycleDeferredReveal = false)
     {
         var path = Path.Combine(root, reviewedImport ? "refresh-search-reviewed" :
             compact ? "refresh-search-compact" : "refresh-search-wide");
+        if (recycleDeferredReveal) path += "-recycled-reveal";
         using (var seed = ApplicationWorkflow.CreateFileBacked())
             if (!seed.OpenWorkspace(path) || !seed.ApplyImport(seed.PreviewImport(SearchImport("""
                 {"email":"former@example.com","displayName":"Needle","managerEmail":null,"archived":true}
@@ -2999,7 +3002,35 @@ internal static partial class Program
                 model.PersonNotesView.OwnerEmail != "shallow@example.com" || model.TeamNotesView.OwnerEmail != "shallow@example.com" ||
                 model.ProfileEdit is not null || model.PersonNotesView.IsEditing || model.TeamNotesView.IsEditing)
                 throw new InvalidOperationException("Automatic refresh activated a search match or failed to open ordinary Person reading.");
+            var revealRequests = 0;
+            Control<TreeView>("PeopleList").AddHandler(FrameworkElement.RequestBringIntoViewEvent,
+                new RequestBringIntoViewEventHandler((_, args) =>
+                {
+                    if (args.OriginalSource is TreeViewItem { DataContext: ReportingNode requested } &&
+                        requested.Person.Email == "shallow@example.com" && !args.TargetRect.IsEmpty)
+                        revealRequests++;
+                }), true);
             Control<TextBox>("SearchQuery").Text = "";
+            if (recycleDeferredReveal)
+            {
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+                var tree = Control<TreeView>("PeopleList");
+                var manager = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "z-root@example.com");
+                var container = tree.ItemContainerGenerator.ContainerFromItem(manager) as TreeViewItem ??
+                    throw new InvalidOperationException("The deferred-reveal Manager was not realized before recycling.");
+                var selected = manager.Reports.Single(node => node.Person.Email == "shallow@example.com");
+                var original = container.ItemContainerGenerator.ContainerFromItem(selected) as TreeViewItem ??
+                    throw new InvalidOperationException("The deferred selected row was not realized before recycling.");
+                ((IItemContainerGenerator)container.ItemContainerGenerator).RemoveAll();
+                container.InvalidateMeasure();
+                Layout();
+                var replacement = container.ItemContainerGenerator.ContainerFromItem(selected) as TreeViewItem ??
+                    throw new InvalidOperationException("The deferred-reveal replacement was not realized after layout.");
+                if (ReferenceEquals(original, replacement))
+                    throw new InvalidOperationException("The deferred-reveal regression did not replace its actual WPF container.");
+                replacement.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+            }
             PumpUntil(() =>
             {
                 Layout();
@@ -3013,6 +3044,8 @@ internal static partial class Program
                 return !bounds.IsEmpty && bounds.Left >= 0 && bounds.Right <= tree.ActualWidth &&
                     bounds.Top >= 0 && bounds.Bottom <= tree.ActualHeight;
             });
+            if (recycleDeferredReveal && revealRequests != 1)
+                throw new InvalidOperationException($"Deferred selected-header reveal must issue its single original request after recycling; observed {revealRequests}.");
             var ancestor = VisualDescendants(Control<TreeView>("PeopleList")).OfType<TreeViewItem>().Single(item =>
                 item.DataContext is ReportingNode node && node.Person.Email == "z-root@example.com");
             if (!ancestor.IsExpanded || !saved.SequenceEqual(File.ReadAllBytes(preferences)) ||

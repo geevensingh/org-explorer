@@ -53,6 +53,15 @@ through the real compiled New-note action before invalid editing, rather than
 assuming a synthetic selection of an already automatically selected Person
 loads a note created directly through the workflow.
 
+The automatic refresh/search-clear replay also recycles the actual selected
+WPF container between the Loaded realization and its queued ContextIdle scroll.
+The original request must resolve the current already-realized container and
+reveal its selected header once, without another realization, expansion,
+selection or corrective scroll. Native compact layout can replace that first
+container while the People width settles; a retained stale container is not
+the current Person row. The exact header, ancestor, writing and preference
+assertions and original observation deadline remain.
+
 ## Grouped Person search and retained writing
 
 The bounded shared-Team-note excerpt regression measures allocations through

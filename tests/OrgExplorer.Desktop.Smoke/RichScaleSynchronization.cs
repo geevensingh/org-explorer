@@ -278,6 +278,7 @@ internal static partial class Program
             Console.WriteLine($"[DEBUG-release-profile] phase={phase}; sample={sample}; invokeMs={invokeMs:F3}; " +
                 $"firstExactReadingMs={firstExactReadingMs:F3}; valueProbeMs={valueProbeMs:F3}; " +
                 $"acceptanceProbeMs={acceptanceProbeMs:F3}; polls={polls}; totalMs={samples[^1]:F3}");
+            Console.WriteLine($"[DEBUG-release-profile-work] sample={sample}; {edit.Current.HelpText}");
             requireHeldExport?.Invoke();
             expected = expected with { OfficeNumber = requestedValue };
             var verification = Stopwatch.StartNew();
