@@ -103,13 +103,18 @@ public sealed class NoteDraftPersistenceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(NoteScope.Person)]
-    [InlineData(NoteScope.Team)]
-    public async Task Commit_and_followup_read_failure_reports_unknown_not_definite_noncommit_and_blocks_replacement_writes(NoteScope scope)
+    [InlineData(NoteScope.Person, 0)]
+    [InlineData(NoteScope.Team, 0)]
+    [InlineData(NoteScope.Person, 3200)]
+    [InlineData(NoteScope.Team, 3200)]
+    public async Task Commit_and_followup_read_failure_reports_unknown_not_definite_noncommit_and_blocks_replacement_writes(
+        NoteScope scope, int retryDelayMilliseconds)
     {
         using var boundary = new CommitAndReadRefusal(folder);
-        var workflow = ApplicationWorkflow.CreateFileBacked(fileObserver: boundary);
-        using var app = new WorkspaceViewModel(workflow);
+        var clock = new FaultOutcomeClock();
+        var workflow = ApplicationWorkflow.CreateFileBacked(timeProvider: clock, fileObserver: boundary);
+        // Fault classification and explicit recovery are not elapsed-request contracts.
+        using var app = new WorkspaceViewModel(workflow, timeProvider: clock);
         Assert.True(app.OpenWorkspace(folder), app.Status);
         Assert.True(app.ApplyImport(app.PreviewImport(Population).Id), app.Status);
         var original = Assert.IsType<NoteDraft>(app.SaveNoteDraft(app.BeginNoteDraft(scope, Owner)!, "Original", "Saved writing"));
@@ -157,6 +162,7 @@ public sealed class NoteDraftPersistenceTests : IDisposable
             Assert.Equal("Saved writing", reopened.BeginNoteDraft(scope, Owner, original.Id)!.Markdown);
         }
         Assert.True(app.ReconcileLocalSaves(), app.Status);
+        boundary.DelayNextCommitMilliseconds = retryDelayMilliseconds;
         Assert.True(await app.RetryNoteDraftAsync(scope, original.Id).WaitAsync(TimeSpan.FromSeconds(5)), app.Status);
         using var saved = ApplicationWorkflow.CreateFileBacked();
         Assert.True(saved.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), saved.Status);
@@ -413,6 +419,11 @@ public sealed class NoteDraftPersistenceTests : IDisposable
         public void Dispose() { Release.Set(); Entered.Dispose(); Release.Dispose(); }
     }
 
+    private sealed class FaultOutcomeClock : TimeProvider
+    {
+        public override long GetTimestamp() => 0;
+    }
+
     private sealed class CommitAndReadRefusal(string workspace) : IWorkspaceFileObserver, IDisposable
     {
         private readonly WorkspaceFixtures.WalCommitRefusal commit = new(workspace);
@@ -421,9 +432,15 @@ public sealed class NoteDraftPersistenceTests : IDisposable
         public bool ActualCommitFailed => commit.ActualCommitFailed;
         public int CommitAttempts => commit.CommitAttempts;
         public bool ReadBlocked => blockedRead is not null;
+        public int DelayNextCommitMilliseconds;
         public void Observe(WorkspaceFileEffect effect) { }
         public void ObservePhase(WorkspaceStoragePhase phase)
         {
+            if (phase.Name == "local-sqlite-commit" && phase.Kind == WorkspaceStoragePhaseKind.Begin)
+            {
+                var delay = Interlocked.Exchange(ref DelayNextCommitMilliseconds, 0);
+                if (delay > 0) Thread.Sleep(delay);
+            }
             commit.ObservePhase(phase);
             if (!ActualCommitFailed || phase.Name != "local-sqlite-commit" ||
                 phase.Kind != WorkspaceStoragePhaseKind.Failed) return;

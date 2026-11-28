@@ -92,6 +92,14 @@ continuation observed `IsSaving`. Both scopes retain their original five-second
 admission wait, exact newer/other-owner writing, restart refusal and reopen
 checks, including two-second delayed continuations. Its held structural request
 uses the existing test-only clock; production busy/stall/latency tests are unchanged.
+The Commit-plus-followup-read refusal contract likewise controls only its
+structural request clock while exercising real WAL failure, byte-range read
+refusal, unknown-outcome retention and explicit recovery/retry. A3200ms retry
+Commit delay reproduces an unrelated elapsed-request stall with the normal
+clock; controlled-clock cases retain both scopes and every failure/nonoverwrite/
+reopen assertion under the same five-second waits. Separate real-clock queued
+creation still must stall before writer admission; production three-second
+rules and one-second durability remain unchanged.
 The in-memory refresh/error-retention contract controls only its view-model
 request clock. Its two-scope delayed-validation cases hold the real public save
 boundary beyond three wall-clock seconds, then require the actual invalid-title
