@@ -28,6 +28,16 @@ internal static partial class Program
             if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility != Visibility.Visible ||
                 ((FrameworkElement)window.FindName("ExplorerPanel")).Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("First launch must present usable Settings, not empty Explorer.");
+            ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Explicit first-run Settings preparation did not close Settings.");
+            ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var settled = false;
+            window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.ContextIdle);
+            PumpUntil(() => settled);
+            if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility != Visibility.Visible ||
+                FocusManager.GetFocusedElement(window) is not Button { Name: "OpenWorkspaceButton" })
+                throw new InvalidOperationException("The profile-journey first-run Settings gesture lost OpenWorkspace.");
             window.Close();
             window = null;
             VerifyCompiledPendingOpening(type, isolated);

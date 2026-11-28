@@ -1125,6 +1125,7 @@ internal static partial class Program
                     throw;
                 }
                 if (Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Collapsed ||
+                    Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Visible ||
                     Control<TextBlock>("Email").Text != "avery@example.com" ||
                     NoteControl<TextBox>("MarkdownEditor").Text != "# Retained unsaved note" ||
                     !status.Text.Contains("Person note", StringComparison.Ordinal) || Directory.Exists(blockedFolder) ||

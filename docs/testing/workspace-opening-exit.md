@@ -26,6 +26,10 @@ the existing full `--verify-profile-refresh` selection. Remembered-Workspace
 compiled picker preparation now settles the actual Loaded lifecycle before
 entering Settings; it does not set view state to bypass the gate.
 These isolated fixtures disable startup update checks before replaying Loaded.
+The first-run gesture contract explicitly closes the initially visible Settings
+before testing its deliberate reopening and focus destination. The compiled
+retained-note picker contract requires Explorer itself to be visible after a
+rejected switch, not just unchanged text on collapsed controls.
 
 The existing hosted `compatibility-settings` journey also requires first-run
 Settings and a representative native opening host using the same compiled
@@ -34,6 +38,10 @@ the first rendered frame, pointer/keyboard exclusion, Details/Copy, focus and
 normal restored browsing. First-frame JSON and named opening captures are
 hosted evidence only; invisible success does not attest to them. Scenario
 selections, ordinary fixtures and whole-execution budgets are unchanged.
+`OpeningWindowDiscoveryTests` replays the failed hosted opening window's captured
+control IDs through the real runner readiness predicate. Only the held-opening
+host opts into loading-window discovery; ordinary callers still require Settings
+chrome before interacting with Explorer.
 
 This first unmerged slice intentionally has no Cancel control. Cooperative
 cancellation and full Settings recovery remain later slices of #170, not

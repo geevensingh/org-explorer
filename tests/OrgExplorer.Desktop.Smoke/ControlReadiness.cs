@@ -2,6 +2,9 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static class ControlReadiness
 {
+    internal static bool IsApplicationWindow(Func<string, bool> containsControl, bool allowOpening = false) =>
+        containsControl("OpenSettings") || allowOpening && containsControl("WorkspaceOpening");
+
     internal static TControl AwaitControl<TControl>(Func<TControl> find, Func<TControl, bool> isReady,
         Action<Func<bool>> awaitState) where TControl : class
     {

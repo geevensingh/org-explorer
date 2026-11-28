@@ -202,7 +202,7 @@ internal static partial class Program
         catch (InvalidOperationException) { /* A using-scoped scenario already disposed this process. */ }
     }
 
-    internal static AutomationElement Window(Process process)
+    internal static AutomationElement Window(Process process, bool allowOpening = false)
     {
         AutomationElement? window = null;
         Await(() =>
@@ -211,8 +211,9 @@ internal static partial class Program
             if (process.HasExited) throw new InvalidOperationException($"App exited with {process.ExitCode}.");
             window = AutomationElement.RootElement.FindFirst(TreeScope.Children,
                 new PropertyCondition(AutomationElement.ProcessIdProperty, process.Id));
-            return window is not null && window.FindFirst(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.AutomationIdProperty, "OpenSettings")) is not null;
+            return window is not null && ControlReadiness.IsApplicationWindow(id =>
+                window.FindFirst(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, id)) is not null, allowOpening);
         });
         ((WindowPattern)window!.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Maximized);
         return window!;

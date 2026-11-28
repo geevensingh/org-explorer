@@ -72,6 +72,7 @@ public partial class MainWindow
             return;
         }
         SettingsPanel.Visibility = Visibility.Collapsed;
+        UpdateMainViews();
         if (!TryLeaveLocalEdits()) return;
         var previousSettings = SettingsPanel.Visibility;
         BeginOpeningView(path, mode);

@@ -33,7 +33,7 @@ internal static partial class Program
         Applications.Add(process);
         try
         {
-            var window = Window(process);
+            var window = Window(process, allowOpening: true);
             Await(() => entered.WaitOne(0) && File.Exists(Path.Combine(fixture, "first-frame.json")));
             using var frame = JsonDocument.Parse(File.ReadAllText(Path.Combine(fixture, "first-frame.json")));
             if (!frame.RootElement.GetProperty("openingVisible").GetBoolean() ||
