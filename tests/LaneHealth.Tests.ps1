@@ -517,7 +517,7 @@ try {
     $core = Join-Path $evidence 'core-attempt-1'
     New-Item -ItemType Directory -Path $core | Out-Null
     $companions = @('CiGate', 'CiRunner', 'FilesystemHealth', 'LaneHealth', 'MixedHealth', 'ImplementationBaseline',
-        'DocumentationHandoff', 'DraftDiscard', 'Performance', 'HostedCleanup', 'NonUiCohort', 'DesktopResults', 'UiScale', 'Release',
+        'DocumentationHandoff', 'TestingDocumentation', 'DraftDiscard', 'Performance', 'HostedCleanup', 'NonUiCohort', 'DesktopResults', 'UiScale', 'Release',
         'Release.Gates', 'Release.Publication', 'Release.Renewal', 'Release.Workflow', 'Release.Payload',
         'Update.TrustLifetime', 'ApplicationIcon')
     $execution = @{
@@ -546,9 +546,25 @@ try {
     $saved = (git --git-dir=$remote show refs/heads/ci-health-data:lanes/51/1/core.json) -join "`n" | ConvertFrom-Json -AsHashtable
     Assert ($saved.validation -ceq 'success' -and $saved.measurements.executionSeconds -eq 120 -and
         $saved.measurements.headroomSeconds -eq 180 -and $saved.tests.total -eq 1 -and
-        $saved.measurements.steps[2].name -ceq 'CiGate.Tests.ps1') 'Core lost complete runner/companion evidence.'
+        ($saved.measurements.steps.name -join "`n") -ceq
+            ((@('restore', 'test') + @($companions | ForEach-Object { "$_.Tests.ps1" })) -join "`n")) `
+        'Core lost complete runner/companion evidence.'
     Assert ($saved.timingHealth -ceq 'unbaselined' -and $null -eq $saved.reference -and
         $observed.summary.Contains('Core and view models') -and $observed.summary.Contains('observation only')) 'Core invented comparative health.'
+    $completeCoreSteps = $execution.steps
+    try {
+        $execution.steps = @($execution.steps | Where-Object name -CNE 'TestingDocumentation.Tests.ps1')
+        $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
+        $missingDocumentation = (Observe).records[0]
+        Assert ($missingDocumentation.validation -ceq 'incomplete' -and
+            $missingDocumentation.runnerOutcome -ceq 'success' -and
+            $missingDocumentation.runnerComplete -and
+            [int](git --git-dir=$remote rev-list --count refs/heads/ci-health-data) -eq $publicationCount) `
+            'A green core worker concealed its missing documentation companion or rewrote prior history.'
+    } finally {
+        $execution.steps = $completeCoreSteps
+        $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
+    }
     $execution.configuration.coreContracts = @{
         scheduling = 'bounded-process-queue-v1'; maxParallelism = 2
         manifest = 'core-contracts-v1'; process = 'pwsh-no-profile'; ownership = 'windows-job-admission-v1'
