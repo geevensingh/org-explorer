@@ -1215,47 +1215,62 @@ public sealed partial class SqliteWorkspaceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(NoteScope.Person)]
-    [InlineData(NoteScope.Team)]
-    public async Task Pending_creation_and_newer_typing_survive_actual_Person_switches_and_late_commit(NoteScope scope)
+    [InlineData(NoteScope.Person, 0)]
+    [InlineData(NoteScope.Team, 0)]
+    [InlineData(NoteScope.Person, 2000)]
+    [InlineData(NoteScope.Team, 2000)]
+    public async Task Pending_creation_and_newer_typing_survive_actual_Person_switches_and_late_commit(
+        NoteScope scope, int continuationDelayMilliseconds)
     {
-        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
+        using var boundary = new CommitBoundary();
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(fileObserver: boundary),
+            timeProvider: new SaveClock());
         Assert.True(app.OpenWorkspace(Workspace, WorkspaceOpenMode.OpenOrCreate), app.Status);
         Assert.True(app.ApplyImport(app.PreviewImport(Initial).Id), app.Status);
         Assert.True(app.NavigatePerson("manager@example.com"), app.Status);
-        using var held = new SqliteConnection($"Data Source={Path.Combine(Workspace, "workspace.sqlite")};Pooling=False");
-        held.Open();
-        using var transaction = held.BeginTransaction();
-        var first = Assert.IsType<NoteDraft>(app.CreateOwnedNoteDraft(scope, "manager@example.com"));
-        Assert.True(app.GetOwnedNotesView(scope).IsEditing);
-        Assert.Equal(first.Id, app.GetOwnedNotesView(scope).SelectedNote!.Id);
-        app.UpdateNoteDraft(scope, first.Id, "First request", "First body");
-        await WaitUntil(() => app.GetRetainedNoteDraft(scope, first.Id)?.IsSaving == true);
-        app.UpdateNoteDraft(scope, first.Id, "Newest title", "Typed while the first commit was waiting");
-        Assert.False(app.CanSafelyClose);
-        var restarted = false;
-        Assert.False(app.RestartWhenSafe(_ => restarted = true));
-        Assert.False(restarted);
-        Assert.True(app.NavigatePerson("report@example.com"), app.Status);
-        var second = Assert.IsType<NoteDraft>(app.CreateOwnedNoteDraft(scope, "report@example.com"));
-        app.UpdateNoteDraft(scope, second.Id, "Report context", "Distinct report writing");
-        Assert.True(app.NavigatePerson("manager@example.com"), app.Status);
-        Assert.Equal(first.Id, app.GetOwnedNotesView(scope).SelectedNote!.Id);
-        Assert.Equal("Newest title", app.GetOwnedNotesView(scope).SelectedNote!.Title);
-        Assert.Equal("Typed while the first commit was waiting", app.GetOwnedNotesView(scope).SelectedNote!.Markdown);
-        Assert.True(app.GetOwnedNotesView(scope).IsEditing);
-        Assert.True(app.GetOwnedNotesView(scope).HasUnsavedChanges);
-        transaction.Commit();
-        Assert.True(await app.FlushNoteDraftsAsync(), app.Status);
-        Assert.False(app.GetOwnedNotesView(scope).HasUnsavedChanges);
-        Assert.True(app.CanSafelyClose, app.Status);
-        using var reopened = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
-        Assert.True(reopened.OpenWorkspace(Workspace, WorkspaceOpenMode.ExistingOnly), reopened.Status);
-        Assert.Equal("Typed while the first commit was waiting", reopened.BeginNoteDraft(scope, "manager@example.com", first.Id)!.Markdown);
-        Assert.Equal("Distinct report writing", reopened.BeginNoteDraft(scope, "report@example.com", second.Id)!.Markdown);
-        Assert.Single(scope == NoteScope.Person ? reopened.GetPersonNotes("manager@example.com").Select(n => n.Id) :
-            reopened.GetTeamNotes("manager@example.com").Select(n => n.Id));
-        Assert.Null(reopened.BeginNoteDraft(scope, "report@example.com", first.Id));
+        // Hold the actual Commit, not a busy-timeout interval that can disappear before observation.
+        boundary.Hold = true;
+        try
+        {
+            var first = Assert.IsType<NoteDraft>(app.CreateOwnedNoteDraft(scope, "manager@example.com"));
+            Assert.True(app.GetOwnedNotesView(scope).IsEditing);
+            Assert.Equal(first.Id, app.GetOwnedNotesView(scope).SelectedNote!.Id);
+            app.UpdateNoteDraft(scope, first.Id, "First request", "First body");
+            if (continuationDelayMilliseconds > 0) await Task.Delay(continuationDelayMilliseconds);
+            await WaitUntil(() => app.GetRetainedNoteDraft(scope, first.Id)?.IsSaving == true);
+            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(5)), "The actual Commit was not admitted.");
+            Assert.False(boundary.Release.IsSet);
+            app.UpdateNoteDraft(scope, first.Id, "Newest title", "Typed while the first commit was waiting");
+            Assert.False(app.CanSafelyClose);
+            var restarted = false;
+            Assert.False(app.RestartWhenSafe(_ => restarted = true));
+            Assert.False(restarted);
+            Assert.True(app.NavigatePerson("report@example.com"), app.Status);
+            var second = Assert.IsType<NoteDraft>(app.CreateOwnedNoteDraft(scope, "report@example.com"));
+            app.UpdateNoteDraft(scope, second.Id, "Report context", "Distinct report writing");
+            Assert.True(app.NavigatePerson("manager@example.com"), app.Status);
+            Assert.Equal(first.Id, app.GetOwnedNotesView(scope).SelectedNote!.Id);
+            Assert.Equal("Newest title", app.GetOwnedNotesView(scope).SelectedNote!.Title);
+            Assert.Equal("Typed while the first commit was waiting", app.GetOwnedNotesView(scope).SelectedNote!.Markdown);
+            Assert.True(app.GetOwnedNotesView(scope).IsEditing);
+            Assert.True(app.GetOwnedNotesView(scope).HasUnsavedChanges);
+            boundary.Release.Set();
+            Assert.True(await app.FlushNoteDraftsAsync(), app.Status);
+            Assert.False(app.GetOwnedNotesView(scope).HasUnsavedChanges);
+            Assert.True(app.CanSafelyClose, app.Status);
+            using var reopened = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
+            Assert.True(reopened.OpenWorkspace(Workspace, WorkspaceOpenMode.ExistingOnly), reopened.Status);
+            Assert.Equal("Typed while the first commit was waiting", reopened.BeginNoteDraft(scope, "manager@example.com", first.Id)!.Markdown);
+            Assert.Equal("Distinct report writing", reopened.BeginNoteDraft(scope, "report@example.com", second.Id)!.Markdown);
+            Assert.Single(scope == NoteScope.Person ? reopened.GetPersonNotes("manager@example.com").Select(n => n.Id) :
+                reopened.GetTeamNotes("manager@example.com").Select(n => n.Id));
+            Assert.Null(reopened.BeginNoteDraft(scope, "report@example.com", first.Id));
+        }
+        finally
+        {
+            boundary.Release.Set();
+            await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
     }
 
     private static async Task WaitUntil(Func<bool> predicate)

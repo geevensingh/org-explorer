@@ -85,6 +85,13 @@ No observer, proxy, delay, retry, status query or I/O probe enters that measured
 path. It is a completed public-read boundary, not an instrumented physical
 Commit. Reporting faults remain secondary; the historical refusal is not
 diagnosed, waived or reclassified.
+The pending-creation/Person-switch contract holds the real first SQLite Commit
+through the existing file observer instead of an external writer transaction.
+The latter could expire the one-second busy interval before a delayed test
+continuation observed `IsSaving`. Both scopes retain their original five-second
+admission wait, exact newer/other-owner writing, restart refusal and reopen
+checks, including two-second delayed continuations. Its held structural request
+uses the existing test-only clock; production busy/stall/latency tests are unchanged.
 The in-memory refresh/error-retention contract controls only its view-model
 request clock. Its two-scope delayed-validation cases hold the real public save
 boundary beyond three wall-clock seconds, then require the actual invalid-title
