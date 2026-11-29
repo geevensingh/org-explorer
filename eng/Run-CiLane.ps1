@@ -33,8 +33,11 @@ if ($Lane -ceq 'core') {
     $corePolicy = Get-ApprovedCoreTimingPolicy (Get-SourceTimingPolicyVersion $coreRevision -Core)
 }
 $ceilingSeconds = if ($CoreCapacityDiagnostic) { 900 } elseif ($Lane -eq 'core') { $corePolicy.safetySeconds } `
-    elseif ($Lane -in @('desktop', 'high-resolution')) { 900 } else { 660 }
+    elseif ($Lane -eq 'high-resolution') { 1800 } elseif ($Lane -eq 'desktop') { 900 } else { 660 }
 if ($CoreCapacityDiagnostic) { Write-Host 'DIAGNOSTIC ONLY: 300s goal, bounded 900s observation; this run cannot accept a candidate or supply a baseline.' }
+if ($Lane -eq 'high-resolution') {
+    Write-Host 'TEMPORARY HEADROOM: high-resolution whole execution1800s (original900s); not a root-cause repair.'
+}
 $env:SCALE_TIMING_FILE = Join-Path $results 'scale-measurements.log'
 $updateFixture = $null
 $previousUpdateFixture = $env:ORG_EXPLORER_UPDATE_FIXTURE

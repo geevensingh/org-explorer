@@ -264,6 +264,13 @@ exact owner/data/reopen and lifetime assertions, and the original suite budgets.
 Profile-save and small-fixture first-commit one-second enforcement, the
 queue-inclusive three-second stall, and held-adoption capture proof are unchanged.
 
+That paragraph retains the original2026-11-24 acceptance decision. On2026-11-29
+the owner separately allowed the small filesystem continuous-typing test's
+first completed independent durable read within2s instead of1s, retaining the1s
+goal, all25 edits and exact reopen. Its queued-note fixture admission now waits10s
+instead of5s; production autosave/busy/stall timers are unchanged. See
+[current note-writing tolerances](testing/note-writing.md).
+
 The local-durability target includes save scheduling and queueing, and applies
 while typing continues, not only after typing stops. Sync/provider delivery time
 is not part of local-save latency. Bulk import and initial loading have separate

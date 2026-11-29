@@ -27,10 +27,19 @@ function Get-ApprovedCoreTimingPolicy(
         watchdogMinutes = if ($Version -ceq 'core-goal-safety-v2') { 8 } else { 5 } }
 }
 
-function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [string]$GitDirectory, [switch]$Core) {
+function Get-ApprovedHighResolutionTimingPolicy(
+    [ValidateSet('high-resolution-original-v1', 'high-resolution-headroom-v2')][string]$Version = 'high-resolution-original-v1') {
+    return @{ version = $Version
+        safetySeconds = if ($Version -ceq 'high-resolution-headroom-v2') { 1800 } else { 900 }
+        watchdogMinutes = if ($Version -ceq 'high-resolution-headroom-v2') { 30 } else { 15 } }
+}
+
+function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [string]$GitDirectory, [switch]$Core,
+    [switch]$HighResolution) {
+    if ($Core -and $HighResolution) { throw 'Select only one source timing policy family.' }
     if ($Revision -cnotmatch '^[0-9a-f]{40}$') { throw 'Timing policy requires an exact trusted source revision.' }
-    $path = if ($Core) { 'eng/core-timing-policy.json' } else { 'eng/timing-policy.json' }
-    $original = if ($Core) { 'core-original-v1' } else { 'rich-scale-original-v1' }
+    $path = if ($Core) { 'eng/core-timing-policy.json' } elseif ($HighResolution) { 'eng/high-resolution-timing-policy.json' } else { 'eng/timing-policy.json' }
+    $original = if ($Core) { 'core-original-v1' } elseif ($HighResolution) { 'high-resolution-original-v1' } else { 'rich-scale-original-v1' }
     if ($Hosted) {
         $tree = Invoke-HealthApi "git/trees/$Revision`?recursive=1"
         if ($tree.truncated) { throw 'Truncated source tree cannot establish timing policy.' }
@@ -50,7 +59,7 @@ function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [stri
         if ($LASTEXITCODE -ne 0) { throw 'Trusted timing policy source cannot be read.' }
     }
     $policy = $text | ConvertFrom-Json -AsHashtable
-    $approved = if ($Core) { @('core-goal-safety-v2') } else { @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4') }
+    $approved = if ($Core) { @('core-goal-safety-v2') } elseif ($HighResolution) { @('high-resolution-headroom-v2') } else { @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4') }
     if ($policy.Count -ne 1 -or $policy.version -isnot [string] -or $policy.version -cnotin $approved) {
         throw 'Unknown or amended timing policy requires explicit approval and implementation.'
     }
@@ -399,7 +408,10 @@ function Set-TimingPolicyEvaluation($Record, $PinnedReference = $null, [string]$
         $lane = Get-TimingLane $Record.lane
         $corePolicy = if ($lane -ceq 'core') { Get-ApprovedCoreTimingPolicy $(if ($Record.originalPolicy) { $Record.originalPolicy } else { 'core-original-v1' }) } else { $null }
         $limit = if ($lane -ceq 'core') { $corePolicy.safetySeconds }
-            elseif ($lane -cmatch '^(desktop-|high-resolution-)') { 900 }
+            elseif ($lane -cmatch '^high-resolution-') {
+                (Get-ApprovedHighResolutionTimingPolicy $Record.originalPolicy).safetySeconds
+            }
+            elseif ($lane -cmatch '^desktop-') { 900 }
             elseif ($lane -ceq 'ui-scale-prefix') { 900 }
             elseif ($lane -cin @('filesystem', 'non-ui-performance', 'ui-scale-tail')) { 660 } else { $null }
         if ($null -ne $limit) {

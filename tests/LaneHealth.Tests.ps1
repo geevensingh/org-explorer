@@ -82,10 +82,15 @@ function gh {
             if ($global:LaneHealthFixture.ContainsKey('activePolicy') -and $global:LaneHealthFixture.activePolicy) {
                 $tree.tree = @(@{ path = 'eng/timing-policy.json'; type = 'blob'; sha = 'c' * 40 })
             }
+            if ($global:LaneHealthFixture.ContainsKey('highResolutionPolicy')) {
+                $tree.tree += @{ path = 'eng/high-resolution-timing-policy.json'; type = 'blob'; sha = 'd' * 40 }
+            }
             $tree | ConvertTo-Json -Depth 8; return
         }
         '/git/blobs/[0-9a-f]{40}$' {
-            $version = if ($global:LaneHealthFixture.ContainsKey('policyVersion')) { $global:LaneHealthFixture.policyVersion } else { 'ci-timing-v2' }
+            $version = if ($arguments[1] -match ('/git/blobs/' + ('d' * 40) + '$')) {
+                $global:LaneHealthFixture.highResolutionPolicy
+            } elseif ($global:LaneHealthFixture.ContainsKey('policyVersion')) { $global:LaneHealthFixture.policyVersion } else { 'ci-timing-v2' }
             $policy = @{ version = $version } | ConvertTo-Json -Compress
             @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($policy)) } |
                 ConvertTo-Json; return
@@ -629,6 +634,51 @@ try {
         Assert ($record.validation -ceq 'success' -and $record.measurements.executionSeconds -eq 100 -and
             $record.measurements.headroomSeconds -eq 800) "$lane did not validate the real complete native selection."
     }
+    . "$root\eng\LaneHealth.ps1"
+    $highDescriptor = @{ lane = 'high-resolution-reading'; kind = 'high-resolution' }
+    $highEvidence = @{}
+    foreach ($partition in @('reading', 'context')) {
+        $highEvidence["high-resolution-$partition"] = @{
+            directory = Join-Path $evidence "high-resolution-$partition-attempt-1"
+        }
+    }
+    foreach ($case in @(
+        @{ policy = 'high-resolution-original-v1'; ceiling = 900; seconds = 900.001; validation = 'incomplete' },
+        @{ policy = 'high-resolution-headroom-v2'; ceiling = 1800; seconds = 900.001; validation = 'success' },
+        @{ policy = 'high-resolution-headroom-v2'; ceiling = 1800; seconds = 1800; validation = 'success' },
+        @{ policy = 'high-resolution-headroom-v2'; ceiling = 1800; seconds = 1800.001; validation = 'incomplete' }
+    )) {
+        if ($case.policy -ceq 'high-resolution-headroom-v2') {
+            $global:LaneHealthFixture.highResolutionPolicy = $case.policy
+        } else { $global:LaneHealthFixture.Remove('highResolutionPolicy') }
+        foreach ($partition in @('reading', 'context')) {
+            $path = Join-Path $highEvidence["high-resolution-$partition"].directory 'execution.json'
+            $metadata = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+            $metadata.ceilingSeconds = $case.ceiling; $metadata.executionSeconds = $case.seconds
+            $metadata | ConvertTo-Json -Depth 10 | Set-Content $path
+        }
+        $collection = Join-Path $evidence 'high-resolution-collection'
+        if (Test-Path $collection) { Remove-Item -LiteralPath $collection -Recurse -Force }
+        $measurement = Get-DesktopHealthMeasurement $highDescriptor $highEvidence $run
+        Assert ($measurement.originalPolicy -ceq $case.policy -and
+            $measurement.measurements.ceilingSeconds -eq $case.ceiling -and
+            $measurement.validation -ceq $case.validation) 'Source-bound high-resolution collection changed acceptance or historical limits.'
+        $timed = @{ recordType = 'lane-observation'; lane = 'high-resolution-reading'
+            originalPolicy = $measurement.originalPolicy; validation = $measurement.validation
+            selector = $measurement.selector; measurements = $measurement.measurements }
+        Set-TimingPolicyEvaluation $timed -PolicyVersion ci-timing-v4
+        Assert ($timed.timingEvaluation.metrics.executionSeconds.limit -eq $case.ceiling -and
+            $timed.timingEvaluation.blocking -eq ($case.validation -cne 'success')) 'Timing evaluation upgraded an original failure or ignored inclusive temporary safety.'
+    }
+    $global:LaneHealthFixture.Remove('highResolutionPolicy')
+    Rejects { Get-DesktopHealthMeasurement $highDescriptor $highEvidence $run } 'Artifact-only1800s budget amended an original900s source.'
+    foreach ($partition in @('reading', 'context')) {
+        $path = Join-Path $highEvidence["high-resolution-$partition"].directory 'execution.json'
+        $metadata = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+        $metadata.ceilingSeconds = 900; $metadata.executionSeconds = 100
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content $path
+    }
+    if (Test-Path $collection) { Remove-Item -LiteralPath $collection -Recurse -Force }
     $workspacePath = Join-Path $evidence 'desktop-workspace-attempt-1\execution.json'
     $workspace = Get-Content $workspacePath -Raw | ConvertFrom-Json -AsHashtable
     $workspace.steps = @($workspace.steps | Where-Object { $_.name -cne 'profile-note-refresh' })

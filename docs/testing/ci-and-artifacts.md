@@ -19,15 +19,22 @@ The stable aggregate `CI` requires all four lanes, including both ordinary
 and both high-resolution desktop workers. Failure, required skip,
 cancellation, missing result and timeout cannot pass. Preserve the 8-minute
 workflow/view-model watchdog, 11-minute filesystem, 15-minute limit for each ordinary
-desktop worker, 15-minute limit for each high-resolution worker and 2-minute aggregate
-deadlines: 81 minutes
-summed, at most 17 minutes on the parallel critical path, excluding queues and
-later CD. All four native desktop workers enforce matching 900-second whole-execution
-budgets, including setup, temporarily raised with owner approval on 2026-11-15.
+desktop worker, temporary 30-minute limit for each high-resolution worker and 2-minute aggregate
+deadlines: 111 minutes
+summed, at most 32 minutes on the parallel critical path, excluding queues and
+later CD. Ordinary desktop retains900s whole execution. On 2026-11-29 the owner
+approved temporary high-resolution headroom from900s to1800s, including
+setup/build/fixtures/tests/cleanup, and its watchdog from15m to30m.
+`high-resolution-headroom-v2` is independently read from the candidate's
+`eng/high-resolution-timing-policy.json`; retained `high-resolution-original-v1`
+observations keep900s/15m. Artifact fields cannot upgrade old failed attempts
+or make different policies comparison-compatible.
 Both full scenario/size/assertion matrices, including profile-copy and SQLite
 save coverage, remain required. Filesystem deadlines, separate scale-suite
-budgets and save-latency targets are unchanged. If fifteen minutes is insufficient,
-investigate rather than automatically extending it again.
+budgets and production save-latency targets are unchanged. This is temporary
+unblocking, not a root-cause repair or permission to extend other limits.
+The small filesystem continuous-typing acceptance changes are documented in
+[note writing](note-writing.md); rich tree waits in [scale verification](scale-verification.md).
 The five-minute core goal includes setup, restore, build, fixtures, tests and
 cleanup. Approved `core-goal-safety-v2` enforces a separate inclusive420-second
 safety cutoff and eight-minute watchdog. Complete execution above300s through420s

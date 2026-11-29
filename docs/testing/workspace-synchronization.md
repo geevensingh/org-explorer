@@ -371,9 +371,10 @@ failure cannot pass the scenario; primary plus sidecar/cleanup/reporting failure
 must preserve attribution and confirm actual owned-child termination before test
 safety cleanup. These are runner/process checks, not visible WPF reproduction.
 This controlled owned-host evidence is not normal-EXE latency, provider delivery
-or the rich 10,000-Person/background-export proof retained by #100. Both desktop
-900-second budgets, all previous assertions/size matrices and all p95 targets
-remain unchanged; compiling the tail is not hosted acceptance.
+or the rich 10,000-Person/background-export proof retained by #100. All previous
+assertions/size matrices and all p95 targets remain unchanged. Ordinary desktop
+retains900s; high-resolution now has temporary1800s headroom under the
+[source-bound CI policy](ci-and-artifacts.md). Compiling the tail is not hosted acceptance.
 
 ## Deliberate whole-version choice and retained recovery data
 

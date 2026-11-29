@@ -235,6 +235,15 @@ public static class $typeName {
         }
     }
     $source = Get-Content "$root\tests\OrgExplorer.Desktop.Smoke\ScaleFlow.cs" -Raw
+    $treeSource = $source.Substring($source.IndexOf('ScaleFixture.Measure("UI-tree"'),
+        $source.IndexOf('ScaleFixture.Measure("UI-current-search"') - $source.IndexOf('ScaleFixture.Measure("UI-tree"'))
+    $subtreeSource = $source.Substring($source.IndexOf('private static void AssertScaleSubtreeExpansion'),
+        $source.IndexOf('private static void RunScaleMutationPrefix') - $source.IndexOf('private static void AssertScaleSubtreeExpansion'))
+    if (!$source.Contains('AwaitScale(Func<bool> condition) => AwaitScale(condition, 180)') -or
+        !$source.Contains('AwaitScaleTree(Func<bool> condition) => AwaitScale(condition, 360)') -or
+        $treeSource -match '\bAwaitScale\b' -or $subtreeSource -match '\bAwaitScale\b') {
+        throw 'Temporary360s headroom must cover tree readiness/expansion only; other rich observations retain180s.'
+    }
     $prefixSource = $source.Substring($source.IndexOf('private static void RunScaleMutationPrefix'),
         $source.IndexOf('private static void RunScaleMutationTail') - $source.IndexOf('private static void RunScaleMutationPrefix'))
     $tailSource = $source.Substring($source.IndexOf('private static void RunScaleMutationTail'))

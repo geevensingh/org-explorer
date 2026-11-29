@@ -27,6 +27,16 @@ Sources without it retain `core-original-v1` and the original 300-second
 acceptance cutoff. Old failed/cancelled observations are not reinterpreted.
 The scale `ci-timing-v4` policy and all its numerical rules remain unchanged.
 
+## Temporary high-resolution headroom (2026-11-29)
+
+The owner separately approved `high-resolution-headroom-v2`:1800s whole
+execution and30m watchdog for each high-resolution partition, replacing900s/15m
+only on sources carrying `eng/high-resolution-timing-policy.json`. Ordinary
+desktop remains900s/15m. The original table below and original failures retain
+their historical limits; neither comparison eligibility nor scale `ci-timing-v4`
+numerical rules change. Current temporary tree/filesystem tolerances are recorded
+in [Testing](testing.md). These are unblocking allowances, not root-cause repairs.
+
 ## Scoped disposable-worker housekeeping
 
 V4 changes **no timing value or evidence rule**. It permits a visible warning

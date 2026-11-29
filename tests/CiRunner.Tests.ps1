@@ -104,14 +104,15 @@ try {
     Write-Host 'PASS: actual CI companions retain the caller-owned published path and independent success/failure receipts.'
     foreach ($Lane in @('desktop', 'high-resolution')) {
         . ([scriptblock]::Create($budgetAssignment.Extent.Text))
-        $started = [DateTimeOffset]::UtcNow.AddSeconds(-661)
+        $admittedSeconds = if ($Lane -eq 'high-resolution') { 901 } else { 661 }
+        $started = [DateTimeOffset]::UtcNow.AddSeconds(-$admittedSeconds)
         $previousSteps = $steps.Count
         Invoke-BudgetedDotnet restore @('restore', (Join-Path $root 'tests\OrgExplorer.Core.Tests'), '--locked-mode')
         if (!(Test-Path -LiteralPath (Join-Path $artifactBuild 'obj\OrgExplorer.Core.Tests\project.assets.json')) -or
             $steps.Count -ne $previousSteps + 1 -or $steps[$previousSteps].name -ne 'restore') {
             throw 'CI restore did not retain the complete artifacts path containing spaces.'
         }
-        Write-Host "PASS: $Lane work can continue after eleven minutes within its fifteen-minute budget."
+        Write-Host "PASS: $Lane work can continue at${admittedSeconds}s within its${ceilingSeconds}s budget."
     }
     Write-Host 'PASS: the actual budgeted CI runner preserves arguments containing spaces.'
     foreach ($Lane in @('core', 'filesystem', 'desktop', 'high-resolution')) {
@@ -119,7 +120,7 @@ try {
         $expiredSeconds = if ($Lane -eq 'core') {
             . "$root\eng\TimingPolicy.ps1"
             (Get-ApprovedCoreTimingPolicy (Get-SourceTimingPolicyVersion (git -C $root rev-parse HEAD).Trim() -Core)).safetySeconds + 1
-        } elseif ($Lane -in @('desktop', 'high-resolution')) { 901 } else { 661 }
+        } elseif ($Lane -eq 'high-resolution') { 1801 } elseif ($Lane -eq 'desktop') { 901 } else { 661 }
         $started = [DateTimeOffset]::UtcNow.AddSeconds(-$expiredSeconds)
         $rejected = $false
         try {
@@ -130,7 +131,7 @@ try {
         }
         if (!$rejected -or $steps.Count -ne 2) { throw "Expired $Lane work was not rejected before launch." }
     }
-    Write-Host 'PASS: both desktop lanes reject work after fifteen minutes; core expiry follows its trusted source and filesystem remains unchanged.'
+    Write-Host 'PASS: ordinary desktop expires at900s, high-resolution at1800s; core and filesystem remain unchanged.'
     $started = [DateTimeOffset]::UtcNow
     $failed = $false
     try { Invoke-BudgetedDotnet failed-command @('test', '--not-a-supported-option') }
@@ -179,7 +180,7 @@ try {
     $previousTiming = $env:SCALE_TIMING_FILE
     try {
         foreach ($partition in @('reading', 'context')) {
-            $env:LANE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-901).ToString('O')
+            $env:LANE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-1801).ToString('O')
             $rejected = $false
             try { & (Join-Path $fixture 'eng\Run-CiLane.ps1') high-resolution -HighResolutionPartition $partition }
             catch {
@@ -189,7 +190,7 @@ try {
             $metadata = Get-Content -LiteralPath (Join-Path $fixture ".ci-results\high-resolution-$partition\execution.json") -Raw |
                 ConvertFrom-Json
             if (!$rejected -or $metadata.lane -cne 'high-resolution' -or $metadata.partition -cne $partition -or
-                $metadata.complete -or $metadata.ceilingSeconds -ne 900 -or $metadata.executionSeconds -le 900 -or
+                $metadata.complete -or $metadata.ceilingSeconds -ne 1800 -or $metadata.executionSeconds -le 1800 -or
                 @($metadata.steps).Count -ne 0) {
                 throw 'A high-resolution partition did not retain its isolated results and expired-deadline failure.'
             }
