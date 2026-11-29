@@ -1,0 +1,186 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "optional-rehearsal-scale-ui-scale",
+  "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+  "controllerRevision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+  "runId": "46226724741",
+  "runAttempt": "1",
+  "writerRevision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+  "writerRunId": "46228209386",
+  "writerScope": "workflow controller",
+  "candidateState": "validated-runner-binding",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "main",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 141237824579,
+  "jobName": "Optional product release rehearsal / scale / Complete scale acceptance union",
+  "jobOutcome": "failure",
+  "observedAt": "2026-11-29T05:15:26.4588741+00:00",
+  "hosted": {
+    "startedAt": "2026-11-29T05:13:17Z",
+    "seconds": 16.0,
+    "steps": [
+      {
+        "name": "Set up job",
+        "outcome": "success",
+        "seconds": 1.0,
+        "startedAt": "2026-11-29T05:13:18Z",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T05:13:19Z"
+      },
+      {
+        "name": "Run actions/checkout@v4",
+        "outcome": "success",
+        "seconds": 6.0,
+        "startedAt": "2026-11-29T05:13:19Z",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T05:13:25Z"
+      },
+      {
+        "name": "Run actions/download-artifact@v4",
+        "outcome": "success",
+        "seconds": 1.0,
+        "startedAt": "2026-11-29T05:13:25Z",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T05:13:26Z"
+      },
+      {
+        "name": "Run actions/download-artifact@v4",
+        "outcome": "success",
+        "seconds": 1.0,
+        "startedAt": "2026-11-29T05:13:26Z",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T05:13:27Z"
+      },
+      {
+        "name": "Require every original scenario and phase in both accepting workers",
+        "outcome": "failure",
+        "seconds": 1.0,
+        "startedAt": "2026-11-29T05:13:27Z",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T05:13:28Z"
+      },
+      {
+        "name": "Run actions/upload-artifact@v4",
+        "outcome": "success",
+        "seconds": 1.0,
+        "startedAt": "2026-11-29T05:13:28Z",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T05:13:29Z"
+      },
+      {
+        "name": "Post Run actions/checkout@v4",
+        "outcome": "success",
+        "seconds": 2.0,
+        "startedAt": "2026-11-29T05:13:29Z",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T05:13:31Z"
+      },
+      {
+        "name": "Complete job",
+        "outcome": "success",
+        "seconds": 0.0,
+        "startedAt": "2026-11-29T05:13:31Z",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T05:13:31Z"
+      }
+    ],
+    "clockValid": true,
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "finishedAt": "2026-11-29T05:13:33Z"
+  },
+  "measuredAt": "2026-11-29T05:13:28.7348972+00:00",
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "ci-timing-v4",
+  "effectivePolicyVersion": "ci-timing-v4",
+  "sourcePolicyRevision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": "ui-scale",
+  "validation": "failure",
+  "verificationScope": "runner",
+  "diagnostics": [
+    "Original runner failure: Missing, failed, skipped or diagnostic scale work cannot pass acceptance.",
+    "Complete prefix/tail/union rejected: Cannot find path 'D:\\a\\org-explorer\\org-explorer\\.ci-results\\lane-health\\optional-rehearsal-scale-ui-scale\\run-92d18edb63214d678e73b4df1e8105db\\prefix\\result.json' because it does not exist.",
+    "Union collection seconds are validation/transfer cost, not summed worker time or product latency.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": {
+    "steps": [],
+    "metrics": [],
+    "executionSeconds": 0.031917,
+    "headroomSeconds": null,
+    "ceilingSeconds": null
+  },
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "failure",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 2,
+    "success": 0,
+    "failure": 2,
+    "incomplete": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "failureRatePercent": 100
+  },
+  "recent": [
+    {
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+      "runAttempt": "1",
+      "validation": "failure",
+      "runId": "46226714561",
+      "executionSeconds": 0.0328069
+    }
+  ],
+  "historySnapshot": "ae3d420f0ba2db6fb87d1d8f89484cca5ba077cb",
+  "evidence": {
+    "state": "available",
+    "expiresAt": "2026-12-29T05:13:29Z",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46226724741/attempts/1",
+    "digest": "sha256:52c395d1dfeacb888f0cac06ed9c39824727a6f0d3ccc12a3762cd63eab73f19",
+    "artifactId": 15296702283
+  },
+  "timingEvaluation": {
+    "blocking": true,
+    "practicalFloors": {
+      "medianIncreasePercent": 20,
+      "productLatencyIncreaseMs": 100,
+      "durationIncreaseSeconds": 30
+    },
+    "prefixWatchdogMinutes": 30,
+    "version": "ci-timing-v4",
+    "promotion": "external; never a release prerequisite",
+    "prefixSafetySeconds": 900,
+    "validationBlocking": true,
+    "metrics": {
+      "executionSeconds": {
+        "reference": null,
+        "health": "inconclusive",
+        "range": null,
+        "median": 0.031917,
+        "count": 1,
+        "reason": "A single lane execution is not an independent three-to-five reference cohort."
+      }
+    },
+    "additionalSamples": [],
+    "health": "inconclusive",
+    "currentValidation": "failure",
+    "mode": "enforced",
+    "historySnapshot": "",
+    "approval": "approved",
+    "eligibility": "rejected"
+  }
+}
