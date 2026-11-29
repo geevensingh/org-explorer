@@ -544,8 +544,49 @@ internal static partial class Program
                 });
                 ScaleFixture.Measure("UI-import-apply", () =>
                 {
-                    Click(window, "ApplyImport");
-                    AwaitScale(() => Status(window).Contains("Import applied"));
+                    var probe = Environment.GetEnvironmentVariable("ORG_NATIVE_FAILURE_PROBE") == "1";
+                    var trace = new TreeItemRealization.ReportingRowTrace<object>();
+                    var polls = 0;
+                    try
+                    {
+                        Click(window, "ApplyImport");
+                        AwaitScale(() =>
+                        {
+                            var started = probe ? Stopwatch.GetTimestamp() : 0;
+                            var status = Status(window);
+                            if (probe) trace.Retain(new
+                            {
+                                poll = ++polls, started, ended = Stopwatch.GetTimestamp(), status
+                            });
+                            return status.Contains("Import applied");
+                        });
+                    }
+                    catch (TimeoutException primary) when (probe)
+                    {
+                        trace.AttemptOutput(primary, () =>
+                        {
+                            using var reader = ApplicationWorkflow.CreateFileBacked();
+                            var opened = reader.OpenWorkspace(fixture.Workspace, WorkspaceOpenMode.ExistingOnly);
+                            Console.WriteLine("DEBUG-import-native-failure " + System.Text.Json.JsonSerializer.Serialize(new
+                            {
+                                revision = Environment.GetEnvironmentVariable("GITHUB_SHA"),
+                                runId = Environment.GetEnvironmentVariable("GITHUB_RUN_ID"),
+                                runAttempt = Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT"),
+                                timestampFrequency = Stopwatch.Frequency, polls, lastOriginalReads = trace.Recent,
+                                actualRootHelpText = Status(window), activity = Activity(window),
+                                applyEnabled = Find(window, "ApplyImport").Current.IsEnabled,
+                                independentOpened = opened, independentStatus = reader.Status,
+                                independentManager = opened ? reader.GetRelationships(ScaleFixture.Target)?.Person.ManagerEmail : null,
+                                expectedManager = ScaleFixture.Email(12),
+                                interpretation = "Failure-only readback after unchanged180s assertion; not action replay, latency or acceptance."
+                            }));
+                        });
+                        trace.AttemptOutput(primary, () => CaptureFailureEvidence(window, "import-apply-failure"));
+                        if (trace.Failures.Count > 0)
+                            trace.AttemptOutput(primary, () => Console.Error.WriteLine("DEBUG-import-native-diagnostic-failure " +
+                                System.Text.Json.JsonSerializer.Serialize(trace.Failures)));
+                        throw;
+                    }
                 });
                 ScaleFixture.Measure("UI-import-return", () =>
                 {

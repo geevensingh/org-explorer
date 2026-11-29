@@ -1040,6 +1040,9 @@ internal static partial class Program
         var typingCompletedMs = new List<double>();
         var independentVerificationMs = new List<double>();
         var noteAcknowledgments = new List<object>();
+        var acknowledgmentReadProbes = new List<object>();
+        var probeAcknowledgment = richFixture is not null &&
+            Environment.GetEnvironmentVariable("ORG_NATIVE_FAILURE_PROBE") == "1";
         var identities = new HashSet<Guid>();
         var saved = new Dictionary<NoteScope, (Guid, string, string)>();
         Click(window, "NavigateManager");
@@ -1102,6 +1105,13 @@ internal static partial class Program
                 var inputReturned = 0;
                 var acknowledgment = richFixture is null ? null :
                     new NoteCommitAcknowledgment(scope, id, ownerEmail, titleText, prefix);
+                var acknowledgmentTrace = new TreeItemRealization.ReportingRowTrace<object>();
+                var acknowledgmentReadCount = 0;
+                object? firstAcknowledgmentRead = null;
+                var pendingFeedbackReads = 0;
+                var ownerMismatchReads = 0;
+                var identityMismatchReads = 0;
+                var requestMismatchReads = 0;
                 NoteCommitObservation.Run(() =>
                 {
                     bodyPattern.SetValue(prefix);
@@ -1111,9 +1121,31 @@ internal static partial class Program
                     if (richFixture is not null)
                     {
                         if (Volatile.Read(ref inputReturned) == 0) return false;
+                        var started = probeAcknowledgment ? Stopwatch.GetTimestamp() : 0;
                         var frame = ReadNoteEditor(surface, editorCache, family, includeAcknowledgment: true);
-                        return acknowledgment!.Observe(frame, email.GetUpdatedCache(personCache).Cached.Name,
+                        var frameReadEnded = probeAcknowledgment ? Stopwatch.GetTimestamp() : 0;
+                        var currentOwner = email.GetUpdatedCache(personCache).Cached.Name;
+                        var ownerReadEnded = probeAcknowledgment ? Stopwatch.GetTimestamp() : 0;
+                        var accepted = acknowledgment!.Observe(frame, currentOwner,
                             frame.OperationStatus ?? "", inputReturned: true);
+                        if (probeAcknowledgment)
+                        {
+                            var prefixMatches = frame.Markdown?.StartsWith(prefix, StringComparison.Ordinal) == true;
+                            if (frame.OperationStatus?.StartsWith("Pending private note edits", StringComparison.Ordinal) == true)
+                                pendingFeedbackReads++;
+                            if (currentOwner != ownerEmail) ownerMismatchReads++;
+                            if (frame.Identity != id.ToString()) identityMismatchReads++;
+                            if (!prefixMatches || frame.Title != titleText) requestMismatchReads++;
+                            var observed = new
+                            {
+                                read = ++acknowledgmentReadCount, started, frameReadEnded, ownerReadEnded,
+                                ended = Stopwatch.GetTimestamp(), currentOwner, frame.Identity, frame.Title, prefixMatches,
+                                frame.Writable, frame.Editing, frame.OperationStatus, accepted
+                            };
+                            firstAcknowledgmentRead ??= observed;
+                            acknowledgmentTrace.Retain(observed);
+                        }
+                        return accepted;
                     }
                     using var reading = ApplicationWorkflow.CreateFileBacked();
                     if (!reading.OpenWorkspace(local, WorkspaceOpenMode.ExistingOnly))
@@ -1165,6 +1197,13 @@ internal static partial class Program
                     continuedEditRequestStartedMs.Add(continuedTyping.RequestStartedMs);
                     continuedEditRequestCompletedMs.Add(continuedTyping.RequestCompletedMs);
                     typingCompletedMs.Add(completedTyping);
+                    if (probeAcknowledgment) acknowledgmentReadProbes.Add(new
+                    {
+                        scope, sample, ownerEmail, id, title = titleText,
+                        requestSha256 = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(prefix))),
+                        acknowledgmentReadCount, firstAcknowledgmentRead, pendingFeedbackReads, ownerMismatchReads,
+                        identityMismatchReads, requestMismatchReads, lastReads = acknowledgmentTrace.Recent
+                    });
                     requireHeldExport?.Invoke();
                     AssertNoteView(surface, family, editing: true);
                     AssertValue(surface, family + "NoteTitle", titleText);
@@ -1330,6 +1369,7 @@ internal static partial class Program
                 observerAdmittedMs,
                 firstReadStartedMs,
                 successfulReadStartedMs,
+                acknowledgmentReadProbes = probeAcknowledgment ? acknowledgmentReadProbes : null,
                 continuedEditsPerNote = continuedEdits,
                 nominalEditSpacingMs = editSpacingMs,
                 continuedEditRequestStartedMs,

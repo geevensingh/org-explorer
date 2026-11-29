@@ -30,6 +30,24 @@ internal static partial class Program
             if ((!installer && args.Length is < 1 or > 2) || !File.Exists(args[0]))
                 throw new ArgumentException("Supply the normal built WPF executable path, optionally one named scenario.");
             var executable = Path.GetFullPath(args[0]);
+            if (Environment.GetEnvironmentVariable("ORG_NATIVE_FAILURE_PROBE") == "1")
+            {
+                var nonce = Environment.GetEnvironmentVariable("ORG_NATIVE_FAILURE_PROBE_NONCE");
+                if (nonce is null || !System.Text.RegularExpressions.Regex.IsMatch(nonce, "^[a-z0-9-]{8,64}$"))
+                    throw new InvalidOperationException("Native failure probe requires an explicit bounded diagnostic nonce.");
+                Console.WriteLine("DEBUG-native-failure-probe-executed " + System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    nonce, revision = Environment.GetEnvironmentVariable("GITHUB_SHA"),
+                    runId = Environment.GetEnvironmentVariable("GITHUB_RUN_ID"),
+                    runAttempt = Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT"),
+                    processId = Environment.ProcessId, workingDirectory = Directory.GetCurrentDirectory(),
+                    selector = args.Length == 2 ? args[1] : null,
+                    harnessSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                        File.ReadAllBytes(typeof(Program).Assembly.Location))),
+                    productExeSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(executable))),
+                    accepting = false, baselineEligible = false
+                }));
+            }
             if (args.Length == 2 && args[1] == "--verify-ui-scale-handoff")
                 return VerifyUiScaleLogicalHandoff(executable);
             if (args.Length == 2 && args[1] == "--verify-cutover-publication")
@@ -38,6 +56,8 @@ internal static partial class Program
                 return VerifyHostedCutoverContracts(executable, VerifyHostedNoteModeContracts);
             if (args.Length == 2 && args[1] == "--verify-cutover-acknowledgment")
                 return VerifyHostedCutoverContracts(executable, VerifyHostedAcknowledgmentContract);
+            if (args.Length == 2 && args[1] == "--diagnose-import-apply-feedback")
+                return VerifyHostedCutoverContracts(executable, DiagnoseImportApplyFeedback);
             if (args.Length == 2 && args[1] == "--verify-cutover-failure-feedback")
                 return VerifyHostedCutoverContracts(executable, VerifyHostedMutationFeedbackContracts);
             if (args.Length == 2 && args[1] == "--verify-cutover-incoming")
