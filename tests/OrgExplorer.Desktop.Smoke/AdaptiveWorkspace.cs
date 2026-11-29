@@ -632,8 +632,13 @@ internal static partial class Program
         AutomationElement[] CaptureRetention()
         {
             var ids = writingIds.Concat(["People", "PeopleNavigation", "OpenPeople", "ClosePeople"]);
+            var rows = new[] { managerEmail, reportEmail, "alex@example.com", "menu-outside@example.com" }
+                .Distinct().Select(id => (System.Windows.Automation.Condition)new PropertyCondition(
+                    AutomationElement.AutomationIdProperty, id)).ToArray();
             var conditions = ids.Select(id => (System.Windows.Automation.Condition)new PropertyCondition(AutomationElement.AutomationIdProperty, id))
-                .Append(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)).ToArray();
+                .Append(new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem),
+                    new OrCondition(rows)))
+                .ToArray();
             using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery);
             var cache = new CacheRequest { TreeScope = TreeScope.Element };
             cache.Add(AutomationElement.AutomationIdProperty);
@@ -821,18 +826,23 @@ internal static partial class Program
         {
             try
             {
-                using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery);
                 var cache = new CacheRequest { TreeScope = TreeScope.Element };
                 foreach (var property in new[] { AutomationElement.AutomationIdProperty, AutomationElement.NameProperty,
                     AutomationElement.IsOffscreenProperty, AutomationElement.BoundingRectangleProperty,
                     AutomationElement.HasKeyboardFocusProperty, AutomationElement.IsExpandCollapsePatternAvailableProperty,
                     ExpandCollapsePattern.ExpandCollapseStateProperty })
                     cache.Add(property);
-                AutomationElementCollection controls;
-                using (cache.Activate())
-                    controls = window.FindAll(TreeScope.Descendants, new OrCondition(
-                        new[] { "Email", "People", "PeopleNavigation", "OpenPeople", "ProfileEditingState", managerEmail, reportEmail }
-                            .Select(id => new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray()));
+                var detailedControlsCaptured = boundary == "failed-observation";
+                AutomationElement[] controls = [];
+                if (detailedControlsCaptured)
+                {
+                    using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery);
+                    using (cache.Activate())
+                        controls = window.FindAll(TreeScope.Descendants, new OrCondition(
+                            new[] { "Email", "People", "PeopleNavigation", "OpenPeople", "ProfileEditingState", managerEmail, reportEmail }
+                                .Select(id => new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray()))
+                            .Cast<AutomationElement>().ToArray();
+                }
                 var focus = AutomationElement.FocusedElement;
                 Console.WriteLine("TREE-MENU-EXPANSION " + JsonSerializer.Serialize(new
                 {
@@ -844,7 +854,8 @@ internal static partial class Program
                     monotonicFrequency = System.Diagnostics.Stopwatch.Frequency,
                     retainedProviderState = branch.Current.ExpandCollapseState.ToString(),
                     focusedId = focus?.Current.ProcessId == window.Current.ProcessId ? focus.Current.AutomationId : null,
-                    controls = controls.Cast<AutomationElement>().Select(control => new
+                    detailedControlsCaptured,
+                    controls = controls.Select(control => new
                     {
                         id = control.Cached.AutomationId, name = control.Cached.Name,
                         offscreen = control.Cached.IsOffscreen, focused = control.Cached.HasKeyboardFocus,
@@ -852,7 +863,7 @@ internal static partial class Program
                         expansion = (bool)control.GetCachedPropertyValue(AutomationElement.IsExpandCollapsePatternAvailableProperty)
                             ? control.GetCachedPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty).ToString() : null
                     }).ToArray(),
-                    interpretation = "Non-atomic native observations, not readiness or a confirmed cause. No actions are replayed."
+                    interpretation = "Non-atomic native observations, not readiness or a confirmed cause. Detailed window controls are captured only on failure; the separate fresh retention snapshots remain required. No actions are replayed."
                 }));
             }
             catch (Exception error) when (error is ElementNotAvailableException or InvalidOperationException or COMException)

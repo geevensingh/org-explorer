@@ -148,8 +148,15 @@ not input retries or product-layout changes. An unexpected visibility change or
 unreached preparation remains a failure, without repair. Runner and actual
 compiled CheckBox binding cases cover this setup/restoration; all actual
 mouse/keyboard/menu/target checks remain unchanged and require hosted evidence.
-`TREE-MENU-EXPANSION` retains bounded fresh row/profile/panel/focus observations,
-the request input and provider state, and a failure capture if necessary.
+`TREE-MENU-EXPANSION` retains request input, current provider state and focus.
+Detailed fresh row/profile/panel observations are captured on failure rather
+than rescanning the entire window at every successful diagnostic boundary.
+Required retention snapshots still freshly observe every original writing
+field, panel and the four exact reporting identities used by the command,
+target-viewport and outside-reset assertions; unrelated tree rows are not
+captured. This removes optional discovery work measured in run `46202431549`,
+without removing any menu case, assertion, input or capture on failure, or
+deducting diagnostic cost from the original 900-second lane budget.
 Diagnostic refusal is separate and does not replace the original failure.
 These non-atomic observations and invisible checks do not establish native
 popup/focus acceptance or a defect inside the ordinary Windows provider.

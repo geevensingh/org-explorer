@@ -6,6 +6,11 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      diagnose_reading:
+        description: Temporary reading-lane diagnosis only; not candidate acceptance
+        required: false
+        default: false
+        type: boolean
       run_scale_verification:
         description: Run separate scale verification at this dispatch commit
         required: false
@@ -22,6 +27,7 @@ permissions:
 
 jobs:
   core:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.diagnose_reading }}
     name: Core and view models
     runs-on: windows-latest
     timeout-minutes: 5
@@ -45,6 +51,7 @@ jobs:
             .ci-results/core/*.trx
 
   filesystem:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.diagnose_reading }}
     name: Real filesystem persistence
     runs-on: windows-latest
     timeout-minutes: 11
@@ -68,6 +75,7 @@ jobs:
             .ci-results/filesystem/*.trx
 
   desktop:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.diagnose_reading }}
     name: Actual Windows desktop smoke (${{ matrix.partition }})
     runs-on: windows-latest
     timeout-minutes: 15
@@ -95,6 +103,7 @@ jobs:
             .ci-results/desktop-${{ matrix.partition }}/*.png
 
   high-resolution:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.diagnose_reading }}
     name: High-resolution Windows smoke (${{ matrix.partition }})
     runs-on: windows-latest
     timeout-minutes: 15
@@ -123,7 +132,7 @@ jobs:
 
   ci:
     name: CI
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || !inputs.diagnose_reading) }}
     needs: [core, filesystem, desktop, high-resolution]
     runs-on: windows-latest
     timeout-minutes: 2
@@ -166,3 +175,27 @@ jobs:
     uses: ./.github/workflows/release-verification.yml
     with:
       revision: ${{ github.sha }}
+
+  reading-diagnosis:
+    name: Diagnostic only (original reading lane)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnose_reading }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Start original execution budget
+        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - run: .\eng\Run-CiLane.ps1 high-resolution -HighResolutionPartition reading
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: diagnostic-reading-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            .ci-results/high-resolution-reading/*.json
+            .ci-results/high-resolution-reading/*.log
+            .ci-results/high-resolution-reading/*.png
