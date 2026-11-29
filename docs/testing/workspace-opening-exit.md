@@ -77,14 +77,40 @@ and outcome reader/output costs. Probe costs are inclusive (nested measurements
 overlap) and exclude final measurement-publication bookkeeping; do not add these
 overlapping clocks or deduct any cost from functional deadlines.
 
-At outcome the parent reads one published prefix without retry or waiting for
-producer quiescence and attempts one `*-DEBUG-171-focus.json` result beside the
-existing scenario diagnostics, never in product output. Require that JSON **and**
+The parent begins an asynchronous owned-child stderr drain at launch. Its fixed
+128-character read buffer and 2,048-character terminal-line buffer retain only a
+validated `DEBUG-171-focus-terminal` record; other/raw/private, oversized,
+duplicate or malformed output is counted, not forwarded. Child terminal output
+is attempted once **after** all collector mapped resources are disposed, and
+includes sanitized late fault/overflow counters and the full producer binding.
+The owned fixture uses diagnostic exit code 171 if this terminal write fails,
+even after delivering a full line; this is collection evidence, not a replacement
+for the parent's original functional verdict. Original nonzero app exits remain.
+
+After the original release/stop/close operations, the parent reads one mapped
+prefix and performs its original disposal; it adds no poll, retry, stream wait
+or extended deadline. Final emission snapshots the terminal observer after
+collector disposal. Schema-2 completeness requires observed EOF, an actual owned
+child exit code zero and matching terminal/prefix producer bindings. Unavailable,
+pending, faulted, unpublished, nonzero-exit or discarded output stays incomplete;
+forced termination or a reader not yet finished within original cleanup can
+therefore leave a useful trace explicitly incomplete. Reader elapsed ticks
+include asynchronous pipe waiting; parsing ticks are separate observation cost.
+
+The parent attempts one `*-DEBUG-171-focus.json` result beside the existing
+scenario diagnostics, never in product output. Require that JSON **and**
 its `DEBUG-171-focus` emission confirmation with matching functional verdict;
 missing confirmation or any later output/disposal fault makes collection
 incomplete. Inspect its actual `GITHUB_SHA`, run/attempt, owned fixture identity
 and matching parent/loaded-product-assembly SHA-256 binding against the dispatched
 candidate. Source-base preservation does not imply bitwise-identical builds.
+Samples and bindings require explicit schema clock/thread/provenance fields;
+zero/invalid timestamps or thread IDs and missing/invalid enum or provenance
+fields are rejected.
+Substantive parent polls require native Search properties or the original
+provider/read fault, and substantive fixture observations require a non-phase
+WPF signal with activation/visibility/logical/keyboard/source state. Phase-only
+or partial/null state without a fault is not complete evidence.
 Missing/mismatched provenance, absent focus/fixture observations, overflow,
 diagnostic faults, malformed transport or a detected in-flight/raced read are incomplete,
 not passing capture. The original functional verdict is independent.
@@ -92,8 +118,8 @@ not passing capture. The original functional verdict is independent.
 The trace is non-atomic and perturbing; a stable prefix does not prove a stable
 UI, complete event history after the outcome read, or a focus failure's cause.
 Non-UI recorder/transport contracts and compilation do not reproduce native
-focus or waive earlier compiled-save/storage/reading failures. Remove both
-collector sources, their core source links/tests, this protocol and native
+focus or waive earlier compiled-save/storage/reading failures. Remove all
+three collector sources, their core source links/tests, this protocol and native
 instrumentation before shipping acceptance or final repair handoff.
 
 ## Create/Open and current-format compatibility

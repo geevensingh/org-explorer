@@ -1,7 +1,9 @@
 using OrgExplorer.Desktop.Smoke;
 using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace OrgExplorer.Core.Tests;
@@ -12,6 +14,302 @@ public sealed class OpeningFocusCaptureTests
     private const string Digest = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
     private static OpeningFocusCapture Bound(OpeningFocusCapture.Role role) =>
         OpeningFocusCapture.Create(role, Fixture, OpeningFocusCapture.FunctionalBase, "46203586218", "1", () => Digest);
+    private static OpeningFocusCapture.State NativeSearchState() =>
+        new(Enabled: true, Focusable: true, Offscreen: false, Bounds: new(20, 20, 300, 30), BoundsEmpty: false);
+    private static OpeningFocusCapture.State FixtureFocusState() => new(Enabled: true, Focusable: true,
+        Visible: true, WindowActive: true, OpeningVisible: false, Logical: OpeningFocusCapture.Subject.Search,
+        Keyboard: OpeningFocusCapture.Subject.Copy, EventSource: OpeningFocusCapture.Subject.Copy);
+    private static OpeningFocusTerminal.Report Ended(OpeningFocusCapture child)
+    {
+        var wire = "";
+        OpeningFocusTerminal.FinishChild(child, [], value => wire = value);
+        var terminal = new OpeningFocusTerminal();
+        terminal.ObserveAsync(new StringReader(wire + "\n")).GetAwaiter().GetResult();
+        return terminal.Snapshot with { ExitCode = 0 };
+    }
+
+    private sealed class FaultingResource(Action disposing) : IDisposable
+    {
+        public void Dispose()
+        {
+            disposing();
+            throw new IOException("Private child disposal path/Person/note");
+        }
+    }
+
+        private sealed class HeldTerminalReader : TextReader
+        {
+            internal TaskCompletionSource<int> End { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default) =>
+                new(End.Task);
+        }
+
+        private sealed class FailedTerminalReader : TextReader
+        {
+            public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default) =>
+                ValueTask.FromException<int>(new IOException("Private child stream error"));
+        }
+
+        [Fact]
+        [Trait("Category", "Runner")]
+        public async Task Unfinished_or_faulted_child_observation_is_visible_without_adding_a_terminal_wait()
+        {
+            using var held = new HeldTerminalReader();
+            var terminal = new OpeningFocusTerminal();
+            var reading = terminal.ObserveAsync(held);
+            Assert.False(reading.IsCompleted);
+            Assert.Equal(OpeningFocusTerminal.Observation.Pending, terminal.Snapshot.Observation);
+            Assert.False(terminal.Snapshot.Complete);
+            held.End.SetResult(0);
+            await reading.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(OpeningFocusTerminal.Observation.Ended, terminal.Snapshot.Observation);
+            Assert.False(terminal.Snapshot.Complete);
+            var failed = new OpeningFocusTerminal();
+            await failed.ObserveAsync(new FailedTerminalReader());
+            Assert.Equal(OpeningFocusTerminal.Observation.Faulted, failed.Snapshot.Observation);
+            Assert.NotNull(failed.Snapshot.ReadFault);
+            Assert.DoesNotContain("Private", JsonSerializer.Serialize(failed.Snapshot, OpeningFocusCapture.Json));
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        [Trait("Category", "Runner")]
+        public void Missing_substantive_parent_or_fixture_state_is_rejected_with_other_valid_evidence(bool parentMissing)
+        {
+            using var section = MemoryMappedFile.CreateNew(null, OpeningFocusChannel.Bytes);
+            using var view = section.CreateViewAccessor(0, OpeningFocusChannel.Bytes);
+            var channel = new OpeningFocusChannel(view);
+            channel.Initialize();
+            var child = Bound(OpeningFocusCapture.Role.Fixture);
+            channel.Probe(child, () =>
+            {
+                channel.PublishBinding(child.Snapshot.Binding!);
+                channel.Publish(child.Capture(OpeningFocusCapture.Signal.KeyboardGot,
+                    OpeningFocusCapture.Boundary.Restored, () => parentMissing
+                        ? FixtureFocusState() : FixtureFocusState() with { WindowActive = null }));
+            });
+            var parent = Bound(OpeningFocusCapture.Role.Parent);
+            Assert.False(parent.ObservePredicate(() => false, () => parentMissing
+                ? NativeSearchState() with { BoundsEmpty = null } : NativeSearchState()));
+            Assert.False(parent.EmitOnce(OpeningFocusCapture.Outcome.Failed, new TimeoutException(),
+                () => channel.Read(Environment.ProcessId), _ => { }, _ => { }, () => Ended(child)));
+        }
+
+        [Fact]
+        [Trait("Category", "Runner")]
+        public void Original_provider_fault_is_substantive_failure_evidence_not_a_fabricated_false_result()
+        {
+            using var section = MemoryMappedFile.CreateNew(null, OpeningFocusChannel.Bytes);
+            using var view = section.CreateViewAccessor(0, OpeningFocusChannel.Bytes);
+            var channel = new OpeningFocusChannel(view);
+            channel.Initialize();
+            var child = Bound(OpeningFocusCapture.Role.Fixture);
+            channel.Probe(child, () =>
+            {
+                channel.PublishBinding(child.Snapshot.Binding!);
+                channel.Publish(child.Capture(OpeningFocusCapture.Signal.KeyboardGot,
+                    OpeningFocusCapture.Boundary.Restored, FixtureFocusState));
+            });
+            var parent = Bound(OpeningFocusCapture.Role.Parent);
+            var original = new InvalidOperationException("Private original provider context");
+            Assert.Same(original, Assert.Throws<InvalidOperationException>(() =>
+                parent.ObservePredicate(() => throw original, () => null)));
+            var sample = Assert.Single(parent.Snapshot.Samples);
+            Assert.Null(sample.Predicate);
+            Assert.NotNull(sample.ProviderFault);
+            var output = "";
+            Assert.True(parent.EmitOnce(OpeningFocusCapture.Outcome.Failed, original,
+                () => channel.Read(Environment.ProcessId), value => output = value, _ => { }, () => Ended(child)));
+            Assert.DoesNotContain("Private", output);
+        }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public async Task Delivered_terminal_line_followed_by_output_failure_cannot_mask_known_child_exit_status()
+    {
+        using var section = MemoryMappedFile.CreateNew(null, OpeningFocusChannel.Bytes);
+        using var view = section.CreateViewAccessor(0, OpeningFocusChannel.Bytes);
+        var channel = new OpeningFocusChannel(view);
+        channel.Initialize();
+        var child = Bound(OpeningFocusCapture.Role.Fixture);
+        channel.Probe(child, () =>
+        {
+            channel.PublishBinding(child.Snapshot.Binding!);
+            channel.Publish(child.Capture(OpeningFocusCapture.Signal.KeyboardGot,
+                OpeningFocusCapture.Boundary.Restored, FixtureFocusState));
+        });
+        var wire = "";
+        Assert.False(OpeningFocusTerminal.FinishChild(child, [], value =>
+        {
+            wire = value;
+            throw new IOException("Private failure after terminal delivery");
+        }));
+        Assert.Equal(1, child.Snapshot.DiagnosticFaultCount);
+        var terminal = new OpeningFocusTerminal();
+        await terminal.ObserveAsync(new StringReader(wire + "\n"));
+        Assert.Equal(0, terminal.Snapshot.Message!.DiagnosticFaultCount);
+        var parent = Bound(OpeningFocusCapture.Role.Parent);
+        Assert.False(parent.ObservePredicate(() => false, NativeSearchState));
+        Assert.False(parent.EmitOnce(OpeningFocusCapture.Outcome.Passed, null,
+            () => channel.Read(Environment.ProcessId), _ => { }, _ => { },
+            () => terminal.Snapshot with { ExitCode = OpeningFocusTerminal.OutputFailureExitCode }));
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public async Task Owned_child_disposal_fault_reaches_bounded_terminal_observer_after_disposal_without_private_output()
+    {
+        var child = Bound(OpeningFocusCapture.Role.Fixture);
+        var disposed = false;
+        var wire = "";
+        OpeningFocusTerminal.FinishChild(child, [new FaultingResource(() => disposed = true)], text => wire = text);
+        Assert.True(disposed);
+        Assert.DoesNotContain("Private", wire);
+        var terminal = new OpeningFocusTerminal();
+        await terminal.ObserveAsync(new StringReader(wire + "\n"));
+        var report = terminal.Snapshot;
+        Assert.Equal(OpeningFocusTerminal.Observation.Ended, report.Observation);
+        Assert.NotNull(report.Message);
+        Assert.Equal(1, report.Message.DiagnosticFaultCount);
+        Assert.Equal("System.IO.IOException", report.Message.LastDiagnosticFault!.Type);
+        Assert.False(report.Complete);
+        Assert.DoesNotContain("Private", JsonSerializer.Serialize(report, OpeningFocusCapture.Json));
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public async Task Terminal_stream_requires_eof_and_drops_bounded_private_or_oversized_output()
+    {
+        var child = Bound(OpeningFocusCapture.Role.Fixture);
+        var wire = "";
+        OpeningFocusTerminal.FinishChild(child, [], text => wire = text);
+        var terminal = new OpeningFocusTerminal();
+        Assert.Equal(OpeningFocusTerminal.Observation.Unavailable, terminal.Snapshot.Observation);
+        await terminal.ObserveAsync(new StringReader("Private raw stderr\n" +
+            OpeningFocusTerminal.Prefix + new string('x', OpeningFocusTerminal.MaximumLineCharacters + 50) +
+            "\n" + wire + "\n"));
+        var report = terminal.Snapshot;
+        Assert.Equal(OpeningFocusTerminal.Observation.Ended, report.Observation);
+        Assert.NotNull(report.Message);
+        Assert.Equal(1, report.Overflow);
+        Assert.True(report.DiscardedLines >= 1);
+        Assert.False(report.Complete);
+        Assert.DoesNotContain("Private", JsonSerializer.Serialize(report, OpeningFocusCapture.Json));
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public async Task Terminal_output_failure_is_unpublished_not_a_passing_terminal_confirmation()
+    {
+        var child = Bound(OpeningFocusCapture.Role.Fixture);
+        var writes = 0;
+        Assert.False(OpeningFocusTerminal.FinishChild(child, [], _ =>
+        {
+            writes++;
+            throw new IOException("Private child stderr failure");
+        }));
+        Assert.Equal(1, writes);
+        Assert.Equal(1, child.Snapshot.DiagnosticFaultCount);
+        var terminal = new OpeningFocusTerminal();
+        await terminal.ObserveAsync(new StringReader(""));
+        Assert.Equal(OpeningFocusTerminal.Observation.Ended, terminal.Snapshot.Observation);
+        Assert.Null(terminal.Snapshot.Message);
+        Assert.False(terminal.Snapshot.Complete);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Late_owned_child_fault_after_published_prefix_cannot_emit_a_complete_final_collection()
+    {
+        using var section = MemoryMappedFile.CreateNew(null, OpeningFocusChannel.Bytes);
+        using var view = section.CreateViewAccessor(0, OpeningFocusChannel.Bytes);
+        var channel = new OpeningFocusChannel(view);
+        channel.Initialize();
+        var child = Bound(OpeningFocusCapture.Role.Fixture);
+        channel.Probe(child, () =>
+        {
+            channel.PublishBinding(child.Snapshot.Binding!);
+            channel.Publish(child.Capture(OpeningFocusCapture.Signal.KeyboardGot,
+                OpeningFocusCapture.Boundary.Restored, FixtureFocusState));
+        });
+        Assert.True(channel.Read(Environment.ProcessId).Complete);
+        child.DiagnosticFault(OpeningFocusCapture.FaultStage.Transport, new IOException("Private disposal path"));
+        var parent = Bound(OpeningFocusCapture.Role.Parent);
+        Assert.False(parent.ObservePredicate(() => false, NativeSearchState));
+        var output = "";
+        var status = "";
+        Assert.False(parent.EmitOnce(OpeningFocusCapture.Outcome.Failed, new TimeoutException(),
+            () => channel.Read(Environment.ProcessId), value => output = value, value => status = value,
+            () => Ended(child)));
+        using var report = JsonDocument.Parse(output);
+        Assert.False(report.RootElement.GetProperty("collectionComplete").GetBoolean());
+        Assert.Contains("collectionComplete=False", status);
+        Assert.DoesNotContain("Private", output);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Phase_only_fixture_prefix_and_null_parent_state_are_not_substantive_focus_observations()
+    {
+        using var section = MemoryMappedFile.CreateNew(null, OpeningFocusChannel.Bytes);
+        using var view = section.CreateViewAccessor(0, OpeningFocusChannel.Bytes);
+        var channel = new OpeningFocusChannel(view);
+        channel.Initialize();
+        var child = Bound(OpeningFocusCapture.Role.Fixture);
+        channel.Probe(child, () =>
+        {
+            channel.PublishBinding(child.Snapshot.Binding!);
+            channel.Publish(child.Phase(OpeningFocusCapture.Boundary.Constructed));
+        });
+        var parent = Bound(OpeningFocusCapture.Role.Parent);
+        Assert.False(parent.ObservePredicate(() => false, () => null));
+        Assert.False(parent.EmitOnce(OpeningFocusCapture.Outcome.Failed, new TimeoutException(),
+            () => channel.Read(Environment.ProcessId), _ => { }, _ => { }, () => Ended(child)));
+    }
+
+    [Theory]
+    [InlineData("Timestamp", false)]
+    [InlineData("ThreadId", false)]
+    [InlineData("Signal", false)]
+    [InlineData("PredicateTicks", false)]
+    [InlineData("AdditionalReadTicks", false)]
+    [InlineData("StartedTimestamp", true)]
+    [InlineData("UtcAnchor", true)]
+    [InlineData("HashTicks", true)]
+    [InlineData("Frequency", true)]
+    [InlineData("ProcessId", true)]
+    [InlineData("ProductAssemblySha256", true)]
+    [InlineData("RunId", true)]
+    [InlineData("Fixture", true)]
+    [Trait("Category", "Runner")]
+    public void Missing_required_sample_or_binding_fields_are_not_deserialised_as_passing_defaults(
+        string missing, bool binding)
+    {
+        using var section = MemoryMappedFile.CreateNew(null, OpeningFocusChannel.Bytes);
+        using var view = section.CreateViewAccessor(0, OpeningFocusChannel.Bytes);
+        var channel = new OpeningFocusChannel(view);
+        channel.Initialize();
+        var child = Bound(OpeningFocusCapture.Role.Fixture);
+        OpeningFocusCapture.Sample? sample = null;
+        channel.Probe(child, () =>
+        {
+            channel.PublishBinding(child.Snapshot.Binding!);
+            sample = child.Capture(OpeningFocusCapture.Signal.KeyboardGot,
+                OpeningFocusCapture.Boundary.Restored, FixtureFocusState);
+            channel.Publish(sample);
+        });
+        var node = JsonSerializer.SerializeToNode(binding ? (object)child.Snapshot.Binding! : sample!,
+            OpeningFocusCapture.Json)!.AsObject();
+        Assert.True(node.Remove(missing));
+        var bytes = Encoding.UTF8.GetBytes(node.ToJsonString());
+        var offset = binding ? 64 : 2112;
+        view.WriteArray(offset + 4, bytes, 0, bytes.Length);
+        view.Write(offset, bytes.Length);
+        var read = channel.Read(Environment.ProcessId);
+        Assert.False(read.Complete);
+        Assert.NotNull(read.ReadFault);
+    }
 
     [Fact]
     [Trait("Category", "Runner")]
@@ -141,8 +439,7 @@ public sealed class OpeningFocusCaptureTests
         {
             channel.PublishBinding(child.Snapshot.Binding!);
             channel.Publish(child.Capture(OpeningFocusCapture.Signal.KeyboardGot,
-                OpeningFocusCapture.Boundary.Restored, () => new(
-                    Logical: OpeningFocusCapture.Subject.Search, Keyboard: OpeningFocusCapture.Subject.Copy)));
+                OpeningFocusCapture.Boundary.Restored, FixtureFocusState));
             Assert.False(channel.Read(Environment.ProcessId).Complete);
         });
         var read = channel.Read(Environment.ProcessId);
@@ -212,23 +509,24 @@ public sealed class OpeningFocusCaptureTests
         channel.Probe(child, () =>
         {
             channel.PublishBinding(child.Snapshot.Binding!);
-            channel.Publish(child.Phase(OpeningFocusCapture.Boundary.Constructed));
+            channel.Publish(child.Capture(OpeningFocusCapture.Signal.KeyboardGot,
+                OpeningFocusCapture.Boundary.Restored, FixtureFocusState));
         });
         var parent = Bound(OpeningFocusCapture.Role.Parent);
-        Assert.False(parent.ObservePredicate(() => false, () => null));
+        Assert.False(parent.ObservePredicate(() => false, NativeSearchState));
         var outputs = new List<string>();
         var statuses = new List<string>();
         Assert.True(parent.EmitOnce(OpeningFocusCapture.Outcome.Failed, new TimeoutException("Private original"),
-            () => channel.Read(Environment.ProcessId), outputs.Add, statuses.Add));
+            () => channel.Read(Environment.ProcessId), outputs.Add, statuses.Add, () => Ended(child)));
         using var report = JsonDocument.Parse(Assert.Single(outputs));
         Assert.True(report.RootElement.GetProperty("collectionComplete").GetBoolean());
         Assert.Equal("Failed", report.RootElement.GetProperty("functionalOutcome").GetString());
         Assert.DoesNotContain("Private", outputs[0]);
         var mismatched = OpeningFocusCapture.Create(OpeningFocusCapture.Role.Parent, Fixture,
             OpeningFocusCapture.FunctionalBase, "46203586218", "1", () => new string('0', 64));
-        Assert.True(mismatched.ObservePredicate(() => true, () => null));
+        Assert.True(mismatched.ObservePredicate(() => true, NativeSearchState));
         Assert.False(mismatched.EmitOnce(OpeningFocusCapture.Outcome.Passed, null,
-            () => channel.Read(Environment.ProcessId), _ => { }, _ => { }));
+            () => channel.Read(Environment.ProcessId), _ => { }, _ => { }, () => Ended(child)));
     }
 
     [Fact]

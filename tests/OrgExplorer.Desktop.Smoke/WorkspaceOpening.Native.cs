@@ -46,12 +46,17 @@ internal static partial class Program
         foreach (var argument in new[] { typeof(Program).Assembly.Location, "--workspace-opening-fixture",
             executable, fixture, name }) start.ArgumentList.Add(argument);
         Process? process = null;
+        var ownedProcessId = -1;
+        var terminal = new OpeningFocusTerminal();
         var verdict = OpeningFocusCapture.Outcome.Interrupted;
         Exception? original = null;
         try
         {
             process = Process.Start(start) ?? throw new InvalidOperationException("Opening host did not launch.");
             Applications.Add(process);
+            ownedProcessId = process.Id;
+            try { _ = terminal.ObserveAsync(process.StandardError); }
+            catch (Exception error) { focus.DiagnosticFault(OpeningFocusCapture.FaultStage.Transport, error); }
             focus.Phase(OpeningFocusCapture.Boundary.Constructed);
             var window = Window(process, allowOpening: true);
             Await(() => entered.WaitOne(0) && File.Exists(Path.Combine(fixture, "first-frame.json")));
@@ -127,14 +132,37 @@ internal static partial class Program
         finally
         {
             focus.Phase(OpeningFocusCapture.Boundary.Outcome);
-            focus.EmitOnce(verdict, original, () => focusChannel?.Read(process?.Id ?? -1),
-                json => File.WriteAllText(Path.Combine(Path.GetDirectoryName(diagnostics)!,
-                    name + "-" + OpeningFocusCapture.Prefix + ".json"), json), Console.Error.WriteLine);
-            release.Set();
-            if (process is not null) StopApplication(process);
-            process?.Dispose();
-            DisposeOpeningFocus(focusView, focus);
-            DisposeOpeningFocus(focusSection, focus);
+            OpeningFocusChannel.ReadResult? fixtureEvidence = null;
+            int? exitCode = null;
+            try
+            {
+                release.Set();
+                if (process is not null)
+                {
+                    StopApplication(process);
+                    if (process.HasExited) exitCode = process.ExitCode;
+                }
+                fixtureEvidence = focusChannel?.Read(ownedProcessId);
+                process?.Dispose();
+            }
+            catch (Exception error)
+            {
+                if (original is null)
+                {
+                    original = error;
+                    verdict = OpeningFocusCapture.Outcome.Failed;
+                }
+                throw;
+            }
+            finally
+            {
+                DisposeOpeningFocus(focusView, focus);
+                DisposeOpeningFocus(focusSection, focus);
+                focus.EmitOnce(verdict, original, () => fixtureEvidence,
+                    json => File.WriteAllText(Path.Combine(Path.GetDirectoryName(diagnostics)!,
+                        name + "-" + OpeningFocusCapture.Prefix + ".json"), json), Console.Error.WriteLine,
+                    () => terminal.Snapshot with { ExitCode = exitCode });
+            }
         }
     }
 
@@ -188,16 +216,19 @@ internal static partial class Program
                 chromeExcluded = !((FrameworkElement)window.FindName("ExplorerChrome")).IsVisible &&
                     !((FrameworkElement)window.FindName("ExplorerChrome")).IsEnabled
             }));
+        var exitCode = 0;
+        var terminalOutputSucceeded = true;
         try
         {
             ObserveOpeningFocus(window, focus, focusChannel);
-            return application.Run(window);
+            exitCode = application.Run(window);
         }
         finally
         {
-            DisposeOpeningFocus(focusView, focus);
-            DisposeOpeningFocus(focusSection, focus);
+            terminalOutputSucceeded = OpeningFocusTerminal.FinishChild(focus,
+                [focusView, focusSection], Console.Error.WriteLine);
         }
+        return !terminalOutputSucceeded && exitCode == 0 ? OpeningFocusTerminal.OutputFailureExitCode : exitCode;
     }
 
     private static OpeningFocusCapture CreateOpeningFocusCapture(OpeningFocusCapture.Role role,

@@ -100,7 +100,7 @@ internal sealed class OpeningFocusChannel(MemoryMappedViewAccessor view)
         var activeAfter = false;
         long ticks = 0;
         OpeningFocusCapture.Binding? binding = null;
-        OpeningFocusCapture.Sample[] samples = [];
+        List<OpeningFocusCapture.Sample> samples = [];
         OpeningFocusCapture.Fault? failure = null;
         try
         {
@@ -110,17 +110,19 @@ internal sealed class OpeningFocusChannel(MemoryMappedViewAccessor view)
             countBefore = view.ReadInt32(4);
             if (countBefore is < 0 or > OpeningFocusCapture.Capacity)
                 throw new InvalidOperationException("Invalid focus section count.");
-            binding = ReadSlot<OpeningFocusCapture.Binding>(0);
-            if (binding is null || binding.ProcessId != expectedProcessId ||
-                binding.Producer != OpeningFocusCapture.Role.Fixture || binding.Frequency != Stopwatch.Frequency)
+            var candidateBinding = ReadSlot<OpeningFocusCapture.Binding>(0);
+            if (candidateBinding?.Complete != true || candidateBinding.ProcessId != expectedProcessId ||
+                candidateBinding.Producer != OpeningFocusCapture.Role.Fixture)
                 throw new InvalidOperationException("Focus section producer binding does not match the owned fixture.");
-            samples = new OpeningFocusCapture.Sample[countBefore];
-            for (var i = 0; i < samples.Length; i++)
+            binding = candidateBinding;
+            samples = new(countBefore);
+            for (var i = 0; i < countBefore; i++)
             {
-                samples[i] = ReadSlot<OpeningFocusCapture.Sample>(i + 1) ??
+                var sample = ReadSlot<OpeningFocusCapture.Sample>(i + 1) ??
                     throw new InvalidOperationException("Focus prefix has an unpublished slot.");
-                if (samples[i].Sequence != i)
-                    throw new InvalidOperationException("Focus prefix has a mismatched sequence.");
+                if (sample.Sequence != i || !sample.Valid(binding))
+                    throw new InvalidOperationException("Focus prefix has invalid required sample data.");
+                samples.Add(sample);
             }
             countAfter = view.ReadInt32(4);
             activeAfter = view.ReadInt32(16) != 0;
@@ -131,7 +133,7 @@ internal sealed class OpeningFocusChannel(MemoryMappedViewAccessor view)
                 throw new InvalidOperationException("Invalid focus section counters.");
         }
         catch (Exception error) { failure = OpeningFocusCapture.Fault.From(error); }
-        return new(binding, samples, countBefore, countAfter, overflow, faults, activeBefore, activeAfter,
+        return new(binding, samples.ToArray(), countBefore, countAfter, overflow, faults, activeBefore, activeAfter,
             ticks, Stopwatch.GetTimestamp() - started, failure);
     }
 

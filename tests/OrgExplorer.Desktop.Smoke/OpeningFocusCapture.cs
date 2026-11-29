@@ -15,8 +15,9 @@ internal sealed class OpeningFocusCapture
     internal enum Subject { Search, Copy, OtherOwned, Outside }
     internal enum Outcome { Passed, Failed, Interrupted }
     internal enum FaultStage { Hash, AdditionalRead, Record, Transport, Emit }
-    internal sealed record Fault(string Type, int HResult)
+    internal sealed record Fault([property: JsonRequired] string Type, [property: JsonRequired] int HResult)
     {
+        internal bool Valid => Type is { Length: > 0 and <= 128 };
         internal static Fault From(Exception error)
         {
             var type = error.GetType().FullName ?? error.GetType().Name;
@@ -28,15 +29,34 @@ internal sealed class OpeningFocusCapture
         Rectangle? Bounds = null, bool? WindowActive = null, bool? OpeningVisible = null,
         Subject? Logical = null, Subject? Keyboard = null, Subject? EventSource = null,
         bool? Visible = null, bool? BoundsEmpty = null);
-    internal sealed record Sample(long Sequence, long Timestamp, int ThreadId, Signal Signal, Boundary Boundary,
-        bool? Predicate, State? State, Fault? ProviderFault, Fault? AdditionalFault,
-        long PredicateTicks, long AdditionalReadTicks);
-    internal sealed record Binding(string? Revision, string? RunId, string? RunAttempt, string? Fixture,
-        Role Producer, int ProcessId, string? ProductAssemblySha256, long Frequency, long StartedTimestamp,
-        DateTimeOffset UtcAnchor, long HashTicks)
+    internal sealed record Sample([property: JsonRequired] long Sequence,
+        [property: JsonRequired] long Timestamp, [property: JsonRequired] int ThreadId,
+        [property: JsonRequired] Signal Signal, [property: JsonRequired] Boundary Boundary,
+        [property: JsonRequired] bool? Predicate, [property: JsonRequired] State? State,
+        [property: JsonRequired] Fault? ProviderFault, [property: JsonRequired] Fault? AdditionalFault,
+        [property: JsonRequired] long PredicateTicks, [property: JsonRequired] long AdditionalReadTicks)
     {
-        internal bool Complete => Revision is not null && RunId is not null && RunAttempt is not null &&
-            Fixture is not null && ProductAssemblySha256 is not null;
+        internal bool Valid(Binding producer) => Sequence >= 0 && Timestamp >= producer.StartedTimestamp &&
+            ThreadId > 0 && PredicateTicks >= 0 && AdditionalReadTicks >= 0 &&
+            Enum.IsDefined(Signal) && Enum.IsDefined(Boundary) &&
+            (ProviderFault is null || ProviderFault.Valid) && (AdditionalFault is null || AdditionalFault.Valid) &&
+            (Signal == Signal.Poll
+                ? producer.Producer == Role.Parent && Predicate.HasValue != (ProviderFault is not null) &&
+                    (NativeState(State) || ProviderFault is not null || AdditionalFault is not null)
+                : Predicate is null && ProviderFault is null &&
+                    (Signal == Signal.Phase || FixtureState(State) || AdditionalFault is not null));
+    }
+    internal sealed record Binding([property: JsonRequired] string? Revision,
+        [property: JsonRequired] string? RunId, [property: JsonRequired] string? RunAttempt,
+        [property: JsonRequired] string? Fixture, [property: JsonRequired] Role Producer,
+        [property: JsonRequired] int ProcessId, [property: JsonRequired] string? ProductAssemblySha256,
+        [property: JsonRequired] long Frequency, [property: JsonRequired] long StartedTimestamp,
+        [property: JsonRequired] DateTimeOffset UtcAnchor, [property: JsonRequired] long HashTicks)
+    {
+        internal bool Complete => Hex(Revision, 40, 64) is not null && Number(RunId) is not null &&
+            Number(RunAttempt) is not null && ValidFixture(Fixture) && Hex(ProductAssemblySha256, 64) is not null &&
+            Enum.IsDefined(Producer) && ProcessId > 0 && Frequency == Stopwatch.Frequency &&
+            StartedTimestamp > 0 && UtcAnchor != default && HashTicks >= 0;
     }
     internal sealed record Report(Binding? Binding, Sample[] Samples, long OverflowCount,
         long DiagnosticFaultCount, FaultStage? LastFaultStage, Fault? LastDiagnosticFault,
@@ -46,8 +66,26 @@ internal sealed class OpeningFocusCapture
     }
     internal static readonly JsonSerializerOptions Json = new()
     {
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         Converters = { new JsonStringEnumConverter() }
     };
+    private static string? Hex(string? value, params int[] lengths) =>
+        value is not null && lengths.Contains(value.Length) && value.All(Uri.IsHexDigit) ? value : null;
+    private static string? Number(string? value) => value is { Length: > 0 and <= 32 } &&
+        value.All(character => character is >= '0' and <= '9') ? value : null;
+    private static bool ValidFixture(string? fixture) => fixture is not null &&
+        fixture.StartsWith("OrgExplorer-Opening-", StringComparison.Ordinal) &&
+        Guid.TryParseExact(fixture["OrgExplorer-Opening-".Length..], "N", out _);
+    private static bool NativeState(State? state) => state is
+        { Enabled: not null, Focusable: not null, Offscreen: not null, BoundsEmpty: not null } &&
+        (state.BoundsEmpty == true ? state.Bounds is null : state.Bounds is { } bounds &&
+            double.IsFinite(bounds.X) && double.IsFinite(bounds.Y) &&
+            double.IsFinite(bounds.Width) && double.IsFinite(bounds.Height));
+    private static bool FixtureState(State? state) => state is
+        { Enabled: not null, Focusable: not null, Visible: not null, WindowActive: not null,
+            OpeningVisible: not null, Logical: not null, Keyboard: not null, EventSource: not null } &&
+        Enum.IsDefined(state.Logical.Value) && Enum.IsDefined(state.Keyboard.Value) &&
+        Enum.IsDefined(state.EventSource.Value);
     private readonly object gate = new();
     private readonly Sample?[] samples = new Sample?[Capacity];
     private readonly Binding? binding;
@@ -77,12 +115,7 @@ internal sealed class OpeningFocusCapture
     internal static OpeningFocusCapture Create(Role role, string fixture, string? revision, string? runId,
         string? attempt, Func<string> hash)
     {
-        static string? Hex(string? value, params int[] lengths) =>
-            value is not null && lengths.Contains(value.Length) && value.All(Uri.IsHexDigit) ? value : null;
-        static string? Number(string? value) => value is { Length: > 0 and <= 32 } &&
-            value.All(character => character is >= '0' and <= '9') ? value : null;
-        var validFixture = fixture.StartsWith("OrgExplorer-Opening-", StringComparison.Ordinal) &&
-            Guid.TryParseExact(fixture["OrgExplorer-Opening-".Length..], "N", out _);
+        var validFixture = ValidFixture(fixture);
         var started = Stopwatch.GetTimestamp();
         string? digest = null;
         Exception? failure = null;
@@ -169,7 +202,7 @@ internal sealed class OpeningFocusCapture
     }
 
     internal bool EmitOnce(Outcome verdict, Exception? original, Func<OpeningFocusChannel.ReadResult?> readFixture,
-        Action<string> write, Action<string> status)
+        Action<string> write, Action<string> status, Func<OpeningFocusTerminal.Report?>? readTerminal = null)
     {
         if (Interlocked.Exchange(ref emitted, 1) != 0) return false;
         var started = Stopwatch.GetTimestamp();
@@ -178,12 +211,21 @@ internal sealed class OpeningFocusCapture
             OpeningFocusChannel.ReadResult? fixture = null;
             try { fixture = readFixture(); }
             catch (Exception error) { DiagnosticFault(FaultStage.Transport, error); }
+            OpeningFocusTerminal.Report? terminal = null;
+            try { terminal = readTerminal?.Invoke(); }
+            catch (Exception error) { DiagnosticFault(FaultStage.Transport, error); }
             var parent = Snapshot;
             var child = fixture;
-            var focusObservationPresent = parent.Samples.Any(sample => sample.Signal == Signal.Poll);
-            var fixtureObservationPresent = child?.Samples.Length > 0;
+            var parentSampleSchemaComplete = parent.Binding?.Complete == true &&
+                parent.Samples.All(sample => sample.Valid(parent.Binding));
+            var focusObservationPresent = parentSampleSchemaComplete &&
+                parent.Samples.Any(sample => sample.Signal == Signal.Poll);
+            var fixtureObservationPresent = child?.Binding?.Complete == true &&
+                child.Samples.Any(sample => sample.Signal != Signal.Phase && FixtureState(sample.State));
+            var terminalObservationComplete = terminal?.Complete == true && child?.Binding is not null &&
+                terminal.Message?.Binding == child.Binding;
             var complete = focusObservationPresent && fixtureObservationPresent &&
-                parent.Complete && child?.Complete == true &&
+                terminalObservationComplete && parent.Complete && child?.Complete == true &&
                 child.Binding?.Revision == parent.Binding?.Revision &&
                 child.Binding?.RunId == parent.Binding?.RunId &&
                 child.Binding?.RunAttempt == parent.Binding?.RunAttempt &&
@@ -191,10 +233,11 @@ internal sealed class OpeningFocusCapture
                 child.Binding?.ProductAssemblySha256 == parent.Binding?.ProductAssemblySha256;
             write(JsonSerializer.Serialize(new
             {
-                prefix = Prefix, schemaVersion = 1, functionalBase = FunctionalBase,
+                prefix = Prefix, schemaVersion = 2, functionalBase = FunctionalBase,
                 functionalOutcome = verdict, functionalFault = original is null ? null : Fault.From(original),
                 collectionComplete = complete, focusObservationPresent, fixtureObservationPresent,
-                emissionConfirmationRequired = true, parent, fixture,
+                parentSampleSchemaComplete, terminalObservationComplete,
+                emissionConfirmationRequired = true, parent, fixture, terminal,
                 interpretation = "Published-prefix observations, not atomic state or producer quiescence. " +
                     "Diagnostic read, recording, hash and transport costs perturb execution; no time is deducted."
             }, Json));
