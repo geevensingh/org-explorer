@@ -61,6 +61,7 @@ if ($Stage -ceq 'Start') {
     try {
         $env:SCALE_STARTED_AT = $started.ToString('O')
         $process = Start-Process (Get-Process -Id $PID).Path -PassThru -NoNewWindow `
+            -WorkingDirectory $root `
             -ArgumentList @($arguments | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) `
             -RedirectStandardOutput $logPath -RedirectStandardError $errorPath
     } finally { $env:SCALE_STARTED_AT = $previousStarted }

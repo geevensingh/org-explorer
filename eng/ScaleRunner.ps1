@@ -144,7 +144,7 @@ function Invoke-ScaleSuite(
             $previousDeadline = [Environment]::GetEnvironmentVariable('SCALE_DEADLINE_AT')
             try {
                 [Environment]::SetEnvironmentVariable('SCALE_DEADLINE_AT', $state.started.AddSeconds($ObservationSeconds).ToString('O'))
-                $process = Start-Process $FilePath -ArgumentList $quoted -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError $errors
+                $process = Start-Process $FilePath -ArgumentList $quoted -WorkingDirectory $root -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError $errors
                 $state.ownedCommandsExited = $false
             } finally {
                 if ($null -eq $previousDeadline) {

@@ -178,6 +178,25 @@ accessing the local clipboard or opening a window. Actual native proof stays hos
 
 ## Harness runtime diagnostics
 
+`scale-verification.yml` has a default-empty `native_failure_probe_nonce`
+manual-only investigation route. A nonempty bounded nonce requires the exact
+dispatched workflow commit and excludes other diagnostic/cohort selections.
+It runs one original prefix (900s), then only its successful current-attempt
+actual snapshot and tail (660s), on separate hosted Windows workers; a failed
+prefix is retained, never replaced to reach the tail. Non-UI and acceptance
+union jobs do not run. Diagnostic-named artifacts and their immutable envelopes
+are explicitly nonaccepting, baseline-ineligible and release-ineligible; raw
+worker verdicts remain only for strict handoff continuity.
+An executed marker binds nonce, source/run/attempt, selector, actual harness
+and product hashes and working directory. Missing, duplicate or mismatched
+markers fail evidence verification. `tests\NativeFailureProbe.Tests.ps1`
+checks those refusals, retained failures and unchanged empty-nonce selections.
+The opt-in reads retain bounded timing/feedback from existing note observations;
+Import timeout adds failure-only feedback/activity, independently reopened
+Manager and actual capture. Neither probe changes the original assertions,
+input/sample counts, production behavior or clocks. Pending feedback alone
+does not identify physical Commit timing.
+
 Bounded `DIAGNOSTIC: harness-runtime` JSON lines investigate ordinary-lane
 runtime without changing the workload or acceptance clocks. Every native scenario
 and compiled profile-refresh/update invocation emits a start/end record; compiled

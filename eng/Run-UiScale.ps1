@@ -15,6 +15,7 @@ $root = Split-Path $PSScriptRoot -Parent
 . "$PSScriptRoot\DesktopResults.ps1"
 . "$PSScriptRoot\ScaleRunner.ps1"
 . "$PSScriptRoot\UiScaleResults.ps1"
+. "$PSScriptRoot\NativeFailureProbe.ps1"
 if (!$Worker) { throw 'Select prefix or tail; complete UI-scale acceptance requires both isolated workers and Assert-UiScaleUnion.ps1.' }
 $plan = Get-UiScalePlan
 $required = @($plan.workers[$Worker])
@@ -76,8 +77,27 @@ Invoke-ScaleSuite -Suite ui-scale -Label 'UI scale' `
             } else { '--verify-high-resolution' }
             Invoke-ScaleDotnet display-prerequisite @('run', '--project', 'tests\OrgExplorer.Desktop.Smoke', '-c', 'Release',
                 '--no-restore', $map, '--', $displayCommand)
-            Invoke-ScaleDotnet ui-scale @('run', '--project', 'tests\OrgExplorer.Desktop.Smoke', '-c', 'Release', '--no-build', '--no-restore',
-                '--', (Join-Path $build 'bin\OrgExplorer.Desktop\release\OrgExplorer.Desktop.exe'), "--ui-scale-$Worker")
+            $probePrimary = $null
+            try {
+                Invoke-ScaleDotnet ui-scale @('run', '--project', 'tests\OrgExplorer.Desktop.Smoke', '-c', 'Release', '--no-build', '--no-restore',
+                    '--', (Join-Path $build 'bin\OrgExplorer.Desktop\release\OrgExplorer.Desktop.exe'), "--ui-scale-$Worker")
+            } catch { $probePrimary = $_.Exception; throw }
+            finally {
+                if ($env:ORG_NATIVE_FAILURE_PROBE -ceq '1') {
+                    try {
+                        $marker = Assert-NativeFailureProbeMarker -Log (Join-Path $run 'ui-scale.log') `
+                            -Nonce $env:ORG_NATIVE_FAILURE_PROBE_NONCE -ExpectedRevision $ExpectedRevision `
+                            -RunId $RunId -RunAttempt $RunAttempt -Selector "--ui-scale-$Worker" -WorkingDirectory $root `
+                            -HarnessAssembly (Join-Path $build 'bin\OrgExplorer.Desktop.Smoke\release\OrgExplorer.Desktop.Smoke.dll') `
+                            -ProductExecutable (Join-Path $build 'bin\OrgExplorer.Desktop\release\OrgExplorer.Desktop.exe')
+                        $marker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'native-failure-probe-marker.json')
+                    } catch {
+                        if (!$probePrimary) { throw }
+                        $probePrimary.Data['NativeFailureProbeMarkerFailure'] = $_.Exception
+                        [Console]::Error.WriteLine("DEBUG-native-failure-probe-marker-refused: $($_.Exception.Message)")
+                    }
+                }
+            }
             Assert-DesktopResults (Join-Path $run 'scenarios.json') $required
             Assert-UiScalePhases (Join-Path $run 'ui-scale.log') @($plan.phases[$Worker])
             $selection.completedPhases = @($plan.phases[$Worker])
