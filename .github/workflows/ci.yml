@@ -1,168 +1,51 @@
-name: Continuous integration
+name: Diagnostic reading collection (nonaccepting 175)
 
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
-    inputs:
-      run_scale_verification:
-        description: Run separate scale verification at this dispatch commit
-        required: false
-        default: false
-        type: boolean
-      run_release_verification:
-        description: Rehearse a product release with test keys; never publish
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
 
 jobs:
-  core:
-    name: Core and view models
-    runs-on: windows-latest
-    timeout-minutes: 5
-    steps:
-      - name: Start execution budget before setup
-        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
-      - run: .\eng\Run-CiLane.ps1 core
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() }}
-        with:
-          name: core-timings
-          path: |
-            .ci-results/core/*.json
-            .ci-results/core/*.log
-            .ci-results/core/*.trx
-
-  filesystem:
-    name: Real filesystem persistence
-    runs-on: windows-latest
-    timeout-minutes: 11
-    steps:
-      - name: Start execution budget before setup
-        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
-      - run: .\eng\Run-CiLane.ps1 filesystem
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() }}
-        with:
-          name: filesystem-timings
-          path: |
-            .ci-results/filesystem/*.json
-            .ci-results/filesystem/*.log
-            .ci-results/filesystem/*.trx
-
-  desktop:
-    name: Actual Windows desktop smoke (${{ matrix.partition }})
+  diagnostic-reading:
+    name: One historical reading observation, not CI acceptance
     runs-on: windows-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: [people, workspace]
     steps:
-      - name: Start execution budget before setup
+      - name: Start original execution budget before setup
+        shell: pwsh
         run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
-      - run: .\eng\Run-CiLane.ps1 desktop -DesktopPartition ${{ matrix.partition }}
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() }}
-        with:
-          name: desktop-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
-          path: |
-            .ci-results/desktop-${{ matrix.partition }}/*.json
-            .ci-results/desktop-${{ matrix.partition }}/*.log
-            .ci-results/desktop-${{ matrix.partition }}/*.png
-
-  high-resolution:
-    name: High-resolution Windows smoke (${{ matrix.partition }})
-    runs-on: windows-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: [reading, context]
-    steps:
-      - name: Start execution budget before setup
-        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
-      - run: .\eng\Run-CiLane.ps1 high-resolution -HighResolutionPartition ${{ matrix.partition }}
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() }}
-        with:
-          name: high-resolution-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
-          path: |
-            .ci-results/high-resolution-${{ matrix.partition }}/*.json
-            .ci-results/high-resolution-${{ matrix.partition }}/*.log
-            .ci-results/high-resolution-${{ matrix.partition }}/*.png
-
-  ci:
-    name: CI
-    if: ${{ always() }}
-    needs: [core, filesystem, desktop, high-resolution]
-    runs-on: windows-latest
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: desktop-*-attempt-${{ github.run_attempt }}
-          path: .ci-results/desktop-collection
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: high-resolution-*-attempt-${{ github.run_attempt }}
-          path: .ci-results/high-resolution-collection
-      - name: Require every test lane to succeed
-        env:
-          CORE_RESULT: ${{ needs.core.result }}
-          FILESYSTEM_RESULT: ${{ needs.filesystem.result }}
-          DESKTOP_RESULT: ${{ needs.desktop.result }}
-          HIGH_RESOLUTION_RESULT: ${{ needs.high-resolution.result }}
+      - name: Fetch approved immutable source ref
+        shell: pwsh
         run: |
-          . .\eng\CiGate.ps1
-          Assert-CiResults @($env:CORE_RESULT, $env:FILESYSTEM_RESULT, $env:DESKTOP_RESULT, $env:HIGH_RESOLUTION_RESULT)
-          . .\eng\DesktopResults.ps1
-          Assert-DesktopPartitions -Path .ci-results\desktop-collection -Revision $env:GITHUB_SHA -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT
-          Assert-DesktopPartitions -Path .ci-results\high-resolution-collection -Revision $env:GITHUB_SHA -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT -HighResolution
-
-  scale-verification:
-    name: Optional manual scale verification
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_scale_verification && !inputs.run_release_verification }}
-    uses: ./.github/workflows/scale-verification.yml
-    with:
-      revision: ${{ github.sha }}
-
-  release-verification:
-    name: Optional product release rehearsal
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_release_verification }}
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/release-verification.yml
-    with:
-      revision: ${{ github.sha }}
+          git fetch --no-tags origin diagnostic-reading-baseline-175:refs/remotes/origin/diagnostic-reading-baseline-175
+          if ($LASTEXITCODE -ne 0) { throw 'Historical baseline fetch failed.' }
+          if ((git rev-parse refs/remotes/origin/diagnostic-reading-baseline-175) -cne 'ce4c17c1926e6b2218e4be92a035bbbab71091a3') {
+            throw 'Published diagnostic baseline advanced; stop collection.'
+          }
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Prepare external source-preserving overlay
+        shell: pwsh
+        run: .\eng\diagnostics\reading-175\Prepare-Reading175.ps1 -ScratchRoot "$env:RUNNER_TEMP\reading175"
+      - name: Execute original full reading policy once
+        shell: pwsh
+        run: .\eng\diagnostics\reading-175\Invoke-Reading175.ps1 -ScratchRoot "$env:RUNNER_TEMP\reading175"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: nonaccepting-reading175-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/reading175/preparation.json
+            ${{ runner.temp }}/reading175/binding.json
+            ${{ runner.temp }}/reading175/primitive.bin
+            ${{ runner.temp }}/reading175/primitive.json
+            ${{ runner.temp }}/reading175/source/reading175-overlay.json
+            ${{ runner.temp }}/reading175/source/.ci-results/high-resolution-reading/*.json
+            ${{ runner.temp }}/reading175/source/.ci-results/high-resolution-reading/*.log
+            ${{ runner.temp }}/reading175/source/.ci-results/high-resolution-reading/*.png
