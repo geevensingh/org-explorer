@@ -1,0 +1,186 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "high-resolution-reading",
+  "revision": "d104c6bc3d2149f871c17a8f8833d2c02de046e3",
+  "controllerRevision": "d104c6bc3d2149f871c17a8f8833d2c02de046e3",
+  "runId": "46203586218",
+  "runAttempt": "1",
+  "writerRevision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+  "writerRunId": "46204827377",
+  "writerScope": "workflow controller",
+  "candidateState": "validated-runner-binding",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevensingh-workspace-loading",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 141161052549,
+  "jobName": "High-resolution Windows smoke (reading)",
+  "jobOutcome": "cancelled",
+  "observedAt": "2026-11-29T00:07:30.8390869+00:00",
+  "hosted": {
+    "clockValid": true,
+    "seconds": 910.0,
+    "steps": [
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-28T23:51:28Z",
+        "seconds": 1.0,
+        "startedAt": "2026-11-28T23:51:27Z",
+        "name": "Set up job"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-28T23:51:29Z",
+        "seconds": 1.0,
+        "startedAt": "2026-11-28T23:51:28Z",
+        "name": "Start execution budget before setup"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-28T23:51:35Z",
+        "seconds": 6.0,
+        "startedAt": "2026-11-28T23:51:29Z",
+        "name": "Run actions/checkout@v4"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-28T23:51:46Z",
+        "seconds": 11.0,
+        "startedAt": "2026-11-28T23:51:35Z",
+        "name": "Run actions/setup-dotnet@v4"
+      },
+      {
+        "outcome": "cancelled",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:29Z",
+        "seconds": 883.0,
+        "startedAt": "2026-11-28T23:51:46Z",
+        "name": "Run .\\eng\\Run-CiLane.ps1 high-resolution -HighResolutionPartition reading"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:32Z",
+        "seconds": 3.0,
+        "startedAt": "2026-11-29T00:06:29Z",
+        "name": "Run actions/upload-artifact@v4"
+      },
+      {
+        "outcome": "skipped",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:32Z",
+        "seconds": null,
+        "startedAt": "2026-11-29T00:06:32Z",
+        "name": "Post Run actions/setup-dotnet@v4"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:35Z",
+        "seconds": 3.0,
+        "startedAt": "2026-11-29T00:06:32Z",
+        "name": "Post Run actions/checkout@v4"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:35Z",
+        "seconds": 0.0,
+        "startedAt": "2026-11-29T00:06:35Z",
+        "name": "Complete job"
+      }
+    ],
+    "startedAt": "2026-11-28T23:51:26Z",
+    "finishedAt": "2026-11-29T00:06:36Z",
+    "scope": "API job wall time including setup and post/upload, not product latency"
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "high-resolution-original-v1",
+  "effectivePolicyVersion": "rich-scale-original-v1",
+  "sourcePolicyRevision": "d104c6bc3d2149f871c17a8f8833d2c02de046e3",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": "responsive-workspace",
+  "validation": "cancelled",
+  "verificationScope": "runner",
+  "diagnostics": [
+    "Native selection/companions rejected: Desktop execution is incomplete, stale, unbound or outside its deadline.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": {
+    "executionSeconds": 900.1049284,
+    "headroomSeconds": -0.10492839999994885,
+    "steps": [
+      {
+        "name": "restore-app",
+        "seconds": 10.7752514,
+        "status": "Passed"
+      },
+      {
+        "name": "restore-tests",
+        "seconds": 1.6128985,
+        "status": "Passed"
+      },
+      {
+        "name": "build-app",
+        "seconds": 14.5133235,
+        "status": "Passed"
+      },
+      {
+        "name": "display-prerequisite",
+        "seconds": 11.2080239,
+        "status": "Passed"
+      },
+      {
+        "name": "desktop-flows",
+        "seconds": 844.334845,
+        "status": "Failed"
+      },
+      {
+        "scope": "native scenario",
+        "seconds": 0,
+        "name": "responsive-workspace",
+        "status": "Running"
+      }
+    ],
+    "metrics": [],
+    "ceilingSeconds": 900
+  },
+  "tests": null,
+  "runnerOutcome": "incomplete",
+  "runnerComplete": false,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "cancelled",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 1,
+    "success": 0,
+    "failure": 0,
+    "incomplete": 0,
+    "cancelled": 1,
+    "skipped": 0,
+    "failureRatePercent": 0
+  },
+  "recent": [],
+  "historySnapshot": null,
+  "evidence": {
+    "digest": "sha256:7cce0c76cef08e2fc6d5dd6847d7aaa8ff4d019a82d4f0c004fc495e94a9e682",
+    "expiresAt": "2027-02-26T23:51:23Z",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46203586218/attempts/1",
+    "state": "available",
+    "artifactId": 15287500592
+  }
+}

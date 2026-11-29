@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "ci",
+  "revision": "d104c6bc3d2149f871c17a8f8833d2c02de046e3",
+  "controllerRevision": "d104c6bc3d2149f871c17a8f8833d2c02de046e3",
+  "runId": "46203586218",
+  "runAttempt": "1",
+  "writerRevision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+  "writerRunId": "46204827377",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevensingh-workspace-loading",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 141164873221,
+  "jobName": "CI",
+  "jobOutcome": "failure",
+  "observedAt": "2026-11-29T00:07:30.8486137+00:00",
+  "hosted": {
+    "clockValid": true,
+    "seconds": 17.0,
+    "steps": [
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:44Z",
+        "seconds": 2.0,
+        "startedAt": "2026-11-29T00:06:42Z",
+        "name": "Set up job"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:51Z",
+        "seconds": 7.0,
+        "startedAt": "2026-11-29T00:06:44Z",
+        "name": "Run actions/checkout@v4"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:52Z",
+        "seconds": 1.0,
+        "startedAt": "2026-11-29T00:06:51Z",
+        "name": "Run actions/download-artifact@v4"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:54Z",
+        "seconds": 2.0,
+        "startedAt": "2026-11-29T00:06:52Z",
+        "name": "Run actions/download-artifact@v4"
+      },
+      {
+        "outcome": "failure",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:55Z",
+        "seconds": 1.0,
+        "startedAt": "2026-11-29T00:06:54Z",
+        "name": "Require every test lane to succeed"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:57Z",
+        "seconds": 2.0,
+        "startedAt": "2026-11-29T00:06:55Z",
+        "name": "Post Run actions/checkout@v4"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "finishedAt": "2026-11-29T00:06:57Z",
+        "seconds": 0.0,
+        "startedAt": "2026-11-29T00:06:57Z",
+        "name": "Complete job"
+      }
+    ],
+    "startedAt": "2026-11-29T00:06:41Z",
+    "finishedAt": "2026-11-29T00:06:58Z",
+    "scope": "API job wall time including setup and post/upload, not product latency"
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": "rich-scale-original-v1",
+  "sourcePolicyRevision": "d104c6bc3d2149f871c17a8f8833d2c02de046e3",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "failure",
+  "verificationScope": "controller job only",
+  "diagnostics": [
+    "Missing or duplicate current-attempt artifact; stale evidence cannot fill the gap.",
+    "Controller/job outcome only: optional skips or planning no-ops are not executed scale, product publication or release acceptance.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "failure",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 1,
+    "success": 0,
+    "failure": 1,
+    "incomplete": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "failureRatePercent": 100
+  },
+  "recent": [],
+  "historySnapshot": null,
+  "evidence": {
+    "digest": null,
+    "state": "missing",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46203586218/attempts/1",
+    "expiresAt": null,
+    "artifactId": null
+  }
+}
