@@ -88,7 +88,9 @@ try {
             $names = @('restore-app', 'restore-tests', 'build-app', 'display-prerequisite', 'desktop-flows')
             if ($partition -eq 'workspace') { $names += @('profile-note-refresh', 'update-yield', 'release-isolation') }
             @{ schemaVersion = 1; lane = $lane; partition = $partition; revision = $revision; runId = '123';
-                runAttempt = '2'; complete = $true; ceilingSeconds = 900; executionSeconds = 120
+                runAttempt = '2'; complete = $true
+                ceilingSeconds = if ($HighResolution -and $partition -ceq 'reading') { 2000 } else { 900 }
+                executionSeconds = 120
                 steps = @($names | ForEach-Object { @{ name = $_; status = 'Passed'; seconds = 1 } })
             } | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $directory 'execution.json')
             @{ schemaVersion = 1; scenarios = @($cases[$partition] | ForEach-Object {
@@ -152,6 +154,19 @@ try {
     Assert-Rejected { Assert-DesktopPartitions $highCollection $revision '123' '2' -HighResolution }
     Write-Partitions -HighResolution
     Assert-DesktopPartitions $highCollection $revision '123' '2' -HighResolution
+    $readingPath = Join-Path $highCollection 'high-resolution-reading-attempt-2\execution.json'
+    $reading = Get-Content -LiteralPath $readingPath -Raw | ConvertFrom-Json
+    $reading.executionSeconds = 2000
+    $reading | ConvertTo-Json -Depth 6 | Set-Content $readingPath
+    Assert-DesktopPartitions $highCollection $revision '123' '2' -HighResolution
+    $reading.executionSeconds = 2000.1
+    $reading | ConvertTo-Json -Depth 6 | Set-Content $readingPath
+    Assert-Rejected { Assert-DesktopPartitions $highCollection $revision '123' '2' -HighResolution }
+    $reading.executionSeconds = 1000
+    $reading.ceilingSeconds = 900
+    $reading | ConvertTo-Json -Depth 6 | Set-Content $readingPath
+    Assert-Rejected { Assert-DesktopPartitions $highCollection $revision '123' '2' -HighResolution }
+    Write-Partitions -HighResolution
     $context = Join-Path $highCollection 'high-resolution-context-attempt-2'
     foreach ($field in @('lane', 'partition', 'revision', 'runId', 'runAttempt', 'complete', 'ceilingSeconds')) {
         Write-Partitions -HighResolution

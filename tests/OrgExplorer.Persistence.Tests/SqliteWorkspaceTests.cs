@@ -1219,12 +1219,15 @@ public sealed partial class SqliteWorkspaceTests : IDisposable
     [InlineData(NoteScope.Team, 0)]
     [InlineData(NoteScope.Person, 2000)]
     [InlineData(NoteScope.Team, 2000)]
+    [InlineData(NoteScope.Person, 4000)]
+    [InlineData(NoteScope.Team, 4000)]
     public async Task Pending_creation_and_newer_typing_survive_actual_Person_switches_and_late_commit(
         NoteScope scope, int continuationDelayMilliseconds)
     {
         using var boundary = new CommitBoundary();
-        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(fileObserver: boundary),
-            timeProvider: new SaveClock());
+        var clock = new SaveClock();
+        using var app = new WorkspaceViewModel(
+            ApplicationWorkflow.CreateFileBacked(timeProvider: clock, fileObserver: boundary), timeProvider: clock);
         Assert.True(app.OpenWorkspace(Workspace, WorkspaceOpenMode.OpenOrCreate), app.Status);
         Assert.True(app.ApplyImport(app.PreviewImport(Initial).Id), app.Status);
         Assert.True(app.NavigatePerson("manager@example.com"), app.Status);
@@ -1246,7 +1249,11 @@ public sealed partial class SqliteWorkspaceTests : IDisposable
             Assert.False(app.RestartWhenSafe(_ => restarted = true));
             Assert.False(restarted);
             Assert.True(app.NavigatePerson("report@example.com"), app.Status);
-            var second = Assert.IsType<NoteDraft>(app.CreateOwnedNoteDraft(scope, "report@example.com"));
+            var secondCandidate = app.CreateOwnedNoteDraft(scope, "report@example.com");
+            Assert.True(secondCandidate is not null,
+                $"Note creation refused: save={app.LocalSave.Phase}, paused={app.LocalSave.EditsPaused}, " +
+                $"diverged={app.Synchronization.Diverged}; {app.Status}");
+            var second = Assert.IsType<NoteDraft>(secondCandidate);
             app.UpdateNoteDraft(scope, second.Id, "Report context", "Distinct report writing");
             Assert.True(app.NavigatePerson("manager@example.com"), app.Status);
             Assert.Equal(first.Id, app.GetOwnedNotesView(scope).SelectedNote!.Id);

@@ -200,8 +200,16 @@ function Assert-LaneHealthRecord($Record, [string]$Path) {
                 (Get-SourceTimingPolicyVersion $Record.revision -Hosted -Core) -cne $Record.originalPolicy) {
                 throw 'Retained core policy differs from its independently verified source.'
             }
+            if ($Record.lane -cmatch '^(desktop-|high-resolution-)' -and
+                $Record.originalPolicy -ceq 'desktop-reading-safety-v2' -and
+                (Get-SourceTimingPolicyVersion $Record.revision -Hosted -Desktop) -cne $Record.originalPolicy) {
+                throw 'Retained desktop policy differs from its independently verified source.'
+            }
             $ceiling = if ($Record.lane -ceq 'core') { $corePolicy.safetySeconds }
-                elseif ($Record.lane -cmatch '^(desktop-|high-resolution-)') { 900 }
+                elseif ($Record.lane -cmatch '^(desktop-|high-resolution-)') {
+                    $desktopPolicy = Get-ApprovedDesktopTimingPolicy $(if ($Record.originalPolicy) { $Record.originalPolicy } else { 'desktop-original-v1' })
+                    if ($Record.lane -ceq 'high-resolution-reading') { $desktopPolicy.readingSafetySeconds } else { $desktopPolicy.safetySeconds }
+                }
                 elseif ((Get-TimingLane $Record.lane) -ceq 'ui-scale-prefix' -and $Record.originalPolicy -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')) { 900 } else { 660 }
             if ($Record.measurements.ceilingSeconds -ne $ceiling) { throw 'Lane measurement changed an original budget.' }
         }
@@ -376,6 +384,9 @@ function Get-DesktopHealthMeasurement($Descriptor, $Evidence, $Run) {
     $directory = $Evidence[$Descriptor.lane].directory
     $metadata = Get-Content (Join-Path $directory 'execution.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String
     $partition = $Descriptor.lane.Substring($Descriptor.kind.Length + 1)
+    $policyVersion = Get-SourceTimingPolicyVersion $Run.head_sha -Hosted -Desktop
+    $policy = Get-ApprovedDesktopTimingPolicy $policyVersion
+    $ceiling = if ($Descriptor.lane -ceq 'high-resolution-reading') { $policy.readingSafetySeconds } else { $policy.safetySeconds }
     if ($metadata.revision -cne $Run.head_sha -or $metadata.runId -cne [string]$Run.id -or
         $metadata.runAttempt -cne [string]$Run.run_attempt -or $metadata.partition -cne $partition -or
         $metadata.lane -cne $Descriptor.kind -or $metadata.complete -isnot [bool]) {
@@ -398,7 +409,7 @@ function Get-DesktopHealthMeasurement($Descriptor, $Evidence, $Run) {
     if ($metadata.ContainsKey('configurationErrors')) { $diagnostics += @($metadata.configurationErrors) }
     try {
         Assert-DesktopPartitions $collection $Run.head_sha ([string]$Run.id) ([string]$Run.run_attempt) `
-            -HighResolution:($Descriptor.kind -ceq 'high-resolution')
+            -HighResolution:($Descriptor.kind -ceq 'high-resolution') -PolicyVersion $policyVersion
     } catch { $validation = 'incomplete'; $diagnostics += "Native selection/companions rejected: $($_.Exception.Message)" }
     $scenarios = Get-Content (Join-Path $directory 'scenarios.json') -Raw | ConvertFrom-Json -AsHashtable
     $steps = @($metadata.steps)
@@ -416,9 +427,10 @@ function Get-DesktopHealthMeasurement($Descriptor, $Evidence, $Run) {
         configuration = if ($metadata.ContainsKey('configuration')) { $metadata.configuration } else { $null }
         measuredAt = if ($metadata.ContainsKey('finishedAt')) { $metadata.finishedAt } else { $null }
         runnerOutcome = if ($metadata.complete) { 'success' } else { 'incomplete' }; runnerComplete = $metadata.complete
-        measurements = @{ executionSeconds = $metadata.executionSeconds; ceilingSeconds = 900
-            headroomSeconds = 900 - $metadata.executionSeconds; steps = $steps; metrics = @() }
-        selector = ($partitions[$partition] -join ';'); originalPolicy = "$($Descriptor.kind)-original-v1" }
+        measurements = @{ executionSeconds = $metadata.executionSeconds; ceilingSeconds = $ceiling
+            headroomSeconds = $ceiling - $metadata.executionSeconds; steps = $steps; metrics = @() }
+        selector = ($partitions[$partition] -join ';')
+        originalPolicy = if ($policyVersion -ceq 'desktop-original-v1') { "$($Descriptor.kind)-original-v1" } else { $policyVersion } }
 }
 
 function Get-LaneHealthMeasurement($Descriptor, $Evidence, $Run, [string]$ExpectedPolicyVersion = 'rich-scale-original-v1') {

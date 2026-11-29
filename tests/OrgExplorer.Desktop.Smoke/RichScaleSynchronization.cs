@@ -255,11 +255,11 @@ internal static partial class Program
             save.Invoke();
             ObserveNoteLatency(() =>
             {
-                var identity = email.GetUpdatedCache(cache).Cached;
                 var current = value.GetUpdatedCache(cache).Cached;
+                if (current.Name != requestedValue || current.IsOffscreen) return false;
+                var identity = email.GetUpdatedCache(cache).Cached;
                 var entry = edit.GetUpdatedCache(cache).Cached;
                 return identity.Name == ScaleFixture.Target && !identity.IsOffscreen &&
-                    current.Name == requestedValue && !current.IsOffscreen &&
                     entry.IsEnabled && !entry.IsOffscreen && profileInput.Current.IsOffscreen && Activity(window) == "Ready";
             });
             samples.Add(request.Elapsed.TotalMilliseconds);

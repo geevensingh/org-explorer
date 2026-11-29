@@ -27,13 +27,20 @@ $companionSteps = [System.Collections.Generic.List[object]]::new()
 $index = 0
 $artifactBuild = Join-Path $results 'build'
 $corePolicy = $null
+$desktopPolicy = $null
 if ($Lane -ceq 'core') {
     $coreRevision = (& git rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Core policy source revision is unavailable.' }
     $corePolicy = Get-ApprovedCoreTimingPolicy (Get-SourceTimingPolicyVersion $coreRevision -Core)
 }
+if ($Lane -in @('desktop', 'high-resolution')) {
+    $desktopRevision = (& git rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Desktop policy source revision is unavailable.' }
+    $desktopPolicy = Get-ApprovedDesktopTimingPolicy (Get-SourceTimingPolicyVersion $desktopRevision -Desktop)
+}
 $ceilingSeconds = if ($CoreCapacityDiagnostic) { 900 } elseif ($Lane -eq 'core') { $corePolicy.safetySeconds } `
-    elseif ($Lane -in @('desktop', 'high-resolution')) { 900 } else { 660 }
+    elseif ($Lane -eq 'high-resolution' -and $HighResolutionPartition -ceq 'reading') { $desktopPolicy.readingSafetySeconds } `
+    elseif ($Lane -in @('desktop', 'high-resolution')) { $desktopPolicy.safetySeconds } else { 660 }
 if ($CoreCapacityDiagnostic) { Write-Host 'DIAGNOSTIC ONLY: 300s goal, bounded 900s observation; this run cannot accept a candidate or supply a baseline.' }
 $env:SCALE_TIMING_FILE = Join-Path $results 'scale-measurements.log'
 $updateFixture = $null

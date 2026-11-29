@@ -22,12 +22,20 @@ $budget = 0
 foreach ($lane in @('core', 'filesystem', 'desktop', 'high-resolution', 'ci')) {
     $job = [regex]::Match($workflow, "(?ms)^  ${lane}:\r?`n(?<body>.*?)(?=^  [\w-]+:|\z)").Groups['body'].Value
     if (!$job) { throw "Missing required CI lane $lane" }
-    $minutes = [regex]::Match($job, 'timeout-minutes:\s*(\d+)').Groups[1].Value
-    if (!$minutes) { throw "Missing execution deadline for $lane" }
-    $budget += [int]$minutes
+    $minutes = if ($lane -eq 'high-resolution') {
+        if (!$job.Contains("timeout-minutes: `${{ matrix.partition == 'reading' && 35 || 15 }}")) {
+            throw 'Reading requires its 35-minute watchdog while context retains fifteen minutes.'
+        }
+        @(35, 15)
+    } else {
+        $value = [regex]::Match($job, 'timeout-minutes:\s*(\d+)').Groups[1].Value
+        if (!$value) { throw "Missing execution deadline for $lane" }
+        if ($lane -eq 'desktop') { @([int]$value, [int]$value) } else { @([int]$value) }
+    }
+    $budget += ($minutes | Measure-Object -Sum).Sum
     $expected = if ($lane -eq 'core') { 8 } elseif ($lane -eq 'ci') { 2 } `
-        elseif ($lane -in @('desktop', 'high-resolution')) { 15 } else { 11 }
-    if ([int]$minutes -ne $expected) { throw "Required lane $lane changed its established execution deadline." }
+        elseif ($lane -eq 'desktop') { @(15, 15) } elseif ($lane -eq 'high-resolution') { @(35, 15) } else { 11 }
+    if (Compare-Object @($minutes) @($expected)) { throw "Required lane $lane changed its approved execution deadline." }
     if ($lane -ne 'ci' -and $job -match '(?m)^\s+needs:') { throw "Required lane $lane was serialized" }
     if ($lane -ne 'ci' -and $job -notmatch "Run-CiLane.ps1 $lane") { throw "Required lane $lane skipped the meaningful runner" }
     if ($lane -in @('desktop', 'high-resolution')) {
@@ -39,10 +47,9 @@ foreach ($lane in @('core', 'filesystem', 'desktop', 'high-resolution', 'ci')) {
             $job -notmatch $partitionPattern -or $job -notmatch $argumentPattern) {
             throw "Both isolated $lane partitions must execute without fail-fast cancellation."
         }
-        $budget += [int]$minutes
     }
 }
-if ($budget -ne 81) { throw "The partitioned four-lane workflow ceiling must total eighty-one minutes: $budget" }
+if ($budget -ne 101) { throw "The partitioned four-lane workflow ceiling must total 101 minutes: $budget" }
 if (!$workflow.Contains('needs: [core, filesystem, desktop, high-resolution]') -or
     !$workflow.Contains('HIGH_RESOLUTION_RESULT: ${{ needs.high-resolution.result }}') -or
     !$workflow.Contains('$env:HIGH_RESOLUTION_RESULT')) {

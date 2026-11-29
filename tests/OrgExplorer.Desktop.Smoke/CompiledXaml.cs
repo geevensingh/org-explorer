@@ -2752,6 +2752,7 @@ internal static partial class Program
     {
         VerifyAutomaticRefreshSearch(windowType, root, compact: false);
         VerifyAutomaticRefreshSearch(windowType, root, compact: true);
+        VerifyAutomaticRefreshSearch(windowType, root, compact: true, recycleDeferredReveal: true);
         VerifyAutomaticRefreshSearch(windowType, root, compact: false, reviewedImport: true);
         foreach (var historical in new[] { false, true })
             foreach (var import in new[] { false, true })
@@ -2907,10 +2908,12 @@ internal static partial class Program
         }
     }
 
-    private static void VerifyAutomaticRefreshSearch(Type windowType, string root, bool compact, bool reviewedImport = false)
+    private static void VerifyAutomaticRefreshSearch(Type windowType, string root, bool compact, bool reviewedImport = false,
+        bool recycleDeferredReveal = false)
     {
         var path = Path.Combine(root, reviewedImport ? "refresh-search-reviewed" :
             compact ? "refresh-search-compact" : "refresh-search-wide");
+        if (recycleDeferredReveal) path += "-recycled-reveal";
         using (var seed = ApplicationWorkflow.CreateFileBacked())
             if (!seed.OpenWorkspace(path) || !seed.ApplyImport(seed.PreviewImport(SearchImport("""
                 {"email":"former@example.com","displayName":"Needle","managerEmail":null,"archived":true}
@@ -2999,7 +3002,35 @@ internal static partial class Program
                 model.PersonNotesView.OwnerEmail != "shallow@example.com" || model.TeamNotesView.OwnerEmail != "shallow@example.com" ||
                 model.ProfileEdit is not null || model.PersonNotesView.IsEditing || model.TeamNotesView.IsEditing)
                 throw new InvalidOperationException("Automatic refresh activated a search match or failed to open ordinary Person reading.");
+            var revealRequests = 0;
+            Control<TreeView>("PeopleList").AddHandler(FrameworkElement.RequestBringIntoViewEvent,
+                new RequestBringIntoViewEventHandler((_, args) =>
+                {
+                    if (args.OriginalSource is TreeViewItem { DataContext: ReportingNode requested } &&
+                        requested.Person.Email == "shallow@example.com" && !args.TargetRect.IsEmpty)
+                        revealRequests++;
+                }), true);
             Control<TextBox>("SearchQuery").Text = "";
+            if (recycleDeferredReveal)
+            {
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+                var tree = Control<TreeView>("PeopleList");
+                var manager = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "z-root@example.com");
+                var container = tree.ItemContainerGenerator.ContainerFromItem(manager) as TreeViewItem ??
+                    throw new InvalidOperationException("The deferred-reveal Manager was not realized before recycling.");
+                var selected = manager.Reports.Single(node => node.Person.Email == "shallow@example.com");
+                var original = container.ItemContainerGenerator.ContainerFromItem(selected) as TreeViewItem ??
+                    throw new InvalidOperationException("The deferred selected row was not realized before recycling.");
+                ((IItemContainerGenerator)container.ItemContainerGenerator).RemoveAll();
+                container.InvalidateMeasure();
+                Layout();
+                var replacement = container.ItemContainerGenerator.ContainerFromItem(selected) as TreeViewItem ??
+                    throw new InvalidOperationException("The deferred-reveal replacement was not realized after layout.");
+                if (ReferenceEquals(original, replacement))
+                    throw new InvalidOperationException("The deferred-reveal regression did not replace its actual WPF container.");
+                replacement.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+            }
             PumpUntil(() =>
             {
                 Layout();
@@ -3013,6 +3044,8 @@ internal static partial class Program
                 return !bounds.IsEmpty && bounds.Left >= 0 && bounds.Right <= tree.ActualWidth &&
                     bounds.Top >= 0 && bounds.Bottom <= tree.ActualHeight;
             });
+            if (recycleDeferredReveal && revealRequests != 1)
+                throw new InvalidOperationException($"Deferred selected-header reveal must issue its single original request after recycling; observed {revealRequests}.");
             var ancestor = VisualDescendants(Control<TreeView>("PeopleList")).OfType<TreeViewItem>().Single(item =>
                 item.DataContext is ReportingNode node && node.Person.Email == "z-root@example.com");
             if (!ancestor.IsExpanded || !saved.SequenceEqual(File.ReadAllBytes(preferences)) ||
@@ -4084,11 +4117,13 @@ internal static partial class Program
         child = (TreeViewItem)container.ItemContainerGenerator.ContainerFromItem(manager.Reports.Single());
         if (child.IsExpanded)
             throw new InvalidOperationException("Later realization restored old nested expansion after recursive collapse.");
+        ((IContainItemStorage)container).StoreItemValue(manager.Reports.Single(), TreeViewItem.IsExpandedProperty, true);
         child.DataContext = sibling;
         if (!child.IsExpanded)
             throw new InvalidOperationException("A recycled row did not adopt the next Person's remembered expansion.");
         child.DataContext = manager.Reports.Single();
-        if (child.IsExpanded)
+        ((IItemContainerGenerator)container.ItemContainerGenerator).PrepareItemContainer(child);
+        if (child.IsExpanded || model.PeopleNavigation.ExpandedPeople.Contains(manager.Reports.Single().Person.Email))
             throw new InvalidOperationException("A recycled row resurrected the recursively reset Person's expansion.");
         if (command.CanExecute("alex@example.com", child))
             throw new InvalidOperationException("A leaf must not expose a no-op Collapse subtree command.");
@@ -4268,10 +4303,39 @@ internal static partial class Program
             model.GetRetainedNoteDraft(NoteScope.Person, model.PersonNotesView.SelectedNote!.Id) != noteDraft ||
             model.OperationError != beforeError || Control<TextBox>("OfficeNumber").Text != "  Compiled independent profile writing\r\n")
             throw new InvalidOperationException("Compiled full expansion lost nested/current rows, action availability or independent owner writing.");
+        var previousChild = child;
+        ((IItemContainerGenerator)container.ItemContainerGenerator).RemoveAll();
+        ((IContainItemStorage)container).StoreItemValue(manager.Reports.Single(), TreeViewItem.IsExpandedProperty, false);
+        var itemLookup = (IItemContainerProvider)UIElementAutomationPeer.CreatePeerForElement(container)
+            .GetPattern(PatternInterface.ItemContainer);
+        _ = itemLookup.FindItemByProperty(null, System.Windows.Automation.AutomationElementIdentifiers.AutomationIdProperty.Id,
+            manager.Reports.Single().Person.Email);
+        if (!model.PeopleNavigation.ExpandedPeople.Contains(manager.Reports.Single().Person.Email))
+            throw new InvalidOperationException("Read-only virtualized item lookup collapsed the real reporting branch.");
+        var preparationSelections = 0;
+        RoutedEventHandler selectedDuringPreparation = (_, _) => preparationSelections++;
+        tree.AddHandler(TreeViewItem.SelectedEvent, selectedDuringPreparation);
+        try { Layout(); }
+        finally { tree.RemoveHandler(TreeViewItem.SelectedEvent, selectedDuringPreparation); }
+        if (preparationSelections != 0)
+            throw new InvalidOperationException("Cold container preparation selected a Person before the original guarded reveal.");
+        child = (TreeViewItem)container.ItemContainerGenerator.ContainerFromItem(manager.Reports.Single());
+        if (ReferenceEquals(child, previousChild))
+            throw new InvalidOperationException("The cold preparation regression reused an already-restored container.");
+        Console.WriteLine($"TREE-COLD-PREPARE rendered={child.IsExpanded}; " +
+            $"logical={model.PeopleNavigation.ExpandedPeople.Contains(manager.Reports.Single().Person.Email)}.");
+        if (!child.IsExpanded || !model.PeopleNavigation.ExpandedPeople.Contains(manager.Reports.Single().Person.Email))
+            throw new InvalidOperationException("First container preparation lost completed logical subtree expansion.");
+        var expandedChild = manager.Reports.Single();
+        ((IContainItemStorage)container).StoreItemValue(expandedChild, TreeViewItem.IsExpandedProperty, false);
         child.DataContext = sibling;
-        child.DataContext = manager.Reports.Single();
-        if (!child.IsExpanded)
-            throw new InvalidOperationException("A recycled row did not retain completed subtree expansion.");
+        child.DataContext = expandedChild;
+        ((IItemContainerGenerator)container.ItemContainerGenerator).PrepareItemContainer(child);
+        Layout();
+        Console.WriteLine($"TREE-PREPARE-EXPANSION rendered={child.IsExpanded}; " +
+            $"logical={model.PeopleNavigation.ExpandedPeople.Contains(expandedChild.Person.Email)}.");
+        if (!child.IsExpanded || !model.PeopleNavigation.ExpandedPeople.Contains(expandedChild.Person.Email))
+            throw new InvalidOperationException("WPF container preparation restored stale collapsed state over completed subtree expansion.");
         Layout(700, 500);
         Control<Button>("OpenPeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Layout(700, 500);
@@ -4450,6 +4514,17 @@ internal static partial class Program
         var tree = Control<TreeView>("PeopleList");
         var model = (WorkspaceViewModel)tree.DataContext;
         var owner = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "owner@example.com");
+        if (tree.ItemContainerGenerator.ContainerFromItem(owner) is not TreeViewItem)
+        {
+            var ownerPeer = new TreeViewDataItemAutomationPeer(owner,
+                (ItemsControlAutomationPeer)UIElementAutomationPeer.CreatePeerForElement(tree), null!);
+            ((IScrollItemProvider)ownerPeer).ScrollIntoView();
+            PumpUntil(() =>
+            {
+                Layout(1100, 900);
+                return tree.ItemContainerGenerator.ContainerFromItem(owner) is TreeViewItem;
+            });
+        }
         ((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(
             (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(owner)).GetPattern(PatternInterface.SelectionItem)).Select();
         var ownerRevealSettled = false;

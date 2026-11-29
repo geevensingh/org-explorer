@@ -80,6 +80,10 @@ without a remembered Workspace. Launch fails closed without an explicit absolute
 settings directory, so no fixture falls back to the workstation owner's actual
 preferences or Workspace. Repeated launches within one scenario deliberately
 share only that scenario's settings to exercise durable reopening.
+The SQLite Workspace journey's nested settings directory independently receives
+the same startup-update opt-out. Changing settings scopes must not silently
+restore the production-update default; this preparation preserves existing
+Workspace preference bytes and does not change the controlled update scenarios.
 
 For investigation, append one name to the harness command, not the app
 (`profile-journey`, for example). Older `migration`, `--search-favorites`,

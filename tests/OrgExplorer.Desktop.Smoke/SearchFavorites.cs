@@ -565,8 +565,12 @@ internal static partial class Program
         foreach (var compact in responsive ? new[] { false, true } : new[] { false })
         {
             if (responsive) ResizeWindow(window, compact ? 700 : 1100, 900);
-            var owner = Find(window, "Email").Current.Name;
-            var note = Find(window, "PersonNoteHeading").Current.HelpText;
+            var context = ControlReadiness.AwaitControl(
+                () => ControlObservation.Capture(window, "Email", "PersonNoteHeading"),
+                observed => observed.IsVisible("Email") && observed.IsVisible("PersonNoteHeading") &&
+                    observed["Email"].Cached.Name.Length > 0, Await);
+            var owner = context["Email"].Cached.Name;
+            var note = context["PersonNoteHeading"].Cached.HelpText;
             TypeSearchQuery(window, "browse");
             Await(() => Find(window, "SearchCount").Current.Name == "People found: 40 — local profiles and notes");
             AssertQueryHighlight(window, "browse01@example.com");

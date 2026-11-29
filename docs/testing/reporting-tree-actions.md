@@ -148,8 +148,20 @@ not input retries or product-layout changes. An unexpected visibility change or
 unreached preparation remains a failure, without repair. Runner and actual
 compiled CheckBox binding cases cover this setup/restoration; all actual
 mouse/keyboard/menu/target checks remain unchanged and require hosted evidence.
-`TREE-MENU-EXPANSION` retains bounded fresh row/profile/panel/focus observations,
-the request input and provider state, and a failure capture if necessary.
+`TREE-MENU-EXPANSION` retains request input, current provider state and focus.
+Detailed fresh row/profile/panel observations are captured on failure rather
+than rescanning the entire window at every successful diagnostic boundary.
+Required retention snapshots still freshly observe every original writing
+field, panel and the four exact reporting identities used by the command,
+target-viewport and outside-reset assertions; unrelated tree rows are not
+captured. This removes optional discovery work measured in run `46202431549`,
+without removing any menu case, assertion, input or capture on failure, or
+deducting diagnostic cost from the original 900-second lane budget.
+Retention uses the successful fresh capture only after the current Person
+identity provider is available under the existing 20-second observation bound.
+Provider absence during layout cannot trigger an unguarded lookup; an observed
+wrong owner, writing, target or viewport still fails immediately. No action is
+replayed while waiting for capture availability.
 Diagnostic refusal is separate and does not replace the original failure.
 These non-atomic observations and invisible checks do not establish native
 popup/focus acceptance or a defect inside the ordinary Windows provider.
@@ -190,3 +202,29 @@ and diagnostic refusals/output failures are separate from the original error.
 A failure emits `TREE-SCALE-REALIZATION` and attempts one existing window
 screenshot/JSON pair; input count, predicates and 180/660-second budgets remain
 unchanged, including diagnostic overhead. This is not a repair or native proof.
+
+The compiled tree replay exercises WPF's actual item storage and container
+preparation after a recycled row's DataContext is restored. Stale cached
+`IsExpanded` must neither collapse completed logical expansion nor resurrect a
+recursively collapsed branch. Restoration synchronizes only that item's cached
+expansion value with the current logical state; selection, other
+stored properties, native inputs and the full scale deadlines are unchanged.
+Cold regeneration also creates a genuinely new, not-yet-loaded container after
+logical expansion completes. The reporting tree restores both root and nested
+containers at actual WPF preparation, before cached values are applied; Loaded
+alone cannot initialize a virtualized row. The same compiled replay retains
+the fresh-container identity and exact logical/rendered expansion checks.
+Preparation restores expansion only: it must not select a Person or queue a
+second reveal before the original guarded browsing request. Selection remains
+with the existing Loaded/restoration path; the cold replay also rejects a
+Selected event emitted during preparation.
+Read-only UI Automation item lookup can prepare an off-tree recyclable wrapper;
+its framework expansion/collapse events are not user browsing. Only actual
+People-tree descendants may update expansion or restore routed selection.
+Native manager observations follow the independent reporting graph depth-first,
+retaining the exact same 150-manager set so each active ancestor still exposes
+its item-container provider without another realization or Expand request.
+That correct initial expansion can virtualize the unrelated root used by the
+compiled search fixture. When absent, the fixture makes one real data-item
+ScrollIntoView request before its original selection, without another Expand,
+corrective navigation or a native window.

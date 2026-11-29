@@ -19,15 +19,19 @@ The stable aggregate `CI` requires all four lanes, including both ordinary
 and both high-resolution desktop workers. Failure, required skip,
 cancellation, missing result and timeout cannot pass. Preserve the 8-minute
 workflow/view-model watchdog, 11-minute filesystem, 15-minute limit for each ordinary
-desktop worker, 15-minute limit for each high-resolution worker and 2-minute aggregate
-deadlines: 81 minutes
-summed, at most 17 minutes on the parallel critical path, excluding queues and
-later CD. All four native desktop workers enforce matching 900-second whole-execution
-budgets, including setup, temporarily raised with owner approval on 2026-11-15.
+desktop worker, 35-minute reading watchdog, 15-minute high-resolution context watchdog
+and 2-minute aggregate deadlines: 101 minutes
+summed, at most 37 minutes on the parallel critical path, excluding queues and
+later CD. Owner-approved `desktop-reading-safety-v2` raises only the reading
+worker's whole-execution safety limit from900s to2000s, including setup.
+The other three native workers retain900s/15m. The source manifest
+`eng\desktop-timing-policy.json` binds this policy; older source revisions retain
+their original900s limits and historical verdicts.
 Both full scenario/size/assertion matrices, including profile-copy and SQLite
 save coverage, remain required. Filesystem deadlines, separate scale-suite
-budgets and save-latency targets are unchanged. If fifteen minutes is insufficient,
-investigate rather than automatically extending it again.
+budgets and save-latency targets are unchanged. This explicitly approved capacity
+increase unblocks a slow complete build, not failed, missing or unfinished work.
+Further increases require owner approval.
 The five-minute core goal includes setup, restore, build, fixtures, tests and
 cleanup. Approved `core-goal-safety-v2` enforces a separate inclusive420-second
 safety cutoff and eight-minute watchdog. Complete execution above300s through420s

@@ -244,7 +244,7 @@ For healthy local storage under ordinary editing load, measure separately:
 | --- | --- |
 | Add Team note opens a usable editor | Informational p95; historical 100-ms reference, not a pass/fail gate |
 | Person navigation displays a usable selected view | Informational p95; historical 100-ms reference, not a pass/fail gate |
-| Ordinary edits become locally durable | p95 goal at most 1 second; temporary rich-note enforcement exception below |
+| Ordinary edits become locally durable | p95 goal at most 1 second; source-bound rich-note enforcement exception below |
 | Outstanding ordinary save becomes explicitly stalled | After 3 seconds without completion |
 
 The owner approved making editor/navigation timings informational on
@@ -255,14 +255,23 @@ and bounded functional observations remain required.
 
 On 2026-11-24 the owner approved a **temporary enforced p95 ceiling of 1,050 ms**
 for rich ordinary Person/Team-note saves in both the normal-executable and
-held-background-export phases. The **1,000-ms goal remains**; a p95 above that
-goal and at or below the temporary ceiling is accepted without claiming the
-one-second goal was met. Optimization is deferred for later review, not replaced
+held-background-export phases. That original source policy remains historical.
+Current `ci-timing-v4` uses an **approved inclusive 1,500-ms rich-note ceiling**
+in both phases; ordinary small-fixture notes and first commits retain their
+one-second enforcement. The **1,000-ms goal remains**; a rich p95 above that
+goal and at or below its source-bound ceiling is accepted without claiming the
+one-second goal was met. See the [approved timing policy](ci-timing-policy-proposal.md).
+Optimization is deferred for later review, not replaced
 by informational-only durability or an automatic further increase. Preserve raw
 samples and nearest-rank p95, all 21 commits observed during continued typing,
 exact owner/data/reopen and lifetime assertions, and the original suite budgets.
-Profile-save and small-fixture first-commit one-second enforcement, the
-queue-inclusive three-second stall, and held-adoption capture proof are unchanged.
+The predetermined native typing plans remain 20 inputs at nominal 60-ms spacing
+for small fixtures and six at 250 ms for rich fixtures, without waiting for a save
+or stopping early. The public first-commit fixture retains 25 iterations at 60 ms.
+Ordinary/non-UI profile-save one-second enforcement, the queue-inclusive
+three-second stall and held-adoption capture proof remain unchanged.
+Native rich-profile Save uses the source-bound 1,000-ms goal/1,500-ms inclusive
+ceiling under v3/v4. These policies do not change production save scheduling.
 
 The local-durability target includes save scheduling and queueing, and applies
 while typing continues, not only after typing stops. Sync/provider delivery time

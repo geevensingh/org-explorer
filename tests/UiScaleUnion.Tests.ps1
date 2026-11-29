@@ -165,8 +165,8 @@ foreach ($phase in @('normal-executable', 'background-export')) {
         }
         $checks++
     }
-    foreach ($defect in @('goal', 'goal-type', 'goal-met', 'ceiling', 'ceiling-type', 'temporary', 'enforced', 'informational',
-        'missing-goal', 'verification-count', 'verification-scope')) {
+    foreach ($defect in @('goal', 'goal-type', 'goal-met', 'ceiling', 'old-ceiling', 'ceiling-type', 'typing-count',
+        'temporary', 'enforced', 'informational', 'missing-goal', 'verification-count', 'verification-scope')) {
         $fixture = New-UiScaleUnionFixture $ResultsDirectory $candidate
         $notePath = Join-Path $fixture.prefix "$($fixture.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-$phase.json"
         $note = Get-Content $notePath -Raw | ConvertFrom-Json
@@ -175,7 +175,9 @@ foreach ($phase in @('normal-executable', 'background-export')) {
             'goal-type' { $note.localDurability.goalMs = $true }
             'goal-met' { $note.localDurability.goalMet = $false }
             'ceiling' { $note.localDurability.budgetMs = 1051 }
+            'old-ceiling' { $note.localDurability.budgetMs = 2000 }
             'ceiling-type' { $note.localDurability.budgetMs = $true }
+            'typing-count' { $note.localDurability.continuedEditsPerNote = 10 }
             'temporary' { $note.localDurability.temporaryCeiling = $false }
             'enforced' { $note.localDurability.budgetEnforced = $false }
             'informational' { $note.localDurability.timingUse = 'informational' }

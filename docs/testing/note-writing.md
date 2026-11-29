@@ -25,6 +25,13 @@ tests cover incoming adoption deferral before first save, stable pending
 creations, stale bases, deliberate discard/intentional edits and ordinary I/O
 recovery/retry. Complete snapshot validation replaces retired frontmatter/parser
 protocols; Team confirmation and format checks stay explicit.
+The delayed Person-switch/late-Commit fixture shares one controlled monotonic
+clock between the actual file-backed workflow and view model. Freezing only the
+view-model clock lets the workflow's real three-second stall guard pause editing
+during the deliberately held Commit. Both scopes retain the original0/2000ms
+continuations and add4000ms clock-boundary regressions, exact newest writing,
+independent reopen and the existing Commit/cleanup deadlines. Production stall
+and latency policies are unchanged.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,
@@ -160,6 +167,9 @@ Ongoing selection, inherited Team context, actual Person switches during a real
 SQLite writer lock, newer typing, failure/retry identity and scoped discard. Continued
 typing must produce multiple independently reopened committed values before idle,
 including a first ordinary small-fixture commit within one second.
+Its 25 fixed 60-ms iterations retain repeated durable progress during typing
+and exact final writing; the one-second goal and production save/stall clocks
+are unchanged.
 Public workflow wrappers also hold an actual successful SQLite SaveNoteDraft
 return after commit in both scopes. Typing in that gap must not reinstall the
 old base; the coordinator installs its accepted successor before retaining newer
@@ -190,8 +200,9 @@ The existing hosted `compatibility-settings` tail additionally exercises twenty
 distinct Team creations and one Person creation, continuous writing and immediate
 report/Manager switches. It records informational p95 from actual native interaction
 to a new writable, visible, keyboard-focused editor or usable selected Person, and
-requires one second from ordinary typing to independently reopened committed writing covering
-that request while typing continues. Its `*-sqlite-note-latency.json` records exact
+requires one second from ordinary typing to independently reopened committed
+writing covering that request while typing continues.
+Its `*-sqlite-note-latency.json` records exact
 candidate/run/attempt/product hash, environment, samples, boundaries and nearest-rank
 percentiles; named editing/reopened captures retain actual desktop evidence.
 These ordinary two-Person observations are not #100's combined rich 10,000-Person
@@ -272,9 +283,10 @@ Optional `localDurability.observerAdmittedMs`, `firstReadStartedMs` and
 are observation boundaries, not a database-only commit timestamp or proof of
 a slow-write root cause. Neither delayed collection nor instrumentation can
 satisfy the native durability/during-typing assertions. Small-fixture note p95
-remains enforced at 1,000 ms; only the rich normal/held-export note phases use
-the temporarily enforced [1,050-ms ceiling](scale-verification.md#separate-scale-commands-and-results), retaining the
-1,000-ms goal.
+remains enforced at 1,000 ms; current rich normal/held-export note phases use the
+source-bound [1,500-ms inclusive ceiling](scale-verification.md#separate-scale-commands-and-results),
+retaining the 1,000-ms goal and every during-typing flag. Original sources retain
+their temporary 1,050-ms rich ceiling without reinterpreting historical verdicts.
 The invisible compiled selection also records twenty actual note Add handlers,
 layout, Person selection and independently reopened commits under a clearly
 labelled `DIAGNOSTIC` marker. Those timings decompose local product work; they
