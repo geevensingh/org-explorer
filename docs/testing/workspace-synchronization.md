@@ -161,7 +161,11 @@ reading. `heldAdoption` records the real phase/action timestamps and boundaries;
 no busy-time extension or new latency claim is used.
 The native driver prepares only actual control/pattern references before starting
 Sync now. It does not cache ready values: post-request adoption phase and disabled
-Sync now are observed first. Before the one input, fresh exact Avery identity and
+Sync now are observed first. Its one Edit-profile request follows that admission;
+the editable provider is discovered only after the real editor opens. A clean
+pre-request session is not the post-seal draft being proved and must not stand in
+for it. Editor discovery and all later actions remain inside the same unchanged
+one-second held-Commit horizon. Before the one input, fresh exact Avery identity and
 heading must both be visible with finite positive bounds; JobTitle must be enabled,
 onscreen, finite positive size and expose a supported writable ValuePattern with
 actual `IsReadOnly=false`. Fresh post-input owner/heading/editor/value observations
@@ -373,7 +377,8 @@ safety cleanup. These are runner/process checks, not visible WPF reproduction.
 This controlled owned-host evidence is not normal-EXE latency, provider delivery
 or the rich 10,000-Person/background-export proof retained by #100. All previous
 assertions/size matrices and all p95 targets remain unchanged. Ordinary desktop
-retains900s; high-resolution now has temporary1800s headroom under the
+retains900s; high-resolution reading retains upstream2000s and context has
+temporary1800s headroom under the
 [source-bound CI policy](ci-and-artifacts.md). Compiling the tail is not hosted acceptance.
 
 ## Deliberate whole-version choice and retained recovery data

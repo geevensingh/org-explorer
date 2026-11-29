@@ -194,7 +194,7 @@ selection, replays the actual controlled-host construction and Loaded handlers,
 exact saved Person/Team-note reading, subsequent Person restoration, grouped
 search and normal Closed without creating a native window. It does not replace
 the hosted rich lifecycle, change its 180-second readiness observation or extend
-the whole 660-second scale budget.
+the source-bound worker safety limit.
 
 Rich ordinary typing uses six predetermined inputs at nominal 250-ms spacing,
 not a new 60-ms stress deadline. Raw native request/observation arrays, nearest-rank
@@ -224,6 +224,17 @@ informational-only durability or authority to increase another limit. Historical
 failed runs retain their original measurements and verdicts.
 Missing/incorrect UI, owner, writing or durability remains a failure within the
 original observations.
+
+The native note journey scopes its title, Markdown, identity and mode lookups
+to the same actual Person/Team note surface already used by its editor
+observation, instead of repeatedly searching the entire rich People window.
+Each lookup still reads the current provider and requests the same pattern;
+no property snapshot survives a later action. Creation, report/Manager
+navigation, continued typing, all 20/42/21 samples, independent full-store
+reopens and the original observation and worker budgets remain unchanged.
+Only isolated hosted execution can establish the resulting native runtime;
+compiled or in-memory checks cannot prove that it fits the source-bound
+900-second prefix or 660-second tail gate.
 
 The rich save clock starts before native input and runs through actual WPF
 post-Commit acknowledgment for the exact current owner/note/title/request.
@@ -292,10 +303,12 @@ Missing/locked interactive desktops and unavailable pixels are visible failures;
 never skip rendering, change shared-machine settings or launch local automation
 without separate permission.
 
-Non-UI performance and **each isolated rich UI worker** have their own
-**660-second whole-execution pass/fail budget**. The hosted
-watchdog allows thirteen minutes so termination, failure reporting and artifact
-upload can finish after a failed budget; the extra time cannot make the run pass.
+Current source policies give the **rich prefix a 900-second whole-execution
+pass/fail budget** and **tail/non-UI workers separate 660-second budgets**.
+The hosted watchdog allows thirty minutes for the prefix and thirteen minutes
+for tail/non-UI so termination, failure reporting and artifact upload can finish
+after a failed budget; the extra time cannot make the run pass.
+Original sources retain their 660-second prefix budget and thirteen-minute watchdog.
 `SCALE_STARTED_AT` begins before checkout/SDK setup;
 restore, builds, fixture generation, assertions and cleanup all count. These
 are execution bounds, not new latency thresholds or a baseline collection scheme.
@@ -307,8 +320,8 @@ historical measurements, not current command authority.
 
 ## Held fixture deadlines
 
-The owner-approved rich export fixture hold is bounded by the remaining original
-660-second whole-suite deadline, not a separate 180-second publisher timeout.
+The owner-approved rich export fixture hold is bounded by the remaining
+source-bound whole-worker deadline, not a separate 180-second publisher timeout.
 The runner passes that exact deadline to owned commands through process-only
 `SCALE_DEADLINE_AT` and immediately restores its caller's environment. The rich
 host rejects a missing/invalid deadline and an expired hold; no new full-duration
@@ -336,6 +349,12 @@ These observations use the real Directory-name editor's automation provider:
 visible in Edit and offscreen after Save, alongside the exact owner/value,
 enabled Edit action and Ready state. The layout-only `ProfileForm` StackPanel
 has no WPF automation peer and cannot be a native UI Automation target.
+Pending native profile observations first read the requested reading value.
+Until that exact value is onscreen, they do not fetch unrelated owner/Edit
+properties. Acceptance still requires fresh exact owner, enabled visible Edit,
+the original editor being offscreen and Ready; the value alone cannot pass.
+Every sample retains the original request clock, source-bound p95 gate and
+independent whole-profile/photo reopen without deducting observation cost.
 
 Only the fixture's synchronization cadence is controlled through its independent
 TimeProvider. Actual save-request/latency/three-second clocks remain real for

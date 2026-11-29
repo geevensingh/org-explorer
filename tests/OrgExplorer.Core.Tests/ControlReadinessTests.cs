@@ -7,6 +7,32 @@ public sealed class ControlReadinessTests
 {
     [Fact]
     [Trait("Category", "Runner")]
+    public void Person_identity_waits_for_the_actual_reading_provider_and_reuses_its_successful_observation()
+    {
+        var observations = 0;
+        var email = ControlReadiness.AwaitPersonIdentity(() => ++observations switch
+        {
+            1 => new(null, null),
+            2 => new("alex@example.com", null),
+            _ => throw new InvalidOperationException("The successful identity was rediscovered.")
+        }, AwaitReady);
+        Assert.Equal("alex@example.com", email);
+        Assert.Equal(2, observations);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void A_visible_purposeful_starting_view_is_the_only_identity_free_success()
+    {
+        Assert.Equal("", ControlReadiness.AwaitPersonIdentity(() => new(null, false), AwaitReady));
+        Assert.Throws<TimeoutException>(() =>
+            ControlReadiness.AwaitPersonIdentity(() => new(null, null), AwaitReady));
+        Assert.Throws<TimeoutException>(() =>
+            ControlReadiness.AwaitPersonIdentity(() => new(null, true), AwaitReady));
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
     public void Capture_evidence_waits_for_discovery_after_one_expansion_request()
     {
         var expansions = 0;

@@ -35,6 +35,8 @@ internal static partial class Program
         internal AutomationElement this[string id] => controls.TryGetValue(id, out var control)
             ? control : throw new InvalidOperationException("Missing actual UI control: " + id);
 
+        internal bool Contains(string id) => controls.ContainsKey(id);
+
         internal bool IsVisible(string id) =>
             controls.TryGetValue(id, out var control) && !control.Cached.IsOffscreen;
 

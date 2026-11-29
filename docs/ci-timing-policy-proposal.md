@@ -30,9 +30,12 @@ The scale `ci-timing-v4` policy and all its numerical rules remain unchanged.
 ## Temporary high-resolution headroom (2026-11-29)
 
 The owner separately approved `high-resolution-headroom-v2`:1800s whole
-execution and30m watchdog for each high-resolution partition, replacing900s/15m
-only on sources carrying `eng/high-resolution-timing-policy.json`. Ordinary
-desktop remains900s/15m. The original table below and original failures retain
+execution and30m watchdog for high-resolution, replacing900s/15m only on sources
+carrying `eng/high-resolution-timing-policy.json`. During reconciliation with
+#177, the owner explicitly retained main's newer reading2000s/35m
+`desktop-reading-safety-v2` policy. With both source markers, reading keeps
+2000s/35m and context uses1800s/30m; either earlier source retains its own
+unamended policy. Ordinary desktop remains900s/15m. The original table below and original failures retain
 their historical limits; neither comparison eligibility nor scale `ci-timing-v4`
 numerical rules change. Current temporary tree/filesystem tolerances are recorded
 in [Testing](testing.md). These are unblocking allowances, not root-cause repairs.
@@ -305,7 +308,8 @@ three p95 values from three workers are not63 independent executions.
 |---|---|---|
 | Core whole duration | Empirical envelope; 300s goal retained | Original300s safety remains on original sources; see the approved core amendment |
 | Filesystem whole duration | Empirical envelope; existing300s target descriptive | Preserve660s safety and full real-storage selection |
-| Each desktop/high-resolution partition | Empirical envelope, per actual partition/companions | Preserve900s safety, full UI/state/size matrices |
+| High-resolution reading partition | Empirical envelope, per actual partition/companions | Owner-approved2000s safety/35m watchdog under source-bound `desktop-reading-safety-v2`; full UI/state/size matrices |
+| Other desktop/high-resolution partitions | Empirical envelope, per actual partition/companions | Preserve900s safety/15m watchdog, full UI/state/size matrices |
 | Non-UI whole duration | Empirical envelope, no healthy band inferred from mixed pilots | Preserve660s safety; observed complete workers are far below it |
 | Rich prefix whole duration | Empirical envelope; unavailable reference means unbaselined | **900s safety instead of660s whole-suite acceptance**, with**30m watchdog**, source-bound v2 |
 | Rich tail whole duration | Separate empirical envelope; never summed with prefix/non-UI | Preserve660s safety; only two complete pilot tails, so healthy band pending |

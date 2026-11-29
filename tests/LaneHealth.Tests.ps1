@@ -83,14 +83,18 @@ function gh {
                 $tree.tree = @(@{ path = 'eng/timing-policy.json'; type = 'blob'; sha = 'c' * 40 })
             }
             if ($global:LaneHealthFixture.ContainsKey('highResolutionPolicy')) {
-                $tree.tree += @{ path = 'eng/high-resolution-timing-policy.json'; type = 'blob'; sha = 'd' * 40 }
+                $tree.tree += @{ path = 'eng/high-resolution-timing-policy.json'; type = 'blob'; sha = 'e' * 40 }
+            }
+            if ($global:LaneHealthFixture.ContainsKey('activeDesktopPolicy') -and $global:LaneHealthFixture.activeDesktopPolicy) {
+                $tree.tree += @{ path = 'eng/desktop-timing-policy.json'; type = 'blob'; sha = 'd' * 40 }
             }
             $tree | ConvertTo-Json -Depth 8; return
         }
         '/git/blobs/[0-9a-f]{40}$' {
-            $version = if ($arguments[1] -match ('/git/blobs/' + ('d' * 40) + '$')) {
+            $version = if ($arguments[1].EndsWith('/' + ('e' * 40))) {
                 $global:LaneHealthFixture.highResolutionPolicy
-            } elseif ($global:LaneHealthFixture.ContainsKey('policyVersion')) { $global:LaneHealthFixture.policyVersion } else { 'ci-timing-v2' }
+            } elseif ($arguments[1].EndsWith('/' + ('d' * 40))) { 'desktop-reading-safety-v2' }
+                elseif ($global:LaneHealthFixture.ContainsKey('policyVersion')) { $global:LaneHealthFixture.policyVersion } else { 'ci-timing-v2' }
             $policy = @{ version = $version } | ConvertTo-Json -Compress
             @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($policy)) } |
                 ConvertTo-Json; return
@@ -671,7 +675,66 @@ try {
             $timed.timingEvaluation.blocking -eq ($case.validation -cne 'success')) 'Timing evaluation upgraded an original failure or ignored inclusive temporary safety.'
     }
     $global:LaneHealthFixture.Remove('highResolutionPolicy')
-    Rejects { Get-DesktopHealthMeasurement $highDescriptor $highEvidence $run } 'Artifact-only1800s budget amended an original900s source.'
+    $forgedHigh = Get-DesktopHealthMeasurement $highDescriptor $highEvidence $run
+    Assert ($forgedHigh.validation -ceq 'incomplete' -and $forgedHigh.measurements.ceilingSeconds -eq 900) `
+        'Artifact-only1800s budget amended an original900s source.'
+    foreach ($partition in @('reading', 'context')) {
+        $path = Join-Path $highEvidence["high-resolution-$partition"].directory 'execution.json'
+        $metadata = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+        $metadata.ceilingSeconds = 900; $metadata.executionSeconds = 100
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content $path
+    }
+    if (Test-Path $collection) { Remove-Item -LiteralPath $collection -Recurse -Force }
+    $readingPath = Join-Path $evidence 'high-resolution-reading-attempt-1\execution.json'
+    $reading = Get-Content $readingPath -Raw | ConvertFrom-Json -AsHashtable
+    $reading.ceilingSeconds = 2000; $reading.executionSeconds = 1000
+    $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
+    $global:LaneHealthFixture.activeDesktopPolicy = $true
+    $extended = @((Observe).records | Where-Object lane -CEQ 'high-resolution-reading')[0]
+    Set-TimingPolicyEvaluation $extended -PolicyVersion ci-timing-v4
+    Assert ($extended.validation -ceq 'success' -and $extended.originalPolicy -ceq 'desktop-reading-safety-v2' -and
+        $extended.measurements.headroomSeconds -eq 1000 -and
+        $extended.timingEvaluation.metrics.executionSeconds.limit -eq 2000 -and
+        !$extended.timingEvaluation.blocking) 'Source-approved slow reading was still rejected under the original900s limit.'
+    $reading.executionSeconds = 2000.1
+    $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
+    $expiredReading = @((Observe).records | Where-Object lane -CEQ 'high-resolution-reading')[0]
+    Set-TimingPolicyEvaluation $expiredReading -PolicyVersion ci-timing-v4
+    Assert ($expiredReading.validation -cne 'success' -and $expiredReading.timingEvaluation.blocking -and
+        $expiredReading.timingEvaluation.health -ceq 'red') 'Reading could exceed its approved2000s safety limit.'
+    $global:LaneHealthFixture.activeDesktopPolicy = $false
+    $reading.executionSeconds = 1000
+    $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
+    $unapprovedReading = @((Observe).records | Where-Object lane -CEQ 'high-resolution-reading')[0]
+    Assert ($unapprovedReading.validation -cne 'success' -and
+        $unapprovedReading.originalPolicy -ceq 'high-resolution-original-v1' -and
+        $unapprovedReading.measurements.ceilingSeconds -eq 900) 'An artifact changed its source-approved native safety limit.'
+    $reading.ceilingSeconds = 900; $reading.executionSeconds = 100
+    $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
+    $global:LaneHealthFixture.activeDesktopPolicy = $true
+    $global:LaneHealthFixture.highResolutionPolicy = 'high-resolution-headroom-v2'
+    foreach ($case in @(
+        @{ reading = 2000; context = 1800; validation = 'success' },
+        @{ reading = 2000.001; context = 1800; validation = 'incomplete' },
+        @{ reading = 2000; context = 1800.001; validation = 'incomplete' }
+    )) {
+        foreach ($partition in @('reading', 'context')) {
+            $path = Join-Path $highEvidence["high-resolution-$partition"].directory 'execution.json'
+            $metadata = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+            $metadata.ceilingSeconds = if ($partition -ceq 'reading') { 2000 } else { 1800 }
+            $metadata.executionSeconds = $case[$partition]
+            $metadata | ConvertTo-Json -Depth 10 | Set-Content $path
+        }
+        if (Test-Path $collection) { Remove-Item -LiteralPath $collection -Recurse -Force }
+        foreach ($partition in @('reading', 'context')) {
+            $measurement = Get-DesktopHealthMeasurement @{ lane = "high-resolution-$partition"; kind = 'high-resolution' } $highEvidence $run
+            $expectedPolicy = if ($partition -ceq 'reading') { 'desktop-reading-safety-v2' } else { 'high-resolution-headroom-v2' }
+            Assert ($measurement.originalPolicy -ceq $expectedPolicy -and
+                $measurement.validation -ceq $case.validation) 'Combined source policies lost upstream reading safety, context headroom or partition-pair rejection.'
+        }
+    }
+    $global:LaneHealthFixture.activeDesktopPolicy = $false
+    $global:LaneHealthFixture.Remove('highResolutionPolicy')
     foreach ($partition in @('reading', 'context')) {
         $path = Join-Path $highEvidence["high-resolution-$partition"].directory 'execution.json'
         $metadata = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable

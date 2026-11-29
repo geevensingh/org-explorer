@@ -445,10 +445,26 @@ internal static partial class Program
 
     private static void BeginProfileEditing(AutomationElement window)
     {
+        var request = new CacheRequest { TreeScope = TreeScope.Element };
+        request.Add(AutomationElement.IsEnabledProperty);
+        request.Add(AutomationElement.IsOffscreenProperty);
+        request.Add(AutomationElement.HasKeyboardFocusProperty);
         Click(window, "EditProfile");
-        Await(() => Find(window, "DirectoryNameEditor").Current.IsEnabled &&
-            !Find(window, "DirectoryNameEditor").Current.IsOffscreen &&
-            Find(window, "DirectoryNameEditor").Current.HasKeyboardFocus);
+        var lastObservation = "No editor observation completed.";
+        try
+        {
+            Await(() =>
+            {
+                var editor = Find(window, "DirectoryNameEditor").GetUpdatedCache(request).Cached;
+                lastObservation = $"enabled={editor.IsEnabled}; offscreen={editor.IsOffscreen}; " +
+                    $"keyboardFocused={editor.HasKeyboardFocus}";
+                return editor.IsEnabled && !editor.IsOffscreen && editor.HasKeyboardFocus;
+            });
+        }
+        catch (TimeoutException error)
+        {
+            throw new TimeoutException($"Profile editor was not ready: {lastObservation}", error);
+        }
     }
 
     private static void AssertPersonCategory(AutomationElement window, string expected)

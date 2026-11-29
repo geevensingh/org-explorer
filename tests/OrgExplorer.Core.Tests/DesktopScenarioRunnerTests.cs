@@ -77,6 +77,20 @@ public sealed class DesktopScenarioRunnerTests : IDisposable
 
     [Fact]
     [Trait("Category", "Runner")]
+    public void Nested_local_workspace_settings_disable_updates_without_replacing_workspace_preferences()
+    {
+        var settings = Path.Combine(root, "fixtures", "compatibility-settings", "sqlite-app-settings");
+        Directory.CreateDirectory(settings);
+        var preferences = Path.Combine(settings, "workspace-settings.json");
+        File.WriteAllText(preferences, "Exact existing Workspace preference bytes");
+        SmokeScenarioRunner.DisableStartupUpdates(settings);
+        Assert.Equal("Exact existing Workspace preference bytes", File.ReadAllText(preferences));
+        using var updates = JsonDocument.Parse(File.ReadAllText(Path.Combine(settings, "update-settings.json")));
+        Assert.False(updates.RootElement.GetProperty("checkOnStartup").GetBoolean());
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
     public void Only_complete_success_returns_success_and_empty_duplicate_or_reused_selections_cannot_pass()
     {
         var fixtureRoot = Path.Combine(root, "fixtures");

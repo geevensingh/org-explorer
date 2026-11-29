@@ -393,6 +393,7 @@ internal static partial class Program
     {
         var previousSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
         var settingsDirectory = Path.Combine(root, "sqlite-app-settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settingsDirectory);
         var oldWorkspace = Path.Combine(root, "sqlite-preserved-old");
         WorkspaceFixtures.CopyCurrent(oldWorkspace);
         var originals = WorkspaceFixtures.Bytes(oldWorkspace);
@@ -1090,12 +1091,12 @@ internal static partial class Program
                     editorPolls.Add(polls);
                     editorNodes.Add(observedNodes);
                 }
-                AssertNoteView(window, family, editing: true);
-                var id = Guid.Parse(Find(window, family + "NoteHeading").Current.HelpText);
+                AssertNoteView(surface, family, editing: true);
+                var id = Guid.Parse(Find(surface, family + "NoteHeading").Current.HelpText);
                 if (!identities.Add(id)) throw new InvalidOperationException("Repeated Add note reused another creation's identity.");
                 var titleText = $"Hosted {family} context {sample:D2}";
-                Set(window, family + "NoteTitle", titleText);
-                var bodyPattern = (ValuePattern)Find(window, family + "NoteMarkdown").GetCurrentPattern(ValuePattern.Pattern);
+                Set(surface, family + "NoteTitle", titleText);
+                var bodyPattern = (ValuePattern)Find(surface, family + "NoteMarkdown").GetCurrentPattern(ValuePattern.Pattern);
                 var text = $"# {family} continuous writing {sample:D2}";
                 var prefix = text;
                 var inputReturned = 0;
@@ -1136,9 +1137,9 @@ internal static partial class Program
                     navigationRequests.Add(nativeMs);
                     navigationPolls.Add(polls);
                     requireHeldExport?.Invoke();
-                    var edit = (SelectionItemPattern)Find(window, family + "NoteEditTab").GetCurrentPattern(SelectionItemPattern.Pattern);
+                    var edit = (SelectionItemPattern)Find(surface, family + "NoteEditTab").GetCurrentPattern(SelectionItemPattern.Pattern);
                     if (!edit.Current.IsSelected) edit.Select();
-                    bodyPattern = (ValuePattern)Find(window, family + "NoteMarkdown").GetCurrentPattern(ValuePattern.Pattern);
+                    bodyPattern = (ValuePattern)Find(surface, family + "NoteMarkdown").GetCurrentPattern(ValuePattern.Pattern);
                     ObserveNoteLatency(() =>
                     {
                         var frame = ReadNoteEditor(surface, editorCache, family, includeAcknowledgment: richFixture is not null);
@@ -1165,18 +1166,18 @@ internal static partial class Program
                     continuedEditRequestCompletedMs.Add(continuedTyping.RequestCompletedMs);
                     typingCompletedMs.Add(completedTyping);
                     requireHeldExport?.Invoke();
-                    AssertNoteView(window, family, editing: true);
-                    AssertValue(window, family + "NoteTitle", titleText);
-                    AssertValue(window, family + "NoteMarkdown", text);
-                    if (Find(window, family + "NoteHeading").Current.HelpText != id.ToString())
+                    AssertNoteView(surface, family, editing: true);
+                    AssertValue(surface, family + "NoteTitle", titleText);
+                    AssertValue(surface, family + "NoteMarkdown", text);
+                    if (Find(surface, family + "NoteHeading").Current.HelpText != id.ToString())
                         throw new InvalidOperationException("Native Person switches redirected the retained draft to another note.");
                     if (sample == 19)
                     {
                         var scroll = (ScrollPattern)Find(window, "ProfileScroll").GetCurrentPattern(ScrollPattern.Pattern);
                         if (scroll.Current.VerticallyScrollable)
                             scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
-                        Await(() => !Find(window, "TeamNoteTitle").Current.IsOffscreen &&
-                            !Find(window, "TeamNoteMarkdown").Current.IsOffscreen);
+                        Await(() => !Find(surface, "TeamNoteTitle").Current.IsOffscreen &&
+                            !Find(surface, "TeamNoteMarkdown").Current.IsOffscreen);
                         CaptureVisualEvidence(window, "sqlite-nonblocking-note-editing" +
                             (richFixture is null ? "" : "-rich-" + phase));
                     }
@@ -1209,7 +1210,7 @@ internal static partial class Program
                             frame.Identity == id.ToString() && frame.Title == titleText &&
                             frame.Markdown == text && frame.Writable && frame.Editing;
                     });
-                    AssertValue(window, family + "NoteMarkdown", text);
+                    AssertValue(surface, family + "NoteMarkdown", text);
                     saved[scope] = (id, titleText, text);
                 });
             }
@@ -1259,7 +1260,7 @@ internal static partial class Program
             },
             workload = richFixture is null
                 ? "Ordinary two-Person SQLite fixture; 20 distinct Team creations, one Person creation, 20 predetermined continued edits at nominal 60-ms spacing and immediate report/Manager switches per note. All edits execute independently of save observation."
-                : "Full rich 10,000-Person SQLite fixture; 9,900 active/100 Archived, 42-edge chain, 2,500 photo references, 1,000 Person notes, 111 Team notes, 200 Historical contexts and complete Profile evidence before these additive edits. Each of 21 new notes receives six predetermined continued inputs at nominal 250-ms spacing, independent of save observation. Twenty Team-editor and 42 Person-navigation samples are informational; 21 durable-commit samples retain the one-second p95 target.",
+                : "Full rich 10,000-Person SQLite fixture; 9,900 active/100 Archived, 42-edge chain, 2,500 photo references, 1,000 Person notes, 111 Team notes, 200 Historical contexts and complete Profile evidence before these additive edits. Each of 21 new notes receives six predetermined continued inputs at nominal 250-ms spacing, independent of save observation. Twenty Team-editor and 42 Person-navigation samples are informational; 21 durable-commit samples retain the one-second p95 goal with an approved enforced 1,500-ms ceiling.",
             richScale = richFixture is not null,
             heldExport = requireHeldExport is not null,
             actualRichWorkload,

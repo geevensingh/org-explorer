@@ -1,3 +1,5 @@
+. "$PSScriptRoot\TimingPolicy.ps1"
+
 function Assert-DesktopResults([string] $Path, [string[]] $Expected) {
     if (!$Expected -or @($Expected | Select-Object -Unique).Count -ne $Expected.Count) {
         throw 'Desktop execution requires a nonempty, unique scenario selection.'
@@ -51,9 +53,11 @@ function Get-DesktopPartitionSteps([string] $Partition) {
 }
 
 function Assert-DesktopPartitions([string] $Path, [string] $Revision, [string] $RunId, [string] $RunAttempt,
-    [switch] $HighResolution, [ValidateSet(900, 1800)][int] $CeilingSeconds = 900) {
-    if ($HighResolution -and !$PSBoundParameters.ContainsKey('CeilingSeconds')) { $CeilingSeconds = 1800 }
-    if (!$HighResolution -and $CeilingSeconds -ne 900) { throw 'Ordinary desktop retains its 900-second deadline.' }
+    [switch] $HighResolution,
+    [ValidateSet('desktop-original-v1', 'high-resolution-original-v1', 'desktop-reading-safety-v2')]
+    [string] $PolicyVersion = 'desktop-reading-safety-v2',
+    [ValidateSet('high-resolution-original-v1', 'high-resolution-headroom-v2')]
+    [string] $HighResolutionPolicyVersion = 'high-resolution-headroom-v2') {
     if ([string]::IsNullOrWhiteSpace($Revision) -or [string]::IsNullOrWhiteSpace($RunId) -or
         [string]::IsNullOrWhiteSpace($RunAttempt)) {
         throw 'Desktop collection requires an explicit candidate, run and attempt.'
@@ -72,13 +76,15 @@ function Assert-DesktopPartitions([string] $Path, [string] $Revision, [string] $
         $metadataPath = Join-Path $directory 'execution.json'
         if (!(Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw 'Missing desktop execution binding.' }
         $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+        $ceiling = (Get-DesktopPartitionTimingPolicy $PolicyVersion $HighResolutionPolicyVersion `
+            -HighResolution:$HighResolution -Partition $partition).safetySeconds
         if ($metadata.schemaVersion -ne 1 -or $metadata.lane -cne $lane -or
             $metadata.partition -cne $partition -or $metadata.revision -cne $Revision -or
             $metadata.runId -cne $RunId -or $metadata.runAttempt -cne $RunAttempt -or
             $metadata.complete -isnot [bool] -or !$metadata.complete -or
-            $metadata.ceilingSeconds -ne $CeilingSeconds -or $null -eq $metadata.executionSeconds -or
+            $metadata.ceilingSeconds -ne $ceiling -or $null -eq $metadata.executionSeconds -or
             ![double]::IsFinite($metadata.executionSeconds) -or
-            $metadata.executionSeconds -lt 0 -or $metadata.executionSeconds -gt $CeilingSeconds) {
+            $metadata.executionSeconds -lt 0 -or $metadata.executionSeconds -gt $ceiling) {
             throw 'Desktop execution is incomplete, stale, unbound or outside its deadline.'
         }
         $expectedSteps = @(Get-DesktopPartitionSteps $partition)

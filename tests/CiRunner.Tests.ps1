@@ -74,6 +74,10 @@ $budgetAssignment = $runner.Find({
         $node.Left.Extent.Text -eq '$ceilingSeconds'
 }, $true)
 if (!$budgetAssignment) { throw 'Missing CI lane budget selection.' }
+. "$root\eng\TimingPolicy.ps1"
+$desktopPolicy = Get-ApprovedDesktopTimingPolicy
+$highResolutionPolicyVersion = 'high-resolution-headroom-v2'
+$HighResolutionPartition = ''
 $results = Join-Path $root ('.ci-results\ci runner-' + [guid]::NewGuid().ToString('N'))
 $artifactBuild = Join-Path $results 'build output'
 $steps = [Collections.Generic.List[object]]::new()
@@ -115,7 +119,21 @@ try {
         Write-Host "PASS: $Lane work can continue at${admittedSeconds}s within its${ceilingSeconds}s budget."
     }
     Write-Host 'PASS: the actual budgeted CI runner preserves arguments containing spaces.'
+    $Lane = 'high-resolution'
+    $HighResolutionPartition = 'reading'
+    . ([scriptblock]::Create($budgetAssignment.Extent.Text))
+    $started = [DateTimeOffset]::UtcNow.AddSeconds(-901)
+    $previousSteps = $steps.Count
+    Invoke-BudgetedDotnet restore @('restore', (Join-Path $root 'tests\OrgExplorer.Core.Tests'), '--locked-mode')
+    if ($ceilingSeconds -ne 2000 -or $steps.Count -ne $previousSteps + 1 -or
+        $steps[$previousSteps].status -cne 'Passed') {
+        throw 'Reading could not continue beyond its former 900-second budget.'
+    }
+    $HighResolutionPartition = ''
     foreach ($Lane in @('core', 'filesystem', 'desktop', 'high-resolution')) {
+        $corePolicy = if ($Lane -eq 'core') {
+            Get-ApprovedCoreTimingPolicy (Get-SourceTimingPolicyVersion (git -C $root rev-parse HEAD).Trim() -Core)
+        } else { $null }
         . ([scriptblock]::Create($budgetAssignment.Extent.Text))
         $expiredSeconds = if ($Lane -eq 'core') {
             . "$root\eng\TimingPolicy.ps1"
@@ -129,9 +147,9 @@ try {
             if ($_.Exception.Message -ne 'The lane budget (including setup) is exhausted.') { throw }
             $rejected = $true
         }
-        if (!$rejected -or $steps.Count -ne 2) { throw "Expired $Lane work was not rejected before launch." }
+        if (!$rejected -or $steps.Count -ne 3) { throw "Expired $Lane work was not rejected before launch." }
     }
-    Write-Host 'PASS: ordinary desktop expires at900s, high-resolution at1800s; core and filesystem remain unchanged.'
+    Write-Host 'PASS: ordinary desktop expires at900s, high-resolution context at1800s and reading at2000s; core/filesystem unchanged.'
     $started = [DateTimeOffset]::UtcNow
     $failed = $false
     try { Invoke-BudgetedDotnet failed-command @('test', '--not-a-supported-option') }
@@ -167,20 +185,28 @@ try {
     }
     $fixture = Join-Path $results 'partition-fixture'
     New-Item -ItemType Directory -Path (Join-Path $fixture 'eng'), (Join-Path $fixture 'tests') -Force | Out-Null
-    foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1', 'CoreContracts.ps1', 'TimingPolicy.ps1')) {
+    foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1', 'CoreContracts.ps1', 'TimingPolicy.ps1',
+        'desktop-timing-policy.json', 'high-resolution-timing-policy.json')) {
         Copy-Item -LiteralPath (Join-Path $root "eng\$name") -Destination (Join-Path $fixture "eng\$name")
     }
     foreach ($name in @('DesktopScenarios.json', 'DesktopPartitions.json',
         'HighResolutionScenarios.json', 'HighResolutionPartitions.json')) {
         Copy-Item -LiteralPath (Join-Path $root "tests\$name") -Destination (Join-Path $fixture "tests\$name")
     }
+    git -C $fixture init --quiet -b main
+    git -C $fixture add .
+    git -C $fixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Source-bound native timing fixture'
+    if ($LASTEXITCODE -ne 0) { throw 'Native timing fixture source could not be committed.' }
     $previousDirectory = Get-Location
     $previousStarted = $env:LANE_STARTED_AT
+    $previousRevision = $env:GITHUB_SHA
     $previousDesktopResults = $env:DESKTOP_RESULTS_DIRECTORY
     $previousTiming = $env:SCALE_TIMING_FILE
     try {
+        $env:GITHUB_SHA = (git -C $fixture rev-parse HEAD).Trim()
         foreach ($partition in @('reading', 'context')) {
-            $env:LANE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-1801).ToString('O')
+            $expectedCeiling = if ($partition -ceq 'reading') { 2000 } else { 1800 }
+            $env:LANE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-($expectedCeiling + 1)).ToString('O')
             $rejected = $false
             try { & (Join-Path $fixture 'eng\Run-CiLane.ps1') high-resolution -HighResolutionPartition $partition }
             catch {
@@ -190,7 +216,7 @@ try {
             $metadata = Get-Content -LiteralPath (Join-Path $fixture ".ci-results\high-resolution-$partition\execution.json") -Raw |
                 ConvertFrom-Json
             if (!$rejected -or $metadata.lane -cne 'high-resolution' -or $metadata.partition -cne $partition -or
-                $metadata.complete -or $metadata.ceilingSeconds -ne 1800 -or $metadata.executionSeconds -le 1800 -or
+                $metadata.complete -or $metadata.ceilingSeconds -ne $expectedCeiling -or $metadata.executionSeconds -le $expectedCeiling -or
                 @($metadata.steps).Count -ne 0) {
                 throw 'A high-resolution partition did not retain its isolated results and expired-deadline failure.'
             }
@@ -198,6 +224,7 @@ try {
     } finally {
         Set-Location -LiteralPath $previousDirectory
         $env:LANE_STARTED_AT = $previousStarted
+        $env:GITHUB_SHA = $previousRevision
         $env:DESKTOP_RESULTS_DIRECTORY = $previousDesktopResults
         $env:SCALE_TIMING_FILE = $previousTiming
     }

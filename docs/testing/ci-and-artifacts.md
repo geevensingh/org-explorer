@@ -19,15 +19,20 @@ The stable aggregate `CI` requires all four lanes, including both ordinary
 and both high-resolution desktop workers. Failure, required skip,
 cancellation, missing result and timeout cannot pass. Preserve the 8-minute
 workflow/view-model watchdog, 11-minute filesystem, 15-minute limit for each ordinary
-desktop worker, temporary 30-minute limit for each high-resolution worker and 2-minute aggregate
-deadlines: 111 minutes
-summed, at most 32 minutes on the parallel critical path, excluding queues and
-later CD. Ordinary desktop retains900s whole execution. On 2026-11-29 the owner
-approved temporary high-resolution headroom from900s to1800s, including
-setup/build/fixtures/tests/cleanup, and its watchdog from15m to30m.
+desktop worker, 35-minute reading watchdog, temporary30-minute high-resolution
+context watchdog and2-minute aggregate deadlines:116 minutes summed,
+at most37 minutes on the parallel critical path, excluding queues and later CD.
+Owner-approved `desktop-reading-safety-v2` retains the newer2000s whole-execution
+reading safety limit, including setup/build/fixtures/tests/cleanup.
+On2026-11-29 the owner explicitly retained that upstream2000s/35m decision
+while reconciling earlier temporary1800s/30m headroom. The context worker uses
+temporary1800s/30m; ordinary desktop retains900s/15m.
 `high-resolution-headroom-v2` is independently read from the candidate's
 `eng/high-resolution-timing-policy.json`; retained `high-resolution-original-v1`
-observations keep900s/15m. Artifact fields cannot upgrade old failed attempts
+observations keep900s/15m. The independent `eng/desktop-timing-policy.json`
+supplies reading2000s/35m, which takes precedence over the earlier1800s allowance.
+Sources carrying only either marker retain their own exact policy and limits.
+Artifact fields cannot upgrade old failed attempts
 or make different policies comparison-compatible.
 Both full scenario/size/assertion matrices, including profile-copy and SQLite
 save coverage, remain required. Filesystem deadlines, separate scale-suite
