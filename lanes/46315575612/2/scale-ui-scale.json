@@ -1,0 +1,186 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-health",
+  "repository": "geevensingh/org-explorer",
+  "lane": "scale-ui-scale",
+  "revision": "eaa5c4769ed1dd44c48b5ae75e362c5fd1a18010",
+  "controllerRevision": "eaa5c4769ed1dd44c48b5ae75e362c5fd1a18010",
+  "runId": "46315575612",
+  "runAttempt": "2",
+  "writerRevision": "eaa5c4769ed1dd44c48b5ae75e362c5fd1a18010",
+  "writerRunId": "46317927021",
+  "writerScope": "workflow controller",
+  "candidateState": "validated-runner-binding",
+  "authority": "trusted-main-push",
+  "baselineEligible": false,
+  "comparisonInputEligible": true,
+  "sourceEvent": "workflow_run",
+  "sourceBranch": "main",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/release.yml",
+  "jobId": 141518944482,
+  "jobName": "scale / Complete scale acceptance union",
+  "jobOutcome": "failure",
+  "observedAt": "2026-11-29T22:29:20.8086439+00:00",
+  "hosted": {
+    "startedAt": "2026-11-29T22:27:42Z",
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "clockValid": true,
+    "seconds": 16.0,
+    "steps": [
+      {
+        "startedAt": "2026-11-29T22:27:43Z",
+        "name": "Set up job",
+        "clockValid": true,
+        "seconds": 1.0,
+        "outcome": "success",
+        "finishedAt": "2026-11-29T22:27:44Z"
+      },
+      {
+        "startedAt": "2026-11-29T22:27:44Z",
+        "name": "Run actions/checkout@v4",
+        "clockValid": true,
+        "seconds": 6.0,
+        "outcome": "success",
+        "finishedAt": "2026-11-29T22:27:50Z"
+      },
+      {
+        "startedAt": "2026-11-29T22:27:50Z",
+        "name": "Run actions/download-artifact@v4",
+        "clockValid": true,
+        "seconds": 2.0,
+        "outcome": "success",
+        "finishedAt": "2026-11-29T22:27:52Z"
+      },
+      {
+        "startedAt": "2026-11-29T22:27:52Z",
+        "name": "Run actions/download-artifact@v4",
+        "clockValid": true,
+        "seconds": 1.0,
+        "outcome": "success",
+        "finishedAt": "2026-11-29T22:27:53Z"
+      },
+      {
+        "startedAt": "2026-11-29T22:27:53Z",
+        "name": "Require every original scenario and phase in both accepting workers",
+        "clockValid": true,
+        "seconds": 0.0,
+        "outcome": "failure",
+        "finishedAt": "2026-11-29T22:27:53Z"
+      },
+      {
+        "startedAt": "2026-11-29T22:27:53Z",
+        "name": "Run actions/upload-artifact@v4",
+        "clockValid": true,
+        "seconds": 1.0,
+        "outcome": "success",
+        "finishedAt": "2026-11-29T22:27:54Z"
+      },
+      {
+        "startedAt": "2026-11-29T22:27:54Z",
+        "name": "Post Run actions/checkout@v4",
+        "clockValid": true,
+        "seconds": 2.0,
+        "outcome": "success",
+        "finishedAt": "2026-11-29T22:27:56Z"
+      },
+      {
+        "startedAt": "2026-11-29T22:27:56Z",
+        "name": "Complete job",
+        "clockValid": true,
+        "seconds": 0.0,
+        "outcome": "success",
+        "finishedAt": "2026-11-29T22:27:56Z"
+      }
+    ],
+    "finishedAt": "2026-11-29T22:27:58Z"
+  },
+  "measuredAt": "2026-11-29T22:27:53.7545059+00:00",
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "ci-timing-v4",
+  "effectivePolicyVersion": "ci-timing-v4",
+  "sourcePolicyRevision": "eaa5c4769ed1dd44c48b5ae75e362c5fd1a18010",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": "ui-scale",
+  "validation": "failure",
+  "verificationScope": "runner",
+  "diagnostics": [
+    "Original runner failure: Missing, failed, skipped or diagnostic scale work cannot pass acceptance.",
+    "Complete prefix/tail/union rejected: Cannot find path 'D:\\a\\org-explorer\\org-explorer\\.ci-results\\lane-health\\scale-ui-scale\\run-6f44355bdf1143638458c07b474fb4e8\\prefix\\result.json' because it does not exist.",
+    "Union collection seconds are validation/transfer cost, not summed worker time or product latency.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": {
+    "headroomSeconds": null,
+    "executionSeconds": 0.0365361,
+    "steps": [],
+    "ceilingSeconds": null,
+    "metrics": []
+  },
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "failure",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 2,
+    "success": 0,
+    "failure": 2,
+    "incomplete": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "failureRatePercent": 100
+  },
+  "recent": [
+    {
+      "executionSeconds": 0.0387369,
+      "validation": "failure",
+      "revision": "eaa5c4769ed1dd44c48b5ae75e362c5fd1a18010",
+      "runAttempt": "1",
+      "runId": "46315575612"
+    }
+  ],
+  "historySnapshot": "4c66bfd4a8dfba83e14c1a30b9d208cf1a74eba7",
+  "evidence": {
+    "expiresAt": "2026-12-29T22:27:54Z",
+    "artifactId": 15331794737,
+    "state": "available",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46315575612/attempts/2",
+    "digest": "sha256:d96397208d5550ba87bd799ad3fdb7b66a720ab95b7f32e04241b2e33c5c347b"
+  },
+  "timingEvaluation": {
+    "health": "inconclusive",
+    "mode": "enforced",
+    "promotion": "external; never a release prerequisite",
+    "metrics": {
+      "executionSeconds": {
+        "reason": "A single lane execution is not an independent three-to-five reference cohort.",
+        "median": 0.0365361,
+        "range": null,
+        "count": 1,
+        "health": "inconclusive",
+        "reference": null
+      }
+    },
+    "historySnapshot": "",
+    "currentValidation": "failure",
+    "approval": "approved",
+    "eligibility": "rejected",
+    "additionalSamples": [],
+    "validationBlocking": true,
+    "prefixSafetySeconds": 900,
+    "blocking": true,
+    "version": "ci-timing-v4",
+    "practicalFloors": {
+      "durationIncreaseSeconds": 30,
+      "medianIncreasePercent": 20,
+      "productLatencyIncreaseMs": 100
+    },
+    "prefixWatchdogMinutes": 30
+  }
+}
