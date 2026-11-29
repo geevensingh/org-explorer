@@ -47,6 +47,55 @@ This first unmerged slice intentionally has no Cancel control. Cooperative
 cancellation and full Settings recovery remain later slices of #170, not
 capabilities claimed by these checks.
 
+### Temporary forensic focus collection (DEBUG-171-focus)
+
+This fixture-only collection is for one coordinator-inspected hosted run against
+the preserved failing functional source base
+`d104c6bc3d2149f871c17a8f8833d2c02de046e3`, not newer main or shipping acceptance.
+It investigates the Search `HasKeyboardFocus` timeout in hosted run
+[46203586218, attempt 1](https://github.com/geevensingh/org-explorer/actions/runs/46203586218).
+Preparation does not authorize push, dispatch, integration merge or local native
+execution. The coordinator selects the exact diagnostic revision and dispatches
+the existing `compatibility-settings` scenario once; all original assertions,
+selections, the 20-second focus wait and whole-lane safety budgets remain intact.
+
+The original native predicate executes once per existing poll and retains its
+exceptions. Additional fresh Search enabled/focusable/offscreen/bounds reads are
+diagnostic only. The owned fixture observes public WPF activation, logical and
+keyboard focus, opening visibility and existing phase boundaries without another
+focus/activation/input action or synchronous cross-thread WPF query per poll.
+Subjects are only Search, Copy, other-owned or outside; no unrelated names,
+Person/note content, exception messages or diagnostic paths are retained.
+
+Each producer stores at most 256 samples and explicit overflow/fault counts.
+The single owned WPF publisher uses immutable 2,048-byte slots in a
+526,400-byte shared-section view; OS mapping alignment is not payload capacity.
+No capture lock spans provider reads, WPF work, hashing, transport or output.
+Producers record QPC frequency/timestamps, UTC anchors, thread/process identity,
+hash duration, predicate/additional-read/recording costs, transport probe costs
+and outcome reader/output costs. Probe costs are inclusive (nested measurements
+overlap) and exclude final measurement-publication bookkeeping; do not add these
+overlapping clocks or deduct any cost from functional deadlines.
+
+At outcome the parent reads one published prefix without retry or waiting for
+producer quiescence and attempts one `*-DEBUG-171-focus.json` result beside the
+existing scenario diagnostics, never in product output. Require that JSON **and**
+its `DEBUG-171-focus` emission confirmation with matching functional verdict;
+missing confirmation or any later output/disposal fault makes collection
+incomplete. Inspect its actual `GITHUB_SHA`, run/attempt, owned fixture identity
+and matching parent/loaded-product-assembly SHA-256 binding against the dispatched
+candidate. Source-base preservation does not imply bitwise-identical builds.
+Missing/mismatched provenance, absent focus/fixture observations, overflow,
+diagnostic faults, malformed transport or a detected in-flight/raced read are incomplete,
+not passing capture. The original functional verdict is independent.
+
+The trace is non-atomic and perturbing; a stable prefix does not prove a stable
+UI, complete event history after the outcome read, or a focus failure's cause.
+Non-UI recorder/transport contracts and compilation do not reproduce native
+focus or waive earlier compiled-save/storage/reading failures. Remove both
+collector sources, their core source links/tests, this protocol and native
+instrumentation before shipping acceptance or final repair handoff.
+
 ## Create/Open and current-format compatibility
 
 `SqliteWorkspaceTests` observes the normal shipping path through the same real-storage
