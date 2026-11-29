@@ -2,6 +2,15 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static class ControlReadiness
 {
+    internal sealed record PersonIdentity(string? Email, bool? StartingViewOffscreen);
+
+    internal static string AwaitPersonIdentity(Func<PersonIdentity> observe, Action<Func<bool>> awaitState)
+    {
+        var identity = AwaitControl(observe,
+            current => current.Email is not null || current.StartingViewOffscreen == false, awaitState);
+        return identity.Email ?? "";
+    }
+
     internal static TPattern AwaitExpandedPattern<TPattern>(Action expand, Func<TPattern> find,
         Action<Func<bool>> awaitState) where TPattern : class
     {

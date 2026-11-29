@@ -365,15 +365,14 @@ internal static partial class Program
         AssertNoteView(window, scope, editing: false);
     }
 
-    private static string CurrentPersonEmail(AutomationElement window)
-    {
-        var email = window.FindFirst(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.AutomationIdProperty, "Email"));
-        if (email is not null) return email.Current.Name;
-        if (Find(window, "WorkspaceStart").Current.IsOffscreen)
-            throw new InvalidOperationException("Startup has neither a Person identity nor a purposeful starting view.");
-        return "";
-    }
+    private static string CurrentPersonEmail(AutomationElement window) =>
+        ControlReadiness.AwaitPersonIdentity(() =>
+        {
+            var observed = ControlObservation.Capture(window, "Email", "WorkspaceStart");
+            return new(
+                observed.Contains("Email") ? observed["Email"].Cached.Name : null,
+                observed.Contains("WorkspaceStart") ? observed["WorkspaceStart"].Cached.IsOffscreen : null);
+        }, Await);
 
     private static void AwaitStartupRecovery(AutomationElement window, string workspace)
     {

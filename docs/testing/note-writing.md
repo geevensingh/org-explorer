@@ -25,6 +25,13 @@ tests cover incoming adoption deferral before first save, stable pending
 creations, stale bases, deliberate discard/intentional edits and ordinary I/O
 recovery/retry. Complete snapshot validation replaces retired frontmatter/parser
 protocols; Team confirmation and format checks stay explicit.
+The delayed Person-switch/late-Commit fixture shares one controlled monotonic
+clock between the actual file-backed workflow and view model. Freezing only the
+view-model clock lets the workflow's real three-second stall guard pause editing
+during the deliberately held Commit. Both scopes retain the original0/2000ms
+continuations and add4000ms clock-boundary regressions, exact newest writing,
+independent reopen and the existing Commit/cleanup deadlines. Production stall
+and latency policies are unchanged.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,

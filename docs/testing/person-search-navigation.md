@@ -85,6 +85,11 @@ providers; window bounds alone do not establish rendered readiness. The accepted
 snapshot supplies the unchanged owner/note baseline without a second unguarded
 lookup. The full size matrix, subsequent keyboard inputs, exact retained context
 and existing 20-second readiness deadline remain.
+The shared current-Person lookup likewise captures Email and the starting view
+once per bounded readiness poll. A temporarily missing Email provider is not
+proof of startup: identity-free success requires the actual visible starting
+view. Successful identity values are reused without an unguarded second lookup;
+missing/hidden starting views still fail, and no navigation input is repeated.
 
 ## Grouped Person search and retained writing
 
