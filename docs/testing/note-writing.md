@@ -61,7 +61,7 @@ assertions stay intact. Production clocks and separate exact three-second
 queue/stall/unknown-outcome regressions remain unchanged.
 The inherited-secondary-Team-note navigation contract uses the same test-only
 request-clock control while a real in-memory workflow's Person-note writer is
-held. Its delayed-continuation case crosses three wall-clock seconds without
+held. Its delayed-continuation cases cross three wall-clock seconds without
 advancing that request clock, retaining the exact captured base, writing, owners,
 secondary-note destination and Team-note nonmutation assertions. The held save
 remains Pending with an unknown outcome until released and actually completed;
@@ -70,6 +70,36 @@ Without this fixture control, the delayed case reproduces the genuine
 three-second stall at the flush while the backend is still Ready. This identifies
 the fixture interaction, not the historical hosted scheduler delay or feature
 causality. Production deadlines and separate stall/recovery cases are unchanged.
+The integration observes the original save's public completion notification
+after releasing that writer before asserting close/flush readiness, including
+the four-second continuation. No pending outcome is called successful and no
+save is retried. Its unchanged five-second admission refusal retains bounded
+`NOTE-SAVE-CORE-ENTRY-REFUSAL` signal/status and non-atomic worker observations
+before release; reporting does not extend admission or identify a delaying actor.
+
+The small continuous-typing test retains all25 edits/60ms waits, one-second
+first-commit assertion, repeated progress and exact final reopen.
+`NOTE-FIRST-COMMIT-REFUSAL` serializes only after that assertion fails, using its
+existing edit and independent Open/BeginNoteDraft request/return clocks.
+No observer, proxy, delay, retry, status query or I/O probe enters that measured
+path. It is a completed public-read boundary, not an instrumented physical
+Commit. Reporting faults remain secondary; the historical refusal is not
+diagnosed, waived or reclassified.
+The pending-creation/Person-switch contract holds the real first SQLite Commit
+through the existing file observer instead of an external writer transaction.
+The latter could expire the one-second busy interval before a delayed test
+continuation observed `IsSaving`. Both scopes retain their original five-second
+admission wait, exact newer/other-owner writing, restart refusal and reopen
+checks, including two-second delayed continuations. Its held structural request
+uses the existing test-only clock; production busy/stall/latency tests are unchanged.
+The Commit-plus-followup-read refusal contract likewise controls only its
+structural request clock while exercising real WAL failure, byte-range read
+refusal, unknown-outcome retention and explicit recovery/retry. A3200ms retry
+Commit delay reproduces an unrelated elapsed-request stall with the normal
+clock; controlled-clock cases retain both scopes and every failure/nonoverwrite/
+reopen assertion under the same five-second waits. Separate real-clock queued
+creation still must stall before writer admission; production three-second
+rules and one-second durability remain unchanged.
 The in-memory refresh/error-retention contract controls only its view-model
 request clock. Its two-scope delayed-validation cases hold the real public save
 boundary beyond three wall-clock seconds, then require the actual invalid-title
@@ -129,10 +159,10 @@ with a controlled request clock and a held real in-memory save.
 Ongoing selection, inherited Team context, actual Person switches during a real
 SQLite writer lock, newer typing, failure/retry identity and scoped discard. Continued
 typing must produce multiple independently reopened committed values before idle,
-including a first ordinary small-fixture commit within the owner-approved
-temporary two-second ceiling. Its 36 fixed 60-ms iterations retain repeated
-durable progress during typing and exact final writing; the one-second goal
-and production save/stall clocks are unchanged.
+including a first ordinary small-fixture commit within one second.
+Its 25 fixed 60-ms iterations retain repeated durable progress during typing
+and exact final writing; the one-second goal and production save/stall clocks
+are unchanged.
 Public workflow wrappers also hold an actual successful SQLite SaveNoteDraft
 return after commit in both scopes. Typing in that gap must not reinstall the
 old base; the coordinator installs its accepted successor before retaining newer
@@ -163,9 +193,9 @@ The existing hosted `compatibility-settings` tail additionally exercises twenty
 distinct Team creations and one Person creation, continuous writing and immediate
 report/Manager switches. It records informational p95 from actual native interaction
 to a new writable, visible, keyboard-focused editor or usable selected Person, and
-requires the temporary two-second ceiling from ordinary typing to independently
-reopened committed writing covering that request while typing continues,
-retaining the one-second goal. Its `*-sqlite-note-latency.json` records exact
+requires one second from ordinary typing to independently reopened committed
+writing covering that request while typing continues.
+Its `*-sqlite-note-latency.json` records exact
 candidate/run/attempt/product hash, environment, samples, boundaries and nearest-rank
 percentiles; named editing/reopened captures retain actual desktop evidence.
 These ordinary two-Person observations are not #100's combined rich 10,000-Person
@@ -192,18 +222,16 @@ native visibility or keyboard focus. This red/green query-work regression is
 not a substitute for hosted p95.
 
 `NoteCommitObservation` independently reopens the real Workspace through the
-workflow while native navigation and 36 predetermined continued edits
-proceed at nominal 60-ms spacing in the small native journey. This includes
-the original first twenty edits;
+workflow while native navigation and twenty predetermined continued edits
+proceed at nominal 60-ms spacing. This includes all original first six edits;
 the sequence never stops early or changes cadence based on save observation.
 Every native Markdown request has start/completion timing, and typing ends at
 the final actual SetValue completion, not after a trailing sleep or idle wait.
-The first-to-last continued edit must span the full two-second acceptance
+The first-to-last continued edit must span the full one-second observation
 window. The former subsecond six-edit burst could end before an otherwise
 in-budget complete reopen, so it did not establish the sustained-writing setup.
-The owner-approved ceiling change extends only the fixed typing window, not
-the 20/42/21 native sample counts, save-request clock or worker budgets.
-The observer timestamps
+This workload correction does not change any native sample count or latency
+budget. The observer timestamps
 the first coherent committed writing covering the original request instead of
 waiting for unrelated UIA assertions before beginning observation. A real-storage
 regression makes the first actual reader deliberately slow, continues both
@@ -221,12 +249,11 @@ The latency JSON retains all original raw arrays, p95, budgets and boundaries
 observation poll/read counts, cumulative reopen-read time, typing-completion
 timestamps and observed-during-typing flags. All commits must be observed before
 the continued-typing sequence completes.
-`localDurability.continuedEditsPerNote` (36), `nominalEditSpacingMs` (60),
+`localDurability.continuedEditsPerNote` (20), `nominalEditSpacingMs` (60),
 `continuedEditRequestStartedMs` and `continuedEditRequestCompletedMs` retain the
-fixed plan and all 21 by 36 actual action timings. Each original
+fixed plan and all 21 by 20 actual action timings. Each original
 `typingCompletedMs` equals the corresponding final request completion.
-The shared helper's original twenty-edit default still drives a separate
-real-storage regression in both scopes.
+The shared fixed sequence also drives a real-storage regression in both scopes.
 Under the owner-approved non-UI policy correction (2026-11-16), its controlled
 450-ms first-reader delay and fixed 20 edits/60-ms spacing remain, but the
 independent observer must find the exact final intended title/writing, note
@@ -248,9 +275,11 @@ Optional `localDurability.observerAdmittedMs`, `firstReadStartedMs` and
 21 raw totals. Queueing and read/validation are included, never deducted; these
 are observation boundaries, not a database-only commit timestamp or proof of
 a slow-write root cause. Neither delayed collection nor instrumentation can
-satisfy the native durability/during-typing assertions. Small/rich native note
-p95 uses the temporarily enforced [2,000-ms ceiling](scale-verification.md#separate-scale-commands-and-results),
-retaining the 1,000-ms goal and every during-typing flag.
+satisfy the native durability/during-typing assertions. Small-fixture note p95
+remains enforced at 1,000 ms; current rich normal/held-export note phases use the
+source-bound [1,500-ms inclusive ceiling](scale-verification.md#separate-scale-commands-and-results),
+retaining the 1,000-ms goal and every during-typing flag. Original sources retain
+their temporary 1,050-ms rich ceiling without reinterpreting historical verdicts.
 The invisible compiled selection also records twenty actual note Add handlers,
 layout, Person selection and independently reopened commits under a clearly
 labelled `DIAGNOSTIC` marker. Those timings decompose local product work; they

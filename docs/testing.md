@@ -15,7 +15,7 @@ name. A desktop click alone does not establish a successful navigation or save.
 | High-resolution smoke | Normal WPF executable on a separate disposable hosted 1920 x 1080 desktop | Required responsive geometry/type/width/divider/overlay/search/rejection and Team/history matrices; ordinary fixtures, not the 10,000-Person UI-scale suite. |
 | Non-UI performance | Complete real-file 10,000-Person operations | Load/reopen, search, durable mutations, reviewed imports, refresh and full rich semantic assertions. Targeted large-graph correctness remains in ordinary workflow coverage. |
 | UI scale | Real WPF at the full rich population | Tree realization/scrolling, large-population search/navigation, actual photo/Markdown rendering and responsive Settings while real load/mutation is pending. Neither smaller fixtures nor view-model substitutes prove these risks. |
-| Runner / CI contract | Observable execution and saved result contracts | Named results, sequential isolation, failure diagnostics, required selection, deadlines, required-lane failure matrix and product-output isolation. |
+| Runner / CI contract | Observable execution and saved result contracts | Named results, process isolation and bounded core overlap, failure diagnostics, required selection, deadlines, required-lane failure matrix and product-output isolation. |
 
 `OrgExplorer.Core.Tests` is **not synonymous with isolated unit tests**. Its two
 file-backed `WorkspaceCompatibilityTests` carry `Category=Filesystem` and still
@@ -89,7 +89,8 @@ Default local verification is non-UI:
 Every PR/main candidate retains workflow/view-model, filesystem, ordinary desktop
 and high-resolution desktop lanes. Both native partition pairs and their complete
 current-attempt artifacts remain required by `CI`; a local or focused pass is not
-the complete candidate. For all selections, deadlines and failure/skip gates, read
+the complete candidate. For all selections, source-bound goal/safety policies,
+deadlines and failure/skip gates, read
 [required CI and artifacts](testing/ci-and-artifacts.md#required-prmain-execution).
 For a narrow non-UI change, choose the combined selectors or contract commands in
 [local contract checks](testing/ci-and-artifacts.md#local-contract-checks).
