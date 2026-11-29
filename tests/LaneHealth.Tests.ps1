@@ -82,10 +82,14 @@ function gh {
             if ($global:LaneHealthFixture.ContainsKey('activePolicy') -and $global:LaneHealthFixture.activePolicy) {
                 $tree.tree = @(@{ path = 'eng/timing-policy.json'; type = 'blob'; sha = 'c' * 40 })
             }
+            if ($global:LaneHealthFixture.ContainsKey('activeDesktopPolicy') -and $global:LaneHealthFixture.activeDesktopPolicy) {
+                $tree.tree += @{ path = 'eng/desktop-timing-policy.json'; type = 'blob'; sha = 'd' * 40 }
+            }
             $tree | ConvertTo-Json -Depth 8; return
         }
         '/git/blobs/[0-9a-f]{40}$' {
-            $version = if ($global:LaneHealthFixture.ContainsKey('policyVersion')) { $global:LaneHealthFixture.policyVersion } else { 'ci-timing-v2' }
+            $version = if ($arguments[1].EndsWith('/' + ('d' * 40))) { 'desktop-reading-safety-v2' }
+                elseif ($global:LaneHealthFixture.ContainsKey('policyVersion')) { $global:LaneHealthFixture.policyVersion } else { 'ci-timing-v2' }
             $policy = @{ version = $version } | ConvertTo-Json -Compress
             @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($policy)) } |
                 ConvertTo-Json; return
@@ -629,6 +633,30 @@ try {
         Assert ($record.validation -ceq 'success' -and $record.measurements.executionSeconds -eq 100 -and
             $record.measurements.headroomSeconds -eq 800) "$lane did not validate the real complete native selection."
     }
+    $readingPath = Join-Path $evidence 'high-resolution-reading-attempt-1\execution.json'
+    $reading = Get-Content $readingPath -Raw | ConvertFrom-Json -AsHashtable
+    $reading.ceilingSeconds = 2000; $reading.executionSeconds = 1000
+    $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
+    $global:LaneHealthFixture.activeDesktopPolicy = $true
+    $extended = @((Observe).records | Where-Object lane -CEQ 'high-resolution-reading')[0]
+    Assert ($extended.validation -ceq 'success' -and $extended.originalPolicy -ceq 'desktop-reading-safety-v2' -and
+        $extended.measurements.headroomSeconds -eq 1000 -and
+        $extended.timingEvaluation.metrics.executionSeconds.limit -eq 2000 -and
+        !$extended.timingEvaluation.blocking) 'Source-approved slow reading was still rejected under the original900s limit.'
+    $reading.executionSeconds = 2000.1
+    $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
+    $expiredReading = @((Observe).records | Where-Object lane -CEQ 'high-resolution-reading')[0]
+    Assert ($expiredReading.validation -cne 'success' -and $expiredReading.timingEvaluation.blocking -and
+        $expiredReading.timingEvaluation.health -ceq 'red') 'Reading could exceed its approved2000s safety limit.'
+    $global:LaneHealthFixture.activeDesktopPolicy = $false
+    $reading.executionSeconds = 1000
+    $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
+    $unapprovedReading = @((Observe).records | Where-Object lane -CEQ 'high-resolution-reading')[0]
+    Assert ($unapprovedReading.validation -cne 'success' -and
+        $unapprovedReading.originalPolicy -ceq 'high-resolution-original-v1' -and
+        $unapprovedReading.measurements.ceilingSeconds -eq 900) 'An artifact changed its source-approved native safety limit.'
+    $reading.ceilingSeconds = 900; $reading.executionSeconds = 100
+    $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
     $workspacePath = Join-Path $evidence 'desktop-workspace-attempt-1\execution.json'
     $workspace = Get-Content $workspacePath -Raw | ConvertFrom-Json -AsHashtable
     $workspace.steps = @($workspace.steps | Where-Object { $_.name -cne 'profile-note-refresh' })

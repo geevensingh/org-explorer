@@ -295,7 +295,8 @@ three p95 values from three workers are not63 independent executions.
 |---|---|---|
 | Core whole duration | Empirical envelope; 300s goal retained | Original300s safety remains on original sources; see the approved core amendment |
 | Filesystem whole duration | Empirical envelope; existing300s target descriptive | Preserve660s safety and full real-storage selection |
-| Each desktop/high-resolution partition | Empirical envelope, per actual partition/companions | Preserve900s safety, full UI/state/size matrices |
+| High-resolution reading partition | Empirical envelope, per actual partition/companions | Owner-approved2000s safety/35m watchdog under source-bound `desktop-reading-safety-v2`; full UI/state/size matrices |
+| Other desktop/high-resolution partitions | Empirical envelope, per actual partition/companions | Preserve900s safety/15m watchdog, full UI/state/size matrices |
 | Non-UI whole duration | Empirical envelope, no healthy band inferred from mixed pilots | Preserve660s safety; observed complete workers are far below it |
 | Rich prefix whole duration | Empirical envelope; unavailable reference means unbaselined | **900s safety instead of660s whole-suite acceptance**, with**30m watchdog**, source-bound v2 |
 | Rich tail whole duration | Separate empirical envelope; never summed with prefix/non-UI | Preserve660s safety; only two complete pilot tails, so healthy band pending |
