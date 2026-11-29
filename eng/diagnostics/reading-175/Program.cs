@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis.CSharp;
 
 namespace Reading175;
@@ -54,6 +55,73 @@ internal static class Program
                 Console.WriteLine("PASS: primitive boundaries and interrupted request persist without UI.");
             }
             finally { File.Delete(path); }
+            var interruptedEntry = Path.Combine(Path.GetTempPath(), "reading175-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (var producer = new PrimitiveCollector(interruptedEntry, 16))
+                    GC.KeepAlive(producer.Enter(15));
+                // Exact persisted boundary: begin committed, first active slot not yet published.
+                using (var stream = new FileStream(interruptedEntry, FileMode.Open, FileAccess.Write))
+                {
+                    stream.Position = PrimitiveCollector.HeaderSize;
+                    stream.Write(new byte[PrimitiveCollector.RecordSize]);
+                }
+                var result = PrimitiveCollector.Read(interruptedEntry);
+                Require(result.Events.Single().Kind == 1 && result.Active.Length == 0 &&
+                    result.TornRecords == 0 && result.UnreturnedEntries.Single().Site == 15 &&
+                    result.StackReconciliationRaces > 0 && !result.Complete,
+                    "A fully committed unmatched begin without an active slot is incomplete.");
+                Console.WriteLine("PASS: committed begin/absent active publication cannot claim completeness.");
+            }
+            finally { File.Delete(interruptedEntry); }
+            var interruptedChild = Path.Combine(Path.GetTempPath(), "reading175-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (var producer = new PrimitiveCollector(interruptedChild, 16))
+                {
+                    GC.KeepAlive(producer.Enter(150));
+                    GC.KeepAlive(producer.Enter(151));
+                }
+                var published = PrimitiveCollector.Read(interruptedChild);
+                Require(published.Complete && published.UnreturnedEntries.Length == 2 &&
+                    published.Active.Single().Site == 151,
+                    "A consistent nested outstanding stack remains complete.");
+                var parent = published.Events[0];
+                parent.Sequence = 0;
+                var bytes = new byte[PrimitiveCollector.RecordSize];
+                MemoryMarshal.Write(bytes, in parent);
+                using (var stream = new FileStream(interruptedChild, FileMode.Open, FileAccess.Write))
+                {
+                    stream.Position = PrimitiveCollector.HeaderSize;
+                    stream.Write(bytes);
+                }
+                var result = PrimitiveCollector.Read(interruptedChild);
+                Require(result.Active.Single().Site == 150 && result.UnreturnedEntries.Length == 2 &&
+                    result.StackReconciliationRaces > 0 && !result.Complete,
+                    "A committed child begin with its parent's still-active slot is incomplete.");
+            }
+            finally { File.Delete(interruptedChild); }
+            var attemptedOverflow = Path.Combine(Path.GetTempPath(), "reading175-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (var producer = new PrimitiveCollector(attemptedOverflow, 2))
+                {
+                    producer.Enter(16).Dispose();
+                    producer.Guard(17, false);
+                }
+                // Exact persisted boundary: attempt reserved beyond capacity, overflow counter not yet published.
+                using (var stream = new FileStream(attemptedOverflow, FileMode.Open, FileAccess.Write))
+                {
+                    stream.Position = 48;
+                    stream.Write(BitConverter.GetBytes(0L));
+                }
+                var result = PrimitiveCollector.Read(attemptedOverflow);
+                Require(result.Attempted == 3 && result.TornRecords == 0 && !result.Complete &&
+                    result.Overflow == 1 && result.RecordedOverflow == 0,
+                    "Attempted overflow remains incomplete when its secondary counter is absent.");
+                Console.WriteLine("PASS: attempted overflow cannot be hidden by an unpublished overflow counter.");
+            }
+            finally { File.Delete(attemptedOverflow); }
             var bounded = Path.Combine(Path.GetTempPath(), "reading175-" + Guid.NewGuid().ToString("N"));
             try
             {

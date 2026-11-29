@@ -36,12 +36,13 @@ internal sealed unsafe class PrimitiveCollector : IDisposable
     internal sealed record Snapshot(long Frequency, long UtcTicks, long ClockBeforeTicks, long ClockAfterTicks,
         int ProcessId, string SessionTag, int RuntimeMajor, int RuntimeMinor, int RuntimeBuild, int RuntimeRevision,
         int ProcessArchitecture, long Attempted,
-        long Overflow, long Races, long ThreadOverflow, long ProbeTicks, long MaxProbeTicks,
-        long ProbeCalls, long TornRecords, long OutstandingPublicationRaces, bool ProducerChangedDuringRead, long ReadStartedTicks,
-        long ReadFinishedTicks, Record[] Events, Record[] Active)
+        long Overflow, long RecordedOverflow, long Races, long ThreadOverflow, long ProbeTicks, long MaxProbeTicks,
+        long ProbeCalls, long TornRecords, long OutstandingPublicationRaces, long StackReconciliationRaces,
+        bool ProducerChangedDuringRead, long ReadStartedTicks,
+        long ReadFinishedTicks, Record[] Events, Record[] Active, Record[] UnreturnedEntries)
     {
         public bool Complete => Overflow == 0 && Races == 0 && ThreadOverflow == 0 && TornRecords == 0 &&
-            OutstandingPublicationRaces == 0 && !ProducerChangedDuringRead;
+            OutstandingPublicationRaces == 0 && StackReconciliationRaces == 0 && !ProducerChangedDuringRead;
     }
 
     internal PrimitiveCollector(string path, int capacity = 65536, Guid sessionTag = default)
@@ -241,6 +242,10 @@ internal sealed unsafe class PrimitiveCollector : IDisposable
             throw new InvalidDataException("Invalid bounded primitive transport.");
         var attempted = ReadLong(40);
         var probeCalls = ReadLong(96);
+        var spanReservations = ReadLong(112);
+        var recordedOverflow = ReadLong(48);
+        if (attempted < 0 || spanReservations < 0 || recordedOverflow < 0)
+            throw new InvalidDataException("Invalid primitive publication counters.");
         long torn = 0;
         Record? ReadRecord(int index)
         {
@@ -263,15 +268,53 @@ internal sealed unsafe class PrimitiveCollector : IDisposable
         if (events.Length != Math.Min(attempted, capacity)) torn++;
         var returnedSpans = events.Where(e => e.Kind is 2 or 3).Select(e => e.Span).ToHashSet();
         var outstandingRaces = active.LongCount(e => returnedSpans.Contains(e.Span));
-        var changed = attempted != ReadLong(40) || probeCalls != ReadLong(96);
+        var stacks = new Dictionary<int, List<Record>>();
+        var enteredSpans = new HashSet<long>();
+        long stackRaces = 0;
+        foreach (var record in events)
+        {
+            if (record.Kind is 4 or 6) continue;
+            if (record.ThreadId <= 0 || record.Span <= 0 || record.Kind is not (1 or 2 or 3))
+            { stackRaces++; continue; }
+            if (!stacks.TryGetValue(record.ThreadId, out var stack))
+                stacks.Add(record.ThreadId, stack = []);
+            if (record.Kind == 1)
+            {
+                if (!enteredSpans.Add(record.Span)) { stackRaces++; continue; }
+                if (record.Parent != (stack.Count == 0 ? 0 : stack[^1].Span)) stackRaces++;
+                stack.Add(record);
+            }
+            else if (stack.Count == 0 || stack[^1].Span != record.Span)
+                stackRaces++;
+            else
+            {
+                if (stack[^1].Parent != record.Parent || stack[^1].Site != record.Site) stackRaces++;
+                stack.RemoveAt(stack.Count - 1);
+            }
+        }
+        if (spanReservations != enteredSpans.Count) stackRaces++;
+        var activeThreads = active.GroupBy(record => record.ThreadId).ToDictionary(group => group.Key, group => group.ToArray());
+        foreach (var (threadId, stack) in stacks)
+        {
+            if (stack.Count == 0) continue;
+            if (!activeThreads.TryGetValue(threadId, out var slots) || slots.Length != 1 ||
+                slots[0].Kind != 1 || slots[0].Span != stack[^1].Span || slots[0].Site != stack[^1].Site)
+                stackRaces++;
+        }
+        foreach (var (threadId, slots) in activeThreads)
+            if (!stacks.TryGetValue(threadId, out var stack) || stack.Count == 0)
+                stackRaces++;
+        var unreturned = stacks.Values.SelectMany(stack => stack).OrderBy(record => record.Sequence).ToArray();
+        var changed = attempted != ReadLong(40) || probeCalls != ReadLong(96) || spanReservations != ReadLong(112) ||
+            recordedOverflow != ReadLong(48);
         var tag = new byte[16];
         input.ReadArray(200, tag, 0, tag.Length);
         return new(ReadLong(16), ReadLong(24), ReadLong(120), ReadLong(128), (int)ReadLong(32),
             new Guid(tag).ToString("N"),
             (int)ReadLong(160), (int)ReadLong(168), (int)ReadLong(176), (int)ReadLong(184), (int)ReadLong(192),
-            attempted, ReadLong(48),
-            ReadLong(64), ReadLong(72), ReadLong(80), ReadLong(88), probeCalls, torn, outstandingRaces, changed, started,
-            Stopwatch.GetTimestamp(), events, active);
+            attempted, Math.Max(recordedOverflow, Math.Max(0, attempted - capacity)), recordedOverflow,
+            ReadLong(64), ReadLong(72), ReadLong(80), ReadLong(88), probeCalls, torn, outstandingRaces, stackRaces, changed, started,
+            Stopwatch.GetTimestamp(), events, active, unreturned);
     }
 
     public void Dispose()

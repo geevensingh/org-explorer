@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string] $ScratchRoot)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Binding.ps1')
 if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
     throw 'Native collection requires its separately approved disposable GitHub-hosted Windows job.'
 }
@@ -62,7 +63,7 @@ $previousDirectory = Get-Location
 $previousTransport = $env:READING175_TRANSPORT
 $previousTag = $env:READING175_SESSION_TAG
 $transport = Join-Path $scratch 'primitive.bin'
-foreach ($name in @('primitive.bin', 'primitive.json', 'binding.json')) {
+foreach ($name in @('primitive.bin', 'primitive.json', 'binding.initial.json', 'binding.json')) {
     if (Test-Path -LiteralPath (Join-Path $scratch $name)) { throw 'Stale diagnostic outputs must not be reused.' }
 }
 $env:READING175_TRANSPORT = $transport
@@ -70,9 +71,12 @@ $env:READING175_SESSION_TAG = [guid]::NewGuid().ToString('N')
 $primary = $null
 $collectionFault = $null
 $collectionExit = $null
+$runnerInvoked = $false
 $started = [Diagnostics.Stopwatch]::GetTimestamp()
 $binding = @{
-    schema = 1; acceptance = $false; workflowSha = $env:GITHUB_SHA; observedSourceRevision = $prepared.observedSourceRevision
+    schema = 1; acceptance = $false; phase = 'initial'; collectionComplete = $false
+    functionalRunnerInvoked = $false; functionalRunnerPassed = $null
+    workflowSha = $env:GITHUB_SHA; observedSourceRevision = $prepared.observedSourceRevision
     sessionTag = $env:READING175_SESSION_TAG
     runId = $env:GITHUB_RUN_ID; runAttempt = $env:GITHUB_RUN_ATTEMPT
     overlaySha256 = $prepared.overlaySha256; toolSha256 = $prepared.toolSha256; archiveSha256 = $prepared.archiveSha256
@@ -85,7 +89,11 @@ $binding = @{
     limitations = 'Nonaccepting diagnostic. No historical host/binary equivalence or timing authority. Missing/torn/output faults invalidate collection, never repair the original functional verdict.'
 }
 try {
+    $initialPath = Join-Path $scratch 'binding.initial.json'
+    Write-Reading175Binding -Path $initialPath -Binding $binding
+    $binding.initialBindingSha256 = (Get-FileHash -LiteralPath $initialPath).Hash
     Set-Location -LiteralPath $source
+    $runnerInvoked = $true
     & (Join-Path $source 'eng\Run-CiLane.ps1') high-resolution -HighResolutionPartition reading
 } catch {
     $primary = $_
@@ -118,12 +126,16 @@ try {
         $collectionFault = @{ type = $_.Exception.GetType().FullName; hResult = $_.Exception.HResult }
         Write-Error -Message 'READING175: output/transport incomplete; original functional outcome is separate.' -ErrorAction Continue
     }
-    $binding.functionalRunnerPassed = $null -eq $primary
-    $binding.functionalFault = if ($primary) { @{ type = $primary.Exception.GetType().FullName; hResult = $primary.Exception.HResult } } else { $null }
-    $binding.collectionComplete = $collectionExit -eq 0 -and $null -eq $collectionFault
+    $binding.phase = 'final'
+    $binding.functionalRunnerInvoked = $runnerInvoked
+    $binding.functionalRunnerPassed = if ($runnerInvoked) { $null -eq $primary } else { $null }
+    $binding.functionalFault = if ($runnerInvoked -and $primary) { @{ type = $primary.Exception.GetType().FullName; hResult = $primary.Exception.HResult } } else { $null }
+    $binding.launcherFault = if (!$runnerInvoked -and $primary) { @{ type = $primary.Exception.GetType().FullName; hResult = $primary.Exception.HResult } } else { $null }
+    $binding.collectionComplete = $runnerInvoked -and $collectionExit -eq 0 -and $null -eq $collectionFault -and
+        $null -ne $binding.initialBindingSha256
     $binding.collectionFault = $collectionFault
     $binding.postOutcomeCollectionTicks = [Diagnostics.Stopwatch]::GetTimestamp() - $binding.originalReturnedTicks
-    try { $binding | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $scratch 'binding.json') }
+    try { Write-Reading175Binding -Path (Join-Path $scratch 'binding.json') -Binding $binding }
     catch {
         Write-Error -Message 'READING175: binding output failed; collection incomplete.' -ErrorAction Continue
         if (!$primary) { $collectionFault = $_ }

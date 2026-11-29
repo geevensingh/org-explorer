@@ -2,7 +2,7 @@ param([Parameter(Mandatory)][string] $PreparedRoot)
 $ErrorActionPreference = 'Stop'
 $root = git rev-parse --show-toplevel
 if ($LASTEXITCODE -ne 0) { throw 'Owned checkout unavailable.' }
-foreach ($name in @('Prepare-Reading175.ps1', 'Invoke-Reading175.ps1', 'Test-Reading175.ps1')) {
+foreach ($name in @('Binding.ps1', 'Prepare-Reading175.ps1', 'Invoke-Reading175.ps1', 'Test-Reading175.ps1')) {
     $tokens = $null; $errors = $null
     $null = [Management.Automation.Language.Parser]::ParseFile(
         (Join-Path $PSScriptRoot $name), [ref]$tokens, [ref]$errors)
@@ -25,6 +25,98 @@ if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -cne 't
     if (!$rejected) { throw 'Shared-local native execution was not rejected before launch.' }
 }
 $prepared = Get-Content -LiteralPath (Join-Path $PreparedRoot 'preparation.json') -Raw | ConvertFrom-Json
+. (Join-Path $PSScriptRoot 'Binding.ps1')
+$bindingResults = Join-Path $PreparedRoot ('owned-binding-test-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $bindingResults
+$initialPath = Join-Path $bindingResults 'binding.initial.json'
+$fixtureBinding = @{
+    schema = 1; acceptance = $false; phase = 'initial'; collectionComplete = $false
+    functionalRunnerPassed = $null; sessionTag = [guid]::NewGuid().ToString('N')
+    workflowSha = (git rev-parse HEAD); observedSourceRevision = $prepared.observedSourceRevision
+    overlaySha256 = $prepared.overlaySha256; toolSha256 = $prepared.toolSha256; archiveSha256 = $prepared.archiveSha256
+    runId = $null; runAttempt = $null; nonUiFixture = $true
+    originalCeilingSeconds = 900; selection = '--high-resolution-reading'
+}
+Write-Reading175Binding -Path $initialPath -Binding $fixtureBinding
+$initialHash = (Get-FileHash -LiteralPath $initialPath).Hash
+$persisted = Get-Content -LiteralPath $initialPath -Raw | ConvertFrom-Json
+if ($persisted.collectionComplete -or $null -ne $persisted.functionalRunnerPassed -or
+    $persisted.sessionTag -cne $fixtureBinding.sessionTag -or
+    $persisted.workflowSha -cne $fixtureBinding.workflowSha -or
+    $persisted.toolSha256 -cne $prepared.toolSha256) {
+    throw 'Initial binding did not persist incomplete independent provenance.'
+}
+$rejected = $false
+try { Write-Reading175Binding -Path $initialPath -Binding @{ collectionComplete = $true } }
+catch [IO.IOException] { $rejected = $true }
+if (!$rejected -or (Get-FileHash -LiteralPath $initialPath).Hash -cne $initialHash) {
+    throw 'Create-new initial provenance was overwritten by enrichment.'
+}
+$finalPath = Join-Path $bindingResults 'binding.json'
+$heldOutput = [IO.File]::Open($finalPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+try {
+    $rejected = $false
+    try { Write-Reading175Binding -Path $finalPath -Binding @{ collectionComplete = $true } }
+    catch [IO.IOException] { $rejected = $true }
+    if (!$rejected -or (Get-FileHash -LiteralPath $initialPath).Hash -cne $initialHash -or
+        (Get-Content -LiteralPath $initialPath -Raw | ConvertFrom-Json).collectionComplete) {
+        throw 'Failed final enrichment lost or promoted initial provenance.'
+    }
+} finally { $heldOutput.Dispose() }
+Remove-Item -LiteralPath $finalPath
+if (Test-Path -LiteralPath $finalPath) { throw 'Missing final enrichment unexpectedly exists.' }
+Write-Host 'PASS: incomplete initial nonce/identity persists independently; enrichment cannot overwrite it or promote failed/missing final output.'
+$finalBinding = @{} + $fixtureBinding
+$finalBinding.phase = 'final'
+$finalBinding.initialBindingSha256 = $initialHash
+Write-Reading175Binding -Path $finalPath -Binding $finalBinding
+if ((Get-FileHash -LiteralPath $initialPath).Hash -cne $initialHash -or
+    (Get-Content -LiteralPath $finalPath -Raw | ConvertFrom-Json).initialBindingSha256 -cne $initialHash) {
+    throw 'Final enrichment did not retain its independent initial binding.'
+}
+$killedInitial = Join-Path $bindingResults 'killed.initial.json'
+$killedFinal = Join-Path $bindingResults 'killed.final.json'
+$bindingModule = (Join-Path $PSScriptRoot 'Binding.ps1').Replace("'", "''")
+$fixtureJson = ($fixtureBinding | ConvertTo-Json -Depth 8 -Compress).Replace("'", "''")
+$childScript = @"
+`$ErrorActionPreference = 'Stop'
+. '$bindingModule'
+`$binding = '$fixtureJson' | ConvertFrom-Json -AsHashtable
+Write-Reading175Binding -Path '$($killedInitial.Replace("'", "''"))' -Binding `$binding
+`$binding.phase = 'final'
+`$binding.collectionComplete = `$true
+[IO.File]::WriteAllText('$($killedInitial.Replace("'", "''")).ready', '')
+Start-Sleep -Seconds 60
+Write-Reading175Binding -Path '$($killedFinal.Replace("'", "''"))' -Binding `$binding
+"@
+$startInfo = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+$startInfo.UseShellExecute = $false
+$startInfo.CreateNoWindow = $true
+$startInfo.RedirectStandardOutput = $true
+$startInfo.RedirectStandardError = $true
+foreach ($argument in @('-NoProfile', '-EncodedCommand',
+    [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript)))) {
+    $startInfo.ArgumentList.Add($argument)
+}
+$child = [Diagnostics.Process]::Start($startInfo)
+try {
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while (!(Test-Path -LiteralPath ($killedInitial + '.ready')) -and !$child.HasExited -and $deadline.Elapsed.TotalSeconds -lt 10) {
+        Start-Sleep -Milliseconds 20
+    }
+    if (!(Test-Path -LiteralPath ($killedInitial + '.ready'))) { throw 'Owned non-UI binding fixture did not reach enrichment.' }
+    $child.Kill($true)
+    if (!$child.WaitForExit(5000)) { throw 'Owned non-UI binding fixture did not terminate.' }
+    $survived = Get-Content -LiteralPath $killedInitial -Raw | ConvertFrom-Json
+    if ($survived.collectionComplete -or $null -ne $survived.functionalRunnerPassed -or
+        $survived.sessionTag -cne $fixtureBinding.sessionTag -or (Test-Path -LiteralPath $killedFinal)) {
+        throw 'Actual owned termination lost initial provenance or claimed missing enrichment complete.'
+    }
+} finally {
+    if (!$child.HasExited) { $child.Kill($true); $child.WaitForExit() }
+    $child.Dispose()
+}
+Write-Host 'PASS: actual owned non-UI termination during enrichment retains expected nonce/identity and explicitly incomplete initial evidence.'
 $source = Join-Path $PreparedRoot 'source'
 $manifest = Get-Content -LiteralPath (Join-Path $source 'reading175-overlay.json') -Raw | ConvertFrom-Json
 $changed = @{}
@@ -85,5 +177,10 @@ if ($workflow -match '(?m)^\s+pull_request:|^\s+push:' -or
     $workflow -notmatch 'timeout-minutes: 15' -or
     ([regex]::Matches($workflow, 'Invoke-Reading175.ps1').Count -ne 1)) {
     throw 'Diagnostic-only workflow gained normal CI triggers, changed deadline or repeated collection.'
+}
+if ($workflow -notmatch 'reading175/binding.initial.json') { throw 'Artifact upload dropped initial provenance.' }
+$launcher = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Invoke-Reading175.ps1') -Raw
+if ($launcher -notmatch '(?s)Write-Reading175Binding -Path \$initialPath -Binding \$binding.*?Set-Location -LiteralPath \$source.*?Run-CiLane.ps1') {
+    throw 'Durable initial binding must precede entry into the unchanged runner.'
 }
 Write-Host 'PASS: source bytes/policies preserved; shared UI blocked; original watchdog kills actual non-UI request and keeps Failed; launcher is one-shot nonaccepting.'

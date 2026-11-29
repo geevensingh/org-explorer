@@ -42,6 +42,7 @@ jobs:
           if-no-files-found: error
           path: |
             ${{ runner.temp }}/reading175/preparation.json
+            ${{ runner.temp }}/reading175/binding.initial.json
             ${{ runner.temp }}/reading175/binding.json
             ${{ runner.temp }}/reading175/primitive.bin
             ${{ runner.temp }}/reading175/primitive.json

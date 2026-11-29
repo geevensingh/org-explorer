@@ -59,6 +59,12 @@ publication. Nothing is inserted before/inside that watchdog's kill.
 `execution.json`, `timing.json`, `scenarios.json`, logs, pixels and display
 configuration remain the original functional outputs. `binding.json` reports
 the original runner outcome separately from collection completeness.
+Before entering the runner, `binding.initial.json` is created exclusively,
+flushed to disk and closed. It is explicitly incomplete, with an unknown
+functional outcome. Failure to persist it prevents runner entry. Final
+enrichment creates a separate `binding.json`, never overwriting the initial
+artifact; both are uploaded. A missing, partial or unreadable final binding
+cannot promote initial evidence to a complete collection.
 Expected mapping-open/output failures emit a fixed primitive fault marker and
 leave original actions/results/exceptions unchanged; no retry is added.
 Missing transport, output failure, overflow or race cannot make the collection
@@ -74,8 +80,11 @@ writing, exception messages or unrelated-process names.
 
 The fixed layout is a 256-byte header, 64 thread-state slots of 64 bytes, and
 65,536 event slots of 64 bytes: **4,198,656 bytes** for the hosted producer.
-Events do not wrap or overwrite. Additional events increment `Overflow`;
+Events do not wrap or overwrite. Additional events increment a recorded overflow counter;
 outstanding slots continue updating. Extra threads increment `ThreadOverflow`.
+Decoded `RecordedOverflow` preserves that counter. `Overflow` is the greater
+of that value and `max(0, Attempted - capacity)`, so death between the event
+reservation and overflow-counter publication cannot hide exhausted capacity.
 Source-site maps are capped at 20,000, source manifests at 5,000 files.
 The CLI reader accepts at most 131,072 event slots, never arbitrary-size input.
 
@@ -98,6 +107,12 @@ cross-thread disposal increments `Races`. Producer changes during a read are
 flagged. `OutstandingPublicationRaces` flags a returned span still present in
 an active slot; it must not be attributed to a stuck provider. Snapshots are
 not globally atomic and are never retried.
+`UnreturnedEntries` reconstructs each thread's unmatched entry stack from the
+bounded committed event prefix. `StackReconciliationRaces` flags missing or
+stale active tops, inconsistent nesting/returns or span reservations lacking
+committed entries. Even an intact entry with a never-published active slot
+makes the snapshot incomplete. Reconstructed entries do not prove a native
+request started or a provider blocked; overflow may truncate their history.
 
 The original `Await` lambda's complete predicate is recorded at its first
 false return, with its original source site. Short-circuit order, values and
@@ -114,9 +129,12 @@ threads are not comprehensively instrumented; method spans retain broader work.
 `preparation.json` binds diagnostic checkout, immutable archive, overlay and
 tool hashes. `reading175-overlay.json` binds original files, changed files,
 numeric sites, excluded boundaries and original watchdog identity.
-`binding.json` adds actual workflow/run/attempt, original pre-setup clock and
+`binding.initial.json` independently persists the expected transport nonce,
+actual diagnostic workflow/run/attempt, observed-source/archive/overlay/tool
+identities, original pre-setup clock and
 900-second policy, actual SDK/runtime/OS/architecture/image configuration,
-original return/kill completion interval, observed product PID availability,
+before the unchanged runner. `binding.json` additionally binds its initial
+artifact's SHA-256, original return/kill completion interval, observed product PID availability,
 and actual produced app/workflow/core/persistence/harness disk hashes.
 Existing display/pixel artifacts supply their own native DPI/configuration.
 Built disk hashes are not loaded-module enumeration or historical binary proof.
@@ -131,11 +149,16 @@ to the original budget; nothing is subtracted. Post-outcome decoding time is
 separate. No uninstrumented timing comparator or environment equivalence is
 claimed. A later pass does not explain or waive the historical failed run.
 An independent per-invocation nonce binds the primitive transport to
-`binding.json`; stale outputs and mismatched nonces are rejected. Both binary
+`binding.initial.json`; stale outputs and mismatched nonces are rejected. Initial
+and final JSON writes are create-new, flushed and bounded to 65,536 bytes.
+Both binary
 and decoded output hashes are retained.
 
 The non-UI contracts exercise persisted boundaries, first-false suppression,
 original returns/exceptions, fixed-capacity overflow, torn publication,
 scope races, unavailable transport/output, source-preserving transformation,
+interrupted entry/active publication, unpublished overflow counters, immutable
+initial provenance and failed/missing final enrichment,
+actual owned-process termination during enrichment,
 shared-desktop refusal and an actual owned-process kill using the untouched
 original watchdog. They do not reproduce the native reading timeout.
