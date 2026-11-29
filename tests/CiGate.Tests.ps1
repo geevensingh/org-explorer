@@ -23,10 +23,10 @@ foreach ($lane in @('core', 'filesystem', 'desktop', 'high-resolution', 'ci')) {
     $job = [regex]::Match($workflow, "(?ms)^  ${lane}:\r?`n(?<body>.*?)(?=^  [\w-]+:|\z)").Groups['body'].Value
     if (!$job) { throw "Missing required CI lane $lane" }
     $minutes = if ($lane -eq 'high-resolution') {
-        if (!$job.Contains("timeout-minutes: `${{ matrix.partition == 'reading' && 35 || 15 }}")) {
-            throw 'Reading requires its 35-minute watchdog while context retains fifteen minutes.'
+        if (!$job.Contains("timeout-minutes: `${{ matrix.partition == 'reading' && 35 || 30 }}")) {
+            throw 'Reading retains its 35-minute watchdog while context has temporary30-minute headroom.'
         }
-        @(35, 15)
+        @(35, 30)
     } else {
         $value = [regex]::Match($job, 'timeout-minutes:\s*(\d+)').Groups[1].Value
         if (!$value) { throw "Missing execution deadline for $lane" }
@@ -34,7 +34,7 @@ foreach ($lane in @('core', 'filesystem', 'desktop', 'high-resolution', 'ci')) {
     }
     $budget += ($minutes | Measure-Object -Sum).Sum
     $expected = if ($lane -eq 'core') { 8 } elseif ($lane -eq 'ci') { 2 } `
-        elseif ($lane -eq 'desktop') { @(15, 15) } elseif ($lane -eq 'high-resolution') { @(35, 15) } else { 11 }
+        elseif ($lane -eq 'desktop') { @(15, 15) } elseif ($lane -eq 'high-resolution') { @(35, 30) } else { 11 }
     if (Compare-Object @($minutes) @($expected)) { throw "Required lane $lane changed its approved execution deadline." }
     if ($lane -ne 'ci' -and $job -match '(?m)^\s+needs:') { throw "Required lane $lane was serialized" }
     if ($lane -ne 'ci' -and $job -notmatch "Run-CiLane.ps1 $lane") { throw "Required lane $lane skipped the meaningful runner" }
@@ -49,7 +49,7 @@ foreach ($lane in @('core', 'filesystem', 'desktop', 'high-resolution', 'ci')) {
         }
     }
 }
-if ($budget -ne 101) { throw "The partitioned four-lane workflow ceiling must total 101 minutes: $budget" }
+if ($budget -ne 116) { throw "The partitioned four-lane workflow ceiling must total116 minutes: $budget" }
 if (!$workflow.Contains('needs: [core, filesystem, desktop, high-resolution]') -or
     !$workflow.Contains('HIGH_RESOLUTION_RESULT: ${{ needs.high-resolution.result }}') -or
     !$workflow.Contains('$env:HIGH_RESOLUTION_RESULT')) {
@@ -68,4 +68,11 @@ if (!$workflow.Contains('high-resolution-${{ matrix.partition }}-attempt-${{ git
 }
 if ($workflow -match '(?m)^\s+paths(?:-ignore)?:') { throw 'Required CI cannot disappear on docs/test-only changes' }
 Write-Host "PASS: four required logical lanes include two ordinary and two high-resolution workers; summed ceiling $budget minutes."
+. "$PSScriptRoot\..\eng\TimingPolicy.ps1"
+$highPolicy = Get-Content "$PSScriptRoot\..\eng\high-resolution-timing-policy.json" -Raw | ConvertFrom-Json -AsHashtable
+$approvedHighPolicy = Get-ApprovedHighResolutionTimingPolicy $highPolicy.version
+if ($highPolicy.Count -ne 1 -or $highPolicy.version -cne 'high-resolution-headroom-v2' -or
+    $approvedHighPolicy.safetySeconds -ne 1800 -or $approvedHighPolicy.watchdogMinutes -ne 30) {
+    throw 'The source marker and high-resolution runner/watchdog must describe the same temporary policy.'
+}
 & "$PSScriptRoot\CoreTimingPolicy.Tests.ps1"

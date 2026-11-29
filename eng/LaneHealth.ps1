@@ -206,6 +206,12 @@ function Assert-LaneHealthRecord($Record, [string]$Path) {
                 throw 'Retained desktop policy differs from its independently verified source.'
             }
             $ceiling = if ($Record.lane -ceq 'core') { $corePolicy.safetySeconds }
+                elseif ($Record.lane -cmatch '^high-resolution-' -and $Record.originalPolicy -ceq 'high-resolution-headroom-v2') {
+                    if ((Get-SourceTimingPolicyVersion $Record.revision -Hosted -HighResolution) -cne $Record.originalPolicy) {
+                        throw 'Retained high-resolution policy differs from its independently verified source.'
+                    }
+                    (Get-ApprovedHighResolutionTimingPolicy $Record.originalPolicy).safetySeconds
+                }
                 elseif ($Record.lane -cmatch '^(desktop-|high-resolution-)') {
                     $desktopPolicy = Get-ApprovedDesktopTimingPolicy $(if ($Record.originalPolicy) { $Record.originalPolicy } else { 'desktop-original-v1' })
                     if ($Record.lane -ceq 'high-resolution-reading') { $desktopPolicy.readingSafetySeconds } else { $desktopPolicy.safetySeconds }
@@ -385,8 +391,12 @@ function Get-DesktopHealthMeasurement($Descriptor, $Evidence, $Run) {
     $metadata = Get-Content (Join-Path $directory 'execution.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String
     $partition = $Descriptor.lane.Substring($Descriptor.kind.Length + 1)
     $policyVersion = Get-SourceTimingPolicyVersion $Run.head_sha -Hosted -Desktop
-    $policy = Get-ApprovedDesktopTimingPolicy $policyVersion
-    $ceiling = if ($Descriptor.lane -ceq 'high-resolution-reading') { $policy.readingSafetySeconds } else { $policy.safetySeconds }
+    $highPolicyVersion = if ($Descriptor.kind -ceq 'high-resolution') {
+        Get-SourceTimingPolicyVersion $Run.head_sha -Hosted -HighResolution
+    } else { 'high-resolution-original-v1' }
+    $policy = Get-DesktopPartitionTimingPolicy $policyVersion $highPolicyVersion `
+        -HighResolution:($Descriptor.kind -ceq 'high-resolution') -Partition $partition
+    $ceiling = $policy.safetySeconds
     if ($metadata.revision -cne $Run.head_sha -or $metadata.runId -cne [string]$Run.id -or
         $metadata.runAttempt -cne [string]$Run.run_attempt -or $metadata.partition -cne $partition -or
         $metadata.lane -cne $Descriptor.kind -or $metadata.complete -isnot [bool]) {
@@ -409,7 +419,8 @@ function Get-DesktopHealthMeasurement($Descriptor, $Evidence, $Run) {
     if ($metadata.ContainsKey('configurationErrors')) { $diagnostics += @($metadata.configurationErrors) }
     try {
         Assert-DesktopPartitions $collection $Run.head_sha ([string]$Run.id) ([string]$Run.run_attempt) `
-            -HighResolution:($Descriptor.kind -ceq 'high-resolution') -PolicyVersion $policyVersion
+            -HighResolution:($Descriptor.kind -ceq 'high-resolution') -PolicyVersion $policyVersion `
+            -HighResolutionPolicyVersion $highPolicyVersion
     } catch { $validation = 'incomplete'; $diagnostics += "Native selection/companions rejected: $($_.Exception.Message)" }
     $scenarios = Get-Content (Join-Path $directory 'scenarios.json') -Raw | ConvertFrom-Json -AsHashtable
     $steps = @($metadata.steps)
@@ -429,8 +440,7 @@ function Get-DesktopHealthMeasurement($Descriptor, $Evidence, $Run) {
         runnerOutcome = if ($metadata.complete) { 'success' } else { 'incomplete' }; runnerComplete = $metadata.complete
         measurements = @{ executionSeconds = $metadata.executionSeconds; ceilingSeconds = $ceiling
             headroomSeconds = $ceiling - $metadata.executionSeconds; steps = $steps; metrics = @() }
-        selector = ($partitions[$partition] -join ';')
-        originalPolicy = if ($policyVersion -ceq 'desktop-original-v1') { "$($Descriptor.kind)-original-v1" } else { $policyVersion } }
+        selector = ($partitions[$partition] -join ';'); originalPolicy = $policy.version }
 }
 
 function Get-LaneHealthMeasurement($Descriptor, $Evidence, $Run, [string]$ExpectedPolicyVersion = 'rich-scale-original-v1') {

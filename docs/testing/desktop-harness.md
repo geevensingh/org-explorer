@@ -106,7 +106,9 @@ email/context. Explicit rejection paths invoke once, assert retained owner,
 selection/draft and actionable status, and never retry their way into success.
 Pending and in-progress messages must explain waiting; failures require
 retry/discard. Poll bounded eventual states; keep existing 20-second smoke and
-180-second scale limits. Photo/initials visibility and geometry poll within that
+180-second general scale limits; only rich tree readiness/subtree expansion
+uses temporary360s headroom, as recorded in [scale verification](scale-verification.md).
+Photo/initials visibility and geometry poll within that
 existing smoke bound; persistent mismatches report the last observed geometry.
 Missing desktop pixels or failed capture still fail explicitly rather than
 being retried as layout. Remote content is never fetched just to render notes or

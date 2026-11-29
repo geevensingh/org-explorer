@@ -76,6 +76,7 @@ $budgetAssignment = $runner.Find({
 if (!$budgetAssignment) { throw 'Missing CI lane budget selection.' }
 . "$root\eng\TimingPolicy.ps1"
 $desktopPolicy = Get-ApprovedDesktopTimingPolicy
+$highResolutionPolicyVersion = 'high-resolution-headroom-v2'
 $HighResolutionPartition = ''
 $results = Join-Path $root ('.ci-results\ci runner-' + [guid]::NewGuid().ToString('N'))
 $artifactBuild = Join-Path $results 'build output'
@@ -107,14 +108,15 @@ try {
     Write-Host 'PASS: actual CI companions retain the caller-owned published path and independent success/failure receipts.'
     foreach ($Lane in @('desktop', 'high-resolution')) {
         . ([scriptblock]::Create($budgetAssignment.Extent.Text))
-        $started = [DateTimeOffset]::UtcNow.AddSeconds(-661)
+        $admittedSeconds = if ($Lane -eq 'high-resolution') { 901 } else { 661 }
+        $started = [DateTimeOffset]::UtcNow.AddSeconds(-$admittedSeconds)
         $previousSteps = $steps.Count
         Invoke-BudgetedDotnet restore @('restore', (Join-Path $root 'tests\OrgExplorer.Core.Tests'), '--locked-mode')
         if (!(Test-Path -LiteralPath (Join-Path $artifactBuild 'obj\OrgExplorer.Core.Tests\project.assets.json')) -or
             $steps.Count -ne $previousSteps + 1 -or $steps[$previousSteps].name -ne 'restore') {
             throw 'CI restore did not retain the complete artifacts path containing spaces.'
         }
-        Write-Host "PASS: $Lane work can continue after eleven minutes within its fifteen-minute budget."
+        Write-Host "PASS: $Lane work can continue at${admittedSeconds}s within its${ceilingSeconds}s budget."
     }
     Write-Host 'PASS: the actual budgeted CI runner preserves arguments containing spaces.'
     $Lane = 'high-resolution'
@@ -136,7 +138,7 @@ try {
         $expiredSeconds = if ($Lane -eq 'core') {
             . "$root\eng\TimingPolicy.ps1"
             (Get-ApprovedCoreTimingPolicy (Get-SourceTimingPolicyVersion (git -C $root rev-parse HEAD).Trim() -Core)).safetySeconds + 1
-        } elseif ($Lane -in @('desktop', 'high-resolution')) { 901 } else { 661 }
+        } elseif ($Lane -eq 'high-resolution') { 1801 } elseif ($Lane -eq 'desktop') { 901 } else { 661 }
         $started = [DateTimeOffset]::UtcNow.AddSeconds(-$expiredSeconds)
         $rejected = $false
         try {
@@ -147,7 +149,7 @@ try {
         }
         if (!$rejected -or $steps.Count -ne 3) { throw "Expired $Lane work was not rejected before launch." }
     }
-    Write-Host 'PASS: both desktop lanes reject work after fifteen minutes; core expiry follows its trusted source and filesystem remains unchanged.'
+    Write-Host 'PASS: ordinary desktop expires at900s, high-resolution context at1800s and reading at2000s; core/filesystem unchanged.'
     $started = [DateTimeOffset]::UtcNow
     $failed = $false
     try { Invoke-BudgetedDotnet failed-command @('test', '--not-a-supported-option') }
@@ -184,7 +186,7 @@ try {
     $fixture = Join-Path $results 'partition-fixture'
     New-Item -ItemType Directory -Path (Join-Path $fixture 'eng'), (Join-Path $fixture 'tests') -Force | Out-Null
     foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1', 'CoreContracts.ps1', 'TimingPolicy.ps1',
-        'desktop-timing-policy.json')) {
+        'desktop-timing-policy.json', 'high-resolution-timing-policy.json')) {
         Copy-Item -LiteralPath (Join-Path $root "eng\$name") -Destination (Join-Path $fixture "eng\$name")
     }
     foreach ($name in @('DesktopScenarios.json', 'DesktopPartitions.json',
@@ -203,7 +205,7 @@ try {
     try {
         $env:GITHUB_SHA = (git -C $fixture rev-parse HEAD).Trim()
         foreach ($partition in @('reading', 'context')) {
-            $expectedCeiling = if ($partition -ceq 'reading') { 2000 } else { 900 }
+            $expectedCeiling = if ($partition -ceq 'reading') { 2000 } else { 1800 }
             $env:LANE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-($expectedCeiling + 1)).ToString('O')
             $rejected = $false
             try { & (Join-Path $fixture 'eng\Run-CiLane.ps1') high-resolution -HighResolutionPartition $partition }

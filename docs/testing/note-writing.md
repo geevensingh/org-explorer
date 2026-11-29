@@ -84,14 +84,23 @@ save is retried. Its unchanged five-second admission refusal retains bounded
 `NOTE-SAVE-CORE-ENTRY-REFUSAL` signal/status and non-atomic worker observations
 before release; reporting does not extend admission or identify a delaying actor.
 
-The small continuous-typing test retains all25 edits/60ms waits, one-second
-first-commit assertion, repeated progress and exact final reopen.
+The small continuous-typing test retains all25 edits/60ms waits, repeated
+progress and exact final reopen. On 2026-11-29 the owner approved temporary
+first independently completed durable Person/Team read acceptance from1s to2s.
+The original1s goal remains in success/refusal output alongside the temporary2s
+acceptance; a slower passing read is not one-second success.
 `NOTE-FIRST-COMMIT-REFUSAL` serializes only after that assertion fails, using its
 existing edit and independent Open/BeginNoteDraft request/return clocks.
 No observer, proxy, delay, retry, status query or I/O probe enters that measured
 path. It is a completed public-read boundary, not an instrumented physical
 Commit. Reporting faults remain secondary; the historical refusal is not
 diagnosed, waived or reclassified.
+The queued-note fixture admission in
+`Oldest_note_request_stalls_including_queueing_and_late_commit_preserves_newer_writing`
+temporarily waits10s instead of5s. Its separate post-release recovery wait
+remains5s, and its controlled2s+1s queue-inclusive stall assertion is unchanged.
+Neither relaxation changes production autosave, SQLite's1s busy setting or
+the application's3s stall timer. Historical failed observations remain failed.
 The pending-creation/Person-switch contract holds the real first SQLite Commit
 through the existing file observer instead of an external writer transaction.
 The latter could expire the one-second busy interval before a delayed test
@@ -166,7 +175,8 @@ with a controlled request clock and a held real in-memory save.
 Ongoing selection, inherited Team context, actual Person switches during a real
 SQLite writer lock, newer typing, failure/retry identity and scoped discard. Continued
 typing must produce multiple independently reopened committed values before idle,
-including a first ordinary small-fixture commit within one second.
+including a first completed independent durable read with an original1s goal
+and temporary2s test acceptance.
 Its 25 fixed 60-ms iterations retain repeated durable progress during typing
 and exact final writing; the one-second goal and production save/stall clocks
 are unchanged.

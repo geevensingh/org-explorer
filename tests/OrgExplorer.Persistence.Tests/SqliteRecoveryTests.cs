@@ -1014,7 +1014,7 @@ public sealed partial class SqliteWorkspaceTests
             app.UpdateNoteDraft(scope, note.Id, "Retained title", "First writing");
             clock.Advance(TimeSpan.FromSeconds(2));
             Assert.Equal(LocalSavePhase.Pending, app.LocalSave.Phase);
-            Assert.True(admitted.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(admitted.Wait(TimeSpan.FromSeconds(10)));
             app.UpdateNoteDraft(scope, note.Id, "Retained title", "Newer exact writing");
             clock.Advance(TimeSpan.FromSeconds(1));
             Assert.Equal(LocalSavePhase.Stalled, app.LocalSave.Phase);

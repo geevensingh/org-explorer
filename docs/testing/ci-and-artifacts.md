@@ -19,19 +19,27 @@ The stable aggregate `CI` requires all four lanes, including both ordinary
 and both high-resolution desktop workers. Failure, required skip,
 cancellation, missing result and timeout cannot pass. Preserve the 8-minute
 workflow/view-model watchdog, 11-minute filesystem, 15-minute limit for each ordinary
-desktop worker, 35-minute reading watchdog, 15-minute high-resolution context watchdog
-and 2-minute aggregate deadlines: 101 minutes
-summed, at most 37 minutes on the parallel critical path, excluding queues and
-later CD. Owner-approved `desktop-reading-safety-v2` raises only the reading
-worker's whole-execution safety limit from900s to2000s, including setup.
-The other three native workers retain900s/15m. The source manifest
-`eng\desktop-timing-policy.json` binds this policy; older source revisions retain
-their original900s limits and historical verdicts.
+desktop worker, 35-minute reading watchdog, temporary30-minute high-resolution
+context watchdog and2-minute aggregate deadlines:116 minutes summed,
+at most37 minutes on the parallel critical path, excluding queues and later CD.
+Owner-approved `desktop-reading-safety-v2` retains the newer2000s whole-execution
+reading safety limit, including setup/build/fixtures/tests/cleanup.
+On2026-11-29 the owner explicitly retained that upstream2000s/35m decision
+while reconciling earlier temporary1800s/30m headroom. The context worker uses
+temporary1800s/30m; ordinary desktop retains900s/15m.
+`high-resolution-headroom-v2` is independently read from the candidate's
+`eng/high-resolution-timing-policy.json`; retained `high-resolution-original-v1`
+observations keep900s/15m. The independent `eng/desktop-timing-policy.json`
+supplies reading2000s/35m, which takes precedence over the earlier1800s allowance.
+Sources carrying only either marker retain their own exact policy and limits.
+Artifact fields cannot upgrade old failed attempts
+or make different policies comparison-compatible.
 Both full scenario/size/assertion matrices, including profile-copy and SQLite
 save coverage, remain required. Filesystem deadlines, separate scale-suite
-budgets and save-latency targets are unchanged. This explicitly approved capacity
-increase unblocks a slow complete build, not failed, missing or unfinished work.
-Further increases require owner approval.
+budgets and production save-latency targets are unchanged. This is temporary
+unblocking, not a root-cause repair or permission to extend other limits.
+The small filesystem continuous-typing acceptance changes are documented in
+[note writing](note-writing.md); rich tree waits in [scale verification](scale-verification.md).
 The five-minute core goal includes setup, restore, build, fixtures, tests and
 cleanup. Approved `core-goal-safety-v2` enforces a separate inclusive420-second
 safety cutoff and eight-minute watchdog. Complete execution above300s through420s
