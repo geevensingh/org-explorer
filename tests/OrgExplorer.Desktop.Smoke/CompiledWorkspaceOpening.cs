@@ -71,6 +71,13 @@ internal static partial class Program
                     (Action<string>)(text => copied = text), TimeProvider.System, clock], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        var searchObserved = false;
+        const double openingWidth = 700;
+        var focusProperty = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+            FocusManager.FocusedElementProperty, typeof(Window));
+        EventHandler observeFocus = (_, _) =>
+            searchObserved |= ReferenceEquals(FocusManager.GetFocusedElement(window), Control<TextBox>("SearchQuery"));
+        focusProperty.AddValueChanged(window, observeFocus);
         void AssertGate()
         {
             if (Control<FrameworkElement>("OpeningPanel").Visibility != Visibility.Visible ||
@@ -86,6 +93,10 @@ internal static partial class Program
         {
             AssertGate();
             window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            var layout = (FrameworkElement)window.Content;
+            layout.Measure(new Size(openingWidth, 728));
+            layout.Arrange(new Rect(0, 0, openingWidth, 728));
+            layout.UpdateLayout();
             PumpUntil(() => held.Entered.Task.IsCompleted);
             AssertGate();
             PumpUntil(() => Control<TextBlock>("OpeningStep").Text == "Reading and validating saved data");
@@ -121,6 +132,25 @@ internal static partial class Program
             if (!model.IsWorkspaceCurrent || model.PeopleNavigation.SelectedEmail != "casey@example.com" ||
                 Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Visible)
                 throw new InvalidOperationException("Ready must retain the normal selected browsing view.");
+            layout.Measure(new Size(openingWidth, 728));
+            layout.Arrange(new Rect(0, 0, openingWidth, 728));
+            layout.UpdateLayout();
+            WorkspaceRestoration.AssertRestored(() => new(
+                System.Windows.Automation.AutomationProperties.GetHelpText(Control<TextBlock>("WorkspaceName")),
+                Control<TextBlock>("WorkflowActivity").Text,
+                System.Windows.Automation.AutomationProperties.GetItemStatus(Control<TextBlock>("WorkspaceName")),
+                System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(
+                    Control<FrameworkElement>("Email")).GetName(), null),
+                folder, awaitState: condition => PumpUntil(condition), expectedEmail: "casey@example.com");
+            var focusSettled = false;
+            window.Dispatcher.BeginInvoke(() => focusSettled = true, DispatcherPriority.SystemIdle);
+            PumpUntil(() => focusSettled);
+            if (!searchObserved)
+                throw new InvalidOperationException("Captured-pattern loop did not observe the product's Search logical-focus request.");
+            if (!ReferenceEquals(FocusManager.GetFocusedElement(window), Control<TextBox>("SearchQuery")))
+                throw new InvalidOperationException("Captured wide opening/restoration sequence moved logical focus from Search to " +
+                    (FocusManager.GetFocusedElement(window)?.GetType().Name ?? "outside") +
+                    " after the queued opening work settled; no native keyboard-focus claim.");
             var preferences = File.ReadAllBytes(Path.Combine(root, "workspace-settings.json"));
             Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Control<Button>("OpenWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -142,6 +172,7 @@ internal static partial class Program
         }
         finally
         {
+            focusProperty.RemoveValueChanged(window, observeFocus);
             held.Release.Set();
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready");
             ClosePublishedCompiledWindow(window);
