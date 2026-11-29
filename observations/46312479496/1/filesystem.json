@@ -1,0 +1,219 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "filesystem",
+  "revision": "1883080885f24d660a8fc00c361315155be18ed6",
+  "controllerRevision": "1883080885f24d660a8fc00c361315155be18ed6",
+  "runId": "46312479496",
+  "runAttempt": "1",
+  "writerRevision": "eaa5c4769ed1dd44c48b5ae75e362c5fd1a18010",
+  "writerRunId": "46313939915",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevensingh-workspace-loading-implementation",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 141501818568,
+  "jobName": "Real filesystem persistence",
+  "jobOutcome": "success",
+  "observedAt": "2026-11-29T21:46:20.7807246+00:00",
+  "hosted": {
+    "seconds": 186.0,
+    "finishedAt": "2026-11-29T21:33:19Z",
+    "steps": [
+      {
+        "seconds": 1.0,
+        "finishedAt": "2026-11-29T21:30:14Z",
+        "name": "Set up job",
+        "startedAt": "2026-11-29T21:30:13Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "seconds": 1.0,
+        "finishedAt": "2026-11-29T21:30:15Z",
+        "name": "Start execution budget before setup",
+        "startedAt": "2026-11-29T21:30:14Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "seconds": 5.0,
+        "finishedAt": "2026-11-29T21:30:20Z",
+        "name": "Run actions/checkout@v4",
+        "startedAt": "2026-11-29T21:30:15Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "seconds": 9.0,
+        "finishedAt": "2026-11-29T21:30:29Z",
+        "name": "Run actions/setup-dotnet@v4",
+        "startedAt": "2026-11-29T21:30:20Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "seconds": 164.0,
+        "finishedAt": "2026-11-29T21:33:13Z",
+        "name": "Run .\\eng\\Run-CiLane.ps1 filesystem",
+        "startedAt": "2026-11-29T21:30:29Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "seconds": 1.0,
+        "finishedAt": "2026-11-29T21:33:14Z",
+        "name": "Run actions/upload-artifact@v4",
+        "startedAt": "2026-11-29T21:33:13Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "seconds": 1.0,
+        "finishedAt": "2026-11-29T21:33:15Z",
+        "name": "Post Run actions/setup-dotnet@v4",
+        "startedAt": "2026-11-29T21:33:14Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "seconds": 3.0,
+        "finishedAt": "2026-11-29T21:33:18Z",
+        "name": "Post Run actions/checkout@v4",
+        "startedAt": "2026-11-29T21:33:15Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "seconds": 0.0,
+        "finishedAt": "2026-11-29T21:33:18Z",
+        "name": "Complete job",
+        "startedAt": "2026-11-29T21:33:18Z",
+        "clockValid": true,
+        "outcome": "success"
+      }
+    ],
+    "startedAt": "2026-11-29T21:30:13Z",
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "clockValid": true
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": "rich-scale-original-v1",
+  "sourcePolicyRevision": "1883080885f24d660a8fc00c361315155be18ed6",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "incomplete",
+  "verificationScope": "runner",
+  "diagnostics": [
+    "Missing or duplicate current-attempt artifact; stale evidence cannot fill the gap.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "incomplete",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 14,
+    "success": 5,
+    "failure": 3,
+    "incomplete": 4,
+    "cancelled": 0,
+    "skipped": 2,
+    "failureRatePercent": 21.428571428571427
+  },
+  "recent": [
+    {
+      "validation": "incomplete",
+      "revision": "3ba38ab043942ee4b3811636e4fc68667a29a06d",
+      "runId": "46311712443",
+      "runAttempt": "1",
+      "executionSeconds": null
+    },
+    {
+      "validation": "success",
+      "revision": "3ba38ab043942ee4b3811636e4fc68667a29a06d",
+      "runId": "46308161422",
+      "runAttempt": "1",
+      "executionSeconds": 110.204554
+    },
+    {
+      "validation": "incomplete",
+      "revision": "4d682f119b8ebf1f3a626df7e8e44dee74f12c5f",
+      "runId": "46307080253",
+      "runAttempt": "1",
+      "executionSeconds": null
+    },
+    {
+      "validation": "failure",
+      "revision": "c1f415cc2002d954a9b03b27be74e2d78620e9a6",
+      "runId": "46305672901",
+      "runAttempt": "1",
+      "executionSeconds": 154.1619438
+    },
+    {
+      "validation": "success",
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+      "runId": "46226781501",
+      "runAttempt": "1",
+      "executionSeconds": 124.3171067
+    },
+    {
+      "validation": "failure",
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+      "runId": "46226778601",
+      "runAttempt": "1",
+      "executionSeconds": 265.7529246
+    },
+    {
+      "validation": "success",
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+      "runId": "46226720020",
+      "runAttempt": "1",
+      "executionSeconds": 138.4838189
+    },
+    {
+      "validation": "failure",
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+      "runId": "46226724741",
+      "runAttempt": "1",
+      "executionSeconds": 223.7593835
+    },
+    {
+      "validation": "success",
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+      "runId": "46226714561",
+      "runAttempt": "1",
+      "executionSeconds": 128.6059781
+    },
+    {
+      "validation": "skipped",
+      "revision": "e8e64e4118ceddd170e55ce0be453ea34b01973a",
+      "runId": "46206303262",
+      "runAttempt": "1",
+      "executionSeconds": null
+    }
+  ],
+  "historySnapshot": "485d44c86512e8042a51285aea2c5ce928c11e7d",
+  "evidence": {
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46312479496/attempts/1",
+    "artifactId": null,
+    "digest": null,
+    "state": "missing",
+    "expiresAt": null
+  }
+}
