@@ -6,6 +6,8 @@ internal sealed class NoteCommitObservation
 {
     internal const int ContinuedEditCount = 20;
     internal const int ContinuedEditSpacingMs = 60;
+    internal const int RichContinuedEditCount = 12;
+    internal const string RichTypingVersion = "rich-note-continuous-v2";
     private readonly Stopwatch elapsed = Stopwatch.StartNew();
     private readonly CancellationTokenSource stopped = new();
     private readonly Task<double?> observed;

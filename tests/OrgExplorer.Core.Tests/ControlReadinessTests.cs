@@ -7,6 +7,22 @@ public sealed class ControlReadinessTests
 {
     [Fact]
     [Trait("Category", "Runner")]
+    public void Applied_Import_requires_both_finished_UI_application_and_independently_durable_changes()
+    {
+        var observations = 0;
+        var reopens = 0;
+        ControlReadiness.AwaitAppliedImport(() => ++observations > 1,
+            () => ++reopens > 1, AwaitReady);
+        Assert.Equal(3, observations);
+        Assert.Equal(2, reopens);
+        Assert.Throws<TimeoutException>(() =>
+            ControlReadiness.AwaitAppliedImport(() => true, () => false, AwaitReady));
+        Assert.Throws<TimeoutException>(() =>
+            ControlReadiness.AwaitAppliedImport(() => false, () => true, AwaitReady));
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
     public void Person_identity_waits_for_the_actual_reading_provider_and_reuses_its_successful_observation()
     {
         var observations = 0;

@@ -1003,7 +1003,7 @@ internal static partial class Program
         var durabilityCeilingMs = richFixture is null ? durabilityGoalMs : 1500;
         var ownerHeading = richFixture is null ? "Morgan Example" : "Reference 00011";
         var reportHeading = richFixture is null ? "Avery Example" : "Reference 01000";
-        var continuedEdits = richFixture is null ? NoteCommitObservation.ContinuedEditCount : 6;
+        var continuedEdits = richFixture is null ? NoteCommitObservation.ContinuedEditCount : NoteCommitObservation.RichContinuedEditCount;
         var editSpacingMs = richFixture is null ? NoteCommitObservation.ContinuedEditSpacingMs : 250;
         PersonNote[] originalPersonNotes;
         TeamNote[] originalTeamNotes;
@@ -1331,6 +1331,7 @@ internal static partial class Program
                 firstReadStartedMs,
                 successfulReadStartedMs,
                 continuedEditsPerNote = continuedEdits,
+                typingWorkloadVersion = richFixture is null ? "ordinary-note-original-v1" : NoteCommitObservation.RichTypingVersion,
                 nominalEditSpacingMs = editSpacingMs,
                 continuedEditRequestStartedMs,
                 continuedEditRequestCompletedMs,

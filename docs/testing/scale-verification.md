@@ -14,6 +14,19 @@ their original verdicts and cannot acquire a newer policy from artifact fields.
 Exact-source results and joint-main delivery are recorded on #133. Manual and
 pre-delivery pilots are read-only, never canonical-main authority.
 
+Owner-approved `rich-note-continuous-v2` extends each predetermined rich typing
+burst from6 to12 updates at the original250ms spacing. It does not extend typing
+conditionally on a save, skip samples or change1000ms goals/1500ms ceilings.
+All21 acknowledgments must still precede the actual final native input, and
+every exact final writing/owner independently reopens. The separate
+`eng\note-typing-policy.json` source marker binds the workload; historical sources
+retain their original six-update proof and verdicts.
+
+The rich tail observes applied Import through completed UI application and a fresh
+independent SQLite reopen showing the exact expected Manager change. It then
+retains the original rendered Manager assertion and complete downstream delivery
+checks. An ephemeral global status message is not the completion witness.
+
 On 2026-11-29 the owner approved temporary rich tree readiness/subtree-expansion
 observation headroom from180s to360s, including distant-row realization.
 `AwaitScaleTree` scopes this to `UI-tree` and `AssertScaleSubtreeExpansion`;

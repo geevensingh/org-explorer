@@ -23,6 +23,60 @@ foreach ($file in @('result.json', 'scenarios.json', 'ui-scale.log', 'proof.trx'
     if (!(Test-Path -LiteralPath (Join-Path $selectedPrefix $file))) { throw "Artifact selection omitted required raw evidence: $file" }
 }
 $checks = 0
+$typingSource = Join-Path $ResultsDirectory 'typing-source'
+New-Item -ItemType Directory -Path (Join-Path $typingSource 'eng') -Force | Out-Null
+git -C $typingSource init --quiet -b main
+'original source' | Set-Content (Join-Path $typingSource 'original.txt')
+git -C $typingSource add .
+git -C $typingSource -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Original typing source'
+$originalTypingSource = (git -C $typingSource rev-parse HEAD).Trim()
+if ((Get-SourceTimingPolicyVersion $originalTypingSource -NoteTyping -GitDirectory (Join-Path $typingSource '.git')) -cne 'rich-note-original-v1') {
+    throw 'An original source acquired the longer typing workload.'
+}
+'{"version":"rich-note-continuous-v2"}' | Set-Content (Join-Path $typingSource 'eng\note-typing-policy.json')
+git -C $typingSource add .
+git -C $typingSource -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Approved continuous typing source'
+$approvedTypingSource = (git -C $typingSource rev-parse HEAD).Trim()
+if ((Get-SourceTimingPolicyVersion $approvedTypingSource -NoteTyping -GitDirectory (Join-Path $typingSource '.git')) -cne 'rich-note-continuous-v2') {
+    throw 'The approved source typing workload was not independently resolved.'
+}
+'{"version":"rich-note-continuous-v2","continuedEdits":99}' | Set-Content (Join-Path $typingSource 'eng\note-typing-policy.json')
+git -C $typingSource add .
+git -C $typingSource -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Unapproved typing amendment'
+$amendedTypingSource = (git -C $typingSource rev-parse HEAD).Trim()
+$rejected = $false
+try { $null = Get-SourceTimingPolicyVersion $amendedTypingSource -NoteTyping -GitDirectory (Join-Path $typingSource '.git') }
+catch { $rejected = $true }
+if (!$rejected) { throw 'An amended source marker silently changed the typing workload.' }
+$checks += 3
+$continuous = New-UiScaleUnionFixture (Join-Path $ResultsDirectory 'continuous-typing-v2') $candidate `
+    -TimingPolicyVersion ci-timing-v3 -TypingVersion rich-note-continuous-v2
+Assert-UiScaleUnion $continuous.prefix $continuous.tail $candidate '123' '2' `
+    -ExpectedPolicyVersion ci-timing-v3 -ExpectedTypingVersion rich-note-continuous-v2
+$checks++
+foreach ($defect in @('artifact-upgrade', 'missing-version', 'wrong-count', 'late-commit', 'over-ceiling')) {
+    $case = New-UiScaleUnionFixture (Join-Path $ResultsDirectory "continuous-$defect") $candidate `
+        -TimingPolicyVersion ci-timing-v3 -TypingVersion rich-note-continuous-v2
+    $path = Join-Path $case.prefix "$($case.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-normal-executable.json"
+    $note = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+    if ($defect -ceq 'missing-version') { $note.localDurability.Remove('typingWorkloadVersion') }
+    if ($defect -ceq 'wrong-count') { $note.localDurability.continuedEditsPerNote = 6 }
+    if ($defect -ceq 'late-commit') { $note.localDurability.committedDuringTyping[10] = $false }
+    if ($defect -ceq 'over-ceiling') {
+        $note.localDurability.samplesMs = @(1) * 19 + @(1500.001, 1600)
+        $note.localDurability.p95Ms = 1500.001
+        $note.localDurability.goalMet = $false
+    }
+    $note | ConvertTo-Json -Depth 12 | Set-Content $path
+    $rejected = $false
+    try {
+        $version = if ($defect -ceq 'artifact-upgrade') { 'rich-note-original-v1' } else { 'rich-note-continuous-v2' }
+        Assert-UiScaleUnion $case.prefix $case.tail $candidate '123' '2' `
+            -ExpectedPolicyVersion ci-timing-v3 -ExpectedTypingVersion $version
+    } catch { $rejected = $true }
+    if (!$rejected) { throw "Continuous typing workload accepted $defect." }
+    $checks++
+}
 $native = New-UiScaleUnionFixture (Join-Path $ResultsDirectory 'native-profile-v3') $candidate -TimingPolicyVersion ci-timing-v3
 foreach ($phase in @(
     @{ worker = 'prefix'; scenario = 'scale-mutation-save-prefix'; phase = 'background-export' },
