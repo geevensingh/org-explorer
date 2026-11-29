@@ -74,6 +74,47 @@ if ((Get-FileHash -LiteralPath $initialPath).Hash -cne $initialHash -or
     (Get-Content -LiteralPath $finalPath -Raw | ConvertFrom-Json).initialBindingSha256 -cne $initialHash) {
     throw 'Final enrichment did not retain its independent initial binding.'
 }
+$failedFlushPath = Join-Path $bindingResults 'after-bytes.binding.json'
+$failedFlushBinding = @{} + $finalBinding
+$failedFlushBinding.collectionComplete = $true
+$flushEvidence = @{ reached = $false; complete = $false; initialHash = $null; nonce = $null }
+$rejected = $false
+try {
+    Write-Reading175Binding -Path $failedFlushPath -Binding $failedFlushBinding -FlushToDisk {
+        param([IO.FileStream] $Stream)
+        $Stream.Flush()
+        $input = [IO.File]::Open($Stream.Name, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        $reader = [IO.StreamReader]::new($input)
+        try {
+            $visible = $reader.ReadToEnd() | ConvertFrom-Json
+            $flushEvidence.reached = $true
+            $flushEvidence.complete = $visible.collectionComplete
+            $flushEvidence.initialHash = $visible.initialBindingSha256
+            $flushEvidence.nonce = $visible.sessionTag
+        } finally { $reader.Dispose() }
+        throw [IO.IOException]::new('Owned durability failure after complete JSON bytes became readable.')
+    }
+} catch [IO.IOException] {
+    if ($_.Exception.Message -ne 'Owned durability failure after complete JSON bytes became readable.') { throw }
+    $rejected = $true
+}
+if (!$rejected -or !$flushEvidence.reached -or !$flushEvidence.complete -or
+    $flushEvidence.initialHash -cne $initialHash -or $flushEvidence.nonce -cne $fixtureBinding.sessionTag) {
+    throw 'Durability regression did not reach readable complete JSON with the correct initial identity.'
+}
+if ((Test-Path -LiteralPath $failedFlushPath) -or
+    (Get-FileHash -LiteralPath $initialPath).Hash -cne $initialHash -or
+    (Get-Content -LiteralPath $initialPath -Raw | ConvertFrom-Json).collectionComplete) {
+    throw 'Failed durability after readable complete bytes exposed an authoritative final binding.'
+}
+Write-Host 'PASS: readable complete bytes followed by failed durable flush never publish an authoritative final binding.'
+$committedPath = Join-Path $bindingResults 'committed.binding.json'
+Write-Reading175Binding -Path $committedPath -Binding $failedFlushBinding
+$committed = Get-Content -LiteralPath $committedPath -Raw | ConvertFrom-Json
+if (!$committed.collectionComplete -or $committed.initialBindingSha256 -cne $initialHash -or
+    $committed.sessionTag -cne $fixtureBinding.sessionTag) {
+    throw 'Successful durable publication did not retain the final identity.'
+}
 $killedInitial = Join-Path $bindingResults 'killed.initial.json'
 $killedFinal = Join-Path $bindingResults 'killed.final.json'
 $bindingModule = (Join-Path $PSScriptRoot 'Binding.ps1').Replace("'", "''")
@@ -85,9 +126,14 @@ $childScript = @"
 Write-Reading175Binding -Path '$($killedInitial.Replace("'", "''"))' -Binding `$binding
 `$binding.phase = 'final'
 `$binding.collectionComplete = `$true
-[IO.File]::WriteAllText('$($killedInitial.Replace("'", "''")).ready', '')
-Start-Sleep -Seconds 60
-Write-Reading175Binding -Path '$($killedFinal.Replace("'", "''"))' -Binding `$binding
+`$binding.initialBindingSha256 = (Get-FileHash -LiteralPath '$($killedInitial.Replace("'", "''"))').Hash
+Write-Reading175Binding -Path '$($killedFinal.Replace("'", "''"))' -Binding `$binding -FlushToDisk {
+    param([IO.FileStream] `$Stream)
+    `$Stream.Flush()
+    [IO.File]::WriteAllText('$($killedInitial.Replace("'", "''")).ready', `$Stream.Name)
+    Start-Sleep -Seconds 60
+    `$Stream.Flush(`$true)
+}
 "@
 $startInfo = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
 $startInfo.UseShellExecute = $false
@@ -104,19 +150,23 @@ try {
     while (!(Test-Path -LiteralPath ($killedInitial + '.ready')) -and !$child.HasExited -and $deadline.Elapsed.TotalSeconds -lt 10) {
         Start-Sleep -Milliseconds 20
     }
-    if (!(Test-Path -LiteralPath ($killedInitial + '.ready'))) { throw 'Owned non-UI binding fixture did not reach enrichment.' }
+    if (!(Test-Path -LiteralPath ($killedInitial + '.ready'))) { throw 'Owned non-UI binding fixture did not reach the after-bytes durability boundary.' }
     $child.Kill($true)
     if (!$child.WaitForExit(5000)) { throw 'Owned non-UI binding fixture did not terminate.' }
     $survived = Get-Content -LiteralPath $killedInitial -Raw | ConvertFrom-Json
+    $uncommittedPath = Get-Content -LiteralPath ($killedInitial + '.ready') -Raw
+    $uncommitted = Get-Content -LiteralPath $uncommittedPath -Raw | ConvertFrom-Json
     if ($survived.collectionComplete -or $null -ne $survived.functionalRunnerPassed -or
-        $survived.sessionTag -cne $fixtureBinding.sessionTag -or (Test-Path -LiteralPath $killedFinal)) {
+        $survived.sessionTag -cne $fixtureBinding.sessionTag -or (Test-Path -LiteralPath $killedFinal) -or
+        !$uncommitted.collectionComplete -or $uncommitted.sessionTag -cne $fixtureBinding.sessionTag -or
+        $uncommitted.initialBindingSha256 -cne (Get-FileHash -LiteralPath $killedInitial).Hash) {
         throw 'Actual owned termination lost initial provenance or claimed missing enrichment complete.'
     }
 } finally {
     if (!$child.HasExited) { $child.Kill($true); $child.WaitForExit() }
     $child.Dispose()
 }
-Write-Host 'PASS: actual owned non-UI termination during enrichment retains expected nonce/identity and explicitly incomplete initial evidence.'
+Write-Host 'PASS: actual owned non-UI termination after readable complete bytes retains incomplete initial evidence and no authoritative final.'
 $source = Join-Path $PreparedRoot 'source'
 $manifest = Get-Content -LiteralPath (Join-Path $source 'reading175-overlay.json') -Raw | ConvertFrom-Json
 $changed = @{}

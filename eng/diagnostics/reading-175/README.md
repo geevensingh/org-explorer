@@ -59,11 +59,11 @@ publication. Nothing is inserted before/inside that watchdog's kill.
 `execution.json`, `timing.json`, `scenarios.json`, logs, pixels and display
 configuration remain the original functional outputs. `binding.json` reports
 the original runner outcome separately from collection completeness.
-Before entering the runner, `binding.initial.json` is created exclusively,
-flushed to disk and closed. It is explicitly incomplete, with an unknown
+Before entering the runner, `binding.initial.json` is published exclusively
+from durably flushed and closed staging bytes. It is explicitly incomplete, with an unknown
 functional outcome. Failure to persist it prevents runner entry. Final
-enrichment creates a separate `binding.json`, never overwriting the initial
-artifact; both are uploaded. A missing, partial or unreadable final binding
+enrichment publishes a separate `binding.json`, never overwriting the initial
+artifact; both committed artifacts are uploaded. A missing, partial or unreadable final binding
 cannot promote initial evidence to a complete collection.
 Expected mapping-open/output failures emit a fixed primitive fault marker and
 leave original actions/results/exceptions unchanged; no retry is added.
@@ -151,6 +151,13 @@ claimed. A later pass does not explain or waive the historical failed run.
 An independent per-invocation nonce binds the primitive transport to
 `binding.initial.json`; stale outputs and mismatched nonces are rejected. Initial
 and final JSON writes are create-new, flushed and bounded to 65,536 bytes.
+Each write uses a unique same-directory `.uncommitted-<nonce>` staging path.
+Only after `Flush(true)` and close succeed does a no-overwrite rename publish
+the exact target name. Failure or termination before that rename leaves no
+new authoritative binding, even when staging contains readable
+`collectionComplete=true` bytes. Staging files are never collection authority
+and are not selected for artifact upload. The non-UI tests inject only the
+external durable-flush boundary; native invocation always uses the real flush.
 Both binary
 and decoded output hashes are retained.
 
@@ -159,6 +166,7 @@ original returns/exceptions, fixed-capacity overflow, torn publication,
 scope races, unavailable transport/output, source-preserving transformation,
 interrupted entry/active publication, unpublished overflow counters, immutable
 initial provenance and failed/missing final enrichment,
-actual owned-process termination during enrichment,
+failed durability and actual owned-process termination after complete bytes
+become readable but before final publication,
 shared-desktop refusal and an actual owned-process kill using the untouched
 original watchdog. They do not reproduce the native reading timeout.
