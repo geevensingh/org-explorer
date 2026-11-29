@@ -629,7 +629,9 @@ internal static partial class Program
             "TeamNoteMarkdown", "PersonNoteStatus", "TeamNoteStatus"
         };
         var commandTargetEmail = managerEmail;
-        AutomationElement[] CaptureRetention()
+        AutomationElement[] CaptureRetention() => ControlReadiness.AwaitControl(CaptureRetentionCore,
+            controls => controls.Any(control => control.Cached.AutomationId == "Email"), Await);
+        AutomationElement[] CaptureRetentionCore()
         {
             var ids = writingIds.Concat(["People", "PeopleNavigation", "OpenPeople", "ClosePeople"]);
             var rows = new[] { managerEmail, reportEmail, "alex@example.com", "menu-outside@example.com" }

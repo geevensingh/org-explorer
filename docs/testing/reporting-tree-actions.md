@@ -157,6 +157,11 @@ target-viewport and outside-reset assertions; unrelated tree rows are not
 captured. This removes optional discovery work measured in run `46202431549`,
 without removing any menu case, assertion, input or capture on failure, or
 deducting diagnostic cost from the original 900-second lane budget.
+Retention uses the successful fresh capture only after the current Person
+identity provider is available under the existing 20-second observation bound.
+Provider absence during layout cannot trigger an unguarded lookup; an observed
+wrong owner, writing, target or viewport still fails immediately. No action is
+replayed while waiting for capture availability.
 Diagnostic refusal is separate and does not replace the original failure.
 These non-atomic observations and invisible checks do not establish native
 popup/focus acceptance or a defect inside the ordinary Windows provider.
