@@ -1,0 +1,178 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-health",
+  "repository": "geevensingh/org-explorer",
+  "lane": "ui-scale",
+  "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+  "controllerRevision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+  "runId": "46296997715",
+  "runAttempt": "1",
+  "writerRevision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+  "writerRunId": "46298964792",
+  "writerScope": "workflow controller",
+  "candidateState": "validated-runner-binding",
+  "authority": "trusted-main-push",
+  "baselineEligible": false,
+  "comparisonInputEligible": true,
+  "sourceEvent": "schedule",
+  "sourceBranch": "main",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/scale-verification.yml",
+  "jobId": 141459145490,
+  "jobName": "Complete scale acceptance union",
+  "jobOutcome": "failure",
+  "observedAt": "2026-11-29T19:07:35.5644926+00:00",
+  "hosted": {
+    "clockValid": true,
+    "steps": [
+      {
+        "clockValid": true,
+        "seconds": 1.0,
+        "outcome": "success",
+        "name": "Set up job",
+        "startedAt": "2026-11-29T19:05:53Z",
+        "finishedAt": "2026-11-29T19:05:54Z"
+      },
+      {
+        "clockValid": true,
+        "seconds": 5.0,
+        "outcome": "success",
+        "name": "Run actions/checkout@v4",
+        "startedAt": "2026-11-29T19:05:54Z",
+        "finishedAt": "2026-11-29T19:05:59Z"
+      },
+      {
+        "clockValid": true,
+        "seconds": 1.0,
+        "outcome": "success",
+        "name": "Run actions/download-artifact@v4",
+        "startedAt": "2026-11-29T19:05:59Z",
+        "finishedAt": "2026-11-29T19:06:00Z"
+      },
+      {
+        "clockValid": true,
+        "seconds": 0.0,
+        "outcome": "success",
+        "name": "Run actions/download-artifact@v4",
+        "startedAt": "2026-11-29T19:06:00Z",
+        "finishedAt": "2026-11-29T19:06:00Z"
+      },
+      {
+        "clockValid": true,
+        "seconds": 1.0,
+        "outcome": "failure",
+        "name": "Require every original scenario and phase in both accepting workers",
+        "startedAt": "2026-11-29T19:06:00Z",
+        "finishedAt": "2026-11-29T19:06:01Z"
+      },
+      {
+        "clockValid": true,
+        "seconds": 1.0,
+        "outcome": "success",
+        "name": "Run actions/upload-artifact@v4",
+        "startedAt": "2026-11-29T19:06:01Z",
+        "finishedAt": "2026-11-29T19:06:02Z"
+      },
+      {
+        "clockValid": true,
+        "seconds": 1.0,
+        "outcome": "success",
+        "name": "Post Run actions/checkout@v4",
+        "startedAt": "2026-11-29T19:06:02Z",
+        "finishedAt": "2026-11-29T19:06:03Z"
+      },
+      {
+        "clockValid": true,
+        "seconds": 0.0,
+        "outcome": "success",
+        "name": "Complete job",
+        "startedAt": "2026-11-29T19:06:03Z",
+        "finishedAt": "2026-11-29T19:06:03Z"
+      }
+    ],
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "seconds": 11.0,
+    "startedAt": "2026-11-29T19:05:53Z",
+    "finishedAt": "2026-11-29T19:06:04Z"
+  },
+  "measuredAt": "2026-11-29T19:06:01.1623463+00:00",
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "ci-timing-v4",
+  "effectivePolicyVersion": "ci-timing-v4",
+  "sourcePolicyRevision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": "ui-scale",
+  "validation": "failure",
+  "verificationScope": "runner",
+  "diagnostics": [
+    "Original runner failure: Missing, failed, skipped or diagnostic scale work cannot pass acceptance.",
+    "Complete prefix/tail/union rejected: Cannot find path 'D:\\a\\org-explorer\\org-explorer\\.ci-results\\lane-health\\ui-scale\\run-c91343de4f7f4e6792d3f13ddec9fcbd\\prefix\\result.json' because it does not exist.",
+    "Union collection seconds are validation/transfer cost, not summed worker time or product latency.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": {
+    "steps": [],
+    "executionSeconds": 0.0371053,
+    "ceilingSeconds": null,
+    "headroomSeconds": null,
+    "metrics": []
+  },
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "failure",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 1,
+    "success": 0,
+    "failure": 1,
+    "incomplete": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "failureRatePercent": 100
+  },
+  "recent": [],
+  "historySnapshot": "4f986bcb4c9ad097272e460bfb1a49fbd946f3be",
+  "evidence": {
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46296997715/attempts/1",
+    "artifactId": 15325132167,
+    "digest": "sha256:e370c2603d7ea82c3a60dad291ccb459835dc244b36873eec20406f3544abf59",
+    "expiresAt": "2026-12-29T19:06:01Z",
+    "state": "available"
+  },
+  "timingEvaluation": {
+    "validationBlocking": true,
+    "eligibility": "rejected",
+    "mode": "enforced",
+    "metrics": {
+      "executionSeconds": {
+        "median": 0.0371053,
+        "reason": "A single lane execution is not an independent three-to-five reference cohort.",
+        "reference": null,
+        "count": 1,
+        "range": null,
+        "health": "inconclusive"
+      }
+    },
+    "practicalFloors": {
+      "durationIncreaseSeconds": 30,
+      "productLatencyIncreaseMs": 100,
+      "medianIncreasePercent": 20
+    },
+    "blocking": true,
+    "additionalSamples": [],
+    "prefixSafetySeconds": 900,
+    "version": "ci-timing-v4",
+    "historySnapshot": "",
+    "health": "inconclusive",
+    "promotion": "external; never a release prerequisite",
+    "currentValidation": "failure",
+    "prefixWatchdogMinutes": 30,
+    "approval": "approved"
+  }
+}
