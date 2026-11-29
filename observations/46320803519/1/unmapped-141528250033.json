@@ -1,0 +1,166 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "unmapped-141528250033",
+  "revision": "cee5335a98ca156f190350296036d9560eb5df79",
+  "controllerRevision": "cee5335a98ca156f190350296036d9560eb5df79",
+  "runId": "46320803519",
+  "runAttempt": "1",
+  "writerRevision": "4589d6ab40156ec43b3f0ce71fde8b76f0eb3793",
+  "writerRunId": "46322263505",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevensingh-reading-diagnostic-collection",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 141528250033,
+  "jobName": "One historical reading observation, not CI acceptance",
+  "jobOutcome": "cancelled",
+  "observedAt": "2026-11-29T23:15:43.5570599+00:00",
+  "hosted": {
+    "finishedAt": "2026-11-29T23:14:51Z",
+    "steps": [
+      {
+        "finishedAt": "2026-11-29T22:59:44Z",
+        "startedAt": "2026-11-29T22:59:43Z",
+        "name": "Set up job",
+        "outcome": "success",
+        "seconds": 1.0,
+        "clockValid": true
+      },
+      {
+        "finishedAt": "2026-11-29T22:59:45Z",
+        "startedAt": "2026-11-29T22:59:44Z",
+        "name": "Start original execution budget before setup",
+        "outcome": "success",
+        "seconds": 1.0,
+        "clockValid": true
+      },
+      {
+        "finishedAt": "2026-11-29T22:59:51Z",
+        "startedAt": "2026-11-29T22:59:45Z",
+        "name": "Run actions/checkout@v4",
+        "outcome": "success",
+        "seconds": 6.0,
+        "clockValid": true
+      },
+      {
+        "finishedAt": "2026-11-29T22:59:52Z",
+        "startedAt": "2026-11-29T22:59:51Z",
+        "name": "Fetch approved immutable source ref",
+        "outcome": "success",
+        "seconds": 1.0,
+        "clockValid": true
+      },
+      {
+        "finishedAt": "2026-11-29T23:00:01Z",
+        "startedAt": "2026-11-29T22:59:52Z",
+        "name": "Run actions/setup-dotnet@v4",
+        "outcome": "success",
+        "seconds": 9.0,
+        "clockValid": true
+      },
+      {
+        "finishedAt": "2026-11-29T23:00:18Z",
+        "startedAt": "2026-11-29T23:00:01Z",
+        "name": "Prepare external source-preserving overlay",
+        "outcome": "success",
+        "seconds": 17.0,
+        "clockValid": true
+      },
+      {
+        "finishedAt": "2026-11-29T23:14:45Z",
+        "startedAt": "2026-11-29T23:00:18Z",
+        "name": "Execute original full reading policy once",
+        "outcome": "cancelled",
+        "seconds": 867.0,
+        "clockValid": true
+      },
+      {
+        "finishedAt": "2026-11-29T23:14:47Z",
+        "startedAt": "2026-11-29T23:14:45Z",
+        "name": "Run actions/upload-artifact@v4",
+        "outcome": "success",
+        "seconds": 2.0,
+        "clockValid": true
+      },
+      {
+        "finishedAt": "2026-11-29T23:14:47Z",
+        "startedAt": "2026-11-29T23:14:47Z",
+        "name": "Post Run actions/setup-dotnet@v4",
+        "outcome": "skipped",
+        "seconds": null,
+        "clockValid": true
+      },
+      {
+        "finishedAt": "2026-11-29T23:14:50Z",
+        "startedAt": "2026-11-29T23:14:47Z",
+        "name": "Post Run actions/checkout@v4",
+        "outcome": "success",
+        "seconds": 3.0,
+        "clockValid": true
+      },
+      {
+        "finishedAt": "2026-11-29T23:14:50Z",
+        "startedAt": "2026-11-29T23:14:50Z",
+        "name": "Complete job",
+        "outcome": "success",
+        "seconds": 0.0,
+        "clockValid": true
+      }
+    ],
+    "startedAt": "2026-11-29T22:59:43Z",
+    "seconds": 908.0,
+    "clockValid": true,
+    "scope": "API job wall time including setup and post/upload, not product latency"
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": "rich-scale-original-v1",
+  "sourcePolicyRevision": "cee5335a98ca156f190350296036d9560eb5df79",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "cancelled",
+  "verificationScope": "controller job only",
+  "diagnostics": [
+    "Missing or duplicate current-attempt artifact; stale evidence cannot fill the gap.",
+    "Controller/job outcome only: optional skips or planning no-ops are not executed scale, product publication or release acceptance.",
+    "Unmapped hosted job: workload/acceptance scope is unknown, not guessed.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "cancelled",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 1,
+    "success": 0,
+    "failure": 0,
+    "incomplete": 0,
+    "cancelled": 1,
+    "skipped": 0,
+    "failureRatePercent": 0
+  },
+  "recent": [],
+  "historySnapshot": "8cade2198372b645d0c7321dba747a18d37695ce",
+  "evidence": {
+    "digest": null,
+    "artifactId": null,
+    "expiresAt": null,
+    "state": "missing",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46320803519/attempts/1"
+  }
+}
