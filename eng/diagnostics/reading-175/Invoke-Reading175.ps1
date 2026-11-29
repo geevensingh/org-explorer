@@ -39,7 +39,7 @@ foreach ($file in @($overlay.originalFiles) + @($overlay.changedFiles)) {
     $null = $expectedPaths.Add($file.path)
 }
 $null = $expectedPaths.Add('reading175-overlay.json')
-$actualFiles = @(Get-ChildItem -LiteralPath $source -Recurse -File)
+$actualFiles = @(Get-ChildItem -LiteralPath $source -Recurse -File -Force)
 if ($actualFiles.Count -ne $expectedPaths.Count -or
     @($actualFiles | Where-Object { !$expectedPaths.Contains([IO.Path]::GetRelativePath($source, $_.FullName)) }).Count) {
     throw 'Unbound added/removed source files would change the original build.'
