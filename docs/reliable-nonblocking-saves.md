@@ -257,8 +257,9 @@ On 2026-11-24 the owner approved a **temporary enforced p95 ceiling of 1,050 ms*
 for rich ordinary Person/Team-note saves in both the normal-executable and
 held-background-export phases. That original source policy remains historical.
 Current `ci-timing-v4` uses an **approved inclusive 1,500-ms rich-note ceiling**
-in both phases; ordinary small-fixture notes and first commits retain their
-one-second enforcement. The **1,000-ms goal remains**; a rich p95 above that
+in both phases; native small-fixture notes retain their one-second enforcement.
+The public filesystem first durable read has the temporary2s allowance below.
+The **1,000-ms goal remains**; a rich p95 above that
 goal and at or below its source-bound ceiling is accepted without claiming the
 one-second goal was met. See the [approved timing policy](ci-timing-policy-proposal.md).
 Optimization is deferred for later review, not replaced
@@ -272,6 +273,12 @@ Ordinary/non-UI profile-save one-second enforcement, the queue-inclusive
 three-second stall and held-adoption capture proof remain unchanged.
 Native rich-profile Save uses the source-bound 1,000-ms goal/1,500-ms inclusive
 ceiling under v3/v4. These policies do not change production save scheduling.
+
+On2026-11-29 the owner separately allowed the small filesystem continuous-typing test's
+first completed independent durable read within2s instead of1s, retaining the1s
+goal, all25 edits and exact reopen. Its queued-note fixture admission now waits10s
+instead of5s; production autosave/busy/stall timers are unchanged. See
+[current note-writing tolerances](testing/note-writing.md).
 
 The local-durability target includes save scheduling and queueing, and applies
 while typing continues, not only after typing stops. Sync/provider delivery time

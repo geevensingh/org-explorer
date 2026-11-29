@@ -89,7 +89,7 @@ try {
             if ($partition -eq 'workspace') { $names += @('profile-note-refresh', 'update-yield', 'release-isolation') }
             @{ schemaVersion = 1; lane = $lane; partition = $partition; revision = $revision; runId = '123';
                 runAttempt = '2'; complete = $true
-                ceilingSeconds = if ($HighResolution -and $partition -ceq 'reading') { 2000 } else { 900 }
+                ceilingSeconds = if ($HighResolution -and $partition -ceq 'reading') { 2000 } elseif ($HighResolution) { 1800 } else { 900 }
                 executionSeconds = 120
                 steps = @($names | ForEach-Object { @{ name = $_; status = 'Passed'; seconds = 1 } })
             } | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $directory 'execution.json')
@@ -180,7 +180,7 @@ try {
         Write-Partitions -HighResolution
         $path = Join-Path $context 'execution.json'
         $metadata = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-        if ($failure -eq 'late') { $metadata.executionSeconds = 901 }
+        if ($failure -eq 'late') { $metadata.executionSeconds = 1800.001 }
         elseif ($failure -eq 'missing-command') { $metadata.steps = @($metadata.steps | Where-Object name -ne 'desktop-flows') }
         else {
             $path = Join-Path $context 'scenarios.json'
@@ -189,6 +189,20 @@ try {
         }
         $metadata | ConvertTo-Json -Depth 6 | Set-Content $path
         Assert-Rejected { Assert-DesktopPartitions $highCollection $revision '123' '2' -HighResolution }
+    }
+    Write-Partitions -HighResolution
+    foreach ($seconds in @(900.001, 1800)) {
+        foreach ($partition in $highPartitionCases.Keys) {
+            $path = Join-Path $highCollection "high-resolution-$partition-attempt-2\execution.json"
+            $metadata = Get-Content $path -Raw | ConvertFrom-Json
+            $metadata.executionSeconds = $seconds
+            $metadata | ConvertTo-Json -Depth 6 | Set-Content $path
+        }
+        Assert-DesktopPartitions $highCollection $revision '123' '2' -HighResolution
+        Assert-Rejected {
+            Assert-DesktopPartitions $highCollection $revision '123' '2' -HighResolution `
+                -PolicyVersion desktop-original-v1 -HighResolutionPolicyVersion high-resolution-original-v1
+        }
     }
     Write-Partitions -HighResolution
     Remove-Item -LiteralPath (Join-Path $highCollection 'high-resolution-reading-attempt-2') -Recurse -Force

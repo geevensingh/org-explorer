@@ -28,6 +28,7 @@ $index = 0
 $artifactBuild = Join-Path $results 'build'
 $corePolicy = $null
 $desktopPolicy = $null
+$highResolutionPolicyVersion = 'high-resolution-original-v1'
 if ($Lane -ceq 'core') {
     $coreRevision = (& git rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Core policy source revision is unavailable.' }
@@ -37,11 +38,20 @@ if ($Lane -in @('desktop', 'high-resolution')) {
     $desktopRevision = (& git rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Desktop policy source revision is unavailable.' }
     $desktopPolicy = Get-ApprovedDesktopTimingPolicy (Get-SourceTimingPolicyVersion $desktopRevision -Desktop)
+    if ($Lane -eq 'high-resolution') {
+        $highResolutionPolicyVersion = Get-SourceTimingPolicyVersion $desktopRevision -HighResolution
+    }
 }
 $ceilingSeconds = if ($CoreCapacityDiagnostic) { 900 } elseif ($Lane -eq 'core') { $corePolicy.safetySeconds } `
-    elseif ($Lane -eq 'high-resolution' -and $HighResolutionPartition -ceq 'reading') { $desktopPolicy.readingSafetySeconds } `
+    elseif ($Lane -eq 'high-resolution') {
+        (Get-DesktopPartitionTimingPolicy $desktopPolicy.version $highResolutionPolicyVersion `
+            -HighResolution -Partition $HighResolutionPartition).safetySeconds
+    } `
     elseif ($Lane -in @('desktop', 'high-resolution')) { $desktopPolicy.safetySeconds } else { 660 }
 if ($CoreCapacityDiagnostic) { Write-Host 'DIAGNOSTIC ONLY: 300s goal, bounded 900s observation; this run cannot accept a candidate or supply a baseline.' }
+if ($Lane -eq 'high-resolution') {
+    Write-Host "High-resolution $partition whole execution${ceilingSeconds}s; desktop policy=$($desktopPolicy.version); headroom policy=$highResolutionPolicyVersion."
+}
 $env:SCALE_TIMING_FILE = Join-Path $results 'scale-measurements.log'
 $updateFixture = $null
 $previousUpdateFixture = $env:ORG_EXPLORER_UPDATE_FIXTURE

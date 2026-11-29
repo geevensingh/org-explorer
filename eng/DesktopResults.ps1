@@ -55,13 +55,14 @@ function Get-DesktopPartitionSteps([string] $Partition) {
 function Assert-DesktopPartitions([string] $Path, [string] $Revision, [string] $RunId, [string] $RunAttempt,
     [switch] $HighResolution,
     [ValidateSet('desktop-original-v1', 'high-resolution-original-v1', 'desktop-reading-safety-v2')]
-    [string] $PolicyVersion = 'desktop-reading-safety-v2') {
+    [string] $PolicyVersion = 'desktop-reading-safety-v2',
+    [ValidateSet('high-resolution-original-v1', 'high-resolution-headroom-v2')]
+    [string] $HighResolutionPolicyVersion = 'high-resolution-headroom-v2') {
     if ([string]::IsNullOrWhiteSpace($Revision) -or [string]::IsNullOrWhiteSpace($RunId) -or
         [string]::IsNullOrWhiteSpace($RunAttempt)) {
         throw 'Desktop collection requires an explicit candidate, run and attempt.'
     }
     $partitions = Get-DesktopPartitions -HighResolution:$HighResolution
-    $policy = Get-ApprovedDesktopTimingPolicy $PolicyVersion
     $lane = if ($HighResolution) { 'high-resolution' } else { 'desktop' }
     $expectedDirectories = @($partitions.Keys | ForEach-Object { "$lane-$_-attempt-$RunAttempt" })
     if (!(Test-Path -LiteralPath $Path -PathType Container)) { throw 'Missing desktop partition artifacts.' }
@@ -75,7 +76,8 @@ function Assert-DesktopPartitions([string] $Path, [string] $Revision, [string] $
         $metadataPath = Join-Path $directory 'execution.json'
         if (!(Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw 'Missing desktop execution binding.' }
         $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
-        $ceiling = if ($HighResolution -and $partition -ceq 'reading') { $policy.readingSafetySeconds } else { $policy.safetySeconds }
+        $ceiling = (Get-DesktopPartitionTimingPolicy $PolicyVersion $HighResolutionPolicyVersion `
+            -HighResolution:$HighResolution -Partition $partition).safetySeconds
         if ($metadata.schemaVersion -ne 1 -or $metadata.lane -cne $lane -or
             $metadata.partition -cne $partition -or $metadata.revision -cne $Revision -or
             $metadata.runId -cne $RunId -or $metadata.runAttempt -cne $RunAttempt -or

@@ -14,6 +14,15 @@ their original verdicts and cannot acquire a newer policy from artifact fields.
 Exact-source results and joint-main delivery are recorded on #133. Manual and
 pre-delivery pilots are read-only, never canonical-main authority.
 
+On 2026-11-29 the owner approved temporary rich tree readiness/subtree-expansion
+observation headroom from180s to360s, including distant-row realization.
+`AwaitScaleTree` scopes this to `UI-tree` and `AssertScaleSubtreeExpansion`;
+other `AwaitScale` observations remain180s. Prefix900s, tail/non-UI660s and
+rich1500ms acceptance remain unchanged. This is not a responsiveness repair,
+and historical180s refusals remain failed and comparison eligibility unchanged.
+The separate small filesystem first durable read now has temporary2s acceptance
+against its original1s goal; see [note writing](note-writing.md).
+
 ## Separate scale commands and results
 
 The complete workloads are outside required PR smoke, not removed:
@@ -208,7 +217,7 @@ success. The union recomputes p95 from all 21 raw samples and requires this exac
 source policy metadata in both phases: current1500ms is inclusive, while older
 1050ms verdicts are not reinterpreted. All commits must still be observed during
 continued typing. Ordinary/non-UI profile saves,
-small-fixture note/first-commit one-second checks, queue-inclusive three-second
+small-fixture native note one-second checks, queue-inclusive three-second
 stall and held-adoption capture proof remain unchanged. Prefix900s and
 tail/non-UI660s safety limits are source-bound. This is approved acceptance, not
 informational-only durability or authority to increase another limit. Historical
@@ -417,7 +426,8 @@ Automation item provider, requests realization/scrolling once, then observes
 visible geometry and real viewport movement before selecting and checking the
 destination Person. Realized-descendant enumeration alone cannot find a
 virtualized row. A timeout identifies the target and last observed geometry,
-viewport offset and selected email; it retains the existing 180-second bound.
+viewport offset and selected email; it now uses the temporary360s tree bound
+instead of the original180s.
 
 ## Pending-work rejection
 
