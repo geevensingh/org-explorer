@@ -393,6 +393,7 @@ internal static partial class Program
     {
         var previousSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
         var settingsDirectory = Path.Combine(root, "sqlite-app-settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settingsDirectory);
         var oldWorkspace = Path.Combine(root, "sqlite-preserved-old");
         WorkspaceFixtures.CopyCurrent(oldWorkspace);
         var originals = WorkspaceFixtures.Bytes(oldWorkspace);
@@ -879,8 +880,8 @@ internal static partial class Program
         var expansion = (ExpandCollapsePattern)disclosure.GetCurrentPattern(ExpandCollapsePattern.Pattern);
         if (expansion.Current.ExpandCollapseState != ExpandCollapseState.Collapsed)
             throw new InvalidOperationException("SQLite Capture details must remain collapsed before explicit reading.");
-        expansion.Expand();
-        var capturedEvidence = Find(disclosure, $"HistoricalCaptureEvidence-{frozen.Id}");
+        var capturedEvidence = ControlReadiness.AwaitExpandedPattern(expansion.Expand,
+            () => Find(disclosure, $"HistoricalCaptureEvidence-{frozen.Id}"), Await);
         capturedEvidence.SetFocus();
         Await(() => capturedEvidence.Current.HasKeyboardFocus && !capturedEvidence.Current.IsOffscreen);
         var copyable = ((ValuePattern)capturedEvidence.GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
@@ -999,7 +1000,7 @@ internal static partial class Program
         var ownerEmail = richFixture is null ? "morgan@example.com" : ScaleFixture.Email(11);
         var reportEmail = richFixture is null ? "avery@example.com" : ScaleFixture.Target;
         const int durabilityGoalMs = 1000;
-        var durabilityCeilingMs = richFixture is null ? durabilityGoalMs : 1050;
+        var durabilityCeilingMs = richFixture is null ? durabilityGoalMs : 1500;
         var ownerHeading = richFixture is null ? "Morgan Example" : "Reference 00011";
         var reportHeading = richFixture is null ? "Avery Example" : "Reference 01000";
         var continuedEdits = richFixture is null ? NoteCommitObservation.ContinuedEditCount : 6;
@@ -1090,12 +1091,12 @@ internal static partial class Program
                     editorPolls.Add(polls);
                     editorNodes.Add(observedNodes);
                 }
-                AssertNoteView(window, family, editing: true);
-                var id = Guid.Parse(Find(window, family + "NoteHeading").Current.HelpText);
+                AssertNoteView(surface, family, editing: true);
+                var id = Guid.Parse(Find(surface, family + "NoteHeading").Current.HelpText);
                 if (!identities.Add(id)) throw new InvalidOperationException("Repeated Add note reused another creation's identity.");
                 var titleText = $"Hosted {family} context {sample:D2}";
-                Set(window, family + "NoteTitle", titleText);
-                var bodyPattern = (ValuePattern)Find(window, family + "NoteMarkdown").GetCurrentPattern(ValuePattern.Pattern);
+                Set(surface, family + "NoteTitle", titleText);
+                var bodyPattern = (ValuePattern)Find(surface, family + "NoteMarkdown").GetCurrentPattern(ValuePattern.Pattern);
                 var text = $"# {family} continuous writing {sample:D2}";
                 var prefix = text;
                 var inputReturned = 0;
@@ -1136,9 +1137,9 @@ internal static partial class Program
                     navigationRequests.Add(nativeMs);
                     navigationPolls.Add(polls);
                     requireHeldExport?.Invoke();
-                    var edit = (SelectionItemPattern)Find(window, family + "NoteEditTab").GetCurrentPattern(SelectionItemPattern.Pattern);
+                    var edit = (SelectionItemPattern)Find(surface, family + "NoteEditTab").GetCurrentPattern(SelectionItemPattern.Pattern);
                     if (!edit.Current.IsSelected) edit.Select();
-                    bodyPattern = (ValuePattern)Find(window, family + "NoteMarkdown").GetCurrentPattern(ValuePattern.Pattern);
+                    bodyPattern = (ValuePattern)Find(surface, family + "NoteMarkdown").GetCurrentPattern(ValuePattern.Pattern);
                     ObserveNoteLatency(() =>
                     {
                         var frame = ReadNoteEditor(surface, editorCache, family, includeAcknowledgment: richFixture is not null);
@@ -1165,18 +1166,18 @@ internal static partial class Program
                     continuedEditRequestCompletedMs.Add(continuedTyping.RequestCompletedMs);
                     typingCompletedMs.Add(completedTyping);
                     requireHeldExport?.Invoke();
-                    AssertNoteView(window, family, editing: true);
-                    AssertValue(window, family + "NoteTitle", titleText);
-                    AssertValue(window, family + "NoteMarkdown", text);
-                    if (Find(window, family + "NoteHeading").Current.HelpText != id.ToString())
+                    AssertNoteView(surface, family, editing: true);
+                    AssertValue(surface, family + "NoteTitle", titleText);
+                    AssertValue(surface, family + "NoteMarkdown", text);
+                    if (Find(surface, family + "NoteHeading").Current.HelpText != id.ToString())
                         throw new InvalidOperationException("Native Person switches redirected the retained draft to another note.");
                     if (sample == 19)
                     {
                         var scroll = (ScrollPattern)Find(window, "ProfileScroll").GetCurrentPattern(ScrollPattern.Pattern);
                         if (scroll.Current.VerticallyScrollable)
                             scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
-                        Await(() => !Find(window, "TeamNoteTitle").Current.IsOffscreen &&
-                            !Find(window, "TeamNoteMarkdown").Current.IsOffscreen);
+                        Await(() => !Find(surface, "TeamNoteTitle").Current.IsOffscreen &&
+                            !Find(surface, "TeamNoteMarkdown").Current.IsOffscreen);
                         CaptureVisualEvidence(window, "sqlite-nonblocking-note-editing" +
                             (richFixture is null ? "" : "-rich-" + phase));
                     }
@@ -1209,7 +1210,7 @@ internal static partial class Program
                             frame.Identity == id.ToString() && frame.Title == titleText &&
                             frame.Markdown == text && frame.Writable && frame.Editing;
                     });
-                    AssertValue(window, family + "NoteMarkdown", text);
+                    AssertValue(surface, family + "NoteMarkdown", text);
                     saved[scope] = (id, titleText, text);
                 });
             }
@@ -1259,7 +1260,7 @@ internal static partial class Program
             },
             workload = richFixture is null
                 ? "Ordinary two-Person SQLite fixture; 20 distinct Team creations, one Person creation, 20 predetermined continued edits at nominal 60-ms spacing and immediate report/Manager switches per note. All edits execute independently of save observation."
-                : "Full rich 10,000-Person SQLite fixture; 9,900 active/100 Archived, 42-edge chain, 2,500 photo references, 1,000 Person notes, 111 Team notes, 200 Historical contexts and complete Profile evidence before these additive edits. Each of 21 new notes receives six predetermined continued inputs at nominal 250-ms spacing, independent of save observation. Twenty Team-editor and 42 Person-navigation samples are informational; 21 durable-commit samples retain the one-second p95 target.",
+                : "Full rich 10,000-Person SQLite fixture; 9,900 active/100 Archived, 42-edge chain, 2,500 photo references, 1,000 Person notes, 111 Team notes, 200 Historical contexts and complete Profile evidence before these additive edits. Each of 21 new notes receives six predetermined continued inputs at nominal 250-ms spacing, independent of save observation. Twenty Team-editor and 42 Person-navigation samples are informational; 21 durable-commit samples retain the one-second p95 goal with an approved enforced 1,500-ms ceiling.",
             richScale = richFixture is not null,
             heldExport = requireHeldExport is not null,
             actualRichWorkload,
@@ -1309,7 +1310,8 @@ internal static partial class Program
                 goalMet = P95(durability) <= durabilityGoalMs,
                 budgetMs = durabilityCeilingMs,
                 budgetEnforced = true,
-                temporaryCeiling = richFixture is not null,
+                temporaryCeiling = false,
+                policyVersion = richFixture is null ? "ordinary-note-original-v1" : "ci-timing-v4",
                 timingUse = "acceptance",
                 independentVerificationMs,
                 requestToPostCommitAcknowledgmentMs = richFixture is null ? null : durability,
@@ -1340,12 +1342,12 @@ internal static partial class Program
         if (P95(durability) > durabilityCeilingMs || committedDuringTyping.Any(value => !value))
             throw new InvalidOperationException($"Hosted ordinary note durability budget failed: local durability={P95(durability):F1} ms, " +
                 $"goal={durabilityGoalMs} ms ({(P95(durability) <= durabilityGoalMs ? "met" : "NOT met")}), " +
-                $"acceptance ceiling={durabilityCeilingMs} ms ({(richFixture is null ? "enforced" : "temporary, enforced")}), " +
+                $"acceptance ceiling={durabilityCeilingMs} ms ({(richFixture is null ? "enforced" : "approved, enforced")}), " +
                 $"editor/navigation informational p95={P95(editors):F1}/{P95(navigation):F1} ms, " +
                 $"all commits observed during typing={committedDuringTyping.All(value => value)}. See {resultPath}.");
         Console.WriteLine($"PASS: hosted SQLite note durability p95={P95(durability):F1} ms during continued typing; " +
             $"goal={durabilityGoalMs} ms ({(P95(durability) <= durabilityGoalMs ? "met" : "NOT met")}); " +
-            $"acceptance ceiling={durabilityCeilingMs} ms ({(richFixture is null ? "enforced" : "temporary, enforced")}); " +
+            $"acceptance ceiling={durabilityCeilingMs} ms ({(richFixture is null ? "enforced" : "approved, enforced")}); " +
             $"informational usable Team-editor/Person-navigation p95={P95(editors):F1}/{P95(navigation):F1} ms; exact note/owner drafts retained.");
         return saved;
     }

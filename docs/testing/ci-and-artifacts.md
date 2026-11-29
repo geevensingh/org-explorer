@@ -17,19 +17,43 @@ Each native worker has its own disposable desktop; UI automation never runs
 concurrently on one desktop.
 The stable aggregate `CI` requires all four lanes, including both ordinary
 and both high-resolution desktop workers. Failure, required skip,
-cancellation, missing result and timeout cannot pass. Preserve the 5-minute
-workflow/view-model, 11-minute filesystem, 15-minute limit for each ordinary
-desktop worker, 15-minute limit for each high-resolution worker and 2-minute aggregate
-deadlines: 78 minutes
-summed, at most 17 minutes on the parallel critical path, excluding queues and
-later CD. All four native desktop workers enforce matching 900-second whole-execution
-budgets, including setup, temporarily raised with owner approval on 2026-11-15.
+cancellation, missing result and timeout cannot pass. Preserve the 8-minute
+workflow/view-model watchdog, 11-minute filesystem, 15-minute limit for each ordinary
+desktop worker, 35-minute reading watchdog, temporary30-minute high-resolution
+context watchdog and2-minute aggregate deadlines:116 minutes summed,
+at most37 minutes on the parallel critical path, excluding queues and later CD.
+Owner-approved `desktop-reading-safety-v2` retains the newer2000s whole-execution
+reading safety limit, including setup/build/fixtures/tests/cleanup.
+On2026-11-29 the owner explicitly retained that upstream2000s/35m decision
+while reconciling earlier temporary1800s/30m headroom. The context worker uses
+temporary1800s/30m; ordinary desktop retains900s/15m.
+`high-resolution-headroom-v2` is independently read from the candidate's
+`eng/high-resolution-timing-policy.json`; retained `high-resolution-original-v1`
+observations keep900s/15m. The independent `eng/desktop-timing-policy.json`
+supplies reading2000s/35m, which takes precedence over the earlier1800s allowance.
+Sources carrying only either marker retain their own exact policy and limits.
+Artifact fields cannot upgrade old failed attempts
+or make different policies comparison-compatible.
 Both full scenario/size/assertion matrices, including profile-copy and SQLite
-save coverage, remain required. Core/filesystem deadlines, separate scale-suite
-budgets and save-latency targets are unchanged. If fifteen minutes is insufficient,
-investigate rather than automatically extending it again.
-The five-minute target includes setup, restore, build, fixtures, tests and cleanup;
-passing a hard deadline does not claim that target or a new latency SLA.
+save coverage, remain required. Filesystem deadlines, separate scale-suite
+budgets and production save-latency targets are unchanged. This is temporary
+unblocking, not a root-cause repair or permission to extend other limits.
+The small filesystem continuous-typing acceptance changes are documented in
+[note writing](note-writing.md); rich tree waits in [scale verification](scale-verification.md).
+The five-minute core goal includes setup, restore, build, fixtures, tests and
+cleanup. Approved `core-goal-safety-v2` enforces a separate inclusive420-second
+safety cutoff and eight-minute watchdog. Complete execution above300s through420s
+is yellow/nonblocking for duration alone; failed or unfinished work still blocks.
+The independent source manifest preserves `core-original-v1` at its original300s
+limit. Configuration, log collection and terminal reporting remain charged;
+earlier successful receipts cannot waive terminal expiry.
+
+The default-off `core_capacity_diagnostic` dispatch observes complete core work
+and its mandatory companions in three fresh sequential hosted observations.
+Its900s observation/16-minute watchdog is nonaccepting: artifacts always retain
+`complete=false`, `diagnosticOnly=true` and diagnostic policy/outcome even when
+every observed check passes. Normal lanes/aggregate are excluded only for that
+explicit dispatch; it cannot establish a reference or change product latency.
 
 `DesktopPartitions.json` assigns every existing ordinary scenario exactly once.
 The `people` worker runs profile, draft, Person-note, Team/history and search
@@ -57,6 +81,35 @@ unidentified cause of longer UI observation calls.
 ## Local contract checks
 
 Each runner isolates build artifacts. They may run in independent processes.
+After the complete unfiltered compiled core selection, `eng\CoreContracts.ps1`
+runs its22 mandatory companions exactly once, including the newly added Testing
+documentation contract. All previous21 companions remain. The ordered manifest
+uses at most four separate no-profile PowerShell processes, capped by actual
+resolved CPUs on the same worker. Draft-discard retains its named `-Assembly`
+argument; the default icon check remains invisible/read-only.
+
+Each child is assigned its own Windows job before script admission. Owned
+descendants are terminated at the unchanged deadline even after a parent exits;
+unrelated processes are never selected by name. Ordered receipts retain actual
+overlapping clocks, stdout/stderr, exit codes, failures and unfinished/not-started
+work. Each companion has separate retained GitHub summary/output/environment
+files, so it cannot mutate or overflow the outer workflow's reporting channels.
+Scheduling, resolved parallelism, ownership/reporting and actual fixture-tree
+identity participate in timing compatibility. This is execution isolation, not
+a product-speed claim or a change to the six-worker/four-lane topology.
+
+`CoreContracts.Tests.ps1` crosses the real runner and public local projection
+with compiled test/TRX output, complete serial/overlap receipts, spaced paths,
+named assembly arguments, state isolation, failures and owned-descendant expiry.
+Its separate four-CPU overlap and one-CPU serial controls preserve all22
+companions. The ownership fixture finishes actual restore/build/test setup
+before allocating its original synthetic eight-second queue remainder under
+the same300s ceiling/20s watchdog; other controls still reject expired setup.
+The actual parent launch PID/native creation time, not a possibly unwritten
+child readiness file, identifies ownership. Terminal-overrun controls preserve
+passed receipts while requiring timed-out output and a failing exit.
+The blocked-report control creates its genuine refusal after actual launch and
+requires exact termination without accepting a different timeout failure.
 The filesystem runner excludes only `Category=Performance`; ordinary persistence,
 delivery, recovery and watcher coverage remains required. The core runner also
 checks the CI gate, separate-suite selection/results and named desktop-result
@@ -76,7 +129,12 @@ rebuilding/rerunning unrelated suites. Contract checks without launching WPF:
 ```powershell
 .\tests\CiGate.Tests.ps1
 .\tests\CiRunner.Tests.ps1
+.\tests\CoreContracts.Tests.ps1
+.\tests\FilesystemHealth.Tests.ps1
+.\tests\LaneHealth.Tests.ps1
+.\tests\MixedHealth.Tests.ps1
 .\tests\ImplementationBaseline.Tests.ps1
+.\tests\TestingDocumentation.Tests.ps1
 .\tests\DraftDiscard.Tests.ps1
 .\tests\Performance.Tests.ps1
 .\tests\DesktopResults.Tests.ps1
@@ -96,6 +154,74 @@ Local remotes require the harness's explicit fixture opt-in. Credential-route
 cases reject matching configured Authorization headers without contacting GitHub
 or printing header values.
 It needs no GitHub credentials, network or desktop.
+
+## Timing health and immutable observations
+
+Correctness/coverage and timing health are separate. Source-specific goal/safety
+rules and canonical complete-cohort comparisons are defined by the
+[approved timing policy](../ci-timing-policy-proposal.md) and
+[scale contracts](scale-verification.md#timing-policy-identity-and-cleanup-contracts).
+Legacy observation-only records do not acquire later policy or reference
+authority. #133 retains exact-candidate results and the outstanding joint-main
+delivery gates. A pre-delivery pilot is always baseline-ineligible.
+
+The filesystem runner retains exact Git/run/attempt, original
+`Category!=Performance` selection, terminal outcomes, complete TRX, command and
+whole-execution clocks, source fixture tree, SDK/runtimes and runner configuration.
+Its660s safety/300s target and raw verdicts are unchanged. Configuration,
+setup and cleanup are not subtracted; unavailable configuration prevents
+comparison, never execution of required checks.
+
+The independent `lane-health.yml` controller observes completed source attempts,
+not as a dependency of CI, scale or release. Its executable code comes from its
+trusted workflow SHA; retrieved candidate artifacts are data, never executed.
+Authenticated main observations and separate baseline-ineligible PR/manual/fork
+attempts retain all successes, failures, cancellations, skips and partial work.
+Run/attempt/artifact identity is independently validated.
+
+`Invoke-FilesystemHealth.ps1` and `Invoke-LaneHealth.ps1` save records/summary
+and use the shared immutable `ci-health-data` publisher. Existing namespaces,
+duplicate-attempt bytes, pinned history/comparison and simultaneous appends
+survive bounded nonforce reconciliation. Schema/read/write failures remain
+explicit without rewriting the original CI or release verdict. Trusted code
+alone registers namespace/path/validator descriptors; data cannot supply them.
+Publication is explicit and source-qualified; a legacy CLI cannot grant
+PR/fork authority. Compact numbers/provenance/outcome counts survive raw expiry,
+but expired historical records cannot replace fresh release acceptance.
+
+Compatibility includes workload/linked-fixture trees, selector and policy/metric
+definition, SDK/runtimes, OS/architecture/CPUs, image/version, PowerShell,
+setup and relevant actual display/native identity. Application SHA is provenance,
+not an equality key; canonical configuration hashing does not prove identical
+physical host load. Missing configuration, clocks or raw evidence stays
+unbaselined/inconclusive, never zero or a fabricated green comparison.
+Self-reference selects an available compatible predecessor rather than the
+candidate's own run. API job clocks include setup/post/upload and remain
+separate from worker clocks; nested case/operation times are not additive.
+
+The all-lane adapters retain core/filesystem families, both native partition
+pairs, non-UI performance, rich workers/union, installer and release/renewal/
+rehearsal phases. Unknown jobs remain job-only observations; optional skips and
+planning no-ops do not imply execution. Rich acceptance still requires the real
+prefix/tail, ordered phases,20/42/21 note samples, both21-sample profile series
+and matching logical/native/product handoff. Safe partial samples before a
+handoff are explicitly unverified against that missing handoff; no process is
+restarted to obtain them.
+
+CI/scale/rehearsal evidence has30-day retention; installer evidence retains its
+separate seven-day contract. Observations and control/reference events occupy
+different namespaces and do not count as one another's samples. Only qualified
+main data can be a comparison input or an eligible canonical cohort.
+`FilesystemHealth.Tests.ps1`, `LaneHealth.Tests.ps1` and `MixedHealth.Tests.ps1`
+use real public validators and isolated Git with external GitHub effects
+controlled. They cover partial/stale/malformed/expired artifacts, atomic writes,
+source eligibility, immutable mixed history and visible refusal. These are
+non-UI contracts, not hosted speed, production history or release acceptance.
+
+`Export-LocalCoreHealth -Directory .ci-results\core -WorkingDirectory <folder>
+-ObservedExitCode <code>` retains actual local runner outcome, completed checks,
+source-policy acceptance and negative headroom through that same public reader.
+Local projections are never published or baseline/comparison inputs.
 
 ## Product output and native resource contracts
 

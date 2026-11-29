@@ -25,6 +25,13 @@ tests cover incoming adoption deferral before first save, stable pending
 creations, stale bases, deliberate discard/intentional edits and ordinary I/O
 recovery/retry. Complete snapshot validation replaces retired frontmatter/parser
 protocols; Team confirmation and format checks stay explicit.
+The delayed Person-switch/late-Commit fixture shares one controlled monotonic
+clock between the actual file-backed workflow and view model. Freezing only the
+view-model clock lets the workflow's real three-second stall guard pause editing
+during the deliberately held Commit. Both scopes retain the original0/2000ms
+continuations and add4000ms clock-boundary regressions, exact newest writing,
+independent reopen and the existing Commit/cleanup deadlines. Production stall
+and latency policies are unchanged.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,
@@ -61,7 +68,7 @@ assertions stay intact. Production clocks and separate exact three-second
 queue/stall/unknown-outcome regressions remain unchanged.
 The inherited-secondary-Team-note navigation contract uses the same test-only
 request-clock control while a real in-memory workflow's Person-note writer is
-held. Its delayed-continuation case crosses three wall-clock seconds without
+held. Its delayed-continuation cases cross three wall-clock seconds without
 advancing that request clock, retaining the exact captured base, writing, owners,
 secondary-note destination and Team-note nonmutation assertions. The held save
 remains Pending with an unknown outcome until released and actually completed;
@@ -70,6 +77,45 @@ Without this fixture control, the delayed case reproduces the genuine
 three-second stall at the flush while the backend is still Ready. This identifies
 the fixture interaction, not the historical hosted scheduler delay or feature
 causality. Production deadlines and separate stall/recovery cases are unchanged.
+The integration observes the original save's public completion notification
+after releasing that writer before asserting close/flush readiness, including
+the four-second continuation. No pending outcome is called successful and no
+save is retried. Its unchanged five-second admission refusal retains bounded
+`NOTE-SAVE-CORE-ENTRY-REFUSAL` signal/status and non-atomic worker observations
+before release; reporting does not extend admission or identify a delaying actor.
+
+The small continuous-typing test retains all25 edits/60ms waits, repeated
+progress and exact final reopen. On 2026-11-29 the owner approved temporary
+first independently completed durable Person/Team read acceptance from1s to2s.
+The original1s goal remains in success/refusal output alongside the temporary2s
+acceptance; a slower passing read is not one-second success.
+`NOTE-FIRST-COMMIT-REFUSAL` serializes only after that assertion fails, using its
+existing edit and independent Open/BeginNoteDraft request/return clocks.
+No observer, proxy, delay, retry, status query or I/O probe enters that measured
+path. It is a completed public-read boundary, not an instrumented physical
+Commit. Reporting faults remain secondary; the historical refusal is not
+diagnosed, waived or reclassified.
+The queued-note fixture admission in
+`Oldest_note_request_stalls_including_queueing_and_late_commit_preserves_newer_writing`
+temporarily waits10s instead of5s. Its separate post-release recovery wait
+remains5s, and its controlled2s+1s queue-inclusive stall assertion is unchanged.
+Neither relaxation changes production autosave, SQLite's1s busy setting or
+the application's3s stall timer. Historical failed observations remain failed.
+The pending-creation/Person-switch contract holds the real first SQLite Commit
+through the existing file observer instead of an external writer transaction.
+The latter could expire the one-second busy interval before a delayed test
+continuation observed `IsSaving`. Both scopes retain their original five-second
+admission wait, exact newer/other-owner writing, restart refusal and reopen
+checks, including two-second delayed continuations. Its held structural request
+uses the existing test-only clock; production busy/stall/latency tests are unchanged.
+The Commit-plus-followup-read refusal contract likewise controls only its
+structural request clock while exercising real WAL failure, byte-range read
+refusal, unknown-outcome retention and explicit recovery/retry. A3200ms retry
+Commit delay reproduces an unrelated elapsed-request stall with the normal
+clock; controlled-clock cases retain both scopes and every failure/nonoverwrite/
+reopen assertion under the same five-second waits. Separate real-clock queued
+creation still must stall before writer admission; production three-second
+rules and one-second durability remain unchanged.
 The in-memory refresh/error-retention contract controls only its view-model
 request clock. Its two-scope delayed-validation cases hold the real public save
 boundary beyond three wall-clock seconds, then require the actual invalid-title
@@ -129,7 +175,11 @@ with a controlled request clock and a held real in-memory save.
 Ongoing selection, inherited Team context, actual Person switches during a real
 SQLite writer lock, newer typing, failure/retry identity and scoped discard. Continued
 typing must produce multiple independently reopened committed values before idle,
-including a first ordinary small-fixture commit within one second.
+including a first completed independent durable read with an original1s goal
+and temporary2s test acceptance.
+Its 25 fixed 60-ms iterations retain repeated durable progress during typing
+and exact final writing; the one-second goal and production save/stall clocks
+are unchanged.
 Public workflow wrappers also hold an actual successful SQLite SaveNoteDraft
 return after commit in both scopes. Typing in that gap must not reinstall the
 old base; the coordinator installs its accepted successor before retaining newer
@@ -160,8 +210,9 @@ The existing hosted `compatibility-settings` tail additionally exercises twenty
 distinct Team creations and one Person creation, continuous writing and immediate
 report/Manager switches. It records informational p95 from actual native interaction
 to a new writable, visible, keyboard-focused editor or usable selected Person, and
-requires one second from ordinary typing to independently reopened committed writing covering
-that request while typing continues. Its `*-sqlite-note-latency.json` records exact
+requires one second from ordinary typing to independently reopened committed
+writing covering that request while typing continues.
+Its `*-sqlite-note-latency.json` records exact
 candidate/run/attempt/product hash, environment, samples, boundaries and nearest-rank
 percentiles; named editing/reopened captures retain actual desktop evidence.
 These ordinary two-Person observations are not #100's combined rich 10,000-Person
@@ -242,9 +293,10 @@ Optional `localDurability.observerAdmittedMs`, `firstReadStartedMs` and
 are observation boundaries, not a database-only commit timestamp or proof of
 a slow-write root cause. Neither delayed collection nor instrumentation can
 satisfy the native durability/during-typing assertions. Small-fixture note p95
-remains enforced at 1,000 ms; only the rich normal/held-export note phases use
-the temporarily enforced [1,050-ms ceiling](scale-verification.md#separate-scale-commands-and-results), retaining the
-1,000-ms goal.
+remains enforced at 1,000 ms; current rich normal/held-export note phases use the
+source-bound [1,500-ms inclusive ceiling](scale-verification.md#separate-scale-commands-and-results),
+retaining the 1,000-ms goal and every during-typing flag. Original sources retain
+their temporary 1,050-ms rich ceiling without reinterpreting historical verdicts.
 The invisible compiled selection also records twenty actual note Add handlers,
 layout, Person selection and independently reopened commits under a clearly
 labelled `DIAGNOSTIC` marker. Those timings decompose local product work; they

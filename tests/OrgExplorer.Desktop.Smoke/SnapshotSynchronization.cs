@@ -86,13 +86,20 @@ internal static partial class Program
             if (!first.EditPreferredName("avery@example.com", "Incoming continuation") || !first.SyncNow())
                 throw new InvalidOperationException(first.Status);
             Deliver();
-            Invoke("EditProfileButton");
-            var displayedBasis = workflow.ProfileEdit!.Basis;
+            PersonProfile? displayedBasis = null;
             HeldSnapshotAdoption.Run(adoption, () =>
                 {
                     Thread.Sleep(1200);
                     var editor = Control<TextBox>("JobTitle");
-                    return new(() => Invoke("OpenSettingsButton"),
+                    return new(() =>
+                        {
+                            Invoke("OpenSettingsButton");
+                            Invoke("EditProfileButton");
+                            if (Control<FrameworkElement>("ProfileForm").Visibility != Visibility.Visible ||
+                                !editor.IsEnabled || workflow.ProfileEdit is null)
+                                throw new InvalidOperationException("The post-seal draft action requires an actual enabled profile editor.");
+                            displayedBasis = workflow.ProfileEdit.Basis;
+                        },
                         () => editor.Text = "Compiled later owner draft",
                         () => { Select("morgan@example.com"); Select("avery@example.com"); },
                         () =>
@@ -320,7 +327,6 @@ internal static partial class Program
                 AssertRestoredNote(window, scope.ToString(), note.Id.ToString("D"), note.Title);
             }
         }
-        BeginProfileEditing(window);
         DateTimeOffset? heldAdmissionAt = null, heldActionsCompletedAt = null;
         AutomationElement? syncStatus = null, syncButton = null;
         var syncState = new CacheRequest { TreeScope = TreeScope.Element };
@@ -345,8 +351,9 @@ internal static partial class Program
             () =>
             {
                 var settingsAction = (InvokePattern)Find(window, "OpenSettings").GetCurrentPattern(InvokePattern.Pattern);
-                var editor = Find(window, "JobTitle");
-                var writing = (ValuePattern)editor.GetCurrentPattern(ValuePattern.Pattern);
+                var editAction = (InvokePattern)Find(window, "EditProfile").GetCurrentPattern(InvokePattern.Pattern);
+                AutomationElement? editor = null;
+                ValuePattern? writing = null;
                 var tree = Find(window, "People");
                 var manager = tree.FindFirst(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.AutomationIdProperty, "morgan@example.com"))
@@ -362,7 +369,8 @@ internal static partial class Program
                 SnapshotVisiblePerson Person() => lastPerson = new(Reading(email), Reading(heading));
                 SnapshotWritableEditor Editor()
                 {
-                    var observed = editor.GetUpdatedCache(inputState);
+                    var observed = (editor ?? throw new InvalidOperationException("The post-seal editor has not been observed."))
+                        .GetUpdatedCache(inputState);
                     var bounds = observed.Cached.BoundingRectangle;
                     var supportsValue = observed.TryGetCachedPattern(ValuePattern.Pattern, out var pattern) && pattern is ValuePattern;
                     return lastEditor = new(observed.Cached.IsEnabled, observed.Cached.IsOffscreen,
@@ -374,6 +382,10 @@ internal static partial class Program
                     () =>
                     {
                         using (HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke)) settingsAction.Invoke();
+                        using (HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke)) editAction.Invoke();
+                        writing = ControlReadiness.AwaitPattern(() => editor = Find(window, "JobTitle"),
+                            control => control.Current.IsEnabled && !control.Current.IsOffscreen,
+                            control => (ValuePattern)control.GetCurrentPattern(ValuePattern.Pattern), Await);
                         Await(() =>
                         {
                             var person = Person();
@@ -387,7 +399,8 @@ internal static partial class Program
                     () =>
                     {
                         using (HarnessRuntime.Measure(HarnessRuntime.Work.NativeSetValue))
-                            writing.SetValue("Private draft admitted after snapshot seal");
+                            (writing ?? throw new InvalidOperationException("The post-seal writable pattern has not been observed."))
+                                .SetValue("Private draft admitted after snapshot seal");
                         Await(() =>
                         {
                             var person = Person();
@@ -491,7 +504,7 @@ internal static partial class Program
             runAttempt = Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT"),
             executableSha256 = Convert.ToHexString(SHA256.HashData(executable)),
             processId = window.Current.ProcessId,
-            interchange = "OrgExplorer complete logical Workspace; envelope 1; SQLite logical format 3",
+            interchange = "OrgExplorer complete logical Workspace; envelope 2; SQLite logical format 3",
             workspaceId = identity,
             originalRevision,
             continuationRevision = continuation,

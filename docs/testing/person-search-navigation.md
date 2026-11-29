@@ -6,6 +6,23 @@ Read this for Person-level search, ranking and attributed evidence, accepted/rej
 
 Related guidance: [Exact note destinations](note-reading-context.md), [browsing restoration and layout](person-reading-layout.md), and [required native search selections](required-desktop-scenarios.md).
 
+## Favorites ordering
+
+Favorites ordering extends `SearchFavoriteTests` through `ReorderFavorite(email,
+beforeEmail)`: a null destination appends; other destinations identify the next
+Favorite after removing the mover. Exact identity sequences prove all destinations,
+append/removal/re-addition, input-order ties in Import, replay, unchanged selection,
+People/search/reporting order and absence of order-only Profile evidence.
+
+The existing `search-favorites` and responsive reading journey now
+cancel and complete actual handle drags, observe the exact visible sequence and
+unchanged Person, physically click ordinary rows, and reopen that sequence.
+Compilation and invisible XAML loading do not establish those hosted interactions;
+all existing lane selections, budgets and matrices remain required.
+
+For durability and initialization, read [Favorites storage](workspace-storage-recovery.md#favorites-ordering-and-initialization).
+For portable order and whole-version choice, read [Favorites snapshots](workspace-synchronization.md#favorites-ordering-in-complete-snapshots).
+
 ## Browsing bookmarks and destinations
 
 Adaptive People navigation is observed through `WorkspaceViewModel.PeopleNavigation`
@@ -52,6 +69,27 @@ profile-refresh selection. The inherited fixture creates and saves its subject
 through the real compiled New-note action before invalid editing, rather than
 assuming a synthetic selection of an already automatically selected Person
 loads a note created directly through the workflow.
+
+The automatic refresh/search-clear replay also recycles the actual selected
+WPF container between the Loaded realization and its queued ContextIdle scroll.
+The original request must resolve the current already-realized container and
+reveal its selected header once, without another realization, expansion,
+selection or corrective scroll. Native compact layout can replace that first
+container while the People width settles; a retained stale container is not
+the current Person row. The exact header, ancestor, writing and preference
+assertions and original observation deadline remain.
+
+Native keyboard-query preparation waits for one fresh visible Person/email and
+note-heading snapshot after each resize. A resize can temporarily remove those
+providers; window bounds alone do not establish rendered readiness. The accepted
+snapshot supplies the unchanged owner/note baseline without a second unguarded
+lookup. The full size matrix, subsequent keyboard inputs, exact retained context
+and existing 20-second readiness deadline remain.
+The shared current-Person lookup likewise captures Email and the starting view
+once per bounded readiness poll. A temporarily missing Email provider is not
+proof of startup: identity-free success requires the actual visible starting
+view. Successful identity values are reused without an unguarded second lookup;
+missing/hidden starting views still fail, and no navigation input is repeated.
 
 ## Grouped Person search and retained writing
 

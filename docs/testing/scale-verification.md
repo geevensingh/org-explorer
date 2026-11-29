@@ -4,6 +4,25 @@
 
 For full-rich non-UI performance or isolated rich WPF workers, logical handoff, latency policy, deadlines and union results, use this reference. These suites are distinct from [required PR/main smoke](ci-and-artifacts.md#required-prmain-execution). Read [release and manual execution](release-and-manual.md) for hosted dispatch and exact-candidate publication. For standalone causal and cancellation regressions, read [note acknowledgment](note-writing.md#commit-acknowledgment-and-cancellation).
 
+Current source-bound `ci-timing-v2`/v3/v4 rules and retained original policies are
+defined by the [approved policy](../ci-timing-policy-proposal.md). Current prefix
+safety is900s with a30-minute watchdog; tail/non-UI retain660s. Rich notes use a
+1000ms goal/1500ms inclusive ceiling under v2/v3/v4; native rich-profile saves in
+both phases use that split only under v3/v4. Ordinary/small-fixture and non-UI
+profile/note1000ms requirements remain. Historical1050ms/660s results below keep
+their original verdicts and cannot acquire a newer policy from artifact fields.
+Exact-source results and joint-main delivery are recorded on #133. Manual and
+pre-delivery pilots are read-only, never canonical-main authority.
+
+On 2026-11-29 the owner approved temporary rich tree readiness/subtree-expansion
+observation headroom from180s to360s, including distant-row realization.
+`AwaitScaleTree` scopes this to `UI-tree` and `AssertScaleSubtreeExpansion`;
+other `AwaitScale` observations remain180s. Prefix900s, tail/non-UI660s and
+rich1500ms acceptance remain unchanged. This is not a responsiveness repair,
+and historical180s refusals remain failed and comparison eligibility unchanged.
+The separate small filesystem first durable read now has temporary2s acceptance
+against its original1s goal; see [note writing](note-writing.md).
+
 ## Separate scale commands and results
 
 The complete workloads are outside required PR smoke, not removed:
@@ -14,6 +33,58 @@ The complete workloads are outside required PR smoke, not removed:
 | `.\eng\Run-UiScale.ps1 -Worker prefix` | `scale-mutation-save-prefix` | Candidate/run/attempt-bound worker result, original rich latency/lifecycle artifacts and complete logical handoff |
 | `.\eng\Run-UiScale.ps1 -Worker tail -PrefixResultsDirectory <prefix-artifacts>` | `scale-mutation-delivery-tail`, then `scale-navigation-rendering` | Separate worker result, public Join receipt, ordinary profile samples and complete tail/navigation evidence |
 | `.\eng\Assert-UiScaleUnion.ps1` | Both workers; every scenario in `tests\UiScaleScenarios.json` and phase in `tests\UiScalePhases.json` | `.ci-results\ui-scale-union\result.json` and unique run directory containing both complete worker artifacts |
+
+### Automatic complete performance/scale cohorts
+
+After successful authenticated main-push required CI, the trusted collector
+plans three independent complete samples. Each owns non-UI, rich prefix,
+actual-snapshot Join/tail and strict union jobs. Samples are sequential even
+after failures; only non-UI and prefix can overlap within a sample, on distinct
+hosted workers. All original populations, selectors, size/phase matrices,
+20/42/21 rich phases, raw nearest-rank p95 series, during-typing durability and
+reopen/publication proof remain. Each worker keeps its own setup-through-cleanup
+source budget; their sum is consumption, not one660s execution.
+
+Trusted automation explicitly selects approved `ci-timing-v4`, retaining earlier
+policies. `PublishPlan` pins the verified main bootstrap once per policy before
+work; `InitializeBootstrap` is explicit, never a failed-fetch fallback. Queued
+candidates must remain in freshly fetched main ancestry. Otherwise-eligible
+three-sample uncertainty may request exactly samples4/5, stopping at five.
+Failed, missing, skipped, cancelled, diagnostic or substituted work never
+requests replacement greens, and cleanup warnings alone never add samples.
+The original reference/history snapshot remains pinned through extension.
+
+Comparison precedes immutable reference publication. Per-series selection
+follows actual main order, not completion time; older cohorts cannot replace
+newer eligibility. Candidate self-reference uses its recorded predecessor.
+New compatible series begin unbaselined without routine approval.
+Application SHA is provenance, not a comparison equality key. Missing actual
+display/DPI or native configuration makes comparison inconclusive without
+discarding successful workload verification.
+
+Compact complete records under `rich-scale-cohorts` retain every attempt,
+worker identity, numeric/raw series, handoff/receipt, outcome and artifact
+expiry. Legacy `performance-cohorts` are non-UI-only, not complete rich
+acceptance. Plans, decisions, bootstrap and reference events are not metric
+samples. Strict event versions and source/run/attempt/namespace validators
+reject malformed data before replay or publication. Bounded nonforce writes
+preserve immutable duplicates, pinned comparisons and concurrent attempts;
+read/write/provenance failures stay visible.
+
+One noncancelling queued collection has sequential samples and at most two
+measurement workers per sample, separate from release concurrency. Only
+qualified main planning/decision jobs receive write credentials; reused
+measurements and manual/pilot controllers remain read-only. Neither release
+nor ordinary PR checks wait for this battery. The default-off pilot bridge
+runs the selected pushed workflow SHA without history authority:
+
+```powershell
+gh workflow run scale-verification.yml --repo geevensingh/org-explorer --ref YOUR_PUSHED_BRANCH -f rich_cohort_pilot=true -f cohort_ci_run_id=MAIN_CI_RUN_ID -f cohort_ci_run_attempt=1
+```
+
+The earlier `non_ui_cohort_pilot` is non-UI-only, never a full rich cohort.
+Original failed attempts and raw30-day evidence remain; no retry, diagnostic
+observation or canonical event rewrites those verdicts.
 
 Both rich worker commands require `-ExpectedRevision`, `-RunId` and
 `-RunAttempt` (the last two default to the current GitHub Actions environment).
@@ -123,7 +194,7 @@ selection, replays the actual controlled-host construction and Loaded handlers,
 exact saved Person/Team-note reading, subsequent Person restoration, grouped
 search and normal Closed without creating a native window. It does not replace
 the hosted rich lifecycle, change its 180-second readiness observation or extend
-the whole 660-second scale budget.
+the source-bound worker safety limit.
 
 Rich ordinary typing uses six predetermined inputs at nominal 250-ms spacing,
 not a new 60-ms stress deadline. Raw native request/observation arrays, nearest-rank
@@ -136,22 +207,34 @@ without further performance work. Their historical 100-ms `budgetMs` references
 remain, with `budgetEnforced: false` and `timingUse: informational`; every sample,
 percentile and functional usable-state assertion is retained. Ordinary
 durable-save p95 retains its 1,000-ms goal. On 2026-11-24 the owner approved a
-temporary 1,050-ms **enforced** ceiling only for these rich ordinary note saves
-in both `normal-executable` and `background-export`. The note result contract
-records `localDurability.goalMs: 1000`, `budgetMs: 1050`,
-`budgetEnforced: true`, `temporaryCeiling: true` and `timingUse: acceptance`.
+temporary 1,050-ms **enforced** ceiling only for these rich ordinary note saves.
+That original source policy remains historical. Approved v2/v3/v4 source rules
+use the1500ms inclusive ceiling in both `normal-executable` and
+`background-export`, with explicit goal/ceiling/policy metadata.
 `goalMet` is computed from the original nearest-rank p95 against 1,000 ms; an
 accepted p95 above the goal must report `goalMet: false`, not claim one-second
 success. The union recomputes p95 from all 21 raw samples and requires this exact
-policy metadata in both phases. At 1,050 ms it accepts; above it, it rejects.
-All commits must still be observed during continued typing. Profile saves,
-small-fixture note/first-commit one-second checks, queue-inclusive three-second
-stall, held-adoption capture proof and both 660-second worker budgets are
-unchanged. This is temporary acceptance pending later optimization/review, not
+source policy metadata in both phases: current1500ms is inclusive, while older
+1050ms verdicts are not reinterpreted. All commits must still be observed during
+continued typing. Ordinary/non-UI profile saves,
+small-fixture native note one-second checks, queue-inclusive three-second
+stall and held-adoption capture proof remain unchanged. Prefix900s and
+tail/non-UI660s safety limits are source-bound. This is approved acceptance, not
 informational-only durability or authority to increase another limit. Historical
 failed runs retain their original measurements and verdicts.
 Missing/incorrect UI, owner, writing or durability remains a failure within the
 original observations.
+
+The native note journey scopes its title, Markdown, identity and mode lookups
+to the same actual Person/Team note surface already used by its editor
+observation, instead of repeatedly searching the entire rich People window.
+Each lookup still reads the current provider and requests the same pattern;
+no property snapshot survives a later action. Creation, report/Manager
+navigation, continued typing, all 20/42/21 samples, independent full-store
+reopens and the original observation and worker budgets remain unchanged.
+Only isolated hosted execution can establish the resulting native runtime;
+compiled or in-memory checks cannot prove that it fits the source-bound
+900-second prefix or 660-second tail gate.
 
 The rich save clock starts before native input and runs through actual WPF
 post-Commit acknowledgment for the exact current owner/note/title/request.
@@ -220,10 +303,12 @@ Missing/locked interactive desktops and unavailable pixels are visible failures;
 never skip rendering, change shared-machine settings or launch local automation
 without separate permission.
 
-Non-UI performance and **each isolated rich UI worker** have their own
-**660-second whole-execution pass/fail budget**. The hosted
-watchdog allows thirteen minutes so termination, failure reporting and artifact
-upload can finish after a failed budget; the extra time cannot make the run pass.
+Current source policies give the **rich prefix a 900-second whole-execution
+pass/fail budget** and **tail/non-UI workers separate 660-second budgets**.
+The hosted watchdog allows thirty minutes for the prefix and thirteen minutes
+for tail/non-UI so termination, failure reporting and artifact upload can finish
+after a failed budget; the extra time cannot make the run pass.
+Original sources retain their 660-second prefix budget and thirteen-minute watchdog.
 `SCALE_STARTED_AT` begins before checkout/SDK setup;
 restore, builds, fixture generation, assertions and cleanup all count. These
 are execution bounds, not new latency thresholds or a baseline collection scheme.
@@ -235,8 +320,8 @@ historical measurements, not current command authority.
 
 ## Held fixture deadlines
 
-The owner-approved rich export fixture hold is bounded by the remaining original
-660-second whole-suite deadline, not a separate 180-second publisher timeout.
+The owner-approved rich export fixture hold is bounded by the remaining
+source-bound whole-worker deadline, not a separate 180-second publisher timeout.
 The runner passes that exact deadline to owned commands through process-only
 `SCALE_DEADLINE_AT` and immediately restores its caller's environment. The rich
 host rejects a missing/invalid deadline and an expired hold; no new full-duration
@@ -264,6 +349,12 @@ These observations use the real Directory-name editor's automation provider:
 visible in Edit and offscreen after Save, alongside the exact owner/value,
 enabled Edit action and Ready state. The layout-only `ProfileForm` StackPanel
 has no WPF automation peer and cannot be a native UI Automation target.
+Pending native profile observations first read the requested reading value.
+Until that exact value is onscreen, they do not fetch unrelated owner/Edit
+properties. Acceptance still requires fresh exact owner, enabled visible Edit,
+the original editor being offscreen and Ready; the value alone cannot pass.
+Every sample retains the original request clock, source-bound p95 gate and
+independent whole-profile/photo reopen without deducting observation cost.
 
 Only the fixture's synchronization cadence is controlled through its independent
 TimeProvider. Actual save-request/latency/three-second clocks remain real for
@@ -282,7 +373,7 @@ Each invocation marks a fresh root report `running` before execution and writes
 revision, expected revision, dirty/untracked state, selected tests/scenarios,
 outcome, timestamps and timings. Successful suite status requires all named work;
 missing/duplicate/partial results, failed assertions, skipped/cancelled/timed-out
-work, changed candidates, cleanup errors and exhausted budgets fail closed.
+work, changed candidates, unauthenticated cleanup errors and exhausted budgets fail closed.
 Interrupted reports remain incomplete, never an old passing result.
 While an owned command is running, atomically replaced reports publish a heartbeat
 every five seconds, its active command, and the most recent unmatched phase begin.
@@ -313,8 +404,13 @@ and original storage errors rather than silently accepting missing diagnostics.
 ## Diagnostic-only and tree investigations
 
 The direct scale workflow's `extended_observation` input is explicitly diagnostic.
-It requests observation for up to 900 seconds while retaining the original
-660-second per-worker verdict and thirteen-minute worker watchdog.
+It requests observation for up to900s while retaining source-bound acceptance.
+The supervisor records separate observation/acceptance deadlines and waits for
+the observation deadline. Extended-tail work can finish after660s within900s,
+but its failed exit and diagnostic result cannot become accepting completion.
+Normal tail remains660s; expired observation still terminates owned work.
+The earlier #130 prefix-only capture retained its original660s verdict under
+a900s observation/17-minute watchdog; it was not policy activation.
 Reports set `diagnosticOnly`, distinguish observed completion from the verdict,
 and never report candidate-verification success in this mode, even if observed
 completion is under 660 seconds. Its artifact name starts with
@@ -330,7 +426,8 @@ Automation item provider, requests realization/scrolling once, then observes
 visible geometry and real viewport movement before selecting and checking the
 destination Person. Realized-descendant enumeration alone cannot find a
 virtualized row. A timeout identifies the target and last observed geometry,
-viewport offset and selected email; it retains the existing 180-second bound.
+viewport offset and selected email; it now uses the temporary360s tree bound
+instead of the original180s.
 
 ## Pending-work rejection
 
@@ -360,3 +457,67 @@ Only fixture-owned future timers stop after sampling; its own publication and
 callbacks must finish before actual Closed and cleanup. This is not a required
 lane or native acceptance, and changes no editor/navigation/durability target,
 deadline, workload or existing scale selection.
+
+## Timing policy, identity and cleanup contracts
+
+`TimingPolicyPreview` is read-only, preserving all source policies and attempts;
+preview plus planning/publication is refused. Synthetic `TEST-...` range fixtures
+exercise three-to-five uncertainty paths, never live calibration. Current source
+rules distinguish correctness from green/yellow/red/unavailable timing; known
+rich goal misses within1500ms are yellow without inventing a reference. Serious
+relative blockers require complete comparable evidence and both relative/
+practical floors. Release consumes an existing trustworthy reference without
+waiting for collection or substituting historical data for fresh verification.
+
+`NonUiCohort.Tests.ps1` invokes `AutomaticBaselines.Tests.ps1 -SmokeOnly`; the
+explicit full contract does not become another required matrix.
+`-GateSnapshotDirectory <new folder> -GatePolicyVersion ci-timing-v4` exports
+real fixture publisher-produced records for `Release.Gates.Tests.ps1` or
+`LaneHealth.Tests.ps1 -TimingFixtureMetadata`. Real validators, isolated Git
+and release independence use controlled external effects, not production
+history or hosted timing.
+
+`-RichIdentityOnly`, `-RichIdentitySourceOnly` and `-RichNativeIdentityOnly`
+cover actual display/DPI and native tuples at planner, collector, publisher,
+history and release surfaces. A tuple must match the independently validated
+prefix handoff/tail receipt, not merely a nonblank string. Unavailable identity
+keeps raw success and prior immutable references, but cannot establish a key,
+promote or request replacement attempts. Required `LaneHealth.Tests.ps1` retains
+two representative standalone native negatives; explicit `-NativeIdentityOnly`
+selects the bounded history subset, not the full cohort matrix.
+`-LegacyNativeOnly` uses actual immutable255-produced old width/height/partial
+native records: original hashes, verdicts and Git blobs survive without
+comparison-eligibility upgrades.
+
+V4 permits only authenticated disposable-hosted post-verification native build
+housekeeping warnings. Original AccessDenied/path/unknown holder and failed
+deletion remain; this is not cleanup success. Intact raw/source/run/nonce proof,
+standard-root signature, actual supervised exit and original budget are
+mandatory. Local/shared/self-hosted scope, failed work, wrong targets, missing/
+invalid proof, malformed metadata and expired budgets stay failed.
+Build/DLL bytes are excluded, never TRX, metrics, phases, snapshots or
+cleanup/signature diagnostics.
+
+`HostedCleanup.Tests.ps1` holds a real x64 native image after controlled work,
+using controlled external certificate/TSA/GitHub inputs and actual signature
+verification/readers. `CleanupRecord.Tests.ps1` rejects missing v4 metadata and
+artifact-selected verification modes; `CleanupHistory.Tests.ps1` requires the
+retained non-UI report while preserving older versions. Signed historical paths
+are compared as metadata without requiring their drive. A separately signed
+absent-drive reader control retains exact path, failed housekeeping, raw counts
+and signature checks.
+
+For cross-step signing, the worker prepares unaccepted proof and exits first.
+Start observes its genuine native exit and matching receipt before returning;
+Complete requires original source/invocation/acceptance deadline and valid
+attestation. A live worker is never assumed to survive workflow-step boundaries.
+`ScaleWorkerStep.Tests.ps1` tests separate controllers, late diagnostic work,
+normal/expired deadlines and missing/failed/unsigned completion refusal.
+Preparing proof or waiting longer for diagnostic observation cannot accept it.
+
+The default-off `cleanup_signing_probe` is signing-only and baseline-ineligible:
+all workload/cohort/union jobs are skipped. Its bounded Windows worker uses
+narrow attestation permissions and candidate A/controller B identities.
+Trusted witnessed-time verification preserves real standard-root proof after
+certificate expiry; it neither waits for expiry nor manufactures acceptance.
+`CleanupSigning.Tests.ps1` controls external trust only in its test adapter.

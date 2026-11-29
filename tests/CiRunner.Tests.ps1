@@ -28,7 +28,8 @@ foreach ($case in @(
     . ([scriptblock]::Create($contractsAssignment.Extent.Text))
     if ($runDesktopContracts -ne $case.expected) { throw 'A required desktop companion command was dropped or duplicated.' }
 }
-$source = Get-Content (Join-Path $root 'eng\Run-CiLane.ps1') -Raw
+$source = (Get-Content (Join-Path $root 'eng\Run-CiLane.ps1') -Raw) +
+    (Get-Content (Join-Path $root 'eng\CoreContracts.ps1') -Raw)
 foreach ($required in @("'high-resolution'", "'--prepare-high-resolution'", "'--verify-standard-display'",
     "'--high-resolution'", 'HighResolutionScenarios.json', "'--verify-update-yield'", 'ImplementationBaseline.Tests.ps1')) {
     if (!$source.Contains($required)) { throw "Required CI execution is missing $required" }
@@ -38,13 +39,15 @@ $laneSwitch = $runner.Find({
     $node -is [Management.Automation.Language.SwitchStatementAst] -and $node.Condition.Extent.Text -eq '$Lane'
 }, $true)
 $coreClause = @($laneSwitch.Clauses | Where-Object { $_.Item1.Extent.Text -eq 'core' })[0].Item2
-$documentationCall = {
+$queueCall = {
     param($node)
     $node -is [Management.Automation.Language.CommandAst] -and
-        $node.CommandElements[0].Extent.Text -match 'TestingDocumentation\.Tests\.ps1'
+        $node.CommandElements[0].Extent.Text -ceq 'Invoke-CoreContracts'
 }
-if (@($coreClause.FindAll($documentationCall, $true)).Count -ne 1 -or
-    @($runner.FindAll($documentationCall, $true)).Count -ne 1) {
+. "$root\eng\CoreContracts.ps1"
+if (@($coreClause.FindAll($queueCall, $true)).Count -ne 1 -or
+    @($runner.FindAll($queueCall, $true)).Count -ne 1 -or
+    @((Get-CoreContractManifest $PSScriptRoot) | Where-Object name -CEQ 'TestingDocumentation.Tests.ps1').Count -ne 1) {
     throw 'Testing documentation fixtures and the real graph must run exactly once, only in the existing core lane.'
 }
 $uiScale = Get-Content (Join-Path $root 'eng\Run-UiScale.ps1') -Raw
@@ -58,33 +61,84 @@ $command = $runner.Find({
 }, $true)
 if (!$command) { throw 'Missing budgeted CI command.' }
 . ([scriptblock]::Create($command.Extent.Text))
+$companion = $runner.Find({
+    param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Invoke-CiCompanion'
+}, $true)
+if (!$companion) { throw 'Missing CI companion execution.' }
+. ([scriptblock]::Create($companion.Extent.Text))
 $budgetAssignment = $runner.Find({
     param($node)
     $node -is [Management.Automation.Language.AssignmentStatementAst] -and
         $node.Left.Extent.Text -eq '$ceilingSeconds'
 }, $true)
 if (!$budgetAssignment) { throw 'Missing CI lane budget selection.' }
+. "$root\eng\TimingPolicy.ps1"
+$desktopPolicy = Get-ApprovedDesktopTimingPolicy
+$highResolutionPolicyVersion = 'high-resolution-headroom-v2'
+$HighResolutionPartition = ''
 $results = Join-Path $root ('.ci-results\ci runner-' + [guid]::NewGuid().ToString('N'))
 $artifactBuild = Join-Path $results 'build output'
 $steps = [Collections.Generic.List[object]]::new()
 $index = 0
 $null = New-Item -ItemType Directory -Path $results
 try {
+    $companionSteps = [Collections.Generic.List[object]]::new()
+    'published component' | Set-Content -LiteralPath (Join-Path $results 'component.txt')
+    $component = Invoke-CiCompanion 'read-published-component' {
+        Get-Content -LiteralPath (Join-Path $results 'component.txt')
+    } $companionSteps
+    if ($component -cne 'published component' -or $companionSteps.Count -ne 1 -or
+        $companionSteps[0].status -cne 'Passed') {
+        throw 'A desktop companion lost its caller-owned published component path or successful receipt.'
+    }
+    $companionFailure = $null
+    try {
+        Invoke-CiCompanion 'reject-published-component' {
+            $component = Get-Content -LiteralPath (Join-Path $results 'component.txt')
+            throw "Rejected $component"
+        } $companionSteps
+    } catch { $companionFailure = $_ }
+    if (!$companionFailure -or $companionFailure.Exception.Message -cne 'Rejected published component' -or
+        $companionSteps.Count -ne 2 -or $companionSteps[1].status -cne 'Failed' -or
+        $companionSteps[0].status -cne 'Passed') {
+        throw 'A desktop companion lost its caller-owned path or initiating failure when retaining timing.'
+    }
+    Write-Host 'PASS: actual CI companions retain the caller-owned published path and independent success/failure receipts.'
     foreach ($Lane in @('desktop', 'high-resolution')) {
         . ([scriptblock]::Create($budgetAssignment.Extent.Text))
-        $started = [DateTimeOffset]::UtcNow.AddSeconds(-661)
+        $admittedSeconds = if ($Lane -eq 'high-resolution') { 901 } else { 661 }
+        $started = [DateTimeOffset]::UtcNow.AddSeconds(-$admittedSeconds)
         $previousSteps = $steps.Count
         Invoke-BudgetedDotnet restore @('restore', (Join-Path $root 'tests\OrgExplorer.Core.Tests'), '--locked-mode')
         if (!(Test-Path -LiteralPath (Join-Path $artifactBuild 'obj\OrgExplorer.Core.Tests\project.assets.json')) -or
             $steps.Count -ne $previousSteps + 1 -or $steps[$previousSteps].name -ne 'restore') {
             throw 'CI restore did not retain the complete artifacts path containing spaces.'
         }
-        Write-Host "PASS: $Lane work can continue after eleven minutes within its fifteen-minute budget."
+        Write-Host "PASS: $Lane work can continue at${admittedSeconds}s within its${ceilingSeconds}s budget."
     }
     Write-Host 'PASS: the actual budgeted CI runner preserves arguments containing spaces.'
+    $Lane = 'high-resolution'
+    $HighResolutionPartition = 'reading'
+    . ([scriptblock]::Create($budgetAssignment.Extent.Text))
+    $started = [DateTimeOffset]::UtcNow.AddSeconds(-901)
+    $previousSteps = $steps.Count
+    Invoke-BudgetedDotnet restore @('restore', (Join-Path $root 'tests\OrgExplorer.Core.Tests'), '--locked-mode')
+    if ($ceilingSeconds -ne 2000 -or $steps.Count -ne $previousSteps + 1 -or
+        $steps[$previousSteps].status -cne 'Passed') {
+        throw 'Reading could not continue beyond its former 900-second budget.'
+    }
+    $HighResolutionPartition = ''
     foreach ($Lane in @('core', 'filesystem', 'desktop', 'high-resolution')) {
+        $corePolicy = if ($Lane -eq 'core') {
+            Get-ApprovedCoreTimingPolicy (Get-SourceTimingPolicyVersion (git -C $root rev-parse HEAD).Trim() -Core)
+        } else { $null }
         . ([scriptblock]::Create($budgetAssignment.Extent.Text))
-        $expiredSeconds = if ($Lane -eq 'core') { 301 } elseif ($Lane -in @('desktop', 'high-resolution')) { 901 } else { 661 }
+        $expiredSeconds = if ($Lane -eq 'core') {
+            . "$root\eng\TimingPolicy.ps1"
+            (Get-ApprovedCoreTimingPolicy (Get-SourceTimingPolicyVersion (git -C $root rev-parse HEAD).Trim() -Core)).safetySeconds + 1
+        } elseif ($Lane -eq 'high-resolution') { 1801 } elseif ($Lane -eq 'desktop') { 901 } else { 661 }
         $started = [DateTimeOffset]::UtcNow.AddSeconds(-$expiredSeconds)
         $rejected = $false
         try {
@@ -93,9 +147,9 @@ try {
             if ($_.Exception.Message -ne 'The lane budget (including setup) is exhausted.') { throw }
             $rejected = $true
         }
-        if (!$rejected -or $steps.Count -ne 2) { throw "Expired $Lane work was not rejected before launch." }
+        if (!$rejected -or $steps.Count -ne 3) { throw "Expired $Lane work was not rejected before launch." }
     }
-    Write-Host 'PASS: both desktop lanes reject work after fifteen minutes; core and filesystem deadlines remain unchanged.'
+    Write-Host 'PASS: ordinary desktop expires at900s, high-resolution context at1800s and reading at2000s; core/filesystem unchanged.'
     $started = [DateTimeOffset]::UtcNow
     $failed = $false
     try { Invoke-BudgetedDotnet failed-command @('test', '--not-a-supported-option') }
@@ -131,20 +185,28 @@ try {
     }
     $fixture = Join-Path $results 'partition-fixture'
     New-Item -ItemType Directory -Path (Join-Path $fixture 'eng'), (Join-Path $fixture 'tests') -Force | Out-Null
-    foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1')) {
+    foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1', 'CoreContracts.ps1', 'TimingPolicy.ps1',
+        'desktop-timing-policy.json', 'high-resolution-timing-policy.json')) {
         Copy-Item -LiteralPath (Join-Path $root "eng\$name") -Destination (Join-Path $fixture "eng\$name")
     }
     foreach ($name in @('DesktopScenarios.json', 'DesktopPartitions.json',
         'HighResolutionScenarios.json', 'HighResolutionPartitions.json')) {
         Copy-Item -LiteralPath (Join-Path $root "tests\$name") -Destination (Join-Path $fixture "tests\$name")
     }
+    git -C $fixture init --quiet -b main
+    git -C $fixture add .
+    git -C $fixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Source-bound native timing fixture'
+    if ($LASTEXITCODE -ne 0) { throw 'Native timing fixture source could not be committed.' }
     $previousDirectory = Get-Location
     $previousStarted = $env:LANE_STARTED_AT
+    $previousRevision = $env:GITHUB_SHA
     $previousDesktopResults = $env:DESKTOP_RESULTS_DIRECTORY
     $previousTiming = $env:SCALE_TIMING_FILE
     try {
+        $env:GITHUB_SHA = (git -C $fixture rev-parse HEAD).Trim()
         foreach ($partition in @('reading', 'context')) {
-            $env:LANE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-901).ToString('O')
+            $expectedCeiling = if ($partition -ceq 'reading') { 2000 } else { 1800 }
+            $env:LANE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-($expectedCeiling + 1)).ToString('O')
             $rejected = $false
             try { & (Join-Path $fixture 'eng\Run-CiLane.ps1') high-resolution -HighResolutionPartition $partition }
             catch {
@@ -154,7 +216,7 @@ try {
             $metadata = Get-Content -LiteralPath (Join-Path $fixture ".ci-results\high-resolution-$partition\execution.json") -Raw |
                 ConvertFrom-Json
             if (!$rejected -or $metadata.lane -cne 'high-resolution' -or $metadata.partition -cne $partition -or
-                $metadata.complete -or $metadata.ceilingSeconds -ne 900 -or $metadata.executionSeconds -le 900 -or
+                $metadata.complete -or $metadata.ceilingSeconds -ne $expectedCeiling -or $metadata.executionSeconds -le $expectedCeiling -or
                 @($metadata.steps).Count -ne 0) {
                 throw 'A high-resolution partition did not retain its isolated results and expired-deadline failure.'
             }
@@ -162,10 +224,12 @@ try {
     } finally {
         Set-Location -LiteralPath $previousDirectory
         $env:LANE_STARTED_AT = $previousStarted
+        $env:GITHUB_SHA = $previousRevision
         $env:DESKTOP_RESULTS_DIRECTORY = $previousDesktopResults
         $env:SCALE_TIMING_FILE = $previousTiming
     }
     Write-Host 'PASS: failed command metadata stays failed and desktop partitioning cannot alter another lane.'
+    & "$PSScriptRoot\CoreContracts.Tests.ps1"
 } finally {
     Remove-Item -LiteralPath $results -Recurse -Force
 }

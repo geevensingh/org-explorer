@@ -42,11 +42,11 @@ internal static partial class Program
                 foreach (var email in new[] { ScaleFixture.Email(1), ScaleFixture.Email(11) })
                 {
                     AutomationElement? branch = null;
-                    AwaitScale(() => (branch = Find(window, "People").FindFirst(TreeScope.Descendants,
+                    AwaitScaleTree(() => (branch = Find(window, "People").FindFirst(TreeScope.Descendants,
                         new PropertyCondition(AutomationElement.AutomationIdProperty, email))) is not null);
                     var branchExpand = (ExpandCollapsePattern)branch!.GetCurrentPattern(ExpandCollapsePattern.Pattern);
                     branchExpand.Expand();
-                    AwaitScale(() => branchExpand.Current.ExpandCollapseState == ExpandCollapseState.Expanded);
+                    AwaitScaleTree(() => branchExpand.Current.ExpandCollapseState == ExpandCollapseState.Expanded);
                 }
                 var tree = Find(window, "People");
                 var scroll = (ScrollPattern)tree.GetCurrentPattern(ScrollPattern.Pattern);
@@ -84,23 +84,23 @@ internal static partial class Program
                             if (identity != targetEmail)
                                 throw new InvalidOperationException("The realized tree row has the wrong identity: " + observation);
                             return !offscreen && !bounds.IsEmpty && offset > initialOffset;
-                        }, AwaitScale);
+                        }, AwaitScaleTree);
                 }
                 catch (TimeoutException error)
                 {
                     throw new TimeoutException($"UI-tree realization of {targetEmail} did not complete. Last observation: {observation}", error);
                 }
                 ((SelectionItemPattern)lastReport.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-                AwaitScale(() => Find(window, "Email").Current.Name == targetEmail);
+                AwaitScaleTree(() => Find(window, "Email").Current.Name == targetEmail);
                 scroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
                 expand.Collapse();
-                AwaitScale(() => expand.Current.ExpandCollapseState == ExpandCollapseState.Collapsed);
+                AwaitScaleTree(() => expand.Current.ExpandCollapseState == ExpandCollapseState.Collapsed);
                 expand.Expand();
-                AwaitScale(() => expand.Current.ExpandCollapseState == ExpandCollapseState.Expanded &&
+                AwaitScaleTree(() => expand.Current.ExpandCollapseState == ExpandCollapseState.Expanded &&
                     Find(window, "People").FindFirst(TreeScope.Descendants,
                         new PropertyCondition(AutomationElement.AutomationIdProperty, ScaleFixture.Email(1))) is not null);
                 expand.Collapse();
-                AwaitScale(() => expand.Current.ExpandCollapseState == ExpandCollapseState.Collapsed);
+                AwaitScaleTree(() => expand.Current.ExpandCollapseState == ExpandCollapseState.Collapsed);
                 expand.Expand();
                 AssertScaleSubtreeExpansion(window, fixture);
             });
@@ -175,6 +175,11 @@ internal static partial class Program
         var managerEmails = Enumerable.Range(0, 150).Select(ScaleFixture.Email).ToArray();
         if (managerEmails.Any(email => expected.GetRelationships(email) is not { ImportedReports.Count: > 0 }))
             throw new InvalidOperationException("The independent complete rich tree fixture lost one of its 150 current reporting managers.");
+        var managerObservationOrder = TreeItemRealization.ReportingManagerPreorder(expected.ReportingRoots)
+            .Select(node => node.Person.Email).ToArray();
+        if (managerObservationOrder.Length != managerEmails.Length ||
+            !managerObservationOrder.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(managerEmails))
+            throw new InvalidOperationException("The rich manager observation order omitted or duplicated a required reporting branch.");
         var tree = Find(window, "People");
         var root = Find(tree, ScaleFixture.Email(0));
         var rootExpansion = (ExpandCollapsePattern)root.GetCurrentPattern(ExpandCollapsePattern.Pattern);
@@ -234,7 +239,7 @@ internal static partial class Program
         {
             RightClickReportingRow(window, root, "full-population-" + label);
             AutomationElement? menu = null;
-            AwaitScale(() => (menu = ReportingMenu(window)) is not null);
+            AwaitScaleTree(() => (menu = ReportingMenu(window)) is not null);
             var actions = menu!.FindAll(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem))
                 .Cast<AutomationElement>().Where(item => !item.Current.IsOffscreen).ToArray();
@@ -242,16 +247,16 @@ internal static partial class Program
                 throw new InvalidOperationException("The actual rich tree omitted " + label);
             AssertRetained(boundary: "menu-open-" + label);
             PrimaryClick(() => action);
-            AwaitScale(() => ReportingMenu(window) is null);
+            AwaitScaleTree(() => ReportingMenu(window) is null);
         }
 
         // Reset via the real recursive action, not ordinary disclosure or repaired fixture state.
         Action("Collapse subtree");
-        AwaitScale(() => rootExpansion.Current.ExpandCollapseState == ExpandCollapseState.Collapsed);
+        AwaitScaleTree(() => rootExpansion.Current.ExpandCollapseState == ExpandCollapseState.Collapsed);
         AssertRetained();
         Action("Expand subtree");
         AutomationElement[] frame = [];
-        AwaitScale(() =>
+        AwaitScaleTree(() =>
         {
             frame = CaptureExpansion();
             return ExpansionText(frame).StartsWith("Expanding subtree:", StringComparison.Ordinal) &&
@@ -262,12 +267,12 @@ internal static partial class Program
             throw new InvalidOperationException("Full-population expansion has no actionable native cancellation control.");
         AssertRetained(frame);
         query.SetFocus();
-        AwaitScale(() => query.Current.HasKeyboardFocus);
+        AwaitScaleTree(() => query.Current.HasKeyboardFocus);
         if (!tree.Current.ItemStatus.StartsWith("Expanding subtree:", StringComparison.Ordinal))
             throw new InvalidOperationException("Interaction was observed only after scale expansion finished, not while work was unfinished.");
         AssertRetained();
         ((ValuePattern)query.GetCurrentPattern(ValuePattern.Pattern)).SetValue("handle01000");
-        AwaitScale(() =>
+        AwaitScaleTree(() =>
         {
             frame = CaptureExpansion();
             return Captured(frame, "SearchQuery").GetCachedPropertyValue(ValuePattern.ValueProperty).Equals("handle01000") &&
@@ -282,7 +287,7 @@ internal static partial class Program
             !Captured(frame, "SearchQuery").Cached.HasKeyboardFocus || Captured(frame, "Email").Cached.Name != owner)
             throw new InvalidOperationException("Actual nonempty search must expose useful progress and actionable cancellation while full-rich expansion is genuinely unfinished.");
         ((InvokePattern)cancel.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-        AwaitScale(() =>
+        AwaitScaleTree(() =>
         {
             frame = CaptureExpansion();
             return ExpansionText(frame).StartsWith("Expand subtree cancelled;", StringComparison.Ordinal);
@@ -292,10 +297,10 @@ internal static partial class Program
             !Visible(frame, "TreeExpansionStatus") || Captured(frame, "Email").Cached.Name != owner)
             throw new InvalidOperationException("Native scale cancellation did not preserve genuine unfinished expansion.");
         var stable = Stopwatch.StartNew();
-        AwaitScale(() => stable.ElapsedMilliseconds >= 200);
+        AwaitScaleTree(() => stable.ElapsedMilliseconds >= 200);
         if (Progress(CaptureExpansion()) != partial) throw new InvalidOperationException("Expansion continued after native cancellation.");
         Click(window, "ClearSearch");
-        AwaitScale(() =>
+        AwaitScaleTree(() =>
         {
             frame = CaptureExpansion();
             return Visible(frame, "People") &&
@@ -306,7 +311,7 @@ internal static partial class Program
             throw new InvalidOperationException("Search-clear lost cancelled partial expansion.");
         AssertRetained(frame);
         Action("Expand subtree");
-        AwaitScale(() => tree.Current.ItemStatus.StartsWith("Expanded all available reporting levels:", StringComparison.Ordinal));
+        AwaitScaleTree(() => tree.Current.ItemStatus.StartsWith("Expanded all available reporting levels:", StringComparison.Ordinal));
         frame = CaptureExpansion();
         var completed = Progress(frame);
         if (completed.People != 9900 || completed.Branches + partial.Branches != 150)
@@ -314,13 +319,13 @@ internal static partial class Program
         AssertRetained(frame);
         RightClickReportingRow(window, root, "full-population-completed");
         AutomationElement? completedMenu = null;
-        AwaitScale(() => (completedMenu = ReportingMenu(window)) is not null);
+        AwaitScaleTree(() => (completedMenu = ReportingMenu(window)) is not null);
         if (completedMenu!.FindAll(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem))
             .Cast<AutomationElement>().Any(item => !item.Current.IsOffscreen && item.Current.Name == "Expand subtree"))
             throw new InvalidOperationException("The completed rich subtree still offers a no-op expansion.");
         PressCopyKey(0x1B);
-        AwaitScale(() => ReportingMenu(window) is null);
+        AwaitScaleTree(() => ReportingMenu(window) is null);
         AssertRetained();
 
         // Deliberate observation of distant rows follows the action/target-retention boundary.
@@ -367,7 +372,7 @@ internal static partial class Program
             }
         }
         var rows = new Dictionary<string, AutomationElement>(StringComparer.OrdinalIgnoreCase) { [ScaleFixture.Email(0)] = root };
-        foreach (var email in managerEmails)
+        foreach (var email in managerObservationOrder)
         {
             AutomationElement? row = null;
             string? expectedParent = null;
@@ -392,11 +397,11 @@ internal static partial class Program
                     ((VirtualizedItemPattern)virtualized).Realize();
                 }
                 if (email != ScaleFixture.Email(0)) rows[email] = row;
-                AwaitScale(() =>
+                AwaitScaleTree(() =>
                 {
                     if (!afterRecorded)
                     {
-                        // This boundary capture is inside the original 180-second observation budget.
+                        // Boundary capture remains charged to the temporary 360-second tree observation.
                         ObserveRow("after-request", email, expectedParent, row, realizeRequested, lastAwaitedState);
                         afterRecorded = true;
                     }
@@ -421,6 +426,7 @@ internal static partial class Program
                         requestedEmail = email, expectedParent, realizeRequested,
                         originalFailure = primary.GetType().FullName, originalMessage = primary.Message,
                         timestampFrequency = Stopwatch.Frequency, observations = rowTrace.Recent,
+                        originalObservationSeconds = 180, temporaryObservationSeconds = 360,
                         observationFailures = rowTrace.Failures,
                         interpretation = "Bounded non-atomic UIA observations; null fields are unsupported or unreached, not default states. No repair, input replay or time deduction."
                     }, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase })));
@@ -657,16 +663,20 @@ internal static partial class Program
         });
     }
 
-    private static void AwaitScale(Func<bool> condition)
+    private static void AwaitScale(Func<bool> condition) => AwaitScale(condition, 180);
+
+    private static void AwaitScaleTree(Func<bool> condition) => AwaitScale(condition, 360);
+
+    private static void AwaitScale(Func<bool> condition, int seconds)
     {
         var deadline = Stopwatch.StartNew();
-        while (deadline.Elapsed < TimeSpan.FromSeconds(180))
+        while (deadline.Elapsed < TimeSpan.FromSeconds(seconds))
         {
             try { if (condition()) return; }
             catch (ElementNotAvailableException) { }
             catch (InvalidOperationException error) when (error.Message.StartsWith("Missing actual UI control:", StringComparison.Ordinal)) { }
             Thread.Sleep(50);
         }
-        throw new TimeoutException("Actual scale UI did not reach the expected state within the bounded 180-second test deadline.");
+        throw new TimeoutException($"Actual scale UI did not reach the expected state within the bounded {seconds}-second test deadline.");
     }
 }

@@ -2,6 +2,7 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using Microsoft.Win32;
 using OrgExplorer.Workflow;
 
@@ -452,7 +453,16 @@ public partial class MainWindow : Window
     }
     private void RestoreTreeItem(object sender, RoutedEventArgs e)
     {
-        if (sender is not TreeViewItem item || item.DataContext is not ReportingNode node) return;
+        if (sender is TreeViewItem item && item.IsDescendantOf(PeopleList))
+            RestoreTreeItem(item, restoreSelection: true);
+    }
+    private void RestoreTreeItem(TreeViewItem item, bool restoreSelection)
+    {
+        if (item.DataContext is not ReportingNode node) return;
+        var expanded = expandedPeople.Contains(node.Person.Email);
+        // WPF reapplies saved values, or discards uncached local values, during preparation.
+        if (ItemsControl.ItemsControlFromItemContainer(item) is IContainItemStorage storage)
+            storage.StoreItemValue(node, TreeViewItem.IsExpandedProperty, expanded);
         if (!treeRestorers.TryGetValue(item, out _))
         {
             treeRestorers.Add(item, new object());
@@ -471,8 +481,9 @@ public partial class MainWindow : Window
         loading = true;
         try
         {
-            item.IsExpanded = expandedPeople.Contains(node.Person.Email);
-            item.IsSelected = string.Equals(node.Person.Email, selectedEmail, StringComparison.OrdinalIgnoreCase);
+            item.IsExpanded = expanded;
+            if (restoreSelection)
+                item.IsSelected = string.Equals(node.Person.Email, selectedEmail, StringComparison.OrdinalIgnoreCase);
         }
         finally { loading = wasLoading; }
     }
@@ -485,7 +496,8 @@ public partial class MainWindow : Window
     private void ExpandPerson(object sender, RoutedEventArgs e)
     {
         if (!loading && ReferenceEquals(sender, e.OriginalSource) &&
-            e.OriginalSource is TreeViewItem { DataContext: ReportingNode node })
+            e.OriginalSource is TreeViewItem { DataContext: ReportingNode node } item &&
+            item.IsDescendantOf(PeopleList))
         {
             CancelOutstandingTreeExpansion();
             expandedPeople.Add(node.Person.Email);
@@ -495,7 +507,8 @@ public partial class MainWindow : Window
     private void CollapsePerson(object sender, RoutedEventArgs e)
     {
         if (!loading && ReferenceEquals(sender, e.OriginalSource) &&
-            e.OriginalSource is TreeViewItem { DataContext: ReportingNode node })
+            e.OriginalSource is TreeViewItem { DataContext: ReportingNode node } item &&
+            item.IsDescendantOf(PeopleList))
         {
             CancelOutstandingTreeExpansion();
             expandedPeople.Remove(node.Person.Email);

@@ -6,6 +6,39 @@ Open this reference when changing complete logical snapshots, publication truth,
 
 For local Commit and unresolved receipts, read [storage and recovery](workspace-storage-recovery.md). For latest-publication close guards, read [opening and exit](workspace-opening-exit.md). For held reviewed Apply, read [Import and producer verification](import-and-producer.md). For explicit rich-scale selection and budgets, read [scale contracts](scale-verification.md#separate-scale-commands-and-results).
 
+## Favorites ordering in complete snapshots
+
+`WorkspaceSnapshotTests` supplies #143's exact-order interchange-2
+publication/adoption/reopen, initialized-empty and supported unordered
+interchange-1 initialization (including equal-name input ties), pre-transport
+local continuation, pristine Join and unresolved-receipt recovery. It retains
+independently expected private notes, Team names, photos, history and Import
+replay alongside exact unsorted identity sequences. Whole-version choice
+selects and later restores complete competing arrangements; malformed, changed
+and future delivery retains the previous order/content and provider bytes before
+deliberate repair/retry. Existing retained-writing, actual adoption Commit failure
+and provider-outage cases also observe ordered Favorites. Cold read-only WAL cases
+cover deferred pre-transport initialization and explicit recovery.
+Future local publication metadata refuses both reopen and commit-time downgrade.
+The pristine Join regression covers both an initialized empty ordering table and
+`Fixtures\workspace-sqlite-v3-pristine-87c6ade.zip`, the unchanged, cleanly closed
+empty store created through `ApplicationWorkflow.CreateFileBacked().OpenWorkspace`
+at pinned main `87c6adeacaef6de440fcf344900e8f23a8571f10`. The original fixture
+has no Favorites-order or synchronization tables and independently reopened and
+Joined a complete snapshot on that revision. It is not a modern store with
+ordering removed or a main-database-only copy of active WAL state. Its original
+seed revision is `1f32abe5-7cc4-4d72-8722-b3edf1c564a3`. Both cases retain that
+revision through initialization/reopen, then publicly Join and adopt the exact
+ordered snapshot and private writing without changing provider bytes. Pending
+Join cases also reopen supported old seeds with a configured folder and retain
+their original revision through reconfiguration and adoption.
+The existing complete-state handoff hashes the unsorted Favorites identity
+sequence as well as Person/private content, and its ordinary fictitious-file cases
+retain a nonalphabetical arrangement after independent public Join/reopen.
+
+For local refusal and initialization evidence, read [Favorites storage](workspace-storage-recovery.md#favorites-ordering-and-initialization).
+For preview invalidation during Sync, read [stale Import previews](import-and-producer.md#favorites-and-stale-preview-rejection).
+
 ## Fresh publication validation and close-preparation boundaries
 
 Only the normal-close preparation wrapper requires the pre-operation head to
@@ -128,7 +161,11 @@ reading. `heldAdoption` records the real phase/action timestamps and boundaries;
 no busy-time extension or new latency claim is used.
 The native driver prepares only actual control/pattern references before starting
 Sync now. It does not cache ready values: post-request adoption phase and disabled
-Sync now are observed first. Before the one input, fresh exact Avery identity and
+Sync now are observed first. Its one Edit-profile request follows that admission;
+the editable provider is discovered only after the real editor opens. A clean
+pre-request session is not the post-seal draft being proved and must not stand in
+for it. Editor discovery and all later actions remain inside the same unchanged
+one-second held-Commit horizon. Before the one input, fresh exact Avery identity and
 heading must both be visible with finite positive bounds; JobTitle must be enabled,
 onscreen, finite positive size and expose a supported writable ValuePattern with
 actual `IsReadOnly=false`. Fresh post-input owner/heading/editor/value observations
@@ -338,9 +375,11 @@ failure cannot pass the scenario; primary plus sidecar/cleanup/reporting failure
 must preserve attribution and confirm actual owned-child termination before test
 safety cleanup. These are runner/process checks, not visible WPF reproduction.
 This controlled owned-host evidence is not normal-EXE latency, provider delivery
-or the rich 10,000-Person/background-export proof retained by #100. Both desktop
-900-second budgets, all previous assertions/size matrices and all p95 targets
-remain unchanged; compiling the tail is not hosted acceptance.
+or the rich 10,000-Person/background-export proof retained by #100. All previous
+assertions/size matrices and all p95 targets remain unchanged. Ordinary desktop
+retains900s; high-resolution reading retains upstream2000s and context has
+temporary1800s headroom under the
+[source-bound CI policy](ci-and-artifacts.md). Compiling the tail is not hosted acceptance.
 
 ## Deliberate whole-version choice and retained recovery data
 

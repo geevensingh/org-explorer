@@ -80,6 +80,10 @@ without a remembered Workspace. Launch fails closed without an explicit absolute
 settings directory, so no fixture falls back to the workstation owner's actual
 preferences or Workspace. Repeated launches within one scenario deliberately
 share only that scenario's settings to exercise durable reopening.
+The SQLite Workspace journey's nested settings directory independently receives
+the same startup-update opt-out. Changing settings scopes must not silently
+restore the production-update default; this preparation preserves existing
+Workspace preference bytes and does not change the controlled update scenarios.
 
 For investigation, append one name to the harness command, not the app
 (`profile-journey`, for example). Older `migration`, `--search-favorites`,
@@ -102,7 +106,9 @@ email/context. Explicit rejection paths invoke once, assert retained owner,
 selection/draft and actionable status, and never retry their way into success.
 Pending and in-progress messages must explain waiting; failures require
 retry/discard. Poll bounded eventual states; keep existing 20-second smoke and
-180-second scale limits. Photo/initials visibility and geometry poll within that
+180-second general scale limits; only rich tree readiness/subtree expansion
+uses temporary360s headroom, as recorded in [scale verification](scale-verification.md).
+Photo/initials visibility and geometry poll within that
 existing smoke bound; persistent mismatches report the last observed geometry.
 Missing desktop pixels or failed capture still fail explicitly rather than
 being retried as layout. Remote content is never fetched just to render notes or
@@ -149,6 +155,13 @@ readback for every sample. This is neither offscreen rendering nor a reduced pre
 Feedback reads request name, offscreen state and bounds together in a fresh UIA cache
 snapshot per observation; no metadata is reused across gestures, and the same actual
 desktop-pixel check still proves rendering.
+
+Historical Capture evidence requests each disclosure expansion once, then finds
+its exact child/provider inside the existing20-second readiness wait. A delayed
+child cannot race an unguarded immediate lookup; permanent absence and expansion
+refusal remain failures. Read-only capture/batch/version and actual clipboard
+assertions remain. Controlled delayed-discovery/absence/provider-refusal cases
+do not replace the hosted native journey.
 
 ## Clipboard observation
 
