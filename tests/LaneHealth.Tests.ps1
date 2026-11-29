@@ -633,12 +633,14 @@ try {
         Assert ($record.validation -ceq 'success' -and $record.measurements.executionSeconds -eq 100 -and
             $record.measurements.headroomSeconds -eq 800) "$lane did not validate the real complete native selection."
     }
+    . "$root\eng\LaneHealth.ps1"
     $readingPath = Join-Path $evidence 'high-resolution-reading-attempt-1\execution.json'
     $reading = Get-Content $readingPath -Raw | ConvertFrom-Json -AsHashtable
     $reading.ceilingSeconds = 2000; $reading.executionSeconds = 1000
     $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
     $global:LaneHealthFixture.activeDesktopPolicy = $true
     $extended = @((Observe).records | Where-Object lane -CEQ 'high-resolution-reading')[0]
+    Set-TimingPolicyEvaluation $extended -PolicyVersion ci-timing-v4
     Assert ($extended.validation -ceq 'success' -and $extended.originalPolicy -ceq 'desktop-reading-safety-v2' -and
         $extended.measurements.headroomSeconds -eq 1000 -and
         $extended.timingEvaluation.metrics.executionSeconds.limit -eq 2000 -and
@@ -646,6 +648,7 @@ try {
     $reading.executionSeconds = 2000.1
     $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
     $expiredReading = @((Observe).records | Where-Object lane -CEQ 'high-resolution-reading')[0]
+    Set-TimingPolicyEvaluation $expiredReading -PolicyVersion ci-timing-v4
     Assert ($expiredReading.validation -cne 'success' -and $expiredReading.timingEvaluation.blocking -and
         $expiredReading.timingEvaluation.health -ceq 'red') 'Reading could exceed its approved2000s safety limit.'
     $global:LaneHealthFixture.activeDesktopPolicy = $false

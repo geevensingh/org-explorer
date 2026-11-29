@@ -183,18 +183,25 @@ try {
     }
     $fixture = Join-Path $results 'partition-fixture'
     New-Item -ItemType Directory -Path (Join-Path $fixture 'eng'), (Join-Path $fixture 'tests') -Force | Out-Null
-    foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1', 'CoreContracts.ps1', 'TimingPolicy.ps1')) {
+    foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1', 'CoreContracts.ps1', 'TimingPolicy.ps1',
+        'desktop-timing-policy.json')) {
         Copy-Item -LiteralPath (Join-Path $root "eng\$name") -Destination (Join-Path $fixture "eng\$name")
     }
     foreach ($name in @('DesktopScenarios.json', 'DesktopPartitions.json',
         'HighResolutionScenarios.json', 'HighResolutionPartitions.json')) {
         Copy-Item -LiteralPath (Join-Path $root "tests\$name") -Destination (Join-Path $fixture "tests\$name")
     }
+    git -C $fixture init --quiet -b main
+    git -C $fixture add .
+    git -C $fixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Source-bound native timing fixture'
+    if ($LASTEXITCODE -ne 0) { throw 'Native timing fixture source could not be committed.' }
     $previousDirectory = Get-Location
     $previousStarted = $env:LANE_STARTED_AT
+    $previousRevision = $env:GITHUB_SHA
     $previousDesktopResults = $env:DESKTOP_RESULTS_DIRECTORY
     $previousTiming = $env:SCALE_TIMING_FILE
     try {
+        $env:GITHUB_SHA = (git -C $fixture rev-parse HEAD).Trim()
         foreach ($partition in @('reading', 'context')) {
             $expectedCeiling = if ($partition -ceq 'reading') { 2000 } else { 900 }
             $env:LANE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-($expectedCeiling + 1)).ToString('O')
@@ -215,6 +222,7 @@ try {
     } finally {
         Set-Location -LiteralPath $previousDirectory
         $env:LANE_STARTED_AT = $previousStarted
+        $env:GITHUB_SHA = $previousRevision
         $env:DESKTOP_RESULTS_DIRECTORY = $previousDesktopResults
         $env:SCALE_TIMING_FILE = $previousTiming
     }
