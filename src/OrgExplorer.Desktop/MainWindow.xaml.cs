@@ -328,6 +328,8 @@ public partial class MainWindow : Window
             if (OpenPerson(preparedContext.Person, navigation: false))
             {
                 pendingPeopleRevealEmail = prepared;
+                // Opening owns focus even when the restored row is realized later.
+                pendingPeopleRevealFocus = !openingViewPending;
                 presentContext = true;
             }
         }

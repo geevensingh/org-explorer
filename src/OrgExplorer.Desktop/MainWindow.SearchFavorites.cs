@@ -238,6 +238,7 @@ public partial class MainWindow
             ShowArchivedPeople.IsChecked = workflow.PeopleNavigation.ArchivedPeopleVisible;
             expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
             pendingPeopleRevealEmail = result.Person.Email;
+            pendingPeopleRevealFocus = true;
             peopleBrowseRequest++;
             UpdatePeopleNavigation();
             if (wideWorkspace) RevealSelectedPerson();

@@ -31,6 +31,15 @@ before testing its deliberate reopening and focus destination. The compiled
 retained-note picker contract requires Explorer itself to be visible after a
 rejected switch, not just unchanged text on collapsed controls.
 
+The held-opening compiled case also arranges the actual wide layout at the
+1024 x 728 viewport derived from the captured screen bounds, uses the shared
+restoration observation with the real Email automation peer, and settles queued work before checking the
+selected realized Person row and Search logical focus. Opening-origin row
+reveal retains selection and scrolling without superseding the opening view's
+focus destination; explicit accepted search still requests row focus.
+This reproduces the delayed logical-focus competition, not native keyboard
+focus or the identity of an unspecified target in a partial hosted trace.
+
 The existing hosted `compatibility-settings` journey also requires first-run
 Settings and a representative native opening host using the same compiled
 MainWindow and real SQLite workflow. It holds the actual read while checking
@@ -46,81 +55,6 @@ chrome before interacting with Explorer.
 This first unmerged slice intentionally has no Cancel control. Cooperative
 cancellation and full Settings recovery remain later slices of #170, not
 capabilities claimed by these checks.
-
-### Temporary forensic focus collection (DEBUG-171-focus)
-
-This fixture-only collection is for one coordinator-inspected hosted run against
-the preserved failing functional source base
-`d104c6bc3d2149f871c17a8f8833d2c02de046e3`, not newer main or shipping acceptance.
-It investigates the Search `HasKeyboardFocus` timeout in hosted run
-[46203586218, attempt 1](https://github.com/geevensingh/org-explorer/actions/runs/46203586218).
-Preparation does not authorize push, dispatch, integration merge or local native
-execution. The coordinator selects the exact diagnostic revision and dispatches
-the existing `compatibility-settings` scenario once; all original assertions,
-selections, the 20-second focus wait and whole-lane safety budgets remain intact.
-
-The original native predicate executes once per existing poll and retains its
-exceptions. Additional fresh Search enabled/focusable/offscreen/bounds reads are
-diagnostic only. The owned fixture observes public WPF activation, logical and
-keyboard focus, opening visibility and existing phase boundaries without another
-focus/activation/input action or synchronous cross-thread WPF query per poll.
-Subjects are only Search, Copy, other-owned or outside; no unrelated names,
-Person/note content, exception messages or diagnostic paths are retained.
-
-Each producer stores at most 256 samples and explicit overflow/fault counts.
-The single owned WPF publisher uses immutable 2,048-byte slots in a
-526,400-byte shared-section view; OS mapping alignment is not payload capacity.
-No capture lock spans provider reads, WPF work, hashing, transport or output.
-Producers record QPC frequency/timestamps, UTC anchors, thread/process identity,
-hash duration, predicate/additional-read/recording costs, transport probe costs
-and outcome reader/output costs. Probe costs are inclusive (nested measurements
-overlap) and exclude final measurement-publication bookkeeping; do not add these
-overlapping clocks or deduct any cost from functional deadlines.
-
-The parent begins an asynchronous owned-child stderr drain at launch. Its fixed
-128-character read buffer and 2,048-character terminal-line buffer retain only a
-validated `DEBUG-171-focus-terminal` record; other/raw/private, oversized,
-duplicate or malformed output is counted, not forwarded. Child terminal output
-is attempted once **after** all collector mapped resources are disposed, and
-includes sanitized late fault/overflow counters and the full producer binding.
-The owned fixture uses diagnostic exit code 171 if this terminal write fails,
-even after delivering a full line; this is collection evidence, not a replacement
-for the parent's original functional verdict. Original nonzero app exits remain.
-
-After the original release/stop/close operations, the parent reads one mapped
-prefix and performs its original disposal; it adds no poll, retry, stream wait
-or extended deadline. Final emission snapshots the terminal observer after
-collector disposal. Schema-2 completeness requires observed EOF, an actual owned
-child exit code zero and matching terminal/prefix producer bindings. Unavailable,
-pending, faulted, unpublished, nonzero-exit or discarded output stays incomplete;
-forced termination or a reader not yet finished within original cleanup can
-therefore leave a useful trace explicitly incomplete. Reader elapsed ticks
-include asynchronous pipe waiting; parsing ticks are separate observation cost.
-
-The parent attempts one `*-DEBUG-171-focus.json` result beside the existing
-scenario diagnostics, never in product output. Require that JSON **and**
-its `DEBUG-171-focus` emission confirmation with matching functional verdict;
-missing confirmation or any later output/disposal fault makes collection
-incomplete. Inspect its actual `GITHUB_SHA`, run/attempt, owned fixture identity
-and matching parent/loaded-product-assembly SHA-256 binding against the dispatched
-candidate. Source-base preservation does not imply bitwise-identical builds.
-Samples and bindings require explicit schema clock/thread/provenance fields;
-zero/invalid timestamps or thread IDs and missing/invalid enum or provenance
-fields are rejected.
-Substantive parent polls require native Search properties or the original
-provider/read fault, and substantive fixture observations require a non-phase
-WPF signal with activation/visibility/logical/keyboard/source state. Phase-only
-or partial/null state without a fault is not complete evidence.
-Missing/mismatched provenance, absent focus/fixture observations, overflow,
-diagnostic faults, malformed transport or a detected in-flight/raced read are incomplete,
-not passing capture. The original functional verdict is independent.
-
-The trace is non-atomic and perturbing; a stable prefix does not prove a stable
-UI, complete event history after the outcome read, or a focus failure's cause.
-Non-UI recorder/transport contracts and compilation do not reproduce native
-focus or waive earlier compiled-save/storage/reading failures. Remove all
-three collector sources, their core source links/tests, this protocol and native
-instrumentation before shipping acceptance or final repair handoff.
 
 ## Create/Open and current-format compatibility
 

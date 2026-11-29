@@ -71,13 +71,7 @@ internal static partial class Program
                     (Action<string>)(text => copied = text), TimeProvider.System, clock], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
-        var searchObserved = false;
-        const double openingWidth = 700;
-        var focusProperty = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
-            FocusManager.FocusedElementProperty, typeof(Window));
-        EventHandler observeFocus = (_, _) =>
-            searchObserved |= ReferenceEquals(FocusManager.GetFocusedElement(window), Control<TextBox>("SearchQuery"));
-        focusProperty.AddValueChanged(window, observeFocus);
+        const double openingWidth = 1024;
         void AssertGate()
         {
             if (Control<FrameworkElement>("OpeningPanel").Visibility != Visibility.Visible ||
@@ -145,10 +139,10 @@ internal static partial class Program
             var focusSettled = false;
             window.Dispatcher.BeginInvoke(() => focusSettled = true, DispatcherPriority.SystemIdle);
             PumpUntil(() => focusSettled);
-            if (!searchObserved)
-                throw new InvalidOperationException("Captured-pattern loop did not observe the product's Search logical-focus request.");
+            if (Control<TreeView>("PeopleList").SelectedItem is not ReportingNode { Person.Email: "casey@example.com" })
+                throw new InvalidOperationException("Opening did not retain the realized selected Person row.");
             if (!ReferenceEquals(FocusManager.GetFocusedElement(window), Control<TextBox>("SearchQuery")))
-                throw new InvalidOperationException("Captured wide opening/restoration sequence moved logical focus from Search to " +
+                throw new InvalidOperationException("Completed wide opening/restoration must retain Search logical focus, not " +
                     (FocusManager.GetFocusedElement(window)?.GetType().Name ?? "outside") +
                     " after the queued opening work settled; no native keyboard-focus claim.");
             var preferences = File.ReadAllBytes(Path.Combine(root, "workspace-settings.json"));
@@ -172,7 +166,6 @@ internal static partial class Program
         }
         finally
         {
-            focusProperty.RemoveValueChanged(window, observeFocus);
             held.Release.Set();
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready");
             ClosePublishedCompiledWindow(window);
