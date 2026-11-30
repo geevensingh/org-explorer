@@ -1,0 +1,194 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "ui-scale-prefix",
+  "revision": "e4d29fc68f85701c0f0a9d74742d3b0545fcdb55",
+  "controllerRevision": "e4d29fc68f85701c0f0a9d74742d3b0545fcdb55",
+  "runId": "46514806043",
+  "runAttempt": "1",
+  "writerRevision": "698a6bf997534d413a2c744ad5fce1736123f77d",
+  "writerRunId": "46517387613",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevensingh-native-note-receipt",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/scale-verification.yml",
+  "jobId": 142187417060,
+  "jobName": "Rich combined normal and held-export saves",
+  "jobOutcome": "success",
+  "observedAt": "2026-11-30T21:31:48.4475256+00:00",
+  "hosted": {
+    "startedAt": "2026-11-30T21:15:36Z",
+    "finishedAt": "2026-11-30T21:24:17Z",
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "seconds": 521.0,
+    "steps": [
+      {
+        "startedAt": "2026-11-30T21:15:37Z",
+        "finishedAt": "2026-11-30T21:15:39Z",
+        "name": "Set up job",
+        "seconds": 2.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:15:39Z",
+        "finishedAt": "2026-11-30T21:15:40Z",
+        "name": "Start shared execution budget before setup",
+        "seconds": 1.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:15:40Z",
+        "finishedAt": "2026-11-30T21:15:45Z",
+        "name": "Run actions/checkout@v4",
+        "seconds": 5.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:15:45Z",
+        "finishedAt": "2026-11-30T21:15:46Z",
+        "name": "Identify the exact checked-out candidate",
+        "seconds": 1.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:15:46Z",
+        "finishedAt": "2026-11-30T21:15:55Z",
+        "name": "Run actions/setup-dotnet@v4",
+        "seconds": 9.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:15:55Z",
+        "finishedAt": "2026-11-30T21:24:10Z",
+        "name": "Run combined rich save proof and capture actual published logical handoff",
+        "seconds": 495.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:24:10Z",
+        "finishedAt": "2026-11-30T21:24:10Z",
+        "name": "Run actions/attest@v4",
+        "seconds": null,
+        "clockValid": true,
+        "outcome": "skipped"
+      },
+      {
+        "startedAt": "2026-11-30T21:24:10Z",
+        "finishedAt": "2026-11-30T21:24:11Z",
+        "name": "Observe original prefix completion",
+        "seconds": 1.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:24:11Z",
+        "finishedAt": "2026-11-30T21:24:13Z",
+        "name": "Run actions/upload-artifact@v4",
+        "seconds": 2.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:24:13Z",
+        "finishedAt": "2026-11-30T21:24:14Z",
+        "name": "Post Run actions/setup-dotnet@v4",
+        "seconds": 1.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:24:14Z",
+        "finishedAt": "2026-11-30T21:24:16Z",
+        "name": "Post Run actions/checkout@v4",
+        "seconds": 2.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:24:16Z",
+        "finishedAt": "2026-11-30T21:24:16Z",
+        "name": "Complete job",
+        "seconds": 0.0,
+        "clockValid": true,
+        "outcome": "success"
+      }
+    ],
+    "clockValid": true
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": null,
+  "sourcePolicyRevision": "e4d29fc68f85701c0f0a9d74742d3b0545fcdb55",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "incomplete",
+  "verificationScope": "runner",
+  "diagnostics": [
+    "Source policy unverified: Unknown or amended timing policy requires explicit approval and implementation.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "incomplete",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 4,
+    "success": 1,
+    "failure": 2,
+    "incomplete": 1,
+    "cancelled": 0,
+    "skipped": 0,
+    "failureRatePercent": 50
+  },
+  "recent": [
+    {
+      "runAttempt": "1",
+      "validation": "failure",
+      "executionSeconds": null,
+      "revision": "210cbd557880afdb9ee638e522baae15e0fc5699",
+      "runId": "46335851611"
+    },
+    {
+      "runAttempt": "1",
+      "validation": "failure",
+      "executionSeconds": null,
+      "revision": "327b1c4f57c2a695f3daa9eb12dd0c34fbf5b7de",
+      "runId": "46325675165"
+    },
+    {
+      "runAttempt": "1",
+      "validation": "success",
+      "executionSeconds": 707.021899,
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+      "runId": "46296997715"
+    }
+  ],
+  "historySnapshot": "219cf34ea9ab965efc65d1b6034b34c831f1a7a0",
+  "evidence": {
+    "expiresAt": "2026-12-30T21:24:11Z",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46514806043/attempts/1",
+    "state": "available",
+    "digest": "sha256:2fc0289f94179ee5e55ad6b12695ccc20837b259751798d9beb925938926f186",
+    "artifactId": 15424673098
+  }
+}

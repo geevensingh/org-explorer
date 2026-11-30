@@ -1,0 +1,162 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "ui-scale",
+  "revision": "e4d29fc68f85701c0f0a9d74742d3b0545fcdb55",
+  "controllerRevision": "e4d29fc68f85701c0f0a9d74742d3b0545fcdb55",
+  "runId": "46514806043",
+  "runAttempt": "1",
+  "writerRevision": "698a6bf997534d413a2c744ad5fce1736123f77d",
+  "writerRunId": "46517387613",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevensingh-native-note-receipt",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/scale-verification.yml",
+  "jobId": 142196356841,
+  "jobName": "Complete scale acceptance union",
+  "jobOutcome": "success",
+  "observedAt": "2026-11-30T21:31:48.4781576+00:00",
+  "hosted": {
+    "startedAt": "2026-11-30T21:29:49Z",
+    "finishedAt": "2026-11-30T21:30:04Z",
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "seconds": 15.0,
+    "steps": [
+      {
+        "startedAt": "2026-11-30T21:29:49Z",
+        "finishedAt": "2026-11-30T21:29:50Z",
+        "name": "Set up job",
+        "seconds": 1.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:29:51Z",
+        "finishedAt": "2026-11-30T21:29:56Z",
+        "name": "Run actions/checkout@v4",
+        "seconds": 5.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:29:56Z",
+        "finishedAt": "2026-11-30T21:29:57Z",
+        "name": "Run actions/download-artifact@v4",
+        "seconds": 1.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:29:57Z",
+        "finishedAt": "2026-11-30T21:29:57Z",
+        "name": "Run actions/download-artifact@v4",
+        "seconds": 0.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:29:57Z",
+        "finishedAt": "2026-11-30T21:29:59Z",
+        "name": "Require every original scenario and phase in both accepting workers",
+        "seconds": 2.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:29:59Z",
+        "finishedAt": "2026-11-30T21:30:01Z",
+        "name": "Run actions/upload-artifact@v4",
+        "seconds": 2.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:30:01Z",
+        "finishedAt": "2026-11-30T21:30:02Z",
+        "name": "Post Run actions/checkout@v4",
+        "seconds": 1.0,
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-11-30T21:30:02Z",
+        "finishedAt": "2026-11-30T21:30:02Z",
+        "name": "Complete job",
+        "seconds": 0.0,
+        "clockValid": true,
+        "outcome": "success"
+      }
+    ],
+    "clockValid": true
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": null,
+  "sourcePolicyRevision": "e4d29fc68f85701c0f0a9d74742d3b0545fcdb55",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "incomplete",
+  "verificationScope": "runner",
+  "diagnostics": [
+    "Source policy unverified: Unknown or amended timing policy requires explicit approval and implementation.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "incomplete",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 4,
+    "success": 0,
+    "failure": 1,
+    "incomplete": 1,
+    "cancelled": 0,
+    "skipped": 2,
+    "failureRatePercent": 25
+  },
+  "recent": [
+    {
+      "runAttempt": "1",
+      "validation": "skipped",
+      "executionSeconds": null,
+      "revision": "210cbd557880afdb9ee638e522baae15e0fc5699",
+      "runId": "46335851611"
+    },
+    {
+      "runAttempt": "1",
+      "validation": "skipped",
+      "executionSeconds": null,
+      "revision": "327b1c4f57c2a695f3daa9eb12dd0c34fbf5b7de",
+      "runId": "46325675165"
+    },
+    {
+      "runAttempt": "1",
+      "validation": "failure",
+      "executionSeconds": 0.0371053,
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+      "runId": "46296997715"
+    }
+  ],
+  "historySnapshot": "219cf34ea9ab965efc65d1b6034b34c831f1a7a0",
+  "evidence": {
+    "expiresAt": "2026-12-30T21:29:59Z",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46514806043/attempts/1",
+    "state": "available",
+    "digest": "sha256:50e9f42ee8194db26ff98d7cc0aae9b5d56920d9c4b188d0dec4164141d84146",
+    "artifactId": 15426152379
+  }
+}
