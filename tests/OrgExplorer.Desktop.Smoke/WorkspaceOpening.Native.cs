@@ -110,8 +110,7 @@ internal static partial class Program
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var window = (Window)Activator.CreateInstance(assembly.GetType("OrgExplorer.Desktop.MainWindow", true)!,
             BindingFlags.Instance | BindingFlags.NonPublic, null,
-            [ApplicationWorkflow.CreateFileBacked(fileObserver: new NativeOpeningRead(entered, release)),
-                (Func<Window, string?>)(_ => folder)], null)!;
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: new NativeOpeningRead(entered, release))], null)!;
         window.ContentRendered += (_, _) => File.WriteAllText(Path.Combine(root, "first-frame.json"),
             JsonSerializer.Serialize(new
             {
