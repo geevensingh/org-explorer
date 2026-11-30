@@ -4,6 +4,7 @@ using System.IO.MemoryMappedFiles;
 using System.Text.Json;
 using System.Runtime.ExceptionServices;
 using OrgExplorer.Workflow;
+using OrgExplorer.TestFixtures;
 
 namespace OrgExplorer.Desktop.Smoke;
 
@@ -132,8 +133,13 @@ internal sealed class SnapshotAdoptionCommitControl : IWorkspaceFileObserver, ID
     public void Dispose() { state.Dispose(); mapping.Dispose(); fault.Dispose(); arm.Dispose(); release.Dispose(); }
 }
 
+internal readonly record struct SnapshotAdoptionStateSample(Guid OperationId, int ProcessId,
+    WorkspaceStoragePhaseKind Kind, long KnownTransactionAt, long HoldEndedAt, long CompletedAt,
+    bool HoldExpired, long TimestampFrequency);
+
 internal sealed record SnapshotAdoptionMilestone(string Stage, long Timestamp, double ElapsedMs,
-    Guid? OperationId, bool CommitPhaseHeld, bool CommitCompleted);
+    Guid? OperationId, bool CommitPhaseHeld, bool CommitCompleted,
+    SnapshotAdoptionStateSample? State = null, long SampleStartedAt = 0, long SampleEndedAt = 0);
 
 internal sealed class SnapshotAdoptionObservation
 {
@@ -146,34 +152,68 @@ internal sealed class SnapshotAdoptionObservation
     public string? Error { get; set; }
     public bool DiagnosticsComplete { get; set; } = true;
     public string? DiagnosticErrorType { get; set; }
+    public AdmissionReport? PassiveAdmission { get; set; }
 }
 
 internal static class HeldSnapshotAdoption
 {
+    internal static AdmissionReport PassiveReport(SnapshotAdoptionObservation observation,
+        AdmissionDiagnostics diagnostic, Guid? operation) =>
+        diagnostic.PhaseReport(observation.DiagnosticsComplete &&
+            observation.Milestones.Any(value => value.Stage == "outcome-observed") &&
+            observation.Milestones.Where(value => value.OperationId is not null).All(value =>
+                value.OperationId == operation && value.State is { } state &&
+                state.OperationId == value.OperationId && state.ProcessId > 0 &&
+                state.TimestampFrequency == Stopwatch.Frequency && value.SampleStartedAt > 0 &&
+                value.SampleEndedAt >= value.SampleStartedAt), operation);
+
     internal static SnapshotAdoptionObservation Run(SnapshotAdoptionCommitControl control,
         Func<SnapshotAdoptionActions> prepareActions, Action requestSync, Action observeAdopting,
-        Action capture, Action<SnapshotAdoptionObservation> report)
+        Action capture, Action<SnapshotAdoptionObservation> report, AdmissionDiagnostics? diagnostic = null)
     {
+        diagnostic ??= AdmissionDiagnostics.FromEnvironment("held-snapshot-adoption");
+        using var activeDiagnostic = diagnostic?.Activate();
         var observation = new SnapshotAdoptionObservation();
         var started = Stopwatch.GetTimestamp();
         Exception? failure = null;
         Guid? operation = null;
+        void Sample(AdmissionStage stage, long before, SnapshotAdoptionCommitState? state)
+        {
+            if (state is not null) diagnostic?.Sample(stage, before, state.OperationId, state.ProcessId,
+                state.KnownTransactionAt, state.HoldEndedAt, state.CompletedAt, state.HoldExpired, (int)state.Kind);
+        }
+        static AdmissionStage Stage(string name) => name switch
+        {
+            "prepare-controls" => AdmissionStage.Prepare, "sync-request" => AdmissionStage.SyncRequest,
+            "adopting-observed" => AdmissionStage.Adopting, "show-editor" => AdmissionStage.ShowEditor,
+            "enter-draft" => AdmissionStage.EnterDraft, "select-person" => AdmissionStage.SelectPerson,
+            "destination-observed" => AdmissionStage.Destination, "held-verdict" => AdmissionStage.HeldVerdict,
+            "capture" => AdmissionStage.Capture, "release-commit" => AdmissionStage.Release,
+            _ => AdmissionStage.Outcome
+        };
         void Record(string stage)
         {
             var timestamp = Stopwatch.GetTimestamp();
             var state = control.Read();
             observation.Milestones.Add(new(stage, timestamp, Stopwatch.GetElapsedTime(started, timestamp).TotalMilliseconds,
-                state?.OperationId, state?.Held == true, state?.Kind == WorkspaceStoragePhaseKind.End && state.CompletedAt != 0));
+                state?.OperationId, state?.Held == true, state?.Kind == WorkspaceStoragePhaseKind.End && state.CompletedAt != 0,
+                diagnostic is null || state is null ? null : new SnapshotAdoptionStateSample(state.OperationId, state.ProcessId,
+                    state.Kind, state.KnownTransactionAt, state.HoldEndedAt, state.CompletedAt, state.HoldExpired, state.TimestampFrequency),
+                diagnostic is null ? 0 : timestamp,
+                diagnostic is null ? 0 : Stopwatch.GetTimestamp()));
         }
         void Step(string name, Action action)
         {
             Record(name + "-started");
-            try { action(); Record(name + "-completed"); }
-            catch { Record(name + "-failed"); throw; }
+            diagnostic?.Phase(Stage(name), -1);
+            try { action(); diagnostic?.Phase(Stage(name), -2); Record(name + "-completed"); }
+            catch (Exception error) { diagnostic?.Phase(Stage(name), -3, error: error); Record(name + "-failed"); throw; }
         }
         void RequireSameHeld()
         {
+            var before = Stopwatch.GetTimestamp();
             var state = control.Read();
+            Sample(AdmissionStage.HeldCheck, before, state);
             if (state?.OperationId != operation || state?.Held != true)
                 throw new InvalidOperationException("Native browsing/draft admission outlasted the actual held adoption Commit phase.");
         }
@@ -184,7 +224,9 @@ internal static class HeldSnapshotAdoption
             control.Arm();
             Step("sync-request", requestSync);
             Step("adopting-observed", observeAdopting);
+            var before = Stopwatch.GetTimestamp();
             var state = control.Read();
+            Sample(AdmissionStage.Adopting, before, state);
             operation = state?.OperationId;
             if (operation is null) throw new InvalidOperationException("The actual adoption Commit operation was not observed.");
             RequireSameHeld();
@@ -212,18 +254,28 @@ internal static class HeldSnapshotAdoption
         {
             control.Release();
             Exception? reportingError = null;
-            try { Record("outcome-observed"); }
+            try { Record("outcome-observed"); diagnostic?.Phase(AdmissionStage.Outcome, -2); }
             catch (Exception error) { reportingError = error; }
             observation.DiagnosticsComplete = reportingError is null;
             observation.DiagnosticErrorType = reportingError?.GetType().Name;
+            observation.PassiveAdmission = diagnostic is null ? null : PassiveReport(observation, diagnostic, operation);
+            if (observation.PassiveAdmission is { Complete: false }) observation.DiagnosticsComplete = false;
             try { report(observation); }
-            catch (Exception error) { reportingError ??= error; }
+            catch (Exception error)
+            {
+                reportingError ??= error;
+                observation.DiagnosticsComplete = false;
+                observation.DiagnosticErrorType = error.GetType().Name;
+                if (observation.PassiveAdmission is { } passive)
+                    observation.PassiveAdmission = passive with { Complete = false, Classification = "Incomplete" };
+            }
             if (reportingError is not null)
             {
                 if (failure is not null)
                 {
                     failure.Data["AdoptionObservationFailure"] = reportingError;
-                    Console.Error.WriteLine($"ADOPTION-REPORT-FAULT type={reportingError.GetType().Name}; hresult=0x{reportingError.HResult:X8}");
+                    try { Console.Error.WriteLine($"ADOPTION-REPORT-FAULT type={reportingError.GetType().Name}; hresult=0x{reportingError.HResult:X8}; complete=false"); }
+                    catch (Exception outputError) { failure.Data["AdoptionObservationReportingFailure"] = outputError; }
                 }
                 else ExceptionDispatchInfo.Capture(reportingError).Throw();
             }

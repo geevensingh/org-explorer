@@ -52,6 +52,7 @@ public sealed class WorkspaceWriteObservationTests : IDisposable
     [Fact]
     public async Task Public_read_End_callback_can_be_held_without_blocking_a_real_independent_commit()
     {
+        var diagnostic = AdmissionDiagnostics.FromEnvironment("public-read-End");
         using var writer = ApplicationWorkflow.CreateFileBacked();
         Assert.True(writer.OpenWorkspace(folder), writer.Status);
         Assert.True(writer.ApplyImport(writer.PreviewImport("""
@@ -65,23 +66,53 @@ public sealed class WorkspaceWriteObservationTests : IDisposable
         var timedOut = false;
         var observer = new CallbackObserver(phase =>
         {
+            diagnostic?.Observe(phase);
             if (phase.Name != "local-sqlite-read-snapshot" || phase.Kind != WorkspaceStoragePhaseKind.End) return;
             entered.TrySetResult();
             timedOut = !release.Wait(TimeSpan.FromSeconds(10));
         });
-        using var reader = ApplicationWorkflow.CreateFileBacked(fileObserver: observer);
-        var reading = Task.Run(() => reader.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
+        var reader = ApplicationWorkflow.CreateFileBacked(fileObserver: observer);
+        using var readerLifetime = new AdmissionDiagnostics.Lifetime(reader, diagnostic, AdmissionStage.ReadSnapshot, WorkspaceStoragePhaseKind.End);
+        var reading = diagnostic is null ? Task.Run(() => reader.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly)) :
+            diagnostic.Start(() => reader.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            diagnostic?.Mark(AdmissionSlot.WaitStarted);
+            try { await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (Exception error) { diagnostic?.Mark(AdmissionSlot.WaitFailed, error); throw; }
+            diagnostic?.Mark(AdmissionSlot.WaitSignaled);
             Assert.True(writer.EditPersonNote(note.Id, "One exact note", "After physical read disposal"), writer.Status);
             Assert.False(release.IsSet);
         }
-        finally { release.Set(); Assert.True(await reading.WaitAsync(TimeSpan.FromSeconds(5)), reader.Status); }
-        Assert.False(timedOut);
-        using var independent = ApplicationWorkflow.CreateFileBacked();
-        Assert.True(independent.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), independent.Status);
-        Assert.Equal("After physical read disposal", independent.GetPersonNotes("avery@example.com").Single().Markdown);
+        catch (Exception error)
+        {
+            readerLifetime.Failure = error;
+            diagnostic?.Mark(AdmissionSlot.FailureSnapshot, error);
+            diagnostic?.Snapshot(reading);
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                diagnostic?.Mark(AdmissionSlot.ReleaseStarted);
+                release.Set();
+                diagnostic?.Mark(AdmissionSlot.ReleaseEnded);
+                diagnostic?.Mark(AdmissionSlot.JoinStarted);
+                Assert.True(await reading.WaitAsync(TimeSpan.FromSeconds(5)), reader.Status);
+                diagnostic?.Mark(AdmissionSlot.JoinEnded);
+                diagnostic?.Snapshot(reading);
+            }
+            catch (Exception error) { readerLifetime.Failure ??= error; diagnostic?.JoinFailure(reading, error); throw; }
+        }
+        try
+        {
+            Assert.False(timedOut);
+            using var independent = ApplicationWorkflow.CreateFileBacked();
+            Assert.True(independent.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), independent.Status);
+            Assert.Equal("After physical read disposal", independent.GetPersonNotes("avery@example.com").Single().Markdown);
+        }
+        catch (Exception error) { readerLifetime.Failure = error; throw; }
     }
 
     [Fact]

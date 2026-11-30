@@ -17,6 +17,7 @@
     <Compile Include="..\InstallerPreservationEvidence.cs" Link="InstallerPreservationEvidence.cs" />
     <Compile Include="..\InstallerWorkspacePreservation.cs" Link="InstallerWorkspacePreservation.cs" />
     <Compile Include="..\WorkspaceFixtures.cs" Link="WorkspaceFixtures.cs" />
+    <Compile Include="..\AdmissionDiagnostics.cs" Link="AdmissionDiagnostics.cs" />
     <Compile Include="..\HeldNotePublisher.cs" Link="HeldNotePublisher.cs" />
     <Compile Include="..\SignedReleaseFixture.cs" Link="SignedReleaseFixture.cs" />
     <Compile Include="..\LocalReleaseServer.cs" Link="LocalReleaseServer.cs" />

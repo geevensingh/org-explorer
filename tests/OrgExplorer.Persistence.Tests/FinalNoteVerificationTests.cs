@@ -1,5 +1,6 @@
 using OrgExplorer.Desktop.Smoke;
 using OrgExplorer.Workflow;
+using OrgExplorer.TestFixtures;
 using Xunit;
 
 namespace OrgExplorer.Persistence.Tests;
@@ -43,23 +44,54 @@ public sealed class FinalNoteVerificationTests : IDisposable
     public async Task A_held_late_final_generation_is_not_verified_from_its_earlier_committed_prefix(NoteScope scope)
     {
         using var gate = new FinalCommitGate();
+        var diagnostic = AdmissionDiagnostics.FromEnvironment("final-note-" + scope);
         var (store, note) = Seed(scope, gate);
-        using var app = store;
+        var app = store;
+        using var appLifetime = new AdmissionDiagnostics.Lifetime(app, diagnostic, AdmissionStage.Commit, WorkspaceStoragePhaseKind.Begin);
         var expected = new FinalNoteExpectation(scope, note.Id, "owner@example.com", "other@example.com",
             note.Title, "# Original request", "# Original request final generation");
         gate.Armed = true;
-        var saving = Task.Run(() => app.SaveNoteDraft(note, note.Title, expected.Markdown));
+        gate.Diagnostic = diagnostic;
+        var saving = diagnostic is null ? Task.Run(() => app.SaveNoteDraft(note, note.Title, expected.Markdown)) :
+            diagnostic.Start(() => app.SaveNoteDraft(note, note.Title, expected.Markdown));
         try
         {
-            Assert.True(gate.Entered.Wait(TimeSpan.FromSeconds(5)), "The actual final note Commit was not held.");
+            diagnostic?.Mark(AdmissionSlot.WaitStarted);
+            var signaled = gate.Entered.Wait(TimeSpan.FromSeconds(5));
+            diagnostic?.Mark(signaled ? AdmissionSlot.WaitSignaled : AdmissionSlot.WaitFailed);
+            Assert.True(signaled, "The actual final note Commit was not held.");
             Assert.Throws<InvalidOperationException>(() => FinalNoteVerification.Verify(root, expected));
             Assert.Null(FinalNoteVerification.Observe(root, expected));
             Assert.False(saving.IsCompleted);
         }
-        finally { gate.Release.Set(); await saving.WaitAsync(TimeSpan.FromSeconds(10)); }
-        Assert.NotNull(await saving);
-        FinalNoteVerification.Verify(root, expected);
-        Assert.NotNull(FinalNoteVerification.Observe(root, expected));
+        catch (Exception error)
+        {
+            appLifetime.Failure = error;
+            diagnostic?.Mark(AdmissionSlot.FailureSnapshot, error);
+            diagnostic?.Snapshot(saving);
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                diagnostic?.Mark(AdmissionSlot.ReleaseStarted);
+                gate.Release.Set();
+                diagnostic?.Mark(AdmissionSlot.ReleaseEnded);
+                diagnostic?.Mark(AdmissionSlot.JoinStarted);
+                await saving.WaitAsync(TimeSpan.FromSeconds(10));
+                diagnostic?.Mark(AdmissionSlot.JoinEnded);
+                diagnostic?.Snapshot(saving);
+            }
+            catch (Exception error) { appLifetime.Failure ??= error; diagnostic?.JoinFailure(saving, error); throw; }
+        }
+        try
+        {
+            Assert.NotNull(await saving);
+            FinalNoteVerification.Verify(root, expected);
+            Assert.NotNull(FinalNoteVerification.Observe(root, expected));
+        }
+        catch (Exception error) { appLifetime.Failure = error; throw; }
     }
 
     [Theory]
@@ -118,12 +150,14 @@ public sealed class FinalNoteVerificationTests : IDisposable
 
     private sealed class FinalCommitGate : IWorkspaceFileObserver, IDisposable
     {
+        internal AdmissionDiagnostics? Diagnostic;
         internal bool Armed;
         internal ManualResetEventSlim Entered = new();
         internal ManualResetEventSlim Release = new();
-        public void Observe(WorkspaceFileEffect effect) { }
+        public void Observe(WorkspaceFileEffect effect) => Diagnostic?.Observe(effect);
         public void ObservePhase(WorkspaceStoragePhase phase)
         {
+            Diagnostic?.Observe(phase);
             if (!Armed || phase.Name != "local-sqlite-commit" || phase.Kind != WorkspaceStoragePhaseKind.Begin) return;
             Entered.Set();
             if (!Release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The final verification fixture did not release Commit.");

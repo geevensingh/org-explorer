@@ -87,6 +87,48 @@ that a hosted Error 10 is safe, unrelated or attributable to its host.
 None of these is hosted-actor attribution, a natural-duration benchmark or
 native acceptance.
 
+### Passive admission diagnostics
+
+`ORG_EXPLORER_ADMISSION_DIAGNOSTIC=1` with a nonempty D-format Guid in
+`ORG_EXPLORER_ADMISSION_NONCE` enables test/harness-only `passive-admission-v1`
+records. Unset/`0` is off; invalid configuration fails explicitly.
+The public read-End and final-note Commit-Begin tests retain their original
+five-second entry waits, release/join waits, assertions and real SQLite work.
+Records use20 fixed lifecycle slots,64 append-only phase slots and four
+nonblocking worker snapshots. Lifecycle slots follow `AdmissionSlot` order;
+phase stages/kinds follow the enums in `tests/AdmissionDiagnostics.cs`.
+They retain monotonic ticks/frequency, thread/attempt/scope, operation identity,
+return category (0=null,1=true,2=false,3=other nonnull) or exception type/HResult.
+There are no private values, paths, workflow status getters, first-chance hooks,
+extra waits, continuations, retries or I/O in the observed callbacks.
+Serialization follows the existing release/join and workflow disposal.
+
+`ExecutedSource` is the executing assembly's informational version with its
+SDK Git source suffix; `RequestedSource` separately records `GITHUB_SHA`.
+Never substitute the latter for the former when a hosted job checks out a
+different source. `ExecutedModuleId` identifies the actual loaded diagnostic
+module. An informational version alone does not certify a clean source tree;
+freeze/verify the checkout before building source-qualified observations.
+Worker availability/minimum/maximum, thread count, pending
+work count and task state are non-atomic observations, not starvation proof.
+Classification describes the instrumented body's state at the original wait
+boundary: not started, started without target, returned/faulted before target,
+or target observed. Join-ended category2 records a terminal faulted/canceled
+task observed after a failed await, not a successful operation.
+None attributes storage/scheduler causality.
+Overflow, unpublished slots, missing completion and report faults are explicitly
+incomplete, never another cause or a successful zero-duration observation.
+Reporting faults retain the original failure and record incomplete diagnostics.
+
+The explicit, non-UI `OrgExplorer.Admission.Diagnostics.Tests` project is outside
+the solution and normal required-lane selection. It drives real public Open/Save
+with controlled enqueue-before-start, read-Begin and completed physical Flush
+gates, blank-title refusal/null-draft fault and original five-second timeout/release paths:
+`dotnet test tests\OrgExplorer.Admission.Diagnostics.Tests -c Release`.
+These are red-capable discriminator controls, not a reproduction or exoneration
+of the original automatic failures. Hosted diagnostic observations must be
+source-pinned and nonaccepting; they cannot become release/reference evidence.
+
 ## Browse-safe reconciliation and blocked replacement
 
 People and exact-note browsing remain available after failed Import or recovery

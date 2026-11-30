@@ -178,6 +178,28 @@ accessing the local clipboard or opening a window. Actual native proof stays hos
 
 ## Harness runtime diagnostics
 
+The default-off [passive admission diagnostic](workspace-storage-recovery.md#passive-admission-diagnostics)
+also observes held snapshot adoption. It reuses existing returned control states
+and reads, retaining OperationId/PID/Kind, known-transaction/hold-ended/completed
+ticks, expiry and read intervals. The same-operation held checks remain before
+and after capture under the original1000ms hold and900s ordinary desktop budget.
+No extra UIA reads, hold polling, gestures, timer interception or ordering
+changes are introduced. In-memory stages bracket existing provider/pattern,
+cached property/status and independent old-store Open work; capture stages cover
+bounds, GDI acquisition, BitBlt, PNG encoding plus Save/output disposal, GDI
+cleanup, executable identity/hash and metadata serialization/output.
+Win32 errors are captured into the original exception before diagnostic stamps.
+Stages are inclusive/nested and must not be added together as exclusive costs.
+
+The separate non-UI diagnostic controls exercise the existing real adoption
+driver/captureAction seam: fast control, late actual input with capture not called,
+and1.2s capture-only delay with a true held verdict followed by the unchanged red
+postcapture guard. Corrupt operation identity, missing terminal stages, overflow
+and reporting failure are incomplete rather than causal diagnoses.
+These controls perform no native capture or local window focus. Actual provider,
+GDI/PNG and hosted-load overhead remain hosted observations, not established by
+a controlled action delay or a local passing test.
+
 Bounded `DIAGNOSTIC: harness-runtime` JSON lines investigate ordinary-lane
 runtime without changing the workload or acceptance clocks. Every native scenario
 and compiled profile-refresh/update invocation emits a start/end record; compiled

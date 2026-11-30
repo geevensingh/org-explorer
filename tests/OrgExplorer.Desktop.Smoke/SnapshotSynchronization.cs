@@ -363,29 +363,47 @@ internal static partial class Program
                 var heading = Find(window, "ProfileHeading");
                 SnapshotVisibleText Reading(AutomationElement element)
                 {
+                    AdmissionDiagnostics.Current?.Phase(AdmissionStage.CachedRead, -1);
                     var observed = element.GetUpdatedCache(personState).Cached;
-                    return new(observed.Name, observed.IsOffscreen, observed.BoundingRectangle.Width, observed.BoundingRectangle.Height);
+                    var value = new SnapshotVisibleText(observed.Name, observed.IsOffscreen, observed.BoundingRectangle.Width, observed.BoundingRectangle.Height);
+                    AdmissionDiagnostics.Current?.Phase(AdmissionStage.CachedRead, -2);
+                    return value;
                 }
                 SnapshotVisiblePerson Person() => lastPerson = new(Reading(email), Reading(heading));
                 SnapshotWritableEditor Editor()
                 {
+                    AdmissionDiagnostics.Current?.Phase(AdmissionStage.CachedRead, -1);
                     var observed = (editor ?? throw new InvalidOperationException("The post-seal editor has not been observed."))
                         .GetUpdatedCache(inputState);
                     var bounds = observed.Cached.BoundingRectangle;
                     var supportsValue = observed.TryGetCachedPattern(ValuePattern.Pattern, out var pattern) && pattern is ValuePattern;
-                    return lastEditor = new(observed.Cached.IsEnabled, observed.Cached.IsOffscreen,
+                    var value = lastEditor = new(observed.Cached.IsEnabled, observed.Cached.IsOffscreen,
                         bounds.Width, bounds.Height, supportsValue,
                         !Equals(observed.GetCachedPropertyValue(ValuePattern.IsReadOnlyProperty, true), false),
                         observed.GetCachedPropertyValue(ValuePattern.ValueProperty, true) as string);
+                    AdmissionDiagnostics.Current?.Phase(AdmissionStage.CachedRead, -2);
+                    return value;
                 }
                 return new(
                     () =>
                     {
                         using (HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke)) settingsAction.Invoke();
                         using (HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke)) editAction.Invoke();
-                        writing = ControlReadiness.AwaitPattern(() => editor = Find(window, "JobTitle"),
+                        writing = ControlReadiness.AwaitPattern(() =>
+                            {
+                                AdmissionDiagnostics.Current?.Phase(AdmissionStage.Provider, -1);
+                                editor = Find(window, "JobTitle");
+                                AdmissionDiagnostics.Current?.Phase(AdmissionStage.Provider, -2);
+                                return editor;
+                            },
                             control => control.Current.IsEnabled && !control.Current.IsOffscreen,
-                            control => (ValuePattern)control.GetCurrentPattern(ValuePattern.Pattern), Await);
+                            control =>
+                            {
+                                AdmissionDiagnostics.Current?.Phase(AdmissionStage.Pattern, -1);
+                                var pattern = (ValuePattern)control.GetCurrentPattern(ValuePattern.Pattern);
+                                AdmissionDiagnostics.Current?.Phase(AdmissionStage.Pattern, -2);
+                                return pattern;
+                            }, Await);
                         Await(() =>
                         {
                             var person = Person();
@@ -435,13 +453,17 @@ internal static partial class Program
             },
             () =>
             {
+                AdmissionDiagnostics.Current?.Phase(AdmissionStage.Status, -1);
                 Await(() => syncStatus!.GetUpdatedCache(syncState).Cached.Name.Contains("Installing a validated incoming version.") &&
                     !syncButton!.GetUpdatedCache(syncState).Cached.IsEnabled &&
                     adoption.Read() is { Held: true } state && state.ProcessId == controlled.Id);
+                AdmissionDiagnostics.Current?.Phase(AdmissionStage.Status, -2);
+                AdmissionDiagnostics.Current?.Phase(AdmissionStage.IndependentOpen, -1);
                 using var oldReading = OpenSmokeWorkspace(target);
                 if (oldReading.Synchronization.LocalRevision != normalContinuation)
                     throw new InvalidOperationException("The admitted pre-Commit phase did not retain the old committed reading.");
                 heldAdmissionAt = DateTimeOffset.UtcNow;
+                AdmissionDiagnostics.Current?.Phase(AdmissionStage.IndependentOpen, -2);
             },
             () =>
             {
