@@ -1039,14 +1039,6 @@ public sealed partial class SqliteWorkspaceTests
         finally { release.Set(); await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(10)); }
     }
 
-    private sealed class SaveClock : TimeProvider
-    {
-        private long ticks;
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => Interlocked.Read(ref ticks);
-        public void Advance(TimeSpan amount) => Interlocked.Add(ref ticks, amount.Ticks);
-    }
-
     private sealed class CommitBoundary : IWorkspaceFileObserver, IDisposable
     {
         public bool Hold;

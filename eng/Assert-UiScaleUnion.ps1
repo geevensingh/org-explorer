@@ -8,11 +8,15 @@ param(
     [ValidateRange(1, 5)][int] $Sample,
     [string[]] $RequiredJobOutcomes = @(),
     [string] $ResultsDirectory = '.ci-results\ui-scale-union',
-    [string] $ExpectedPolicyVersion
+    [string] $ExpectedPolicyVersion,
+    [ValidateSet('rich-note-original-v1', 'rich-note-continuous-v2')][string] $ExpectedTypingVersion
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\DesktopResults.ps1"
 . "$PSScriptRoot\UiScaleResults.ps1"
+if (!$ExpectedTypingVersion) {
+    $ExpectedTypingVersion = Get-SourceTimingPolicyVersion $ExpectedRevision -NoteTyping
+}
 if (!$ExpectedPolicyVersion) { $ExpectedPolicyVersion = Get-SourceTimingPolicyVersion $ExpectedRevision }
 if ($CohortId) {
     if ($CohortId -cne "$ExpectedRevision-$RunId-$RunAttempt" -or $Sample -lt 1) {
@@ -37,10 +41,10 @@ try {
         @($RequiredJobOutcomes | Where-Object { $_ -cne 'success' }).Count)) {
         throw 'Missing, failed, skipped or diagnostic scale work cannot pass acceptance.'
     }
-    Assert-UiScaleUnion $PrefixDirectory $TailDirectory $ExpectedRevision $RunId $RunAttempt $CohortId $Sample $ExpectedPolicyVersion
+    Assert-UiScaleUnion $PrefixDirectory $TailDirectory $ExpectedRevision $RunId $RunAttempt $CohortId $Sample $ExpectedPolicyVersion $ExpectedTypingVersion
     Copy-ScaleEvidenceDirectory $PrefixDirectory (Join-Path $run 'prefix')
     Copy-ScaleEvidenceDirectory $TailDirectory (Join-Path $run 'tail')
-    Assert-UiScaleUnion (Join-Path $run 'prefix') (Join-Path $run 'tail') $ExpectedRevision $RunId $RunAttempt $CohortId $Sample $ExpectedPolicyVersion
+    Assert-UiScaleUnion (Join-Path $run 'prefix') (Join-Path $run 'tail') $ExpectedRevision $RunId $RunAttempt $CohortId $Sample $ExpectedPolicyVersion $ExpectedTypingVersion
     $report.outcome = 'success'
 } catch {
     $primaryFailure = $_

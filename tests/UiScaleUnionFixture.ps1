@@ -2,7 +2,9 @@
 function New-UiScaleUnionFixture([string] $Directory, [string] $Candidate,
     [string] $RunId = '123', [string] $RunAttempt = '2', [DateTimeOffset] $StartedAt = [DateTimeOffset]::UtcNow.AddMinutes(-1),
     [string] $RunName = ('run-' + ('b' * 32)), [string] $TailRunName = $RunName,
-    [string] $TimingPolicyVersion = 'rich-scale-original-v1') {
+    [string] $TimingPolicyVersion = 'rich-scale-original-v1',
+    [ValidateSet('rich-note-original-v1', 'rich-note-continuous-v2')]
+    [string] $TypingVersion = 'rich-note-original-v1') {
     . "$PSScriptRoot\..\eng\DesktopResults.ps1"
     . "$PSScriptRoot\..\eng\UiScaleResults.ps1"
     $plan = Get-UiScalePlan
@@ -91,7 +93,10 @@ function New-UiScaleUnionFixture([string] $Directory, [string] $Candidate,
             budgetEnforced = $true; temporaryCeiling = $TimingPolicyVersion -ceq 'rich-scale-original-v1'; timingUse = 'acceptance'
             independentFullReopenVerificationMs = @(1) * 21
             independentVerificationScope = 'fresh-final-prefix-owner-and-exact-writing'
-            committedDuringTyping = @($true) * 21; continuedEditsPerNote = 6; nominalEditSpacingMs = 250 }
+            committedDuringTyping = @($true) * 21
+            continuedEditsPerNote = if ($TypingVersion -ceq 'rich-note-continuous-v2') { 12 } else { 6 }
+            nominalEditSpacingMs = 250 }
+        if ($TypingVersion -cne 'rich-note-original-v1') { $note.localDurability.typingWorkloadVersion = $TypingVersion }
         if ($TimingPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')) { $note.localDurability.policyVersion = $TimingPolicyVersion }
         Write-Json (Join-Path $prefix "$runName\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-$phase.json") $note
     }
@@ -130,6 +135,6 @@ function New-RichCohortSampleFixture([string]$Directory, [string]$Candidate, [in
     }
     $fixture.union = Join-Path $Directory 'union'
     & "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $fixture.prefix -TailDirectory $fixture.tail `
-        -ExpectedRevision $Candidate -RunId $RunId -RunAttempt $RunAttempt -ResultsDirectory $fixture.union -CohortId $cohortId -Sample $Sample -ExpectedPolicyVersion $TimingPolicyVersion
+        -ExpectedRevision $Candidate -RunId $RunId -RunAttempt $RunAttempt -ResultsDirectory $fixture.union -CohortId $cohortId -Sample $Sample -ExpectedPolicyVersion $TimingPolicyVersion -ExpectedTypingVersion rich-note-original-v1
     return $fixture
 }

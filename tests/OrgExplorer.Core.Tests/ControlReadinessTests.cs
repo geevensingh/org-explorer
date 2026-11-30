@@ -7,6 +7,24 @@ public sealed class ControlReadinessTests
 {
     [Fact]
     [Trait("Category", "Runner")]
+    public void Applied_Import_requires_both_finished_UI_application_and_independently_durable_changes()
+    {
+        var observations = 0;
+        var reopens = 0;
+        ControlReadiness.AwaitAppliedImport(() => new(++observations <= 1, true),
+            () => ++reopens > 1, AwaitReady);
+        Assert.Equal(3, observations);
+        Assert.Equal(2, reopens);
+        Assert.Throws<TimeoutException>(() =>
+            ControlReadiness.AwaitAppliedImport(() => new(false, true), () => false, AwaitReady));
+        Assert.Throws<TimeoutException>(() =>
+            ControlReadiness.AwaitAppliedImport(() => new(true, true), () => true, AwaitReady));
+        Assert.Throws<TimeoutException>(() =>
+            ControlReadiness.AwaitAppliedImport(() => new(false, false), () => true, AwaitReady));
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
     public void Explicit_profile_submission_retains_a_complete_snapshot_after_transient_field_absence_without_replaying_input()
     {
         var ui = new ProfileSubmissionUi();

@@ -2,6 +2,16 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static class ControlReadiness
 {
+    internal sealed record ImportApplication(bool ApplyEnabled, bool PreviewEnabled);
+
+    internal static void AwaitAppliedImport(Func<ImportApplication> observe, Func<bool> durableChange,
+        Action<Func<bool>> awaitState) =>
+        awaitState(() =>
+        {
+            var controls = observe();
+            return !controls.ApplyEnabled && controls.PreviewEnabled && durableChange();
+        });
+
     internal sealed record PersonIdentity(string? Email, bool? StartingViewOffscreen);
 
     internal static string AwaitPersonIdentity(Func<PersonIdentity> observe, Action<Func<bool>> awaitState)
