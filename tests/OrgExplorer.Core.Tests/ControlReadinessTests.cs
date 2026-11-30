@@ -25,6 +25,197 @@ public sealed class ControlReadinessTests
 
     [Fact]
     [Trait("Category", "Runner")]
+    public void Explicit_profile_submission_retains_a_complete_snapshot_after_transient_field_absence_without_replaying_input()
+    {
+        var ui = new ProfileSubmissionUi();
+        ui.BeginAndSetTitle();
+        ui.Missing = (poll, id) => poll == 1 && id == "DirectoryNameEditor";
+
+        try
+        {
+            var submitted = ProfileSubmission.Save(ui.Observe, ui.AwaitPreparation);
+            Assert.Equal("morgan@example.com", submitted.Owner);
+            Assert.Equal(@"C:\isolated\profile workspace", submitted.Workspace);
+            Assert.True(submitted.Editing);
+            Assert.Equal(new string?[] { "Morgan Example", "morgan", "Changed title", "Research", "North",
+                "007B", null, "Canada", "https://example.test/morgan" }, submitted.Text);
+            Assert.True(submitted.HasTeamName);
+            Assert.Equal("Platform", submitted.TeamName);
+            Assert.Equal(2, ui.Observations);
+            Assert.Equal(["EditProfile", "Set:JobTitle", "SaveProfile"], ui.Actions);
+        }
+        finally
+        {
+            Console.WriteLine($"PROFILE-SUBMISSION observations={ui.Observations}; " +
+                $"Edit={ui.Actions.Count(action => action == "EditProfile")}; " +
+                $"Set={ui.Actions.Count(action => action == "Set:JobTitle")}; " +
+                $"Save={ui.Actions.Count(action => action == "SaveProfile")}");
+        }
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("Email")]
+    [InlineData("WorkspaceName")]
+    [InlineData("ProfileEditingState")]
+    [InlineData("DirectoryNameEditor")]
+    [InlineData("Alias")]
+    [InlineData("JobTitle")]
+    [InlineData("Department")]
+    [InlineData("OfficeBuilding")]
+    [InlineData("OfficeNumber")]
+    [InlineData("OfficeState")]
+    [InlineData("OfficeCountry")]
+    [InlineData("LinkedInProfileUrl")]
+    [InlineData("SaveProfile")]
+    public void Explicit_profile_submission_keeps_permanently_missing_required_controls_as_bounded_failures(string missing)
+    {
+        var ui = new ProfileSubmissionUi { Missing = (_, id) => id == missing };
+        ui.BeginAndSetTitle();
+
+        Assert.Throws<TimeoutException>(() => ProfileSubmission.Save(ui.Observe, ui.AwaitPreparation));
+        Assert.Equal(4, ui.Observations);
+        Assert.False(ui.Accepted);
+        Assert.Equal(["EditProfile", "Set:JobTitle"], ui.Actions);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("DirectoryNameEditor")]
+    [InlineData("TeamNameEditor")]
+    [InlineData("SaveProfile")]
+    public void Explicit_profile_submission_propagates_supported_pattern_refusal_without_retry_or_Save(string refused)
+    {
+        var failure = new InvalidOperationException("The supported UI Automation pattern refused the request.");
+        var ui = new ProfileSubmissionUi { PatternFailure = id => id == refused ? failure : null };
+        ui.BeginAndSetTitle();
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            ProfileSubmission.Save(ui.Observe, ui.AwaitPreparation));
+        Assert.Same(failure, error);
+        Assert.Equal(1, ui.Observations);
+        Assert.Equal(["EditProfile", "Set:JobTitle"], ui.Actions);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Explicit_profile_submission_refuses_changed_owner_after_an_incomplete_observation()
+    {
+        var ui = new ProfileSubmissionUi
+        {
+            Missing = (poll, id) => poll == 1 && id == "DirectoryNameEditor",
+            Owner = poll => poll == 1 ? "morgan@example.com" : "avery@example.com"
+        };
+        ui.BeginAndSetTitle();
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            ProfileSubmission.Save(ui.Observe, ui.AwaitPreparation));
+        Assert.Equal("The explicit profile Save owner changed during preparation.", error.Message);
+        Assert.Equal(2, ui.Observations);
+        Assert.Equal(["EditProfile", "Set:JobTitle"], ui.Actions);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Explicit_profile_submission_refuses_wrong_expectation_or_not_editing_before_Save(bool wrongExpectation)
+    {
+        var ui = new ProfileSubmissionUi { Editing = _ => wrongExpectation };
+        ui.BeginAndSetTitle();
+        var error = Assert.Throws<InvalidOperationException>(() => ProfileSubmission.Save(
+            ui.Observe, ui.AwaitPreparation, wrongExpectation ? "avery@example.com" : null));
+        Assert.Equal(wrongExpectation
+            ? "The explicit profile Save expectation belongs to a different owner."
+            : "The explicit profile Save owner is not editing.", error.Message);
+        Assert.Equal(1, ui.Observations);
+        Assert.Equal(["EditProfile", "Set:JobTitle"], ui.Actions);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("blank-path")]
+    [InlineData("disabled-Save")]
+    public void Explicit_profile_submission_cannot_accept_blank_path_or_disabled_Save(string failure)
+    {
+        var ui = new ProfileSubmissionUi
+        {
+            Workspace = _ => failure == "blank-path" ? " " : @"C:\isolated\profile workspace",
+            SaveEnabled = _ => failure != "disabled-Save"
+        };
+        ui.BeginAndSetTitle();
+        Assert.Throws<TimeoutException>(() => ProfileSubmission.Save(ui.Observe, ui.AwaitPreparation));
+        Assert.Equal(4, ui.Observations);
+        Assert.Equal(["EditProfile", "Set:JobTitle"], ui.Actions);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("missing-path")]
+    [InlineData("blank-path")]
+    [InlineData("disabled-Save")]
+    [InlineData("missing-edit-state")]
+    public void Explicit_profile_submission_retains_only_the_complete_preparation_poll(string transition)
+    {
+        var ui = new ProfileSubmissionUi
+        {
+            Missing = (poll, id) => poll == 1 && (transition == "missing-path" && id == "WorkspaceName" ||
+                transition == "missing-edit-state" && id == "ProfileEditingState"),
+            Workspace = poll => poll == 1 && transition == "blank-path" ? "" : @"C:\isolated\profile workspace",
+            SaveEnabled = poll => poll != 1 || transition != "disabled-Save"
+        };
+        ui.BeginAndSetTitle();
+        var submitted = ProfileSubmission.Save(ui.Observe, ui.AwaitPreparation);
+        Assert.Equal(@"C:\isolated\profile workspace", submitted.Workspace);
+        Assert.Equal("Changed title", submitted.Text[2]);
+        Assert.Equal(2, ui.Observations);
+        Assert.Equal(["EditProfile", "Set:JobTitle", "SaveProfile"], ui.Actions);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData(false, false, "Platform", false, null)]
+    [InlineData(true, true, "Platform", false, null)]
+    [InlineData(true, false, "", true, null)]
+    [InlineData(true, false, "  Platform  ", true, "  Platform  ")]
+    public void Explicit_profile_submission_preserves_optional_Team_and_exact_text_semantics(
+        bool present, bool offscreen, string teamName, bool expectedPresent, string? expectedName)
+    {
+        var ui = new ProfileSubmissionUi
+        {
+            Missing = (_, id) => !present && id == "TeamNameEditor",
+            TeamOffscreen = offscreen
+        };
+        ui.BeginAndSetTitle();
+        ui.SetObservedValue("TeamNameEditor", teamName);
+        ui.SetObservedValue("Department", "  Research\r\nand systems  ");
+        var submitted = ProfileSubmission.Save(ui.Observe, ui.AwaitPreparation);
+        Assert.Equal(expectedPresent, submitted.HasTeamName);
+        Assert.Equal(expectedName, submitted.TeamName);
+        Assert.Equal("  Research\r\nand systems  ", submitted.Text[3]);
+        Assert.Equal("007B", submitted.Text[5]);
+        Assert.Null(submitted.Text[6]);
+        Assert.Equal(1, ui.Observations);
+        Assert.Equal(["EditProfile", "Set:JobTitle", "SaveProfile"], ui.Actions);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Explicit_profile_submission_never_retries_an_invocation_refusal_after_accepted_preparation()
+    {
+        var failure = new InvalidOperationException("The provider refused the single Save invocation.");
+        var ui = new ProfileSubmissionUi { InvokeFailure = failure };
+        ui.BeginAndSetTitle();
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            ProfileSubmission.Save(ui.Observe, ui.AwaitPreparation));
+        Assert.Same(failure, error);
+        Assert.True(ui.Accepted);
+        Assert.Equal(1, ui.Observations);
+        Assert.Equal(["EditProfile", "Set:JobTitle", "SaveProfile"], ui.Actions);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
     public void Person_identity_waits_for_the_actual_reading_provider_and_reuses_its_successful_observation()
     {
         var observations = 0;
@@ -496,4 +687,85 @@ public sealed class ControlReadinessTests
     private sealed record Control(bool Enabled, object Pattern);
     private sealed record Viewport(bool Offscreen, double Width, double Height);
     private sealed record Reading(string Name, bool Offscreen);
+
+    private sealed class ProfileSubmissionUi
+    {
+        internal int Observations { get; private set; }
+        internal List<string> Actions { get; } = [];
+        internal Func<int, string, bool> Missing { get; set; } = (_, _) => false;
+        internal Func<int, string> Owner { get; set; } = _ => "morgan@example.com";
+        internal Func<int, string> Workspace { get; set; } = _ => @"C:\isolated\profile workspace";
+        internal Func<int, bool> Editing { get; set; } = _ => true;
+        internal Func<int, bool> SaveEnabled { get; set; } = _ => true;
+        internal Func<string, Exception?> PatternFailure { get; set; } = _ => null;
+        internal Exception? InvokeFailure { get; set; }
+        internal bool TeamOffscreen { get; set; }
+        internal bool Accepted { get; private set; }
+        private readonly Dictionary<string, string> values = new(StringComparer.Ordinal)
+        {
+            ["DirectoryNameEditor"] = "Morgan Example", ["Alias"] = "morgan", ["JobTitle"] = "Original title",
+            ["Department"] = "Research", ["OfficeBuilding"] = "North", ["OfficeNumber"] = "007B",
+            ["OfficeState"] = "", ["OfficeCountry"] = "Canada", ["LinkedInProfileUrl"] = "https://example.test/morgan",
+            ["TeamNameEditor"] = "Platform"
+        };
+
+        internal void BeginAndSetTitle()
+        {
+            var edit = ControlReadiness.AwaitPattern(() => new Control(true, (Action)(() => Actions.Add("EditProfile"))),
+                control => control.Enabled, control => (Action)control.Pattern, AwaitReady);
+            edit();
+            var set = ControlReadiness.AwaitPattern(() => new Control(true, (Action)(() =>
+            {
+                Actions.Add("Set:JobTitle");
+                values["JobTitle"] = "Changed title";
+            })), control => control.Enabled, control => (Action)control.Pattern, AwaitReady);
+            set();
+        }
+
+        internal ProfileSubmission.Controls Observe()
+        {
+            RequirePreparation();
+            var poll = ++Observations;
+            return new(id =>
+            {
+                RequirePreparation();
+                if (Missing(poll, id)) return null;
+                return new(id == "Email" ? Owner(poll) : "",
+                    id == "WorkspaceName" ? Workspace(poll) : "", id != "SaveProfile" || SaveEnabled(poll),
+                    id == "ProfileEditingState" ? !Editing(poll) : id == "TeamNameEditor" && TeamOffscreen,
+                    () =>
+                    {
+                        RequirePreparation();
+                        if (PatternFailure(id) is { } error) throw error;
+                        return values[id];
+                    },
+                    () =>
+                    {
+                        RequirePreparation();
+                        if (PatternFailure(id) is { } error) throw error;
+                        return () =>
+                        {
+                            Actions.Add(id);
+                            if (InvokeFailure is not null) throw InvokeFailure;
+                        };
+                    });
+            });
+        }
+
+        internal void SetObservedValue(string id, string value) => values[id] = value;
+
+        internal void AwaitPreparation(Func<bool> condition)
+        {
+            if (Accepted) throw new InvalidOperationException("No extra wait is allowed after accepted preparation.");
+            AwaitReady(condition);
+            Accepted = true;
+            values["JobTitle"] = "A later provider value must not replace the retained submission.";
+        }
+
+        private void RequirePreparation()
+        {
+            if (Accepted || Actions.Contains("SaveProfile"))
+                throw new InvalidOperationException("No observation is allowed after accepted preparation.");
+        }
+    }
 }

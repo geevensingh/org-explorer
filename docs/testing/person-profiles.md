@@ -208,11 +208,27 @@ Each explicit Save pattern is prepared through the existing bounded
 `ControlReadiness` wait, tolerating transient missing/disabled providers without
 repeating the request. Preparation remains before the original native
 Save-to-reopen clock; no time is deducted from its samples or deadline.
-The explicit profile-Save fixture obtains the actual Workspace path through
-the existing bounded control-readiness observation before invoking Save once.
-It retains that successful metadata value for independent reopening; persistently
-missing or blank metadata still fails, without an unguarded second lookup, action replay,
-changed completion assertions or increased CI/Save observation deadlines.
+The native `SaveProfileEditing` fixture uses the same `ProfileSubmission.Save`
+preparation-and-single-Save path as its Runner regressions. Each poll captures
+one fresh filtered UI Automation observation of Email, Workspace path, editing
+state, all nine ordinary text fields, optional Team-name input and Save control,
+including cached values and patterns. Within the existing twenty-second readiness
+wait it retains the first observed owner and accepts only a complete editing
+observation with a nonblank path and enabled Save. Changed ownership, not-editing
+state and explicit pattern refusal remain failures. It retains that complete
+accepted observation and invokes its Save pattern once, without a new wait or
+unguarded rediscovery. Empty inputs retain their existing null-submission behavior;
+all other text, including whitespace and leading zeroes, remains exact. Optional
+hidden/absent Team-name input remains optional, and independent pending-note
+feedback cannot veto this separate profile submission.
+Post-Save owner/mode/readiness and independent whole-profile/text/Team reopening
+assertions are unchanged. Controlled delayed/missing-field, refusal, changed-owner
+and retained-observation cases do not attribute a historical hosted failure.
+The non-UI `--verify-profile-submission` check executes this same preparation path
+with permanent field absence through the actual native `Await`, requiring its
+original twenty-second timeout and Save0. It also runs in `--verify-profile-refresh`.
+Neither controlled proof replaces the hosted native journey or its exact-source
+required-lane evidence; no CI/Save deadline or action count is increased.
 These focused two-Person checks do not establish rich-scale/background-export,
 stalled-save orchestration or hosted acceptance before the required lane runs.
 
