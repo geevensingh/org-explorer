@@ -2,12 +2,18 @@ param(
     [Parameter(Mandatory)][ValidateSet('core', 'filesystem', 'desktop', 'high-resolution')][string] $Lane,
     [ValidateSet('people', 'workspace')][string] $DesktopPartition,
     [ValidateSet('reading', 'context')][string] $HighResolutionPartition,
-    [switch]$CoreCapacityDiagnostic
+    [switch]$CoreCapacityDiagnostic,
+    [string]$AdmissionDiagnosticNonce,
+    [string]$AdmissionDiagnosticGate
 )
 $ErrorActionPreference = 'Stop'
 $started = if ($env:LANE_STARTED_AT) { [DateTimeOffset]::Parse($env:LANE_STARTED_AT) } else { [DateTimeOffset]::UtcNow }
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
+if ($AdmissionDiagnosticNonce -or $AdmissionDiagnosticGate) {
+    . "$root\eng\Invoke-AdmissionDiagnostic.ps1"
+    Assert-AdmissionDiagnosticChild $AdmissionDiagnosticNonce $AdmissionDiagnosticGate $Lane $DesktopPartition
+}
 if ($CoreCapacityDiagnostic -and $Lane -cne 'core') { throw 'Capacity calibration is a nonaccepting core-only observation.' }
 if ($DesktopPartition -and $Lane -ne 'desktop') { throw 'Only ordinary desktop execution supports partitions.' }
 if ($HighResolutionPartition -and $Lane -ne 'high-resolution') {

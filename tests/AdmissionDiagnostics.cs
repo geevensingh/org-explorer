@@ -68,7 +68,23 @@ internal sealed class AdmissionDiagnostics(string scope, Guid nonce)
         if (flag != "1" || !Guid.TryParseExact(Environment.GetEnvironmentVariable("ORG_EXPLORER_ADMISSION_NONCE"), "D", out var nonce) ||
             nonce == Guid.Empty)
             throw new InvalidOperationException("Passive admission diagnostics require flag 1 and a nonempty D-format nonce.");
-        return new(scope, nonce);
+        var diagnostic = new AdmissionDiagnostics(scope, nonce);
+        Console.WriteLine("DIAGNOSTIC: admission-binding " + JsonSerializer.Serialize(new
+        {
+            marker = "passive-admission-binding-v1", nonce, diagnostic.attempt, scope,
+            processId = Environment.ProcessId,
+            assembly = typeof(AdmissionDiagnostics).Assembly.GetName().Name,
+            informationalVersion = typeof(AdmissionDiagnostics).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
+            moduleId = typeof(AdmissionDiagnostics).Module.ModuleVersionId,
+            expectedRevision = Environment.GetEnvironmentVariable("ORG_EXPLORER_ADMISSION_SOURCE"),
+            lane = Environment.GetEnvironmentVariable("ORG_EXPLORER_ADMISSION_LANE"),
+            requestedSource = Environment.GetEnvironmentVariable("GITHUB_SHA"),
+            runId = Environment.GetEnvironmentVariable("GITHUB_RUN_ID"),
+            runAttempt = Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT"),
+            workflowRef = Environment.GetEnvironmentVariable("GITHUB_WORKFLOW_REF"),
+            workflowSha = Environment.GetEnvironmentVariable("GITHUB_WORKFLOW_SHA")
+        }));
+        return diagnostic;
     }
 
     internal IDisposable Activate()

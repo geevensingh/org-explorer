@@ -55,6 +55,39 @@ Its900s observation/16-minute watchdog is nonaccepting: artifacts always retain
 every observed check passes. Normal lanes/aggregate are excluded only for that
 explicit dispatch; it cannot establish a reference or change product latency.
 
+The registered `ci.yml` also has a default-false, `workflow_dispatch`-only
+`admission_diagnostic` bridge. It requires `admission_source_revision` to be the
+full frozen dispatch/checkout SHA and rejects combinations with capacity, scale
+or release verification. Only this explicit mode excludes the normal lanes,
+aggregate and optional workflows. Its two fresh Windows jobs run the COMPLETE
+existing filesystem selection at660s/11m and COMPLETE ordinary desktop
+`workspace` partition at900s/15m; no repeat, reduced selector or installer is added.
+The actual runner's named ownership gate admits its child only after assignment
+to the existing kill-on-close Windows job. Setup, adapter, runner and reporting
+remain charged to the original inclusive budget.
+
+`eng\Invoke-AdmissionDiagnostic.ps1` generates a unique D-format nonce and
+explicitly propagates the [passive flag and binding](workspace-storage-recovery.md#passive-admission-diagnostics)
+to the real child. It never rewrites `GITHUB_SHA`. A clean checkout's SHA/tree and
+workflow/runner blobs are retained separately from GitHub run/attempt/workflow
+ref/SHA and the executing workflow blob. Cold runtime binding records from the
+actual test/harness module carry its informational version, MVID and nonce.
+The adapter reads the actual PE module MVID, hashes that DLL and all retained
+raw TRX/JSON/log/PNG bytes, and checks current source/run/attempt/nonce bindings.
+Missing or malformed artifacts, identities, passive completions, original
+failed results, reporting refusal and expiry remain explicit and failing.
+
+Raw original results stay unchanged. Separate `admission-*-<run>-attempt-<attempt>`
+artifacts carry an envelope that ALWAYS has `diagnosticOnly=true, complete=false`,
+including an observed successful lane. `observationComplete` describes evidence
+integrity, never candidate acceptance. Raw lane outcome and launcher outcome
+remain separate; a failed lane can have complete diagnostic evidence.
+No aggregate, release, reference or baseline promotion is authorized.
+Focused `AdmissionDiagnostic.Tests.ps1`, called once by the existing
+`CiRunner.Tests.ps1` companion, crosses the owned child/real SQLite and executing
+module result seam using explicit nonaccepting local fixtures. It never opens
+a local desktop or substitutes that fixture for the hosted complete lanes.
+
 `DesktopPartitions.json` assigns every existing ordinary scenario exactly once.
 The `people` worker runs profile, draft, Person-note, Team/history and search
 journeys. The `workspace` worker runs archival, compatibility, update and external

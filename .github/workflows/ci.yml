@@ -6,6 +6,16 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      admission_diagnostic:
+        description: Nonaccepting full filesystem and workspace admission observation; no retries or acceptance
+        required: false
+        default: false
+        type: boolean
+      admission_source_revision:
+        description: Exact frozen dispatch SHA required only for admission_diagnostic
+        required: false
+        default: ''
+        type: string
       core_capacity_diagnostic:
         description: Nonaccepting complete core calibration; retain 300s goal, no native lanes or release
         required: false
@@ -27,7 +37,7 @@ permissions:
 
 jobs:
   core:
-    if: ${{ !inputs.core_capacity_diagnostic }}
+    if: ${{ !inputs.core_capacity_diagnostic && !inputs.admission_diagnostic }}
     name: Core and view models
     runs-on: windows-latest
     timeout-minutes: 8
@@ -52,7 +62,7 @@ jobs:
             .ci-results/core/*.trx
 
   filesystem:
-    if: ${{ !inputs.core_capacity_diagnostic }}
+    if: ${{ !inputs.core_capacity_diagnostic && !inputs.admission_diagnostic }}
     name: Real filesystem persistence
     runs-on: windows-latest
     timeout-minutes: 11
@@ -77,7 +87,7 @@ jobs:
             .ci-results/filesystem/*.trx
 
   desktop:
-    if: ${{ !inputs.core_capacity_diagnostic }}
+    if: ${{ !inputs.core_capacity_diagnostic && !inputs.admission_diagnostic }}
     name: Actual Windows desktop smoke (${{ matrix.partition }})
     runs-on: windows-latest
     timeout-minutes: 15
@@ -106,7 +116,7 @@ jobs:
             .ci-results/desktop-${{ matrix.partition }}/*.png
 
   high-resolution:
-    if: ${{ !inputs.core_capacity_diagnostic }}
+    if: ${{ !inputs.core_capacity_diagnostic && !inputs.admission_diagnostic }}
     name: High-resolution Windows smoke (${{ matrix.partition }})
     runs-on: windows-latest
     timeout-minutes: ${{ matrix.partition == 'reading' && 35 || 30 }}
@@ -136,7 +146,7 @@ jobs:
 
   ci:
     name: CI
-    if: ${{ always() && !inputs.core_capacity_diagnostic }}
+    if: ${{ always() && !inputs.core_capacity_diagnostic && !inputs.admission_diagnostic }}
     needs: [core, filesystem, desktop, high-resolution]
     runs-on: windows-latest
     timeout-minutes: 2
@@ -165,7 +175,7 @@ jobs:
 
   scale-verification:
     name: Optional manual scale verification
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.core_capacity_diagnostic && inputs.run_scale_verification && !inputs.run_release_verification }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.core_capacity_diagnostic && !inputs.admission_diagnostic && inputs.run_scale_verification && !inputs.run_release_verification }}
     permissions:
       contents: read
       actions: read
@@ -177,7 +187,7 @@ jobs:
 
   release-verification:
     name: Optional product release rehearsal
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.core_capacity_diagnostic && inputs.run_release_verification }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.core_capacity_diagnostic && !inputs.admission_diagnostic && inputs.run_release_verification }}
     permissions:
       contents: read
       actions: read
@@ -189,7 +199,7 @@ jobs:
 
   core-capacity:
     name: Nonaccepting core capacity calibration (${{ matrix.sample }})
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.core_capacity_diagnostic }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.core_capacity_diagnostic && !inputs.admission_diagnostic }}
     runs-on: windows-latest
     timeout-minutes: 16
     strategy:
@@ -218,3 +228,79 @@ jobs:
             .ci-results/core-capacity/*.json
             .ci-results/core-capacity/*.log
             .ci-results/core-capacity/*.trx
+
+  admission-filesystem:
+    name: Nonaccepting complete filesystem admission observation
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.admission_diagnostic }}
+    runs-on: windows-latest
+    timeout-minutes: 11
+    steps:
+      - name: Start original inclusive budget before setup
+        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Observe complete original filesystem lane and verify executing source
+        env:
+          ADMISSION_SOURCE: ${{ inputs.admission_source_revision }}
+          CAPACITY_MODE: ${{ inputs.core_capacity_diagnostic }}
+          SCALE_MODE: ${{ inputs.run_scale_verification }}
+          RELEASE_MODE: ${{ inputs.run_release_verification }}
+        run: |
+          .\eng\Invoke-AdmissionDiagnostic.ps1 -Lane filesystem -ExpectedRevision $env:ADMISSION_SOURCE `
+            -CoreCapacityDiagnostic:($env:CAPACITY_MODE -eq 'true') `
+            -ScaleVerification:($env:SCALE_MODE -eq 'true') -ReleaseVerification:($env:RELEASE_MODE -eq 'true')
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: admission-filesystem-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            .ci-results/admission-filesystem/*.json
+            .ci-results/admission-filesystem/*.log
+            .ci-results/filesystem/*.trx
+            .ci-results/filesystem/*.json
+            .ci-results/filesystem/*.log
+            .ci-results/filesystem/build/bin/OrgExplorer.Persistence.Tests/release/OrgExplorer.Persistence.Tests.dll
+
+  admission-workspace:
+    name: Nonaccepting complete desktop workspace admission observation
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.admission_diagnostic }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Start original inclusive budget before setup
+        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Observe complete original workspace partition and verify executing source
+        env:
+          ADMISSION_SOURCE: ${{ inputs.admission_source_revision }}
+          CAPACITY_MODE: ${{ inputs.core_capacity_diagnostic }}
+          SCALE_MODE: ${{ inputs.run_scale_verification }}
+          RELEASE_MODE: ${{ inputs.run_release_verification }}
+        run: |
+          .\eng\Invoke-AdmissionDiagnostic.ps1 -Lane desktop-workspace -ExpectedRevision $env:ADMISSION_SOURCE `
+            -CoreCapacityDiagnostic:($env:CAPACITY_MODE -eq 'true') `
+            -ScaleVerification:($env:SCALE_MODE -eq 'true') -ReleaseVerification:($env:RELEASE_MODE -eq 'true')
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: admission-workspace-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            .ci-results/admission-desktop-workspace/*.json
+            .ci-results/admission-desktop-workspace/*.log
+            .ci-results/desktop-workspace/*.json
+            .ci-results/desktop-workspace/*.log
+            .ci-results/desktop-workspace/*.png
+            .ci-results/desktop-workspace/build/bin/OrgExplorer.Desktop.Smoke/release/OrgExplorer.Desktop.Smoke.dll

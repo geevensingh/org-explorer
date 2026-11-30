@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+& "$PSScriptRoot\AdmissionDiagnostic.Tests.ps1"
 $root = Split-Path $PSScriptRoot -Parent
 $tokens = $null
 $errors = $null
