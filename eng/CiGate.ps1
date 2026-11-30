@@ -26,6 +26,37 @@ function Receive-CiArtifact([string]$Repository, [string]$ArtifactId, [string]$D
     }
 }
 
+function Get-SourceCiAcceptanceVersion {
+    param(
+        [Parameter(Mandatory)][string]$Revision,
+        [string]$SourceDirectory = (Split-Path $PSScriptRoot -Parent),
+        [scriptblock]$ReadApi,
+        [string]$Repository = 'geevensingh/org-explorer'
+    )
+    if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Cannot authenticate candidate source revision for CI acceptance.' }
+    if ($ReadApi) {
+        $tree = & $ReadApi "repos/$Repository/git/trees/$Revision`?recursive=1" $false
+        if ($tree.truncated) { throw 'Truncated source tree cannot establish CI acceptance.' }
+        $entries = @($tree.tree | Where-Object path -CEQ 'eng/ci-acceptance-policy.json')
+        if (!$entries.Count) { return $null }
+        if ($entries.Count -ne 1 -or $entries[0].type -cne 'blob') { throw 'Invalid source CI acceptance entry.' }
+        $blob = & $ReadApi "repos/$Repository/git/blobs/$($entries[0].sha)" $false
+        if ($blob.encoding -cne 'base64') { throw 'Unsupported source CI acceptance encoding.' }
+        $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
+    } else {
+        $entry = @(git -C $SourceDirectory ls-tree $Revision -- eng/ci-acceptance-policy.json 2>$null)
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot authenticate candidate source revision for CI acceptance.' }
+        if (!$entry.Count) { return $null }
+        $text = git -C $SourceDirectory show "${Revision}:eng/ci-acceptance-policy.json" 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot read authenticated source CI acceptance contract.' }
+    }
+    $policy = ($text -join "`n") | ConvertFrom-Json -AsHashtable
+    if ($policy.Count -ne 1 -or $policy.version -isnot [string] -or $policy.version -cne 'ci-retry-v1') {
+        throw 'Unknown source CI acceptance contract.'
+    }
+    return $policy.version
+}
+
 function Invoke-CiGate {
     param(
         [Parameter(Mandatory)][hashtable]$Dependencies,
@@ -75,14 +106,8 @@ function Invoke-CiGate {
             $RunId -cnotmatch '^[1-9][0-9]*\z' -or $RunAttempt -cnotmatch '^[1-9][0-9]*\z') {
             throw 'CI selection requires an explicit repository, exact candidate/run head, run and positive consuming attempt.'
         }
-        $entry = @(git -C $SourceDirectory ls-tree $Revision -- eng/ci-acceptance-policy.json 2>$null)
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot authenticate candidate source revision for CI acceptance.' }
-        if (!$entry.Count) { throw 'Authenticated candidate does not contain the retry acceptance contract; retain its original workflow semantics.' }
-        $text = git -C $SourceDirectory show "${Revision}:eng/ci-acceptance-policy.json" 2>$null
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot read authenticated source CI acceptance contract.' }
-        $policy = ($text -join "`n") | ConvertFrom-Json -AsHashtable
-        if ($policy.Count -ne 1 -or $policy.version -isnot [string] -or $policy.version -cne 'ci-retry-v1') {
-            throw 'Unknown source CI acceptance contract.'
+        if (!(Get-SourceCiAcceptanceVersion -Revision $Revision -SourceDirectory $SourceDirectory)) {
+            throw 'Authenticated candidate does not contain the retry acceptance contract; retain its original workflow semantics.'
         }
         $gitDirectory = git -C $SourceDirectory rev-parse --absolute-git-dir
         if ($LASTEXITCODE -ne 0) { throw 'Cannot authenticate candidate timing policy source.' }

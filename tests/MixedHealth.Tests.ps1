@@ -88,3 +88,4 @@ try {
     Remove-Variable MixedHealthFixture -Scope Global
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }
+& "$PSScriptRoot\CiHealth.Tests.ps1"

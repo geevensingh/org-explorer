@@ -80,6 +80,9 @@ function gh {
     }
     if ($arguments[0] -cne 'api') { throw 'Unexpected GitHub fixture operation.' }
     switch -Regex ($arguments[1]) {
+        '/git/trees/[0-9a-f]{40}\?recursive=1$' {
+            @{ truncated = $false; tree = @() } | ConvertTo-Json -Depth 5; return
+        }
         '/actions/runs/42/attempts/[1-9][0-9]*$' { $global:FilesystemHealthFixture.run | ConvertTo-Json -Depth 10 -Compress; return }
         '/actions/runs/42/attempts/[1-9][0-9]*/jobs\?per_page=100$' {
             ConvertTo-Json -InputObject @(@{ jobs = $global:FilesystemHealthFixture.jobs }) -Depth 10 -Compress; return

@@ -14,6 +14,13 @@ $run = Invoke-HealthApi "actions/runs/$RunId/attempts/$RunAttempt"
 if ($run.id -ne $RunId -or $run.run_attempt -ne $RunAttempt -or
     $run.head_sha -cnotmatch '^[0-9a-f]{40}$' -or $run.path -cne '.github/workflows/ci.yml' -or
     $run.status -cne 'completed') { throw 'A completed exact CI run/attempt is required for filesystem observation.' }
+$readSource = {
+    param($Endpoint, $Paginate)
+    Invoke-HealthApi ($Endpoint -creplace "^repos/$FilesystemHealthRepository/", '')
+}
+if (Get-SourceCiAcceptanceVersion -Revision $run.head_sha -ReadApi $readSource) {
+    throw 'Retry-aware CI observations require Invoke-LaneHealth.ps1 so original executions and reused references cannot become duplicate filesystem samples. This legacy writer changed no history.'
+}
 $trusted = $run.event -ceq 'push' -and $run.head_branch -ceq 'main' -and
     $run.head_repository.full_name -ceq $FilesystemHealthRepository
 if ($Publish -and !$trusted) { throw 'Only authenticated main-push CI observations can write durable history.' }

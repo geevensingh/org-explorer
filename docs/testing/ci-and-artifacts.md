@@ -133,8 +133,44 @@ and dependent `CI`, or all jobs; a gate-only retry helps a transient gate/API
 failure only when valid producer evidence exists. No automatic retry is added.
 A selection record cannot override the final job outcome or authorize release.
 Normal trusted-main release checks remain unchanged. Reuse is not a new timing
-sample or a fresh same-attempt cohort; observer integration and real hosted
-partial-rerun verification remain separate delivery requirements.
+sample or a fresh same-attempt cohort. Older candidates without the authenticated
+marker still need their complete same-attempt native pairs: rerun all required
+workers and `CI` for those sources, rather than expecting new receipts to appear
+on an old workflow revision.
+
+The independent lane-health controller reads the exact consuming selection
+artifact by ID and authenticates its source marker, repository/run/head and
+worker bindings. For PRs it separately binds the tested merge candidate to the
+authenticated PR head; neither PR nor manual/fork observations become qualified
+main comparison inputs. Actual new executions retain their existing runner,
+source-policy and qualification checks. A newly executed native worker uses the
+same complete per-partition validator as `CI`; its reused sibling is not copied,
+renamed or measured again to manufacture a same-attempt pair.
+
+Reuse appends `ci-worker-references/<run>/<consumingAttempt>/<worker>.json`, not a
+second lane measurement. Each reference names the original
+`lanes/<run>/<producerAttempt>/<worker>.json` (or baseline-ineligible
+`observations/...`) and retains its clocks, outcome, artifact and original job
+identity. The consuming API job ID is diagnostic only. References have no
+measurements, comparison authority or cohort eligibility and are excluded from
+execution/reliability counts. Missing original observations remain unavailable;
+an earlier failed or incomplete observation is retained, never repaired into a
+green timing record by a later successful gate. Repeating an observer publication
+still refuses an already recorded immutable attempt.
+
+Missing, expired, malformed or mismatched selection/source provenance leaves an
+explicit unverified origin and unavailable measurements/API clocks, not zero or
+a fresh sample inferred from a green job. The summary distinguishes new,
+unverified and reused workers and names the original reference. Inspect the
+source `ci-selection-attempt-<attempt>` summary for worker-specific recovery:
+rerun the affected worker and dependent `CI`, or all jobs, when selected producer
+evidence is absent/expired. If only observation history is unavailable, restore
+that service and observe an unrecorded attempt; do not overwrite existing history
+or rerun unrelated workers merely to backfill old timing data.
+
+Real hosted failed-job-only, individual-matrix-worker and gate-only proof is a
+separate authorized integration requirement. Non-UI fixtures do not establish
+GitHub's actual preserved matrix outputs or grant hosted execution permission.
 
 ## Local contract checks
 
@@ -190,6 +226,7 @@ rebuilding/rerunning unrelated suites. Contract checks without launching WPF:
 .\tests\CoreContracts.Tests.ps1
 .\tests\FilesystemHealth.Tests.ps1
 .\tests\LaneHealth.Tests.ps1
+.\tests\CiHealth.Tests.ps1
 .\tests\MixedHealth.Tests.ps1
 .\tests\ImplementationBaseline.Tests.ps1
 .\tests\TestingDocumentation.Tests.ps1
@@ -211,6 +248,15 @@ retry selections, current-outcome dominance, origin invalidation, exact artifact
 identity, malformed/expired/cross-boundary evidence, source policies and retained
 worker-specific refusals. It does not prove GitHub's live matrix-output retention;
 that requires separately authorized hosted reruns, never local desktop automation.
+`MixedHealth.Tests.ps1` includes `CiHealth.Tests.ps1` without adding another core
+companion. Its real gate selections feed public observation and isolated Git
+history consumers: relabeled effective API jobs, mixed origins, new native and
+filesystem executions, full/gate-only retries, PR merge attribution, explicit
+provenance refusals, immutable failures and reference-only history are exercised.
+Only external GitHub reads/downloads are controlled. The legacy standalone
+`Invoke-FilesystemHealth.ps1` remains available for historical sources; it refuses
+retry-aware sources with a pointer to `Invoke-LaneHealth.ps1`, preventing a second
+filesystem writer from duplicating composed executions.
 
 `ImplementationBaseline.Tests.ps1` runs in the core lane and invokes the real
 preflight in child PowerShell processes against isolated local Git repositories

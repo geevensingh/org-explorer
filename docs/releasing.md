@@ -17,6 +17,13 @@ PR, fork and manual CI runs
 cannot authorize production. Ordinary CI still runs for every PR/main commit,
 including repository documentation and tests.
 
+A source-qualified `ci-retry-v1` trusted-main success may compose workers from
+different producer attempts of that same run and exact candidate. Release
+eligibility still comes from authenticated successful effective jobs, not a
+selection report or timing-history reference. This does not reuse scale,
+installer or publication evidence, waive current-main/signing checks, or make
+PR/manual/fork CI eligible. See [retry selection and recovery](testing/ci-and-artifacts.md#retry-receipts-and-selection-reports).
+
 ## What causes a release
 
 The comparison is the exact source SHA in the **last successfully published**

@@ -1,0 +1,407 @@
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$root = Split-Path $PSScriptRoot -Parent
+. "$root\eng\LaneHealth.ps1"
+. "$root\eng\CiGate.ps1"
+$fixture = Join-Path $root ('.test-workspaces\ch-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$source = Join-Path $fixture 'source'
+$remote = Join-Path $fixture 'history.git'
+$uploads = Join-Path $fixture 'uploads'
+$sourceResponses = @{}
+function Assert([bool]$Condition, [string]$Reason) {
+    if (!$Condition) { throw $Reason }
+}
+function gh {
+    $a = @($args)
+    $global:LASTEXITCODE = 0
+    if ($a[0] -ceq 'run' -and $a[1] -ceq 'download') {
+        $name = $a[[Array]::IndexOf($a, '--name') + 1]
+        $directory = $a[[Array]::IndexOf($a, '--dir') + 1]
+        New-Item -ItemType Directory -Path $directory -Force | Out-Null
+        Copy-Item (Join-Path $uploads "$name\*") $directory -Recurse
+        return
+    }
+    if ($a[0] -cne 'api') { throw 'Unexpected GitHub mutation.' }
+    $endpoint = $a[1] -creplace '^repos/geevensingh/org-explorer/', ''
+    if ($sourceResponses.ContainsKey($endpoint)) { $sourceResponses[$endpoint]; return }
+    if ($endpoint -cmatch '^git/trees/([0-9a-f]{40})\?recursive=1$') {
+        $entries = @(git -C $source ls-tree -r $Matches[1] | ForEach-Object {
+            if ($_ -cmatch '^[0-9]+ blob ([0-9a-f]{40})\t(.*)$') {
+                @{ type = 'blob'; sha = $Matches[1]; path = $Matches[2] }
+            }
+        })
+        $sourceResponses[$endpoint] = @{ truncated = $false; tree = $entries } | ConvertTo-Json -Depth 10
+        $sourceResponses[$endpoint]
+    } elseif ($endpoint -cmatch '^git/commits/([0-9a-f]{40})$') {
+        $sha = $Matches[1]
+        $parents = (git -C $source show -s --format=%P $sha) -split ' '
+        $sourceResponses[$endpoint] = @{ sha = $sha; parents = @($parents | ForEach-Object { @{ sha = $_ } }) } | ConvertTo-Json -Depth 10
+        $sourceResponses[$endpoint]
+    } elseif ($endpoint -cmatch '^git/blobs/([0-9a-f]{40})$') {
+        $text = (git -C $source cat-file blob $Matches[1]) -join "`n"
+        $sourceResponses[$endpoint] = @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) } |
+            ConvertTo-Json
+        $sourceResponses[$endpoint]
+    } elseif ($endpoint -cmatch '^actions/runs/51(?:/attempts/[1-9][0-9]*)?$') {
+        $run | ConvertTo-Json -Depth 10
+    } elseif ($endpoint -cmatch '^actions/runs/51/attempts/([1-9][0-9]*)/jobs\?per_page=100$') {
+        ConvertTo-Json -InputObject @(@{ jobs = $jobs }) -Depth 10
+    } elseif ($endpoint -ceq 'actions/runs/51/artifacts?per_page=100') {
+        ConvertTo-Json -InputObject @(@{ artifacts = @($fixtureArtifacts.Values) }) -Depth 10
+    } elseif ($endpoint -cmatch '^actions/artifacts/([1-9][0-9]*)$') {
+        if (!$fixtureArtifacts.ContainsKey($Matches[1])) { throw 'Selected artifact unavailable.' }
+        $fixtureArtifacts[$Matches[1]] | ConvertTo-Json -Depth 10
+    } else { throw "Unexpected GitHub endpoint: $endpoint" }
+}
+$readApi = {
+    param($Endpoint, $Paginate)
+    $arguments = if ($Paginate) { @('--paginate', '--slurp') } else { @() }
+    Invoke-HealthApi ($Endpoint -creplace '^repos/geevensingh/org-explorer/', '') $arguments
+}
+$downloadArtifact = {
+    param($Repository, $ArtifactId, $Directory)
+    Assert ($Repository -ceq 'geevensingh/org-explorer') 'Artifact download crossed repositories.'
+    $artifactDownloads.Add([string]$ArtifactId)
+    $name = $fixtureArtifacts[[string]$ArtifactId].name
+    New-Item -ItemType Directory -Path $Directory -Force | Out-Null
+    Copy-Item (Join-Path $uploads "$name\*") $Directory -Recurse
+}
+function Add-Artifact([string]$Id, [string]$Name) {
+    $fixtureArtifacts[$Id] = @{
+        id = [long]$Id; name = $Name; expired = $false; size_in_bytes = 100
+        digest = 'sha256:' + ('b' * 64); expires_at = '2099-01-01T00:00:00Z'
+        workflow_run = @{ id = 51; repository_id = 7; head_repository_id = 7; head_sha = $run.head_sha }
+    }
+}
+function Write-Selection([int[]]$Origins, [int]$Attempt) {
+    $run.run_attempt = $Attempt
+    $dependencies = @{}
+    for ($i = 0; $i -lt $workers.Count; $i++) {
+        $worker = $workers[$i]
+        if (!$dependencies.ContainsKey($worker.lane)) {
+            $dependencies[$worker.lane] = @{ result = 'success'; outputs = @{} }
+        }
+        $prefix = if ($worker.partition) { "$($worker.partition)_" } else { '' }
+        $dependencies[$worker.lane].outputs["${prefix}origin"] = [string]$Origins[$i]
+        $dependencies[$worker.lane].outputs["${prefix}receipt"] = @{
+            schemaVersion = 1; contractVersion = 'ci-retry-v1'; worker = $worker.worker
+            repository = 'geevensingh/org-explorer'; revision = $revision; runId = '51'
+            producerAttempt = [string]$Origins[$i]; artifactId = [string](200 + $i + 10 * $Origins[$i])
+            artifactName = "$($worker.worker)-attempt-$($Origins[$i])"
+        } | ConvertTo-Json -Compress
+    }
+    $directory = Join-Path $uploads "ci-selection-attempt-$Attempt"
+    Invoke-CiGate -Dependencies $dependencies -Repository geevensingh/org-explorer -Revision $revision `
+        -RunId '51' -RunAttempt ([string]$Attempt) -RunHeadRevision $run.head_sha -SourceDirectory $source -OutputDirectory $directory `
+        -ReadApi $readApi -DownloadArtifact $downloadArtifact
+    Add-Artifact ([string](500 + $Attempt)) "ci-selection-attempt-$Attempt"
+}
+function Observe([switch]$Publish, [switch]$PublishObservations) {
+    $directory = Join-Path $fixture ('o-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    & "$root\eng\Invoke-LaneHealth.ps1" -RunId 51 -RunAttempt $run.run_attempt -HistoryRemote $remote `
+        -AllowLocalFixture -WorkingDirectory $directory -Publish:$Publish -PublishObservations:$PublishObservations `
+        -DownloadArtifact $downloadArtifact
+    return @{
+        records = @(Get-Content (Join-Path $directory 'records.json') -Raw | ConvertFrom-Json -AsHashtable)
+        summary = Get-Content (Join-Path $directory 'summary.md') -Raw
+    }
+}
+function New-Execution([int]$WorkerIndex, [int]$Attempt, [int]$Seconds) {
+    $worker = $workers[$WorkerIndex]
+    $name = "$($worker.worker)-attempt-$Attempt"
+    $directory = Join-Path $uploads $name
+    Copy-Item (Join-Path $uploads "$($worker.worker)-attempt-1") $directory -Recurse
+    $path = Join-Path $directory 'execution.json'
+    $execution = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+    $execution.runAttempt = [string]$Attempt
+    $execution.revision = $revision
+    $execution.executionSeconds = $Seconds
+    $execution | ConvertTo-Json -Depth 12 | Set-Content $path
+    Add-Artifact ([string](200 + $WorkerIndex + 10 * $Attempt)) $name
+}
+try {
+    New-Item -ItemType Directory -Path (Join-Path $source 'eng'), $uploads -Force | Out-Null
+    git init --bare --quiet $remote
+    git -C $source init --quiet
+    '{"version":"ci-retry-v1"}' | Set-Content (Join-Path $source 'eng\ci-acceptance-policy.json')
+    git -C $source add .
+    git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Retry-qualified source'
+    $revision = (git -C $source rev-parse HEAD).Trim()
+    $run = @{
+        id = 51; run_attempt = 1; head_sha = $revision; path = '.github/workflows/ci.yml'
+        status = 'completed'; event = 'push'; head_branch = 'main'
+        repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+        head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+    }
+    $jobs = @()
+    $fixtureArtifacts = @{}
+    $artifactDownloads = [Collections.Generic.List[string]]::new()
+    $workers = @(
+        @{ worker = 'core'; lane = 'core'; partition = ''; job = 'Core and view models' },
+        @{ worker = 'filesystem'; lane = 'filesystem'; partition = ''; job = 'Real filesystem persistence' },
+        @{ worker = 'desktop-people'; lane = 'desktop'; partition = 'people'; job = 'Actual Windows desktop smoke (people)' },
+        @{ worker = 'desktop-workspace'; lane = 'desktop'; partition = 'workspace'; job = 'Actual Windows desktop smoke (workspace)' },
+        @{ worker = 'high-resolution-reading'; lane = 'high-resolution'; partition = 'reading'; job = 'High-resolution Windows smoke (reading)' },
+        @{ worker = 'high-resolution-context'; lane = 'high-resolution'; partition = 'context'; job = 'High-resolution Windows smoke (context)' }
+    )
+    $configuration = @{
+        workload = 'OrgExplorer.Core.Tests'; testTree = 'c' * 40; fixtureTree = 'd' * 40
+        sdk = '10.0.100'; runtimes = @('Microsoft.NETCore.App 10.0.0')
+        os = 'Windows'; architecture = 'X64'; processors = 4; image = 'win25'; imageVersion = '1'
+        powershell = '7.6.10'; setup = 'locked-restore;isolated-build;setup-and-cleanup-included'
+    }
+    for ($i = 0; $i -lt $workers.Count; $i++) {
+        $worker = $workers[$i]
+        $jobs += @{ id = 100 + $i; name = $worker.job; status = 'completed'; conclusion = 'success'
+            run_attempt = 1; started_at = '2026-11-25T10:00:00Z'; completed_at = '2026-11-25T10:02:05Z'; steps = @() }
+        $directory = Join-Path $uploads "$($worker.worker)-attempt-1"
+        New-Item -ItemType Directory -Path $directory -Force | Out-Null
+        if (!$worker.partition) {
+            $steps = if ($worker.worker -ceq 'core') { Get-CoreHealthSteps } else { @('restore', 'test') }
+            @{
+                schemaVersion = 1; lane = $worker.lane; revision = $revision; runId = '51'; runAttempt = '1'
+                complete = $true; outcome = 'success'; executionSeconds = 120; targetSeconds = 300
+                ceilingSeconds = if ($worker.worker -ceq 'core') { 300 } else { 660 }
+                selector = if ($worker.worker -ceq 'core') { 'all' } else { 'Category!=Performance' }
+                policyVersion = "$($worker.worker)-original-v1"; configuration = $configuration
+                startedAt = '2026-11-25T10:00:00Z'; finishedAt = '2026-11-25T10:02:00Z'
+                steps = @($steps | ForEach-Object { @{ name = $_; status = 'Passed'; seconds = 1 } })
+            } | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $directory 'execution.json')
+            '<TestRun><Results><UnitTestResult testName="Real.workflow" outcome="Passed" /></Results><ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" notExecuted="0" /></ResultSummary></TestRun>' |
+                Set-Content (Join-Path $directory 'result.trx')
+        } else {
+            $partitions = Get-DesktopPartitions -HighResolution:($worker.lane -ceq 'high-resolution')
+            $steps = @('restore-app', 'restore-tests', 'build-app', 'display-prerequisite', 'desktop-flows')
+            if ($worker.partition -ceq 'workspace') { $steps += @('profile-note-refresh', 'update-yield', 'release-isolation') }
+            @{
+                schemaVersion = 1; lane = $worker.lane; partition = $worker.partition
+                revision = $revision; runId = '51'; runAttempt = '1'; complete = $true
+                executionSeconds = 100; ceilingSeconds = 900; finishedAt = '2026-11-25T10:02:00Z'
+                steps = @($steps | ForEach-Object { @{ name = $_; status = 'Passed'; seconds = 1 } })
+            } | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $directory 'execution.json')
+            @{ schemaVersion = 1; scenarios = @($partitions[$worker.partition] | ForEach-Object {
+                @{ name = $_; status = 'Passed'; seconds = 1; error = $null
+                    startedAt = '2026-11-25T10:00:00Z'; finishedAt = '2026-11-25T10:00:01Z' }
+            }) } | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $directory 'scenarios.json')
+        }
+        Add-Artifact ([string](210 + $i)) "$($worker.worker)-attempt-1"
+    }
+    Write-Selection @(1, 1, 1, 1, 1, 1) 1
+    $original = Observe -Publish
+    $originalTip = git --git-dir=$remote rev-parse refs/heads/ci-health-data
+    foreach ($job in $jobs) { $job.id += 1000; $job.run_attempt = 2 }
+    Write-Selection @(1, 1, 1, 1, 1, 1) 2
+    $artifactDownloads.Clear()
+    $reused = Observe -Publish
+    $references = @($reused.records | Where-Object { $_.recordType -ceq 'ci-worker-reference' })
+    Assert ($references.Count -eq 6) "Gate-only retry did not persist six original-observation references: $($reused.summary)"
+    foreach ($reference in $references) {
+        Assert ($reference.originalObservation.path -ceq "lanes/51/1/$($reference.worker).json" -and
+            $reference.originalObservation.runAttempt -ceq '1' -and
+            $reference.originalObservation.validation -ceq 'success' -and
+            $null -eq $reference.measurements -and !$reference.comparisonInputEligible -and !$reference.baselineEligible) `
+            "Reuse changed the original identity/outcome or acquired a duplicate measurement input: $($reference | ConvertTo-Json -Depth 10 -Compress); originals: $($original.records | Where-Object { $_.lane -ceq $reference.worker } | ConvertTo-Json -Depth 10 -Compress)"
+        $oldBlob = git --git-dir=$remote rev-parse "${originalTip}:lanes/51/1/$($reference.worker).json"
+        $newBlob = git --git-dir=$remote rev-parse "refs/heads/ci-health-data:lanes/51/1/$($reference.worker).json"
+        Assert ($oldBlob -ceq $newBlob) 'Retry publication changed immutable producer bytes.'
+    }
+    Assert (($artifactDownloads -join ',') -ceq '502' -and $reused.summary.Contains('not a new timing sample')) `
+        'Reuse downloaded producers again or concealed its nonmeasurement scope.'
+    New-Execution 2 3 140
+    Write-Selection @(1, 1, 3, 1, 1, 1) 3
+    $mixed = Observe -Publish
+    $newNative = @($mixed.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'desktop-people' })[0]
+    Assert ($newNative.validation -ceq 'success' -and $newNative.runAttempt -ceq '3' -and
+        $newNative.measurements.executionSeconds -eq 140 -and $newNative.evidence.artifactId -eq 232 -and
+        @($mixed.records | Where-Object recordType -CEQ 'ci-worker-reference').Count -eq 5) `
+        "A new native execution required its reused sibling to become a fresh same-attempt measurement: $($newNative.diagnostics -join '; ')"
+    New-Execution 1 4 150
+    Write-Selection @(1, 4, 3, 1, 1, 1) 4
+    $successive = Observe -Publish
+    $newFilesystem = @($successive.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'filesystem' })[0]
+    Assert ($newFilesystem.validation -ceq 'success' -and $newFilesystem.measurements.executionSeconds -eq 150 -and
+        $newFilesystem.reliability.attempts -eq 2 -and $newFilesystem.reliability.success -eq 2) `
+        'Successive retry lost a newly executed filesystem measurement or counted reuse references as executions.'
+    $nativeReference = @($successive.records | Where-Object {
+        $_.recordType -ceq 'ci-worker-reference' -and $_.worker -ceq 'desktop-people'
+    })[0]
+    Assert ($nativeReference.originalObservation.path -ceq 'lanes/51/3/desktop-people.json' -and
+        $nativeReference.originalObservation.executionSeconds -eq 140) 'Successive reuse formed a reference chain or lost its true producer.'
+    $tip = git --git-dir=$remote rev-parse refs/heads/ci-health-data
+    $duplicateFailure = $null
+    try { $null = Observe -Publish } catch { $duplicateFailure = $_.Exception.Message }
+    Assert ($duplicateFailure -clike '*already recorded*' -and
+        (git --git-dir=$remote rev-parse refs/heads/ci-health-data) -ceq $tip) `
+        'Repeated observation replaced an existing producer/reference or appended duplicate timing input.'
+    $ordinaryRemote = $remote
+    $remote = Join-Path $fixture 'missing-history.git'
+    git init --bare --quiet $remote
+    try {
+        $missingOriginal = Observe -Publish
+        $reference = @($missingOriginal.records | Where-Object recordType -CEQ 'ci-worker-reference')[0]
+        Assert ($reference.originalObservation.state -ceq 'unavailable' -and
+            $null -eq $reference.originalObservation.executionSeconds -and
+            $missingOriginal.summary.Contains('not repaired or upgraded')) `
+            'Later acceptance backfilled an unavailable original observation into a green measurement.'
+    } finally { $remote = $ordinaryRemote }
+    $run.run_attempt = 5
+    New-Execution 0 5 301
+    Write-Selection @(5, 4, 3, 1, 1, 1) 5
+    $overrun = Observe -Publish
+    $failedCore = @($overrun.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+    Assert ($failedCore.validation -ceq 'failure' -and $failedCore.measurements.executionSeconds -eq 301 -and
+        $failedCore.reliability.attempts -eq 2) 'Actual new core execution lost its original safety refusal.'
+    $failedBlob = git --git-dir=$remote rev-parse refs/heads/ci-health-data:lanes/51/5/core.json
+    Write-Selection @(5, 4, 3, 1, 1, 1) 6
+    $reusedFailure = Observe -Publish
+    $failedReference = @($reusedFailure.records | Where-Object {
+        $_.recordType -ceq 'ci-worker-reference' -and $_.worker -ceq 'core'
+    })[0]
+    Assert ($failedReference.originalObservation.state -ceq 'rejected' -and
+        $failedReference.originalObservation.validation -ceq 'failure' -and
+        $failedReference.originalObservation.executionSeconds -eq 301 -and
+        (git --git-dir=$remote rev-parse refs/heads/ci-health-data:lanes/51/5/core.json) -ceq $failedBlob) `
+        'A later green gate upgraded the original overrun or rewrote failed history.'
+    $selectionPath = Join-Path $uploads 'ci-selection-attempt-6\selection.json'
+    $selectionText = Get-Content $selectionPath -Raw
+    try {
+        foreach ($change in @(
+            { $fixtureArtifacts['506'].expired = $true },
+            { $fixtureArtifacts['506'].workflow_run.id = 99 },
+            { $fixtureArtifacts['506'].workflow_run.repository_id = 99 },
+            { $fixtureArtifacts['506'].workflow_run.head_repository_id = 99 },
+            { $fixtureArtifacts['506'].workflow_run.head_sha = 'f' * 40 },
+            { $document.runId = '99' },
+            { $document.revision = 'f' * 40 },
+            { $document.consumingAttempt = '5' },
+            { $document.workers[0].accepted = $false; $document.workers[0].reason = 'New origin receipt refused.' },
+            { $document.workers[0].producerAttempt = '7' },
+            { $document.workers[0].effectiveResult = 'cancelled' },
+            { $document.workers[0].effectiveJobId = 99999 }
+        )) {
+            $metadata = $fixtureArtifacts['506'] | ConvertTo-Json -Depth 12
+            $document = $selectionText | ConvertFrom-Json -AsHashtable
+            try {
+                & $change
+                $document | ConvertTo-Json -Depth 12 | Set-Content $selectionPath
+                $refused = Observe
+                $core = @($refused.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+                Assert ($core.validation -ceq 'incomplete' -and $null -eq $core.measurements -and
+                    $null -eq $core.hosted.seconds -and $refused.summary.Contains('Execution origin refused')) `
+                    'Absent/rejected provenance became a new API-clock measurement or inherited an old pass.'
+            } finally { $fixtureArtifacts['506'] = $metadata | ConvertFrom-Json -AsHashtable }
+        }
+    } finally { $selectionText | Set-Content $selectionPath }
+    try {
+        $document = $selectionText | ConvertFrom-Json -AsHashtable
+        $document.workers[0].dependencyResult = 'failure'
+        $document.workers[1].lane = 'desktop'
+        $document.workers[2].artifactId = ''
+        $document.workers[3].artifactName = 'desktop-workspace-attempt-999'
+        $document.workers[4].partition = 'context'
+        $document.workers[5].execution = 'new'
+        $document | ConvertTo-Json -Depth 12 | Set-Content $selectionPath
+        $invalidRows = Observe
+        Assert (@($invalidRows.records | Where-Object { $_.Contains('lane') -and $_.verificationScope -ceq 'runner' -and
+            $_.validation -ceq 'incomplete' -and $null -eq $_.measurements -and $null -eq $_.hosted.seconds }).Count -eq 6) `
+            'Incomplete dependency/worker/partition/artifact provenance was accepted as an original execution identity.'
+    } finally { $selectionText | Set-Content $selectionPath }
+    $selectedMetadata = $fixtureArtifacts['506']
+    $fixtureArtifacts.Remove('506')
+    try {
+        $absent = Observe
+        $core = @($absent.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+        Assert ($core.validation -ceq 'incomplete' -and $null -eq $core.measurements -and
+            $absent.summary.Contains('Missing or duplicate consuming-attempt')) 'Missing selection provenance inferred a fresh API execution.'
+    } finally { $fixtureArtifacts['506'] = $selectedMetadata }
+    $jobs[0].conclusion = 'cancelled'
+    try {
+        $cancelled = Observe
+        $core = @($cancelled.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+        Assert ($core.validation -ceq 'cancelled' -and $null -eq $core.measurements -and
+            $null -eq $core.hosted.seconds) 'An earlier selected pass concealed a newer unsuccessful effective outcome.'
+    } finally { $jobs[0].conclusion = 'success' }
+    $run.run_attempt = 7
+    for ($i = 0; $i -lt 6; $i++) { New-Execution $i 7 110 }
+    Write-Selection @(7, 7, 7, 7, 7, 7) 7
+    $full = Observe -Publish
+    Assert (@($full.records | Where-Object { $_.Contains('lane') -and $_.verificationScope -ceq 'runner' -and
+        $_.validation -ceq 'success' -and $_.executionOrigin.state -ceq 'new' -and $_.measurements.executionSeconds -eq 110 }).Count -eq 6) `
+        'Full rerun did not retain six actual new execution measurements.'
+    $retained = Open-HealthHistory (Join-Path $fixture 'reader.git') $remote -AllowLocalFixture -RecordTypes (Get-LaneHealthRecordTypes)
+    Assert (@($retained.records | Where-Object { $_.Contains('measurements') -and $null -ne $_.measurements }).Count -eq 15 -and
+        @($retained.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' -and $_.validation -ceq 'failure' }).Count -eq 1) `
+        'The public history reader counted references as measurements or lost the immutable failed execution.'
+    $forgedRemote = Join-Path $fixture 'forged.git'
+    $tamper = Join-Path $fixture 'tamper'
+    git clone --quiet --bare $remote $forgedRemote
+    git clone --quiet --branch ci-health-data $forgedRemote $tamper
+    $referencePath = Join-Path $tamper 'ci-worker-references\51\2\core.json'
+    $forgedReference = Get-Content $referencePath -Raw | ConvertFrom-Json -AsHashtable
+    $forgedReference.originalObservation.executionSeconds = 999
+    $forgedReference | ConvertTo-Json -Depth 20 | Set-Content $referencePath
+    git -C $tamper add .
+    git -C $tamper -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Forged original duration'
+    git -C $tamper push --quiet
+    $readFailure = $null
+    try {
+        $null = Open-HealthHistory (Join-Path $fixture 'forged-reader.git') $forgedRemote -AllowLocalFixture `
+            -RecordTypes (Get-LaneHealthRecordTypes)
+    } catch { $readFailure = $_.Exception.Message }
+    Assert ($readFailure -clike '*original observation*') 'The public reader allowed a reuse reference to change its original duration.'
+    $oldTip = git --git-dir=$remote rev-parse refs/heads/ci-health-data
+    $legacyFailure = $null
+    try {
+        & "$root\eng\Invoke-FilesystemHealth.ps1" -RunId 51 -RunAttempt 7 -HistoryRemote $remote -AllowLocalFixture `
+            -WorkingDirectory (Join-Path $fixture 'old-writer') -Publish
+    } catch { $legacyFailure = $_.Exception.Message }
+    Assert ($legacyFailure -clike '*Invoke-LaneHealth.ps1*' -and
+        (git --git-dir=$remote rev-parse refs/heads/ci-health-data) -ceq $oldTip) `
+        'The standalone legacy filesystem writer could duplicate retry-aware execution samples.'
+    $ordinaryRevision = $revision
+    $tree = git -C $source rev-parse 'HEAD^{tree}'
+    $headRevision = 'PR head' | git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $tree -p $revision
+    $revision = 'Tested merge' | git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $tree -p $ordinaryRevision -p $headRevision
+    $run.head_sha = $headRevision; $run.event = 'pull_request'; $run.head_branch = 'feature'
+    $ordinaryRemote = $remote
+    $remote = Join-Path $fixture 'pr-history.git'
+    git init --bare --quiet $remote
+    try {
+        for ($i = 0; $i -lt 6; $i++) { New-Execution $i 8 115 }
+        Write-Selection @(8, 8, 8, 8, 8, 8) 8
+        $pr = Observe -PublishObservations
+        Assert (@($pr.records | Where-Object { $_.Contains('lane') -and $_.verificationScope -ceq 'runner' -and
+            $_.validation -ceq 'success' -and $_.revision -ceq $revision -and !$_.comparisonInputEligible }).Count -eq 6) `
+            'The authenticated PR head was confused with its tested merge candidate or acquired comparison authority.'
+        Write-Selection @(8, 8, 8, 8, 8, 8) 9
+        $prRetry = Observe -PublishObservations
+        Assert (@($prRetry.records | Where-Object { $_.recordType -ceq 'ci-worker-reference' -and
+            $_.originalObservation.state -ceq 'retained' -and $_.originalObservation.path -clike 'observations/51/8/*' }).Count -eq 6) `
+            'PR retry lost its baseline-ineligible original-observation namespace.'
+    } finally {
+        $remote = $ordinaryRemote; $revision = $ordinaryRevision; $run.head_sha = $revision
+        $run.event = 'push'; $run.head_branch = 'main'
+    }
+    '{"version":"unknown-future"}' | Set-Content (Join-Path $source 'eng\ci-acceptance-policy.json')
+    git -C $source add .
+    git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Unknown source contract'
+    $revision = (git -C $source rev-parse HEAD).Trim(); $run.head_sha = $revision
+    $unknown = Observe
+    Assert (@($unknown.records | Where-Object recordType -CEQ 'ci-worker-reference').Count -eq 0 -and
+        $unknown.summary.Contains('Unknown source CI acceptance contract') -and
+        @($unknown.records | Where-Object { $_.Contains('measurements') -and $null -ne $_.measurements }).Count -eq 0) `
+        'Artifact selection provenance opted into retry semantics despite an unknown authenticated source contract.'
+    git -C $source rm --quiet eng/ci-acceptance-policy.json
+    git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Historical source without retry contract'
+    $revision = (git -C $source rev-parse HEAD).Trim(); $run.head_sha = $revision; $run.run_attempt = 10
+    New-Execution 0 10 125
+    $legacy = Observe
+    $legacyCore = @($legacy.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+    Assert ($legacyCore.validation -ceq 'success' -and $legacyCore.measurements.executionSeconds -eq 125 -and
+        @($legacy.records | Where-Object recordType -CEQ 'ci-worker-reference').Count -eq 0) `
+        'Historical source lost its original same-attempt measurement rules.'
+    Write-Host 'PASS: retry observation contracts.'
+} finally {
+    Remove-Item Function:\gh
+    Remove-Item -LiteralPath $fixture -Recurse -Force
+}
