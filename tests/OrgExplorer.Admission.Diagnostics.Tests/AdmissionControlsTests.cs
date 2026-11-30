@@ -82,7 +82,11 @@ public sealed class AdmissionControlsTests : IDisposable
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var observer = new AdmissionControlObserver(diagnostic, phase =>
         {
-            if (phase.Stage == target && phase.Event == (int)kind) entered.TrySetResult();
+            if (phase.Stage == target && phase.Event == (int)kind)
+            {
+                entered.TrySetResult();
+                Assert.True(release.Wait(TimeSpan.FromSeconds(10)), "The controlled target gate was not released.");
+            }
             if (boundary == "begin" && phase.Stage == AdmissionStage.ReadSnapshot &&
                 phase.Event == (int)WorkspaceStoragePhaseKind.Begin ||
                 boundary == "flush" && phase.Stage == AdmissionStage.Flush)
@@ -257,7 +261,7 @@ public sealed class AdmissionControlsTests : IDisposable
         public void Observe(WorkspaceFileEffect effect)
         {
             if (!Armed || effect.Kind != WorkspaceFileEffectKind.Flush) return;
-            diagnostic.Phase(AdmissionStage.Flush, 0);
+            diagnostic.Phase(AdmissionStage.Flush, (int)WorkspaceFileEffectKind.Flush);
             callback(new() { Stage = AdmissionStage.Flush });
         }
         public void ObservePhase(WorkspaceStoragePhase phase)
