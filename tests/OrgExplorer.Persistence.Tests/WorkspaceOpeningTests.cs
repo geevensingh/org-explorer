@@ -1,5 +1,6 @@
 using OrgExplorer.Workflow;
 using OrgExplorer.TestFixtures;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace OrgExplorer.Persistence.Tests;
@@ -81,6 +82,86 @@ public sealed class WorkspaceOpeningTests : IDisposable
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => timestamp;
         public void Advance(TimeSpan elapsed) => timestamp += elapsed.Ticks;
+    }
+
+    [Theory]
+    [InlineData(WorkspaceOpenMode.ExistingOnly)]
+    [InlineData(WorkspaceOpenMode.OpenOrCreate)]
+    public void Failed_switch_retains_real_read_failure_after_later_feedback_and_requires_explicit_recovery(
+        WorkspaceOpenMode mode)
+    {
+        var saved = Path.Combine(root, "saved");
+        WorkspaceFixtures.CopyCurrent(saved);
+        var preferences = Path.Combine(root, "settings.json");
+        var settings = new WorkspaceSettings(preferences);
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), settings);
+        Assert.True(settings.OpenWorkspace(app, saved), app.Status);
+        Assert.True(app.SavePaneProportions(28, 38));
+        var before = File.ReadAllBytes(preferences);
+        var broken = Path.Combine(root, "interrupted-creation");
+        Directory.CreateDirectory(broken);
+        File.WriteAllText(Path.Combine(broken, "local-workspace.format"), "OrgExplorer local SQLite Workspace");
+        var writing = WorkspaceFixtures.Bytes(broken);
+
+        Assert.False(settings.OpenWorkspace(app, broken, mode));
+
+        var failure = app.Opening!;
+        Assert.Equal(WorkspaceOpeningOutcome.Failed, failure.Outcome);
+        Assert.Equal(WorkspaceOpeningStep.Reading, failure.Step);
+        Assert.Equal(new[] { WorkspaceOpeningStep.Checking }, failure.CompletedSteps);
+        Assert.Equal(broken, failure.Path);
+        Assert.Equal(mode, failure.Mode);
+        Assert.Equal(app.OperationError, failure.FailureReason);
+        Assert.Contains("unable to open database file", failure.FailureReason);
+        Assert.Contains("SqliteException", failure.TechnicalDetails);
+        Assert.False(app.IsWorkspaceCurrent);
+        Assert.Empty(app.People);
+        Assert.Null(app.PeopleNavigation.SelectedEmail);
+        Assert.Equal(before, File.ReadAllBytes(preferences));
+        AssertWorkspaceBytes(broken, writing);
+        Assert.False(app.NavigatePerson("casey@example.com"));
+        Assert.Equal(failure, app.Opening);
+
+        Assert.True(settings.OpenWorkspace(app, saved, WorkspaceOpenMode.ExistingOnly), app.Status);
+        Assert.NotEqual(failure.AttemptId, app.Opening!.AttemptId);
+        Assert.Equal(WorkspaceOpeningOutcome.Ready, app.Opening.Outcome);
+        Assert.Null(app.Opening.FailureReason);
+        Assert.Null(app.Opening.TechnicalDetails);
+        Assert.Equal("casey@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.Equal(new PaneProportions(28, 38), app.PaneProportions);
+        AssertWorkspaceBytes(broken, writing);
+    }
+
+    private static void AssertWorkspaceBytes(string path, Dictionary<string, byte[]> expected)
+    {
+        var actual = WorkspaceFixtures.Bytes(path);
+        Assert.Equal(expected.Keys.Order(), actual.Keys.Order());
+        foreach (var (file, bytes) in expected) Assert.Equal(bytes, actual[file]);
+    }
+
+    [Fact]
+    public void Invalid_saved_values_remain_in_local_failure_evidence_but_not_copied_diagnostics()
+    {
+        var folder = Path.Combine(root, "invalid-values");
+        WorkspaceFixtures.CopyCurrent(folder);
+        using (var fixture = new SqliteConnection($"Data Source={Path.Combine(folder, "workspace.sqlite")};Pooling=False"))
+        {
+            fixture.Open();
+            using var command = fixture.CreateCommand();
+            command.CommandText = "UPDATE people SET profile=json_set(profile, '$.department', '') WHERE email='casey@example.com';";
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+        var original = WorkspaceFixtures.Bytes(folder);
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
+
+        Assert.False(app.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
+
+        Assert.Equal(WorkspaceOpeningStep.Reading, app.Opening!.Step);
+        Assert.Contains("casey@example.com.department", app.Opening.FailureReason);
+        Assert.Contains("casey@example.com.department", app.Opening.TechnicalDetails);
+        Assert.DoesNotContain("casey@example.com", app.OpeningPresentation!.Diagnostics);
+        Assert.DoesNotContain("Ancestor team", app.OpeningPresentation.Diagnostics);
+        AssertWorkspaceBytes(folder, original);
     }
 
     [Fact]

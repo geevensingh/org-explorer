@@ -52,9 +52,40 @@ control IDs through the real runner readiness predicate. Only the held-opening
 host opts into loading-window discovery; ordinary callers still require Settings
 chrome before interacting with Explorer.
 
-This first unmerged slice intentionally has no Cancel control. Cooperative
-cancellation and full Settings recovery remain later slices of #170, not
-capabilities claimed by these checks.
+The unmerged opening implementation intentionally has no Cancel control.
+Cooperative cancellation remains later slices of #170, not a capability
+claimed by these checks.
+
+## Failed-opening Settings recovery (#172)
+
+The shared terminal opening snapshot retains the actual failure reason and
+technical evidence independently of later operation feedback. `WorkspaceOpeningTests`
+opens real interrupted and malformed SQLite folders through `WorkspaceViewModel`,
+checks the actual failed stage and original mode, unloaded prior People/selection,
+unchanged preference and invalid-folder bytes, and explicit previous-Workspace
+recovery. Invalid saved values remain available in local failure Details;
+the separately formatted copied diagnostics retain only the error type/code,
+never those values. Settings warns that local storage errors can contain private
+values before sharing.
+
+`--verify-workspace-opening` also drives actual compiled Settings Retry/Choose
+controls after missing automatic restore, manual switching and managed Create
+failure. It requires the persistent attempted identity/location, reason and
+actual failed step inside Settings, expandable real technical evidence, logical
+Retry focus, chooser cancellation/Settings-return retention and disabled
+competing recovery actions during a held real read. Retry preserves ExistingOnly
+without replacement, or OpenOrCreate with independently reopenable creation;
+preferences change only on actual success. Existing compiled draft-refusal and
+read-only WAL cases retain their owning assertions.
+
+The existing hosted `compatibility-settings` journey additionally requires visible
+Settings failure evidence and native Retry focus, keyboard successful startup
+Retry, physical failed Retry observing a newly introduced interrupted-store
+failure at Reading, native chooser cancellation preserving the notice/preferences,
+and deliberate alternate-folder recovery. Named startup/manual failure captures
+remain hosted evidence. The invisible checks do not prove native focus, pointer
+input, rendered content or exact-candidate acceptance; required selections,
+matrices and timing policies are unchanged.
 
 ## Create/Open and current-format compatibility
 
@@ -177,7 +208,8 @@ click, rather than sampling early.
 The compiled chrome contract keeps folder management and Import inside Settings,
 the quiet Workspace name non-interactive, and search outside the People-only view.
 Settings occupies the bounded main work area rather than growing above it;
-operational feedback and startup recovery stay outside that scrolling view.
+operational feedback stays outside that scrolling view. Persistent opening
+failure recovery is at the top of Settings, with its own technical disclosure.
 It requires one Open Workspace action and a focusable, copyable displayed path,
 without a pending-path TextBox or separate Choose action. Healthy reading collapses
 the operational notice rather than keeping Ready/validated/saved furniture.

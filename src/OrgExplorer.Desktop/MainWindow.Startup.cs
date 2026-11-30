@@ -58,6 +58,7 @@ public partial class MainWindow
 
     private async Task OpenWorkspaceAtPathAsync(string path, WorkspaceOpenMode mode = WorkspaceOpenMode.OpenOrCreate)
     {
+        if (workPending) return;
         if (updateHandoffPending)
         {
             ShowNavigationBlocked("Workspace opening waits while the safe update handoff is in progress.");
@@ -100,15 +101,28 @@ public partial class MainWindow
         {
             startupRestorePath = null;
             startupRestoreError = null;
+            WorkspaceOpeningFailureEvidence.Text = "";
         }
-        else if (mode == WorkspaceOpenMode.ExistingOnly)
+        else
         {
             startupRestorePath = path;
-            startupRestoreError = $"The previous Workspace could not be reopened: {path}\n" +
-                (failure ?? workflow.Status) + "\nRetry when it is available, or choose another folder. No replacement Workspace was created.";
+            var attempt = failure is null && workflow.Opening is { Outcome: WorkspaceOpeningOutcome.Failed } failed &&
+                failed.Path == path && failed.Mode == mode ? failed : null;
+            var heading = mode == WorkspaceOpenMode.ExistingOnly
+                ? "The previous Workspace could not be reopened" : "Workspace could not be opened";
+            startupRestoreError = $"{heading}: {System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(path))}\n" +
+                $"Location: {path}\n" + (failure ?? attempt?.FailureReason ?? workflow.Status) +
+                "\nFailed step: " + (attempt is null ? "Before Workspace opening" : WorkspaceOpening.Describe(attempt.Step)) +
+                "\nRetry this location, or choose another Workspace. No previous Workspace was automatically reopened.";
+            WorkspaceOpeningFailureEvidence.Text = attempt is null ? failure ?? workflow.Status
+                : workflow.OpeningPresentation!.Diagnostics + "\n\n" + attempt.TechnicalDetails;
+            WorkspaceOpeningFailureDetails.IsExpanded = false;
+            SettingsPanel.Visibility = Visibility.Visible;
+            SettingsScroll.ScrollToTop();
         }
         ShowWorkspaceStartup();
         ShowOperationalNotice();
+        if (!opened && !openingViewPending) FocusSettingsOpen();
     }
 
     private void ShowWorkspaceStartup()
@@ -119,23 +133,27 @@ public partial class MainWindow
             .Where(text => !string.IsNullOrEmpty(text)));
         WorkspaceStartupPanel.Visibility = WorkspaceStartupStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         RetryStartupWorkspaceButton.Visibility = startupRestorePath is null ? Visibility.Collapsed : Visibility.Visible;
+        WorkspaceOpeningFailureDetails.Visibility = failedWorkspaceOpen is null ? Visibility.Collapsed : Visibility.Visible;
+        RetryStartupWorkspaceButton.IsEnabled = ChooseAnotherWorkspaceButton.IsEnabled =
+            !workPending && !openingViewPending && !updateHandoffPending && workflow.LocalSave.OutstandingRequests == 0;
     }
 
     private async void RetryStartupWorkspace(object sender, RoutedEventArgs e)
     {
-        if (startupRestorePath is { } path) await OpenWorkspaceAtPathAsync(path, WorkspaceOpenMode.ExistingOnly);
+        if (!RetryStartupWorkspaceButton.IsEnabled) return;
+        if (failedWorkspaceOpen is { } failed) await OpenWorkspaceAtPathAsync(failed.Path, failed.Mode);
     }
 
     private async void CreateLocalSqliteWorkspace(object sender, RoutedEventArgs e)
     {
-        if (CreateLocalSqliteWorkspaceButton.Visibility != Visibility.Visible || workPending) return;
+        if (CreateLocalSqliteWorkspaceButton.Visibility != Visibility.Visible || workPending || openingViewPending) return;
         var path = Path.Combine(SettingsDirectory, "LocalWorkspaces", Guid.NewGuid().ToString("D"));
         await OpenWorkspaceAtPathAsync(path);
     }
 
     private async void ChooseAnotherWorkspace(object sender, RoutedEventArgs e)
     {
-        if (workPending) return;
+        if (workPending || openingViewPending || updateHandoffPending) return;
         if (chooseWorkspaceFolder(this) is not { } path) return;
         await OpenWorkspaceAtPathAsync(path);
     }

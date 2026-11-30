@@ -212,10 +212,12 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
             CompletedSteps = Array.AsReadOnly(current.CompletedSteps.Append(current.Step).ToArray()) });
     }
 
-    private void FinishOpening(WorkspaceOpeningOutcome outcome, string? error = null)
+    private void FinishOpening(WorkspaceOpeningOutcome outcome, string? error = null,
+        string? failureReason = null, string? technicalDetails = null)
     {
         if (Opening is not { Outcome: WorkspaceOpeningOutcome.Opening } current) return;
         PublishOpening(current with { Outcome = outcome, Error = error,
+            FailureReason = failureReason, TechnicalDetails = technicalDetails,
             CompletedSteps = outcome == WorkspaceOpeningOutcome.Ready
                 ? Array.AsReadOnly(current.CompletedSteps.Append(current.Step).ToArray()) : current.CompletedSteps });
     }
@@ -291,7 +293,8 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
             InvalidateProjections();
             var failed = Fail("Workspace could not be opened: " + ex.Message);
             // Storage messages may contain private record values. Diagnostics retain the type/code only.
-            FinishOpening(WorkspaceOpeningOutcome.Failed, $"{ex.GetType().Name} (0x{ex.HResult:X8})");
+            FinishOpening(WorkspaceOpeningOutcome.Failed, $"{ex.GetType().Name} (0x{ex.HResult:X8})",
+                OperationError, ex.ToString());
             return failed;
         }
         finally

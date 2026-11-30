@@ -502,16 +502,6 @@
                  TextWrapping="Wrap" Foreground="#8A3B12" Visibility="Collapsed" Margin="0,0,0,8"/>
       <TextBlock x:Name="PanePreferenceStatus" AutomationProperties.AutomationId="PanePreferenceStatus"
                  TextWrapping="Wrap" Foreground="#8A3B12" Visibility="Collapsed" Margin="0,0,0,8"/>
-      <StackPanel x:Name="WorkspaceStartupPanel" Visibility="Collapsed" Margin="0,0,0,12">
-        <TextBlock x:Name="WorkspaceStartupStatus" AutomationProperties.AutomationId="WorkspaceStartupStatus"
-                   TextWrapping="Wrap"/>
-        <WrapPanel Margin="0,8,0,0">
-          <Button x:Name="RetryStartupWorkspaceButton" Content="Retry previous Workspace"
-                  AutomationProperties.AutomationId="RetryStartupWorkspace" Click="RetryStartupWorkspace" Margin="0,0,12,0"/>
-          <Button Content="Choose another folder..." AutomationProperties.AutomationId="ChooseAnotherWorkspace"
-                  Click="ChooseAnotherWorkspace"/>
-        </WrapPanel>
-      </StackPanel>
     </StackPanel>
     <Border x:Name="SettingsPanel" Grid.Row="2" Visibility="Collapsed" BorderBrush="#D0D7DE" BorderThickness="0,1,0,0"
             Background="White" Padding="12">
@@ -520,6 +510,26 @@
                    AutomationProperties.AutomationId="SettingsTitle"/>
         <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <StackPanel MaxWidth="840" HorizontalAlignment="Left">
+            <StackPanel x:Name="WorkspaceStartupPanel" Visibility="Collapsed" Margin="0,16,0,12">
+              <TextBlock x:Name="WorkspaceStartupStatus" AutomationProperties.AutomationId="WorkspaceStartupStatus"
+                         TextWrapping="Wrap"/>
+              <WrapPanel Margin="0,8,0,0">
+                <Button x:Name="RetryStartupWorkspaceButton" Content="Retry"
+                        AutomationProperties.AutomationId="RetryStartupWorkspace" Click="RetryStartupWorkspace" Margin="0,0,12,0"/>
+                <Button x:Name="ChooseAnotherWorkspaceButton" Content="Choose another workspace..."
+                        AutomationProperties.AutomationId="ChooseAnotherWorkspace" Click="ChooseAnotherWorkspace"/>
+              </WrapPanel>
+              <Expander x:Name="WorkspaceOpeningFailureDetails" Header="Technical Details"
+                        AutomationProperties.AutomationId="WorkspaceOpeningFailureDetails" Margin="0,8,0,0">
+                <StackPanel>
+                  <TextBlock Text="Storage errors can include private values. Review these details before sharing."
+                             TextWrapping="Wrap" Margin="0,4,0,8"/>
+                  <TextBlock x:Name="WorkspaceOpeningFailureEvidence"
+                             AutomationProperties.AutomationId="WorkspaceOpeningFailureEvidence" TextWrapping="Wrap"
+                             Focusable="True" KeyboardNavigation.IsTabStop="True"/>
+                </StackPanel>
+              </Expander>
+            </StackPanel>
             <TextBlock Text="Workspace" FontSize="20" FontWeight="SemiBold" Margin="0,24,0,12"/>
             <TextBlock x:Name="WorkspacePathLabel" Text="Current Workspace folder"
                        Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>

@@ -41,11 +41,170 @@ internal static partial class Program
             window.Close();
             window = null;
             VerifyCompiledPendingOpening(type, isolated);
+            VerifyCompiledOpeningRecovery(type, isolated);
         }
         finally
         {
             window?.Close();
             Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previous);
+        }
+    }
+
+    private static void VerifyCompiledOpeningRecovery(Type type, string root)
+    {
+        var isolated = Path.Combine(root, "recovery");
+        Directory.CreateDirectory(isolated);
+        File.WriteAllText(Path.Combine(isolated, "update-settings.json"),
+            """{"schemaVersion":1,"checkOnStartup":false}""");
+        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", isolated);
+        var saved = Path.Combine(isolated, "remembered");
+        WorkspaceFixtures.CopyCurrent(saved);
+        var preferencesPath = Path.Combine(isolated, "workspace-settings.json");
+        var settings = new WorkspaceSettings(preferencesPath);
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+            if (!settings.OpenWorkspace(seed, saved)) throw new InvalidOperationException(seed.Status);
+        var preferences = File.ReadAllBytes(preferencesPath);
+        var moved = saved + "-moved";
+        Directory.Move(saved, moved);
+        var choices = new Queue<string?>();
+        choices.Enqueue(null);
+        choices.Enqueue(saved);
+        var broken = Path.Combine(isolated, "interrupted");
+        Directory.CreateDirectory(broken);
+        File.WriteAllText(Path.Combine(broken, "local-workspace.format"), "OrgExplorer local SQLite Workspace");
+        choices.Enqueue(broken);
+        choices.Enqueue(null);
+        using var held = new OpeningHeldRead();
+        var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: held),
+                (Func<Window, string?>)(_ => choices.Dequeue())], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        void Settle() => PumpUntil(() => Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+            Control<TextBlock>("WorkflowActivity").Text == "Ready");
+        void AssertFailure(string path, string step)
+        {
+            var layout = (FrameworkElement)window.Content;
+            layout.Measure(new Size(1100, 800));
+            layout.Arrange(new Rect(0, 0, 1100, 800));
+            layout.UpdateLayout();
+            if (Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible ||
+                Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Collapsed ||
+                Control<FrameworkElement>("WorkspaceStartupPanel").Visibility != Visibility.Visible ||
+                !Control<FrameworkElement>("SettingsPanel").IsAncestorOf(Control<FrameworkElement>("WorkspaceStartupPanel")) ||
+                !Control<TextBlock>("WorkspaceStartupStatus").Text.Contains(path) ||
+                !Control<TextBlock>("WorkspaceStartupStatus").Text.Contains(step))
+                throw new InvalidOperationException("Failed opening must retain its attempted location and actual failed step inside Settings. " +
+                    $"Settings={Control<FrameworkElement>("SettingsPanel").Visibility}; " +
+                    $"Explorer={Control<FrameworkElement>("ExplorerPanel").Visibility}; " +
+                    $"Notice={Control<TextBlock>("WorkspaceStartupStatus").Text}");
+            var failure = model.Opening!;
+            if (failure.Outcome != WorkspaceOpeningOutcome.Failed || model.IsWorkspaceCurrent ||
+                model.PeopleNavigation.SelectedEmail is not null ||
+                !preferences.SequenceEqual(File.ReadAllBytes(preferencesPath)))
+                throw new InvalidOperationException("Failure retained the previous Workspace or changed remembered preferences.");
+            if (Control<Expander>("WorkspaceOpeningFailureDetails").IsExpanded ||
+                !Control<TextBlock>("WorkspaceOpeningFailureEvidence").Text.Contains(failure.Error!) ||
+                !Control<Button>("RetryStartupWorkspaceButton").IsEnabled ||
+                !Control<Button>("ChooseAnotherWorkspaceButton").IsEnabled)
+                throw new InvalidOperationException("Settings failure lost its disclosure, real error evidence or recovery controls.");
+            Control<Expander>("WorkspaceOpeningFailureDetails").IsExpanded = true;
+            if (!Control<TextBlock>("WorkspaceOpeningFailureEvidence").Text.Contains(failure.TechnicalDetails!))
+                throw new InvalidOperationException("Expanded failure Details discarded the real technical error.");
+            Control<Expander>("WorkspaceOpeningFailureDetails").IsExpanded = false;
+            var focused = false;
+            window.Dispatcher.BeginInvoke(() => focused = true, DispatcherPriority.ContextIdle);
+            PumpUntil(() => focused);
+            if (!ReferenceEquals(FocusManager.GetFocusedElement(window), Control<Button>("RetryStartupWorkspaceButton")))
+                throw new InvalidOperationException("Failure must direct logical focus to Settings Retry.");
+        }
+        try
+        {
+            window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            Settle();
+            AssertFailure(saved, "Checking location and format");
+            var failed = model.Opening!;
+            var notice = Control<TextBlock>("WorkspaceStartupStatus").Text;
+            Control<Button>("ChooseAnotherWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (model.Opening != failed || Control<TextBlock>("WorkspaceStartupStatus").Text != notice ||
+                Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Cancelled recovery selection discarded the failure.");
+            Control<Button>("RetryStartupWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            AssertFailure(saved, "Checking location and format");
+            if (model.Opening!.AttemptId == failed.AttemptId ||
+                model.Opening.Mode != WorkspaceOpenMode.ExistingOnly || Directory.Exists(saved))
+                throw new InvalidOperationException("Startup Retry must start a fresh ExistingOnly attempt, not create a replacement.");
+            Directory.Move(moved, saved);
+            Control<Button>("ChooseAnotherWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (Control<FrameworkElement>("OpeningPanel").Visibility != Visibility.Visible ||
+                Control<Button>("RetryStartupWorkspaceButton").IsEnabled ||
+                Control<Button>("ChooseAnotherWorkspaceButton").IsEnabled)
+                throw new InvalidOperationException("Recovery did not reenter the shared gate with competing actions disabled.");
+            PumpUntil(() => held.Entered.Task.IsCompleted);
+            if (Control<TextBlock>("OpeningStep").Text != "Reading and validating saved data")
+                PumpUntil(() => Control<TextBlock>("OpeningStep").Text == "Reading and validating saved data");
+            held.Release.Set();
+            Settle();
+            if (!model.IsWorkspaceCurrent || model.PeopleNavigation.SelectedEmail != "casey@example.com" ||
+                Control<FrameworkElement>("WorkspaceStartupPanel").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Explicit previous-Workspace recovery did not restore ordinary browsing.");
+            preferences = File.ReadAllBytes(preferencesPath);
+            Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Control<Button>("OpenWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            AssertFailure(broken, "Reading and validating saved data");
+            notice = Control<TextBlock>("WorkspaceStartupStatus").Text;
+            Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Control<Button>("ChooseAnotherWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (Control<TextBlock>("WorkspaceStartupStatus").Text != notice)
+                throw new InvalidOperationException("Returning to Settings or cancelling the picker lost the manual failure.");
+            File.Delete(Path.Combine(broken, "local-workspace.format"));
+            Control<Button>("RetryStartupWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            if (!model.IsWorkspaceCurrent || model.Opening!.Mode != WorkspaceOpenMode.OpenOrCreate ||
+                !model.Opening.CompletedSteps.Contains(WorkspaceOpeningStep.Creating) ||
+                new WorkspaceSettings(preferencesPath).LastWorkspacePath != broken)
+                throw new InvalidOperationException("Manual Retry did not preserve OpenOrCreate and remember actual success.");
+            using var reopened = ApplicationWorkflow.CreateFileBacked();
+            if (!reopened.OpenWorkspace(broken, WorkspaceOpenMode.ExistingOnly) || reopened.People.Count != 0)
+                throw new InvalidOperationException("Successful Retry did not leave a real independently reopenable Workspace.");
+            preferences = File.ReadAllBytes(preferencesPath);
+            Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var createBlocker = Path.Combine(isolated, "LocalWorkspaces");
+            File.WriteAllText(createBlocker, "A real file blocks the managed creation directory.");
+            Control<Button>("CreateLocalSqliteWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            var createdPath = model.Opening!.Path;
+            AssertFailure(createdPath, "Checking location and format");
+            if (model.Opening.Mode != WorkspaceOpenMode.OpenOrCreate ||
+                !createdPath.StartsWith(createBlocker + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidOperationException("Create failure did not retain its actual managed destination and mode.");
+            File.Delete(createBlocker);
+            Control<Button>("RetryStartupWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            if (!model.IsWorkspaceCurrent || model.Opening.Path != createdPath ||
+                !model.Opening.CompletedSteps.Contains(WorkspaceOpeningStep.Creating) ||
+                new WorkspaceSettings(preferencesPath).LastWorkspacePath != createdPath)
+                throw new InvalidOperationException("Create Retry did not create and remember its original managed destination.");
+            using (var created = ApplicationWorkflow.CreateFileBacked())
+                if (!created.OpenWorkspace(createdPath, WorkspaceOpenMode.ExistingOnly) || created.People.Count != 0)
+                    throw new InvalidOperationException("Create Retry did not leave an independently reopenable local store.");
+            choices.Enqueue(saved);
+            Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Control<Button>("OpenWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            if (!model.IsWorkspaceCurrent || model.Compatibility.WorkspacePath != saved)
+                throw new InvalidOperationException("Explicit return to the original Workspace failed after Create recovery.");
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Recovery control checks must not show a window or create a native handle.");
+        }
+        finally
+        {
+            held.Release.Set();
+            Settle();
+            ClosePublishedCompiledWindow(window);
         }
     }
 

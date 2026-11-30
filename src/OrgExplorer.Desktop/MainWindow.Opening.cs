@@ -54,6 +54,7 @@ public partial class MainWindow
         ExplorerPanel.IsEnabled = ImportPanel.IsEnabled = PersonNotes.IsEnabled = TeamNotes.IsEnabled = false;
         OpenWorkspaceButton.IsEnabled = CreateLocalSqliteWorkspaceButton.IsEnabled = false;
         OpeningPanel.Visibility = Visibility.Visible;
+        ShowWorkspaceStartup();
         Keyboard.ClearFocus();
         FocusManager.SetFocusedElement(this, CopyOpeningDiagnosticsButton);
         ShowOpeningProgress();
@@ -107,8 +108,10 @@ public partial class MainWindow
     private void FocusSettingsOpen() => Dispatcher.BeginInvoke(() =>
     {
         if (openingViewPending || SettingsPanel.Visibility != Visibility.Visible || !OpenWorkspaceButton.IsEnabled) return;
-        FocusManager.SetFocusedElement(this, OpenWorkspaceButton);
-        if (IsVisible) OpenWorkspaceButton.Focus();
+        var target = failedWorkspaceOpen is not null && RetryStartupWorkspaceButton.IsEnabled
+            ? RetryStartupWorkspaceButton : OpenWorkspaceButton;
+        FocusManager.SetFocusedElement(this, target);
+        if (IsVisible) target.Focus();
     }, DispatcherPriority.Input);
 
     private void CopyOpeningDiagnostics(object sender, RoutedEventArgs e)

@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Threading;
 
 namespace OrgExplorer.Desktop;
 
@@ -84,13 +83,7 @@ public partial class MainWindow
         if (SettingsPanel.Visibility == Visibility.Visible)
         {
             SettingsScroll.ScrollToTop();
-            // Collapsed content must finish layout and the current key event before accepting focus.
-            Dispatcher.BeginInvoke(() =>
-            {
-                if (SettingsPanel.Visibility != Visibility.Visible || !OpenWorkspaceButton.IsEnabled) return;
-                FocusManager.SetFocusedElement(this, OpenWorkspaceButton);
-                if (IsVisible) OpenWorkspaceButton.Focus();
-            }, DispatcherPriority.Input);
+            FocusSettingsOpen();
         }
         else
         {

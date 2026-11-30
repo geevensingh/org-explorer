@@ -7,6 +7,9 @@ public sealed record WorkspaceOpening(Guid AttemptId, string Path, WorkspaceOpen
     WorkspaceOpeningStep Step, IReadOnlyList<WorkspaceOpeningStep> CompletedSteps,
     WorkspaceOpeningOutcome Outcome = WorkspaceOpeningOutcome.Opening, string? Error = null)
 {
+    public string? FailureReason { get; init; }
+    public string? TechnicalDetails { get; init; }
+
     public static string Describe(WorkspaceOpeningStep step) => step switch
     {
         WorkspaceOpeningStep.Checking => "Checking location and format",
