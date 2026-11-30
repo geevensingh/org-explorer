@@ -48,6 +48,10 @@ with Stalled/Unknown, Saving and no per-draft Error; browsing succeeds but profi
 editing is refused without losing exact owner writing. Only the original save's
 completed rejection admits editing. The five-second admission/completion bounds
 and production clocks remain unchanged; this does not identify a hosted scheduler.
+Those fixtures drain the original public save completion rather than requiring
+rejection as cleanup's only possible outcome. A never-admitted save or unexpected
+success cannot replace the original assertion with a cleanup timeout; actual
+cleanup/reporting failures remain secondary and reported under the same5s bound.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,

@@ -3,10 +3,11 @@ using System.Reflection;
 using System.Runtime.ExceptionServices;
 using OrgExplorer.Workflow;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace OrgExplorer.Core.Tests;
 
-public sealed class SearchFavoriteTests
+public sealed class SearchFavoriteTests(ITestOutputHelper output)
 {
     private sealed class NoteFailureClock : TimeProvider
     {
@@ -14,6 +15,90 @@ public sealed class SearchFavoriteTests
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => Interlocked.Read(ref ticks);
         public void Advance(TimeSpan amount) => Interlocked.Add(ref ticks, amount.Ticks);
+    }
+
+    private static Task ObserveNoteSaveCompletion(WorkspaceViewModel app, NoteScope scope, Guid noteId)
+    {
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requested = 0;
+        app.WorkspaceChanged += (_, _) =>
+        {
+            var retained = app.GetRetainedNoteDraft(scope, noteId);
+            if (retained is not null) Interlocked.Exchange(ref requested, 1);
+            if (Volatile.Read(ref requested) != 0 && retained?.IsSaving != true && app.LocalSave.OutstandingRequests == 0)
+                completed.TrySetResult();
+        };
+        return completed.Task;
+    }
+
+    private static async Task DrainNoteSave(Task completed, Exception? primary, Action<string> report,
+        Action? release = null)
+    {
+        try
+        {
+            release?.Invoke();
+            await completed.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception cleanup) when (primary is not null)
+        {
+            primary.Data["NOTE-SAVE-CLEANUP-FAULT"] = cleanup;
+            try { report("NOTE-SAVE-CLEANUP-FAULT " + cleanup); }
+            catch (Exception reporting) { primary.Data["NOTE-SAVE-CLEANUP-REPORTING-FAULT"] = reporting; }
+        }
+    }
+
+    [Theory]
+    [InlineData(NoteScope.Person, false)]
+    [InlineData(NoteScope.Team, false)]
+    [InlineData(NoteScope.Person, true)]
+    [InlineData(NoteScope.Team, true)]
+    public async Task Rejected_save_fixture_preserves_primary_assertion_before_admission_or_after_unexpected_success(
+        NoteScope scope, bool requestSave)
+    {
+        var clock = new NoteFailureClock();
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, PersonNoteTests.NoteSaveBoundary>();
+        var boundary = (PersonNoteTests.NoteSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
+        var admitted = 0;
+        boundary.BeforeSave = () => Interlocked.Increment(ref admitted);
+        using var app = (WorkspaceViewModel)Open(proxy, clock);
+        var owner = scope == NoteScope.Person ? "avery@example.com" : "morgan@example.com";
+        var noteId = scope == NoteScope.Person
+            ? app.CreatePersonNote(owner, "Saved title", "Saved writing")!.Id
+            : app.CreateTeamNote(owner, "Saved title", "Saved writing")!.Id;
+        Assert.True(app.NavigatePerson(owner));
+        Assert.True(app.OpenOwnedNote(scope, noteId, editing: true));
+        var completed = ObserveNoteSaveCompletion(app, scope, noteId);
+        Exception? primary = null;
+        var reports = new List<string>();
+        var observed = await Record.ExceptionAsync(async () =>
+        {
+            try
+            {
+                if (!requestSave)
+                    Assert.True(Volatile.Read(ref admitted) != 0, "The actual note save was not admitted.");
+                app.UpdateNoteDraft(scope, noteId, "Unexpected accepted title", "Actually saved writing");
+                Assert.False(await app.FlushNoteDraftsAsync());
+            }
+            catch (Exception error) { primary = error; throw; }
+            finally { await DrainNoteSave(completed, primary, reports.Add); }
+        });
+        Assert.NotNull(primary);
+        Assert.Same(primary, observed);
+        if (requestSave)
+        {
+            Assert.Equal(1, admitted);
+            Assert.Null(app.GetRetainedNoteDraft(scope, noteId));
+            Assert.Equal("Actually saved writing", app.BeginNoteDraft(scope, owner, noteId)!.Markdown);
+            Assert.Empty(reports);
+            Assert.False(primary.Data.Contains("NOTE-SAVE-CLEANUP-FAULT"));
+        }
+        else
+        {
+            Assert.Equal(0, admitted);
+            Assert.IsType<TimeoutException>(primary.Data["NOTE-SAVE-CLEANUP-FAULT"]);
+            Assert.Contains("NOTE-SAVE-CLEANUP-FAULT", Assert.Single(reports));
+        }
     }
 
     [Theory]
@@ -346,15 +431,11 @@ public sealed class SearchFavoriteTests
             : app.CreateTeamNote(owner, "Saved title", "Saved writing")!.Id;
         Assert.True(app.NavigatePerson(owner));
         Assert.True(app.OpenOwnedNote(scope, noteId, editing: true));
-        var rejected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        app.WorkspaceChanged += (_, _) =>
-        {
-            if (app.GetRetainedNoteDraft(scope, noteId) is { IsSaving: false, Error: not null })
-                rejected.TrySetResult();
-        };
-        app.UpdateNoteDraft(scope, noteId, "", "  Exact failed owner writing\r\n");
+        var completed = ObserveNoteSaveCompletion(app, scope, noteId);
+        Exception? primary = null;
         try
         {
+            app.UpdateNoteDraft(scope, noteId, "", "  Exact failed owner writing\r\n");
             Assert.False(await app.FlushNoteDraftsAsync());
             var failure = Assert.IsType<RetainedNoteDraft>(app.GetRetainedNoteDraft(scope, noteId));
             Assert.False(failure.IsSaving);
@@ -389,7 +470,8 @@ public sealed class SearchFavoriteTests
             Assert.Equal(status, app.Status);
             Assert.False(app.CanSafelyClose);
         }
-        finally { await rejected.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (Exception error) { primary = error; throw; }
+        finally { await DrainNoteSave(completed, primary, output.WriteLine); }
     }
 
     [Theory]
@@ -415,16 +497,12 @@ public sealed class SearchFavoriteTests
             : app.CreateTeamNote(owner, "Saved title", "Saved writing")!.Id;
         Assert.True(app.NavigatePerson(owner));
         Assert.True(app.OpenOwnedNote(scope, noteId, editing: true));
-        var rejected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        app.WorkspaceChanged += (_, _) =>
-        {
-            if (app.GetRetainedNoteDraft(scope, noteId) is { IsSaving: false, Error: not null })
-                rejected.TrySetResult();
-        };
-        app.UpdateNoteDraft(scope, noteId, "", "  Exact failed owner writing\r\n");
-        var flushing = app.FlushNoteDraftsAsync();
+        var completed = ObserveNoteSaveCompletion(app, scope, noteId);
+        Exception? primary = null;
         try
         {
+            app.UpdateNoteDraft(scope, noteId, "", "  Exact failed owner writing\r\n");
+            var flushing = app.FlushNoteDraftsAsync();
             Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "The actual note save was not admitted.");
             clock.Advance(TimeSpan.FromSeconds(2));
             Assert.Equal(LocalSavePhase.Pending, app.LocalSave.Phase);
@@ -444,7 +522,7 @@ public sealed class SearchFavoriteTests
             Assert.Equal("Saved writing", app.BeginNoteDraft(scope, owner, noteId)!.Markdown);
 
             release.Set();
-            await rejected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await completed.WaitAsync(TimeSpan.FromSeconds(5));
             var failure = Assert.IsType<RetainedNoteDraft>(app.GetRetainedNoteDraft(scope, noteId));
             Assert.False(failure.IsSaving);
             Assert.NotNull(failure.Error);
@@ -454,11 +532,8 @@ public sealed class SearchFavoriteTests
             Assert.Equal("Saved writing", app.BeginNoteDraft(scope, owner, noteId)!.Markdown);
             Assert.False(app.CanSafelyClose);
         }
-        finally
-        {
-            release.Set();
-            await rejected.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        }
+        catch (Exception error) { primary = error; throw; }
+        finally { await DrainNoteSave(completed, primary, output.WriteLine, release.Set); }
     }
 
     [Theory]
