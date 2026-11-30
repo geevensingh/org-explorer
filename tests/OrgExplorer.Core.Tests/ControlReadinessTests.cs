@@ -31,6 +31,45 @@ public sealed class ControlReadinessTests
             ControlReadiness.AwaitPersonIdentity(() => new(null, true), AwaitReady));
     }
 
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData(null)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Intentional_Person_absence_observes_the_provider_without_waiting_for_a_starting_view(bool? startingViewOffscreen)
+    {
+        var observations = 0;
+        Assert.False(ControlReadiness.HasObservedPersonIdentity(() =>
+        {
+            observations++;
+            return new(null, startingViewOffscreen);
+        }, AwaitReady));
+        Assert.Equal(1, observations);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Negative_Person_checks_reobserve_and_reject_retained_identity_even_without_a_starting_view()
+    {
+        var observations = new Queue<ControlReadiness.PersonIdentity>(
+            [new(null, null), new("casey@example.com", true), new(null, null)]);
+        Assert.False(ControlReadiness.HasObservedPersonIdentity(observations.Dequeue, AwaitReady));
+        Assert.True(ControlReadiness.HasObservedPersonIdentity(observations.Dequeue, AwaitReady));
+        Assert.False(ControlReadiness.HasObservedPersonIdentity(observations.Dequeue, AwaitReady));
+        Assert.Empty(observations);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Negative_Person_observation_never_converts_provider_failure_to_absence()
+    {
+        var failure = new InvalidOperationException("The identity provider refused observation.");
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() =>
+            ControlReadiness.HasObservedPersonIdentity(() => throw failure, AwaitReady)));
+        Assert.Throws<TimeoutException>(() => ControlReadiness.HasObservedPersonIdentity(
+            () => throw new InvalidOperationException("Missing actual UI control: WorkspaceStartupStatus"), AwaitReady));
+    }
+
     [Fact]
     [Trait("Category", "Runner")]
     public void Capture_evidence_waits_for_discovery_after_one_expansion_request()

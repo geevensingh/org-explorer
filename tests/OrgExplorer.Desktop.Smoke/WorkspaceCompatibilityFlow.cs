@@ -71,7 +71,7 @@ internal static partial class Program
                 throw new TimeoutException("Unsupported readable-file Workspace did not present disabled mutation controls. " +
                     mutationState, error);
             }
-            if (CurrentPersonEmail(window).Length != 0)
+            if (HasObservedPersonIdentity(window))
                 throw new InvalidOperationException("Unsupported readable-file Workspace fabricated a Person.");
             OpenImportView(window);
             if (Find(window, "ApplyImport").Current.IsEnabled)
@@ -121,7 +121,7 @@ internal static partial class Program
                 SetSettingsVisible(window, false);
                 var edit = window.FindFirst(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.AutomationIdProperty, "EditPreferredName"));
-                if (edit?.Current.IsEnabled == true || CurrentPersonEmail(window).Length != 0)
+                if (edit?.Current.IsEnabled == true || HasObservedPersonIdentity(window))
                     throw new InvalidOperationException("Older Workspace falsely loaded a writable profile.");
                 OpenImportView(window);
                 if (Find(window, "ApplyImport").Current.IsEnabled)
@@ -369,24 +369,32 @@ internal static partial class Program
     }
 
     private static string CurrentPersonEmail(AutomationElement window) =>
-        ControlReadiness.AwaitPersonIdentity(() =>
-        {
-            var observed = ControlObservation.Capture(window, "Email", "WorkspaceStart");
-            return new(
-                observed.Contains("Email") ? observed["Email"].Cached.Name : null,
-                observed.Contains("WorkspaceStart") ? observed["WorkspaceStart"].Cached.IsOffscreen : null);
-        }, Await);
+        ControlReadiness.AwaitPersonIdentity(() => ObservePersonIdentity(window), Await);
+
+    private static bool HasObservedPersonIdentity(AutomationElement window) =>
+        ControlReadiness.HasObservedPersonIdentity(() => ObservePersonIdentity(window), Await);
+
+    private static ControlReadiness.PersonIdentity ObservePersonIdentity(AutomationElement window)
+    {
+        var observed = ControlObservation.Capture(window, "Email", "WorkspaceStart");
+        return new(
+            observed.Contains("Email") ? observed["Email"].Cached.Name : null,
+            observed.Contains("WorkspaceStart") ? observed["WorkspaceStart"].Cached.IsOffscreen : null);
+    }
 
     private static void AwaitStartupRecovery(AutomationElement window, string workspace)
     {
         Await(() => !Find(window, "WorkspaceStartupStatus").Current.IsOffscreen &&
             Find(window, "WorkspaceStartupStatus").Current.Name.Contains(workspace) &&
             Find(window, "WorkspaceStartupStatus").Current.Name.Contains("could not be reopened") &&
+            Find(window, "WorkspaceName").Current.Name == "No Workspace open" &&
             Activity(window) == "Ready");
+        var people = window.FindFirst(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.AutomationIdProperty, "People"));
         if (!Find(window, "RetryStartupWorkspace").Current.IsEnabled ||
             !Find(window, "ChooseAnotherWorkspace").Current.IsEnabled ||
-            CurrentPersonEmail(window).Length != 0 ||
-            Find(window, "People").FindFirst(TreeScope.Descendants,
+            HasObservedPersonIdentity(window) ||
+            people?.FindFirst(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)) is not null)
             throw new InvalidOperationException("Failed startup did not remain empty with actionable recovery controls.");
     }

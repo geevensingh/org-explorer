@@ -14,6 +14,9 @@ internal static class ControlReadiness
         return identity.Email ?? "";
     }
 
+    internal static bool HasObservedPersonIdentity(Func<PersonIdentity> observe, Action<Func<bool>> awaitState) =>
+        !string.IsNullOrEmpty(AwaitControl(observe, _ => true, awaitState).Email);
+
     internal static TPattern AwaitExpandedPattern<TPattern>(Action expand, Func<TPattern> find,
         Action<Func<bool>> awaitState) where TPattern : class
     {

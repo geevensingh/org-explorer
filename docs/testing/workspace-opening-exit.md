@@ -130,6 +130,13 @@ creation requires no selection.
 
 ## Compiled startup lifecycle and readiness evidence
 
+Failed-startup and rejected-format native checks observe intentional Person
+absence without invoking the positive Person-readiness wait. The ready recovery
+view must still identify no open Workspace and expose its reason, Retry and
+Choose actions; absent Email/People controls are not provider faults. Observed
+retained identities or rows still fail, and observation faults never prove
+absence. Valid Person and starting-view readiness guards remain unchanged.
+
 The exit host's one preparation Open waits for the actual compiled Ready activity
 and enabled Open control inside its original bounded preparation observation.
 Product Loaded performs asynchronous startup/update recovery even with startup
