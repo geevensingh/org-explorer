@@ -556,7 +556,7 @@ internal static partial class Program
                         () =>
                         {
                             applicationControls = ControlObservation.Capture(window,
-                                "ApplyImport", "PreviewImport", "ImportPath", "WorkflowActivity");
+                                "ApplyImport", "PreviewImport", "ImportPath");
                             return new(applicationControls["ApplyImport"].Cached.IsEnabled,
                                 applicationControls["PreviewImport"].Cached.IsEnabled);
                         },
@@ -564,7 +564,7 @@ internal static partial class Program
                         {
                             var controls = applicationControls ??
                                 throw new InvalidOperationException("Import completion has no current control observation.");
-                            return ReviewedImportApplied(() => controls["WorkflowActivity"].Cached.Name,
+                            return ReviewedImportApplied(() => Activity(window),
                                 () => Status(window), () => controls["ImportPath"].Cached.IsEnabled,
                                 fixture.Workspace, expected);
                         }, AwaitScale);

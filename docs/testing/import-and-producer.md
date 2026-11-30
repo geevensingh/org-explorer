@@ -224,6 +224,17 @@ Cleanup keeps the existing bounded observation, preserves the initiating
 exception, explicitly attaches/reports secondary faults and retains an unsafe
 or refused fixture rather than deleting it under unfinished work. Passive
 public-workflow forwarding observes lifetime without replacing business results.
+Setup/DataContext faults are inside that same protected ownership scope. The
+failure-cleanup selector also raises an error only after the actual refused
+Apply, failed local-save state, original lease, owner/batch and single Apply
+request are witnessed. Failed normal exit is canceled and owned work drained;
+only that error path may use a scoped harness Closing override. Actual Closed
+remains the sole model/workflow disposal owner, and backend completion is checked
+again afterward within the original20s close/join observation. Its fixture is
+retained and forced cleanup is never normal-exit or Import acceptance. Success
+and held-publication normal close require zero forced closures.
+Captured secondary stderr is forwarded in primary-preserving cleanup immediately
+after restoring its destination, even when later assertions or reporting fail.
 The rich native tail uses the same observer after its single Apply invocation,
 retaining the full 10,000-Person review/final identity, subsequent native Manager
 readback, 180-second wait and 660-second tail budget. Its unapplied full-store
@@ -233,6 +244,10 @@ actual reviewed Import file rather than duplicated fixture-format constants.
 The fresh committed-state observation remains inside Apply's completion wait.
 Invisible checks are not
 hosted native acceptance or attribution of historical timeouts.
+Native activity comes from the window-bound ItemStatus, not the TextBlock under
+collapsed operational Details. A compiled real-adapter regression controls only
+the external read provider and omits that child; fresh Apply/Preview/path gates
+and exact durable Import evidence remain separate requirements.
 
 The #94 reviewed-Import path uses that same SQLite commit boundary for partial
 multi-Person updates, photos, accepted evidence, Profile changes, reporting

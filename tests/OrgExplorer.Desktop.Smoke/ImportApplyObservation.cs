@@ -53,22 +53,26 @@ internal static partial class Program
             !store.SyncNow()) throw new InvalidOperationException(store.Status);
         var clock = new SnapshotClock();
         var window = CreateAutomaticSnapshotWindow(windowType, store, path, clock);
-        fixture.Attach(window);
-        var closed = false;
-        window.Closed += (_, _) => closed = true;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
-        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
-        var expected = new ReviewedManagerChange("report@example.com", "old@example.com", "new@example.com",
-            Guid.Parse("91000000-0000-4000-8000-000000000011"), DateTimeOffset.Parse("2026-11-02T17:00:00Z"));
-        bool Observed(ReviewedManagerChange? change = null) => ReviewedImportApplied(() => Control<TextBlock>("WorkflowActivity").Text,
-            () => AutomationProperties.GetHelpText(window),
-            () => Control<Button>("PreviewButton").IsEnabled && Control<TextBox>("ImportPath").IsEnabled &&
-                !Control<Button>("ApplyButton").IsEnabled, path, change ?? expected);
+        var applyInvocations = 0;
+        void Invoke(string name)
+        {
+            if (name == "ApplyButton") applyInvocations++;
+            Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
         Exception? primary = null;
         void Cleanup(Action action, string phase) => ImportObservationCleanup(primary, action, phase);
         try
         {
+            fixture.Attach(window);
+            fixture.PrepareSetupFailure(window);
+            var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+            var expected = new ReviewedManagerChange("report@example.com", "old@example.com", "new@example.com",
+                Guid.Parse("91000000-0000-4000-8000-000000000011"), DateTimeOffset.Parse("2026-11-02T17:00:00Z"));
+            bool Observed(ReviewedManagerChange? change = null) => ReviewedImportApplied(
+                () => AutomationProperties.GetItemStatus(window), () => AutomationProperties.GetHelpText(window),
+                () => Control<Button>("PreviewButton").IsEnabled && Control<TextBox>("ImportPath").IsEnabled &&
+                    !Control<Button>("ApplyButton").IsEnabled, path, change ?? expected);
             Invoke("OpenSettingsButton");
             Invoke("OpenWorkspaceButton");
             PumpUntil(() => model.IsWorkspaceCurrent && Control<Button>("OpenWorkspaceButton").IsEnabled);
@@ -97,6 +101,17 @@ internal static partial class Program
                     Control<Button>("OpenWorkspaceButton").IsEnabled);
                 if (Observed()) throw new InvalidOperationException("Refused Apply was mistaken for committed Import.");
                 RequireUnappliedReviewedImport(path, expected);
+                if (fixture.Fault == ImportObservationFault.RefusedApply)
+                {
+                    if (!model.HasFailedImport || model.LocalSave.Phase != LocalSavePhase.Failed ||
+                        model.PeopleNavigation.SelectedEmail != expected.Email || applyInvocations != 1)
+                        throw new InvalidOperationException("The refused-Apply failure injection lost its actual failed local save.");
+                    Console.WriteLine($"ACTUAL-REFUSED-IMPORT-FAILURE hasFailedImport={model.HasFailedImport}; " +
+                        $"localSave={model.LocalSave.Phase}; owner={model.PeopleNavigation.SelectedEmail}; " +
+                        $"batch={expected.BatchId}; observedAt={expected.ObservedAt:O}; ApplyInvocations={applyInvocations}; " +
+                        "originalSqliteRefusalLease=held; freshUnappliedBatch=verified.");
+                    fixture.FailAt(ImportObservationFault.RefusedApply);
+                }
             }
             Invoke("NoticeRetryButton");
             PumpUntil(() => model.CanEditLocalWorkspace && model.CanEnterImport &&
@@ -107,6 +122,8 @@ internal static partial class Program
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
                 Control<Button>("PreviewButton").IsEnabled && !Control<Button>("ApplyButton").IsEnabled);
             if (!Observed()) throw new InvalidOperationException("Reviewed Import was not observed before periodic synchronization.");
+            if (applyInvocations != 2)
+                throw new InvalidOperationException("The compiled Import probe did not retain exactly one refused and one corrected Apply request.");
             fixture.ArmPeriodicFailure();
             clock.Advance(TimeSpan.FromSeconds(60));
             if (fixture.ForceError)
@@ -114,7 +131,7 @@ internal static partial class Program
                 PumpUntil(() => fixture.PublicationEntered);
                 if (!model.IsSynchronizing || fixture.Active == 0)
                     throw new InvalidOperationException("The periodic Import publication was not actually held.");
-                throw fixture.Primary;
+                fixture.FailAt(ImportObservationFault.HeldPublication);
             }
             PumpUntil(() => !model.IsSynchronizing && !model.Synchronization.HasUnpublishedChanges &&
                 !AutomationProperties.GetHelpText(window).Contains("Import applied", StringComparison.Ordinal));
@@ -138,18 +155,22 @@ internal static partial class Program
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Import observation verification cannot create a native window.");
         }
-        catch (Exception error) { primary = error; throw; }
+        catch (Exception error)
+        {
+            primary = error;
+            fixture.RecordSetupFailure(error);
+            fixture.InitiatingFailure = error;
+            throw;
+        }
         finally
         {
-            Cleanup(() =>
-            {
-                window.Close();
-                fixture.ReleasePublication();
-                PumpUntil(() => closed);
-            }, "close-join");
-            Cleanup(fixture.DeleteAfterOwnedWork, "fixture");
+            Cleanup(() => CloseImportObservation(window, fixture, primary), "close-join");
+            if (fixture.RetainFailedFixture)
+                Cleanup(() => Console.WriteLine("RETAINED: failed Import observation fixture: " + fixture.Root),
+                    "fixture-retention-report");
+            else Cleanup(fixture.DeleteAfterOwnedWork, "fixture");
         }
-        if (!closed)
+        if (!fixture.Closed || fixture.ForcedClosures != 0)
             throw new InvalidOperationException("The compiled Import observation returned before actual Window.Closed.");
         Console.WriteLine("PASS: actual compiled Apply rejects preview/pending/refusal/unrelated batch evidence, survives periodic synchronization with exact fresh-store Manager proof and reaches actual Window.Closed; no native window.");
     }
