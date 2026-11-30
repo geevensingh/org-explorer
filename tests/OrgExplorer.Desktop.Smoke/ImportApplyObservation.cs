@@ -53,6 +53,8 @@ internal static partial class Program
             !store.SyncNow()) throw new InvalidOperationException(store.Status);
         var clock = new SnapshotClock();
         var window = CreateAutomaticSnapshotWindow(windowType, store, path, clock);
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
@@ -62,6 +64,17 @@ internal static partial class Program
             () => AutomationProperties.GetHelpText(window),
             () => Control<Button>("PreviewButton").IsEnabled && Control<TextBox>("ImportPath").IsEnabled &&
                 !Control<Button>("ApplyButton").IsEnabled, path, change ?? expected);
+        Exception? primary = null;
+        void Cleanup(Action action, string phase)
+        {
+            try { action(); }
+            catch (Exception secondary) when (primary is not null)
+            {
+                primary.Data["ImportObservationCleanup-" + phase] = secondary;
+                try { Console.Error.WriteLine($"IMPORT-OBSERVATION-CLEANUP-FAILURE {phase}: {secondary}"); }
+                catch (Exception reporting) { primary.Data["ImportObservationCleanupReportingFailure"] = reporting; }
+            }
+        }
         try
         {
             Invoke("OpenSettingsButton");
@@ -124,8 +137,20 @@ internal static partial class Program
             PumpUntil(() => Control<Button>("Manager").Content?.ToString() == "New manager");
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Import observation verification cannot create a native window.");
+            window.Close();
+            PumpUntil(() => closed);
         }
-        finally { model.Dispose(); window.Close(); }
-        Console.WriteLine("PASS: actual compiled Apply rejects preview/pending/refusal/unrelated batch evidence and survives periodic synchronization with exact fresh-store Manager proof; no native window.");
+        catch (Exception error) { primary = error; throw; }
+        finally
+        {
+            if (primary is not null)
+            {
+                Cleanup(() => Invoke("CancelExitButton"), "cancel-exit");
+                Cleanup(model.Dispose, "dispose");
+            }
+        }
+        if (!closed)
+            throw new InvalidOperationException("The compiled Import observation returned before actual Window.Closed.");
+        Console.WriteLine("PASS: actual compiled Apply rejects preview/pending/refusal/unrelated batch evidence, survives periodic synchronization with exact fresh-store Manager proof and reaches actual Window.Closed; no native window.");
     }
 }

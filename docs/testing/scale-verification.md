@@ -91,6 +91,8 @@ an attempted collection. It verifies trusted run/attempt/source metadata and
 fresh exact-attempt jobs: the plan and every job must be completed/skipped with
 no executed steps. Every page's numeric `total_count` must equal the complete
 collected job count; truncated or inconsistent pagination remains unavailable.
+Job IDs must be positive JSON integers; strings, booleans and fractional values
+cannot satisfy identity or distinct-job evidence.
 This produces only a visible nonexecution summary, not
 measurements, candidate qualification or references. Empty, partial or
 contradictory jobs fail closed. Actual failed/cancelled attempts and missing,

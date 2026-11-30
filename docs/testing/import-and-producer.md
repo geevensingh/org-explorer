@@ -213,6 +213,11 @@ requires Ready/reenabled controls, non-Pending feedback and a fresh public reade
 of the exact reviewed Manager change: old/new emails, Import source, batch ID
 and Observation time. Periodic publication may replace global HelpText without
 erasing that proof; unrelated/preexisting evidence cannot satisfy it.
+Successful verification awaits the actual invisible window's `Closed` event
+through normal exit before returning; that event owns model disposal.
+Failure cleanup cancels any in-flight normal exit before disposing the model,
+retaining the initiating exception and explicitly attaching/reporting cleanup
+faults rather than replacing it.
 The rich native tail uses the same observer after its single Apply invocation,
 retaining the full 10,000-Person review/final identity, subsequent native Manager
 readback, 180-second wait and 660-second tail budget. Its unapplied full-store

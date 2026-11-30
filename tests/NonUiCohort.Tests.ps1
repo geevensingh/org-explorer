@@ -130,7 +130,8 @@ try {
     }
     $global:NonUiCohortFixture.collection.conclusion = 'skipped'
     $skippedJobs = $global:NonUiCohortFixture.sampleJobs
-    foreach ($case in @('empty', 'failed', 'running', 'executed-step', 'missing-plan-job', 'duplicate-job')) {
+    foreach ($case in @('empty', 'failed', 'running', 'executed-step', 'missing-plan-job', 'duplicate-job',
+        'nonnumeric-id', 'string-id', 'boolean-id', 'zero-id', 'negative-id', 'fractional-id')) {
         $global:NonUiCohortFixture.sampleJobs = @($skippedJobs | ForEach-Object { $_.Clone() })
         switch ($case) {
             'empty' { $global:NonUiCohortFixture.sampleJobs = @() }
@@ -139,6 +140,12 @@ try {
             'executed-step' { $global:NonUiCohortFixture.sampleJobs[1].steps = @(@{ conclusion = 'success' }) }
             'missing-plan-job' { $global:NonUiCohortFixture.sampleJobs[0].name = 'other' }
             'duplicate-job' { $global:NonUiCohortFixture.sampleJobs[1].id = 90 }
+            'nonnumeric-id' { $global:NonUiCohortFixture.sampleJobs[1].id = 'not-an-id' }
+            'string-id' { $global:NonUiCohortFixture.sampleJobs[1].id = '91' }
+            'boolean-id' { $global:NonUiCohortFixture.sampleJobs[1].id = $true }
+            'zero-id' { $global:NonUiCohortFixture.sampleJobs[1].id = 0 }
+            'negative-id' { $global:NonUiCohortFixture.sampleJobs[1].id = -1 }
+            'fractional-id' { $global:NonUiCohortFixture.sampleJobs[1].id = 91.5 }
         }
         Rejects {
             & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 99 -RunAttempt 1 `

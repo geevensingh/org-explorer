@@ -25,7 +25,8 @@ try {
                 $_.total_count -ne $jobs.Count }).Count -ne 0 -or
             @($jobs | Where-Object { $_.name -ceq 'plan' }).Count -ne 1 -or
             @($jobs.id | Sort-Object -Unique).Count -ne $jobs.Count -or
-            @($jobs | Where-Object { $_.id -le 0 -or $_.status -cne 'completed' -or
+            @($jobs | Where-Object { ($_.id -isnot [long] -and $_.id -isnot [int]) -or
+                $_.id -le 0 -or $_.status -cne 'completed' -or
                 $_.conclusion -cne 'skipped' -or @($_.steps).Count -ne 0 }).Count -ne 0) {
             throw 'Skipped cohort does not have complete, entirely nonexecuted exact-attempt jobs; candidate qualification remains unavailable.'
         }
