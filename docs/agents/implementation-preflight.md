@@ -28,10 +28,9 @@ spec's assumptions.
    tests. A local mirror cannot certify current GitHub freshness, so this switch
    is not a production or failed-fetch workaround.
 
-   Report these values before proceeding. On failure, stop before edits and
-   obtain agreement to update or intentionally stack, preserving existing work.
-   Updating a user-owned checkout requires permission; never silently pull,
-   reset, stash or rebase it. After an agreed update or base change, rerun.
+   Report these values before proceeding. A failed gate blocks implementation
+   edits and ticket dispatch, not recovery. Apply [Gate recovery](#gate-recovery),
+   then rerun after recovery or a base change.
    Ahead-only commits are retained, not automatically approved as task scope.
 
 2. Reconcile the spec against the verified base's current product behavior.
@@ -70,3 +69,34 @@ spec's assumptions.
 Record the successful SHAs and reconciled assumptions in the session handoff
 (and implementation PR when requested). Rerun after changing bases or resuming
 implementation; a prior pass is a point-in-time check, not a freshness lease.
+
+## Gate recovery
+
+Inspect the failure and perform routine, reversible recovery within the authorized
+task. Use the documented process-local account routing, retry a transient fetch
+failure once, or obtain the current verified baseline from the integration owner
+yourself. Preserve the original failure in the session record. Persistent failures
+remain explicit and the gate remains failed until a successful rerun; cached refs
+and fixture opt-ins are not substitutes.
+
+For a confirmed agent-owned, isolated task worktree that is clean, has no
+in-progress operation and is only behind the freshly verified intended base
+(`ahead = 0`, `behind > 0`, `diverged = false`), task authorization includes
+fast-forwarding its current task branch with `git merge --ff-only <base-sha>`.
+Recheck the branch, ownership, cleanliness and base SHA immediately before acting.
+Keep the intended destination unchanged, preserve existing commits and leave
+user-owned/shared checkouts and local `main` untouched. Rerun preflight afterward.
+
+For other failures, use an already-authorized recovery when one exists. Preserve
+existing writing and history; updating a user-owned checkout or resetting,
+stashing, rebasing or aborting user-owned work requires explicit authorization.
+Changing the intended integration/stack destination or resolving a material
+product contradiction requires owner agreement. Saved credential/remote
+configuration changes and missing access can also require additional
+authorization; process-local use of the documented account route does not.
+
+Gather available facts and coordinate with the integration owner before asking
+the user. Ask only for missing information, a material decision or required
+authorization, naming the specific need and recommending a path. An ordinary
+execution obstacle does not invalidate the task's premise, and "recover or remain
+blocked" is not a decision to offer.
