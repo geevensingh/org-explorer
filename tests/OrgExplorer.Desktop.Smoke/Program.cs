@@ -52,6 +52,8 @@ internal static partial class Program
                 return VerifyHostedCutoverContracts(executable, VerifyIndependentNoteLeaveContract);
             if (args.Length == 2 && args[1] == "--verify-import-recovery-admission")
                 return VerifyHostedCutoverContracts(executable, VerifyImportRecoveryAdmission);
+            if (args.Length == 2 && args[1] == "--verify-import-apply-observation")
+                return VerifyHostedCutoverContracts(executable, VerifyImportApplyObservation);
             if (args.Length == 2 && args[1] == "--verify-import-review")
                 return VerifyHostedCutoverContracts(executable, VerifyCompiledImportReview);
             if (args.Length == 2 && args[1] == "--verify-import-review-reused")

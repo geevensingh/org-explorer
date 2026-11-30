@@ -544,8 +544,15 @@ internal static partial class Program
                 });
                 ScaleFixture.Measure("UI-import-apply", () =>
                 {
+                    var expected = new ReviewedManagerChange(ScaleFixture.Target, ScaleFixture.Email(11),
+                        ScaleFixture.Email(12), Guid.Parse("15000000-0000-4000-8000-000000000004"),
+                        DateTimeOffset.Parse("2026-11-04T17:00:00Z"));
+                    RequireUnappliedReviewedImport(fixture.Workspace, expected);
                     Click(window, "ApplyImport");
-                    AwaitScale(() => Status(window).Contains("Import applied"));
+                    AwaitScale(() => ReviewedImportApplied(() => Activity(window), () => Status(window),
+                        () => Find(window, "PreviewImport").Current.IsEnabled &&
+                            Find(window, "ImportPath").Current.IsEnabled && !Find(window, "ApplyImport").Current.IsEnabled,
+                        fixture.Workspace, expected));
                 });
                 ScaleFixture.Measure("UI-import-return", () =>
                 {
