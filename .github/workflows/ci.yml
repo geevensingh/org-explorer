@@ -6,6 +6,16 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      held_adoption_diagnostic:
+        description: Nonaccepting single complete workspace observation; diagnostic branch only
+        required: false
+        default: false
+        type: boolean
+      held_adoption_revision:
+        description: Exact diagnostic-only commit; required when held_adoption_diagnostic is selected
+        required: false
+        default: ''
+        type: string
       core_capacity_diagnostic:
         description: Nonaccepting complete core calibration; retain 300s goal, no native lanes or release
         required: false
@@ -27,7 +37,7 @@ permissions:
 
 jobs:
   core:
-    if: ${{ !inputs.core_capacity_diagnostic }}
+    if: ${{ !inputs.core_capacity_diagnostic && !inputs.held_adoption_diagnostic }}
     name: Core and view models
     runs-on: windows-latest
     timeout-minutes: 8
@@ -52,7 +62,7 @@ jobs:
             .ci-results/core/*.trx
 
   filesystem:
-    if: ${{ !inputs.core_capacity_diagnostic }}
+    if: ${{ !inputs.core_capacity_diagnostic && !inputs.held_adoption_diagnostic }}
     name: Real filesystem persistence
     runs-on: windows-latest
     timeout-minutes: 11
@@ -77,7 +87,7 @@ jobs:
             .ci-results/filesystem/*.trx
 
   desktop:
-    if: ${{ !inputs.core_capacity_diagnostic }}
+    if: ${{ !inputs.core_capacity_diagnostic && !inputs.held_adoption_diagnostic }}
     name: Actual Windows desktop smoke (${{ matrix.partition }})
     runs-on: windows-latest
     timeout-minutes: 15
@@ -106,7 +116,7 @@ jobs:
             .ci-results/desktop-${{ matrix.partition }}/*.png
 
   high-resolution:
-    if: ${{ !inputs.core_capacity_diagnostic }}
+    if: ${{ !inputs.core_capacity_diagnostic && !inputs.held_adoption_diagnostic }}
     name: High-resolution Windows smoke (${{ matrix.partition }})
     runs-on: windows-latest
     timeout-minutes: ${{ matrix.partition == 'reading' && 35 || 30 }}
@@ -136,7 +146,7 @@ jobs:
 
   ci:
     name: CI
-    if: ${{ always() && !inputs.core_capacity_diagnostic }}
+    if: ${{ always() && !inputs.core_capacity_diagnostic && !inputs.held_adoption_diagnostic }}
     needs: [core, filesystem, desktop, high-resolution]
     runs-on: windows-latest
     timeout-minutes: 2
@@ -165,7 +175,7 @@ jobs:
 
   scale-verification:
     name: Optional manual scale verification
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.core_capacity_diagnostic && inputs.run_scale_verification && !inputs.run_release_verification }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.core_capacity_diagnostic && !inputs.held_adoption_diagnostic && inputs.run_scale_verification && !inputs.run_release_verification }}
     permissions:
       contents: read
       actions: read
@@ -177,7 +187,7 @@ jobs:
 
   release-verification:
     name: Optional product release rehearsal
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.core_capacity_diagnostic && inputs.run_release_verification }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.core_capacity_diagnostic && !inputs.held_adoption_diagnostic && inputs.run_release_verification }}
     permissions:
       contents: read
       actions: read
@@ -189,7 +199,7 @@ jobs:
 
   core-capacity:
     name: Nonaccepting core capacity calibration (${{ matrix.sample }})
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.core_capacity_diagnostic }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.core_capacity_diagnostic && !inputs.held_adoption_diagnostic }}
     runs-on: windows-latest
     timeout-minutes: 16
     strategy:
@@ -218,3 +228,38 @@ jobs:
             .ci-results/core-capacity/*.json
             .ci-results/core-capacity/*.log
             .ci-results/core-capacity/*.trx
+
+  held-adoption-diagnostic:
+    name: Nonaccepting held-adoption component observation
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.held_adoption_diagnostic }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Start original execution budget before setup
+        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Observe the unchanged complete workspace lane exactly once
+        env:
+          HELD_DIAGNOSTIC_CONFLICTING_SELECTIONS: ${{ inputs.core_capacity_diagnostic || inputs.run_scale_verification || inputs.run_release_verification }}
+          HELD_DIAGNOSTIC_EXPECTED_REVISION: ${{ inputs.held_adoption_revision }}
+        run: |
+          . .\eng\HeldAdoptionDiagnostic.ps1
+          Invoke-HeldAdoptionDiagnostic -ExpectedRevision $env:HELD_DIAGNOSTIC_EXPECTED_REVISION -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: held-adoption-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            .ci-results/held-adoption-diagnostic.json
+            .ci-results/desktop-workspace/*.json
+            .ci-results/desktop-workspace/*.log
+            .ci-results/desktop-workspace/*.png

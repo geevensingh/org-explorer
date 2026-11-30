@@ -15,7 +15,7 @@ try {
     }
     $workflow = Get-Content -LiteralPath "$root\.github\workflows\ci.yml" -Raw
     foreach ($job in @('core', 'filesystem', 'desktop', 'high-resolution')) {
-        if ($workflow -cnotmatch ("(?ms)^  " + [regex]::Escape($job) + ":\r?\n    if: \$\{\{ !inputs\.core_capacity_diagnostic \}\}")) {
+        if ($workflow -cnotmatch ("(?ms)^  " + [regex]::Escape($job) + ":\r?\n    if: \$\{\{ !inputs\.core_capacity_diagnostic && !inputs\.held_adoption_diagnostic \}\}")) {
             throw "Diagnostic dispatch could supply ordinary $job acceptance."
         }
     }

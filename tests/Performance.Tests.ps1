@@ -338,7 +338,7 @@ Write-Output 'captured-diagnostic-deadline'
     }
     $bridge = [regex]::Match($ci, '(?ms)^  scale-verification:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
     foreach ($required in @(
-        'if: ${{ github.event_name == ''workflow_dispatch'' && !inputs.core_capacity_diagnostic && inputs.run_scale_verification && !inputs.run_release_verification }}',
+        'if: ${{ github.event_name == ''workflow_dispatch'' && !inputs.core_capacity_diagnostic && !inputs.held_adoption_diagnostic && inputs.run_scale_verification && !inputs.run_release_verification }}',
         'uses: ./.github/workflows/scale-verification.yml',
         'revision: ${{ github.sha }}'
     )) {

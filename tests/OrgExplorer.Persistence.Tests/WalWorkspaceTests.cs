@@ -50,6 +50,38 @@ public sealed class WalWorkspaceTests(ITestOutputHelper output) : IDisposable
         Assert.Equal(WorkspaceStoragePhaseKind.End, control.Read()!.Kind);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Actual_transport_fault_or_uncommitted_publication_remains_incomplete_without_changing_the_reader_failure(bool uncommitted)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("The WPF control transport uses Windows named mappings.");
+        using var control = new SnapshotAdoptionCommitControl();
+        using var costs = new AdoptionCosts();
+        if (uncommitted)
+        {
+            using var mapping = MemoryMappedFile.OpenExisting(control.ArmName + "-state");
+            using var view = mapping.CreateViewAccessor();
+            view.Write(0, 3);
+        }
+        else
+        {
+            using var fault = EventWaitHandle.OpenExisting(control.ArmName + "-fault");
+            fault.Set();
+        }
+        var error = Assert.Throws<InvalidOperationException>(control.Read);
+        Assert.Equal(uncommitted ? "The owned adoption commit sequence is invalid." :
+            "The owned adoption observation failed; storage outcome is separate.", error.Message);
+        costs.Dispose();
+        var report = costs.Report(new(new('a', 40), new('a', 40), "123", "1", Environment.ProcessId));
+        Assert.False(report.RecordedEvidenceComplete);
+        Assert.Empty(report.GateSamples);
+        var call = Assert.Single(report.Costs.Records);
+        Assert.Equal(AdoptionCost.ControlRead, call.Component);
+        Assert.Equal(AdoptionCallOutcome.Fault, call.Outcome);
+        Assert.Equal(error.HResult, call.HResult);
+    }
+
     [Fact]
     public async Task Uncheckpointed_committed_WAL_state_publishes_complete_notes_profiles_photos_and_history()
     {

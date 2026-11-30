@@ -12,8 +12,11 @@ internal sealed record SnapshotAdoptionActions(Action ShowEditor, Action EnterDr
 
 internal sealed record SnapshotAdoptionCommitState(Guid OperationId, int ProcessId,
     WorkspaceStoragePhaseKind Kind, long KnownTransactionAt, long HoldEndedAt = 0, long CompletedAt = 0,
-    bool HoldExpired = false, long TimestampFrequency = 0)
+    bool HoldExpired = false, long TimestampFrequency = 0, int PublicationSequence = 0, int ReadAttempts = 0)
 {
+    public long DeadlineAt => KnownTransactionAt + TimestampFrequency;
+    internal AdoptionGateSample DiagnosticSample => new(OperationId, ProcessId, (int)Kind, KnownTransactionAt,
+        DeadlineAt, HoldEndedAt, CompletedAt, HoldExpired, TimestampFrequency, PublicationSequence, ReadAttempts);
     public bool Held => TimestampFrequency == Stopwatch.Frequency && HoldEndedAt == 0 && CompletedAt == 0 &&
         Stopwatch.GetElapsedTime(KnownTransactionAt) is var elapsed && elapsed >= TimeSpan.Zero &&
         elapsed < SnapshotAdoptionCommitControl.HoldBudget;
@@ -53,7 +56,8 @@ internal sealed class SnapshotAdoptionCommitControl : IWorkspaceFileObserver, ID
         arm.Set();
     }
     internal void Release() => release.Set();
-    internal SnapshotAdoptionCommitState? Read()
+    internal SnapshotAdoptionCommitState? Read() => AdoptionCosts.Call(AdoptionCost.ControlRead, ReadCore);
+    private SnapshotAdoptionCommitState? ReadCore()
     {
         if (fault.WaitOne(0)) throw new InvalidOperationException("The owned adoption observation failed; storage outcome is separate.");
         for (var attempt = 0; attempt < 64; attempt++)
@@ -67,7 +71,7 @@ internal sealed class SnapshotAdoptionCommitControl : IWorkspaceFileObserver, ID
             state.ReadArray(slot + 4, identity, 0, identity.Length);
             var observed = new SnapshotAdoptionCommitState(new(identity), state.ReadInt32(slot),
                 (WorkspaceStoragePhaseKind)state.ReadInt32(slot + 48), state.ReadInt64(slot + 24), state.ReadInt64(slot + 32),
-                state.ReadInt64(slot + 40), state.ReadInt32(slot + 52) != 0, state.ReadInt64(slot + 56));
+                state.ReadInt64(slot + 40), state.ReadInt32(slot + 52) != 0, state.ReadInt64(slot + 56), before, attempt + 1);
             Thread.MemoryBarrier();
             if (state.ReadInt32(0) != before) continue;
             if (observed.OperationId == Guid.Empty || observed.ProcessId <= 0 ||
@@ -79,6 +83,7 @@ internal sealed class SnapshotAdoptionCommitControl : IWorkspaceFileObserver, ID
                 observed.Kind == WorkspaceStoragePhaseKind.Begin && observed.CompletedAt != 0 ||
                 observed.Kind == WorkspaceStoragePhaseKind.End && (observed.HoldEndedAt == 0 || observed.CompletedAt == 0))
                 throw new InvalidOperationException("The owned adoption record has invalid identity/clock/lifetime state.");
+            AdoptionCosts.Gate(observed.DiagnosticSample);
             return observed;
         }
         throw new InvalidOperationException("The bounded adoption observation could not obtain a complete committed record.");

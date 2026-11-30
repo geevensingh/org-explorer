@@ -215,6 +215,83 @@ without manufacturing native IsOffscreen, focus or provider geometry.
 These are not periodic synchronization, conflict-resolution/retention, redesigned
 exit, native latency or 10,000-Person background-export proof.
 
+### Branch-only held-adoption diagnostic protocol
+
+`geevensingh-held-adoption-fixture` carries temporary, **nonaccepting**
+instrumentation against integration `3bfff2af66ab289fe79f1bd9c629bc893d93d42c`.
+Do not merge this diagnostic source or workflow into integration or `main`.
+The original `46376057722/1` Failed/incomplete verdict and the distinct
+`46375082362/1` native pass with filesystem failure are unchanged.
+After coordinator review/push, the one authorized hosted dispatch selects
+`held_adoption_diagnostic=true`, `held_adoption_revision=<reviewed full SHA>`,
+and leaves `core_capacity_diagnostic`, `run_scale_verification` and
+`run_release_verification` false. Preparation is not dispatch authorization.
+
+The default-off route checks exact input/GitHub/checkout SHA, run/attempt,
+diagnostic branch, clean actual source root, hosted Windows and unchanged
+product/runner/selection/policy paths before admitting any runner invocation.
+It calls the original `Run-CiLane.ps1 desktop -DesktopPartition workspace`
+once, in that source root: all four native scenarios, original three subsequent
+compiled/publish commands and their existing companion assertions remain
+selected. A functional failure still fails and can prevent later companions
+from being reached. The original before-setup clock, 900-second execution,
+15-minute watchdog, 20-second observers and one-second real adoption hold remain.
+Other lanes, optional suites and the accepting aggregate are excluded only for
+this explicit diagnostic selection.
+
+Artifact `held-adoption-diagnostic-<run>-<attempt>` retains the untouched original
+scenario/execution/log/capture outputs plus `held-adoption-diagnostic.json`.
+That separate receipt always has `diagnosticOnly=true`, `complete=false`,
+source/run/attempt, actual invocation/root, precheck/admission/return/postcheck
+state and the original error. A successful job or functional result is not
+candidate acceptance, a reference or a baseline.
+
+The native held segment additionally writes
+`*-sqlite-held-adoption-costs-after-held-driver.json` after the original release/
+report path. Only if the existing later completion read is reached does a
+separate `*-costs-after-existing-completion-read.json` include that read's actual
+terminal state. Neither report adds a transport/provider query. Schema 1 binds
+expected/actual diagnostic revision, run/attempt, actual harness PID/assembly
+hash/framework/runtime, product EXE/DLL hashes and expected producer PID; the
+original observation separately identifies the controlled host EXE/PID/hash.
+These are identities, not binary-equivalence claims.
+
+`report.costs.records` holds at most 2048 primitive records:
+sequence, component ordinal (see `componentNames`), raw start/end Stopwatch
+ticks, outcome ordinal (`outcomeNames`) and fault HResult. Each call/predicate/
+existing wait is invoked once by its wrapper; nested intervals overlap and
+are not additive. Existing fresh provider/pattern requests, post-seal input/
+selection, the same full public reopen and disposal, and capture subcalls are
+measured without new UIA reads, cached ready values or actions. Screenshot
+acquisition, bitmap/frame preparation, File.Create, **combined** PNG encoding/
+write via the unchanged `Save(FileStream)`, executable hashing and metadata
+write are distinct boundaries. Pure encoding versus individual writes is not
+observed. Original capture and both through-capture held guards remain.
+
+At most 256 samples of existing gate reads retain unique operation, producer
+PID, actual phase-admission/hold-end/phase-end ticks, phase kind, expiry,
+frequency, committed transport sequence, bounded read attempts and corresponding
+read-cost sequence (zero for the original later read outside the cost scope).
+The deadline is derived from the true admission plus its unchanged one-second
+frequency interval, not from driver milestones. Shared-memory layout, producer
+wait/publication and reader validation are unchanged. Invalid binding, transport
+fault, uncommitted/backward sequence, missing terminal state, unfinished call or
+overflow cannot claim `diagnosticsComplete`; loss counters remain explicit.
+The top-level flag also requires the original completed-capture milestone;
+`report.recordedEvidenceComplete` only describes the closed, bound journal and
+terminal transport evidence, not execution of an unattempted native component.
+Missing components are unknown, never zero. A missing final report does not
+establish at-kill state. Diagnostic output failure emits an explicit marker and
+cannot replace a functional result/exception.
+
+Stopwatch calls, delegates, bounded primitive writes and larger post-release
+outputs perturb this instrumented run; no latency is subtracted or treated as a
+production Commit measurement. Post-run receipt work remains outside the
+original runner's reported clock, inside the unchanged job watchdog. Non-UI
+`AdoptionCostsTests`, the linked actual adoption driver/transport cases and
+`HeldAdoptionDiagnostic.Tests.ps1` check recording/binding/loss, preserved faults,
+source admission and unchanged source calls; they are not native equivalence.
+
 ## Periodic/manual cycles and unknown-outcome refusal
 
 The #98 cases extend the same public real-storage/view-model seam with a

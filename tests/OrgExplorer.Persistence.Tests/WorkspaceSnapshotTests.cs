@@ -3326,6 +3326,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Task<bool>? sync = null;
         Exception? failure = null;
         var synchronized = false;
+        using var componentCosts = new AdoptionCosts();
         try
         {
             HeldSnapshotAdoption.Run(control,
@@ -3355,9 +3356,12 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         catch (InvalidOperationException error) { failure = error; }
         finally
         {
+            componentCosts.Dispose();
             if (sync is not null) synchronized = await sync.WaitAsync(TimeSpan.FromSeconds(10));
         }
         Assert.NotNull(observed);
+        Assert.True(componentCosts.Snapshot().Complete);
+        Assert.Contains(componentCosts.Snapshot().Records, value => value.Component == AdoptionCost.ControlRead);
         Assert.True(observed.DiagnosticsComplete, observed.DiagnosticErrorType);
         Assert.All(observed.Milestones.Where(value => value.Stage.StartsWith("prepare-controls", StringComparison.Ordinal)),
             value => Assert.False(value.CommitPhaseHeld));

@@ -21,6 +21,7 @@
     <Compile Include="..\OrgExplorer.Desktop.Smoke\NoteCommitObservation.cs" Link="NoteCommitObservation.cs" />
     <Compile Include="..\OrgExplorer.Desktop.Smoke\FinalNoteVerification.cs" Link="FinalNoteVerification.cs" />
     <Compile Include="..\OrgExplorer.Desktop.Smoke\HeldSnapshotAdoption.cs" Link="HeldSnapshotAdoption.cs" />
+    <Compile Include="..\OrgExplorer.Desktop.Smoke\AdoptionCosts.cs" Link="AdoptionCosts.cs" />
     <Content Include="..\Fixtures\**\*" Link="Fixtures\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

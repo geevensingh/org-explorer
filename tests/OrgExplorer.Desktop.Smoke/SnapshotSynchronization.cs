@@ -347,7 +347,13 @@ internal static partial class Program
         SnapshotWritableEditor? lastEditor = null, beforeInputEditor = null, afterInputEditor = null;
         object NativeUsability() => new
         { beforeInputPerson, beforeInputEditor, afterInputPerson, afterInputEditor, destinationPerson, lastPerson, lastEditor };
-        var heldObservation = HeldSnapshotAdoption.Run(adoption,
+        using var componentCosts = Environment.GetEnvironmentVariable("ORG_EXPLORER_HELD_ADOPTION_DIAGNOSTIC") == "1"
+            ? new AdoptionCosts() : null;
+        SnapshotAdoptionObservation? diagnosticObservation = null;
+        SnapshotAdoptionObservation heldObservation;
+        try
+        {
+        heldObservation = HeldSnapshotAdoption.Run(adoption,
             () =>
             {
                 var settingsAction = (InvokePattern)Find(window, "OpenSettings").GetCurrentPattern(InvokePattern.Pattern);
@@ -361,18 +367,21 @@ internal static partial class Program
                 var selection = (SelectionItemPattern)manager.GetCurrentPattern(SelectionItemPattern.Pattern);
                 var email = Find(window, "Email");
                 var heading = Find(window, "ProfileHeading");
-                SnapshotVisibleText Reading(AutomationElement element)
+                SnapshotVisibleText Reading(AutomationElement element, AdoptionCost component)
                 {
-                    var observed = element.GetUpdatedCache(personState).Cached;
+                    var observed = AdoptionCosts.Call(component, () => element.GetUpdatedCache(personState)).Cached;
                     return new(observed.Name, observed.IsOffscreen, observed.BoundingRectangle.Width, observed.BoundingRectangle.Height);
                 }
-                SnapshotVisiblePerson Person() => lastPerson = new(Reading(email), Reading(heading));
+                SnapshotVisiblePerson Person() => lastPerson = new(Reading(email, AdoptionCost.IdentityRead), Reading(heading, AdoptionCost.HeadingRead));
                 SnapshotWritableEditor Editor()
                 {
-                    var observed = (editor ?? throw new InvalidOperationException("The post-seal editor has not been observed."))
-                        .GetUpdatedCache(inputState);
+                    var observed = AdoptionCosts.Call(AdoptionCost.EditorRead, () =>
+                        (editor ?? throw new InvalidOperationException("The post-seal editor has not been observed."))
+                            .GetUpdatedCache(inputState));
                     var bounds = observed.Cached.BoundingRectangle;
-                    var supportsValue = observed.TryGetCachedPattern(ValuePattern.Pattern, out var pattern) && pattern is ValuePattern;
+                    object pattern = null!;
+                    var supportsValue = AdoptionCosts.Call(AdoptionCost.EditorCachedPattern,
+                        () => observed.TryGetCachedPattern(ValuePattern.Pattern, out pattern)) && pattern is ValuePattern;
                     return lastEditor = new(observed.Cached.IsEnabled, observed.Cached.IsOffscreen,
                         bounds.Width, bounds.Height, supportsValue,
                         !Equals(observed.GetCachedPropertyValue(ValuePattern.IsReadOnlyProperty, true), false),
@@ -381,12 +390,17 @@ internal static partial class Program
                 return new(
                     () =>
                     {
-                        using (HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke)) settingsAction.Invoke();
-                        using (HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke)) editAction.Invoke();
-                        writing = ControlReadiness.AwaitPattern(() => editor = Find(window, "JobTitle"),
-                            control => control.Current.IsEnabled && !control.Current.IsOffscreen,
-                            control => (ValuePattern)control.GetCurrentPattern(ValuePattern.Pattern), Await);
-                        Await(() =>
+                        using (HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke))
+                            AdoptionCosts.Call(AdoptionCost.SettingsInvoke, settingsAction.Invoke);
+                        using (HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke))
+                            AdoptionCosts.Call(AdoptionCost.EditInvoke, editAction.Invoke);
+                        writing = ControlReadiness.AwaitPattern(
+                            () => editor = AdoptionCosts.Call(AdoptionCost.FindEditor, () => Find(window, "JobTitle")),
+                            control => AdoptionCosts.Call(AdoptionCost.EditorEnabled, () => control.Current.IsEnabled) &&
+                                !AdoptionCosts.Call(AdoptionCost.EditorOffscreen, () => control.Current.IsOffscreen),
+                            control => AdoptionCosts.Call(AdoptionCost.EditorPattern, () => (ValuePattern)control.GetCurrentPattern(ValuePattern.Pattern)),
+                            condition => AdoptionCosts.Call(AdoptionCost.EditorWait, () => Await(condition)));
+                        AdoptionCosts.Call(AdoptionCost.EditorWait, () => Await(() => AdoptionCosts.Call(AdoptionCost.EditorPredicate, () =>
                         {
                             var person = Person();
                             var input = Editor();
@@ -394,14 +408,15 @@ internal static partial class Program
                             beforeInputPerson = person;
                             beforeInputEditor = input;
                             return true;
-                        });
+                        })));
                     },
                     () =>
                     {
                         using (HarnessRuntime.Measure(HarnessRuntime.Work.NativeSetValue))
-                            (writing ?? throw new InvalidOperationException("The post-seal writable pattern has not been observed."))
-                                .SetValue("Private draft admitted after snapshot seal");
-                        Await(() =>
+                            AdoptionCosts.Call(AdoptionCost.SetValue, () =>
+                                (writing ?? throw new InvalidOperationException("The post-seal writable pattern has not been observed."))
+                                    .SetValue("Private draft admitted after snapshot seal"));
+                        AdoptionCosts.Call(AdoptionCost.DraftWait, () => Await(() => AdoptionCosts.Call(AdoptionCost.DraftPredicate, () =>
                         {
                             var person = Person();
                             var input = Editor();
@@ -410,16 +425,17 @@ internal static partial class Program
                             afterInputPerson = person;
                             afterInputEditor = input;
                             return true;
-                        });
+                        })));
                     },
-                    () => { using var action = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke); selection.Select(); },
-                    () => Await(() =>
+                    () => { using var action = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
+                        AdoptionCosts.Call(AdoptionCost.SelectPerson, selection.Select); },
+                    () => AdoptionCosts.Call(AdoptionCost.DestinationWait, () => Await(() => AdoptionCosts.Call(AdoptionCost.DestinationPredicate, () =>
                     {
                         var person = Person();
                         if (!SnapshotNativeUsability.PersonReady(person, "morgan@example.com", "Morgan Example")) return false;
                         destinationPerson = person;
                         return true;
-                    }));
+                    }))));
             },
             () =>
             {
@@ -431,16 +447,21 @@ internal static partial class Program
                     control => (InvokePattern)control.GetCurrentPattern(InvokePattern.Pattern), Await);
                 syncStatus = Find(window, "SynchronizationStatus");
                 using var action = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
-                synchronization.Invoke();
+                AdoptionCosts.Call(AdoptionCost.SyncInvoke, synchronization.Invoke);
             },
             () =>
             {
-                Await(() => syncStatus!.GetUpdatedCache(syncState).Cached.Name.Contains("Installing a validated incoming version.") &&
-                    !syncButton!.GetUpdatedCache(syncState).Cached.IsEnabled &&
-                    adoption.Read() is { Held: true } state && state.ProcessId == controlled.Id);
-                using var oldReading = OpenSmokeWorkspace(target);
-                if (oldReading.Synchronization.LocalRevision != normalContinuation)
-                    throw new InvalidOperationException("The admitted pre-Commit phase did not retain the old committed reading.");
+                AdoptionCosts.Call(AdoptionCost.AdoptionWait, () => Await(() => AdoptionCosts.Call(AdoptionCost.AdoptionPredicate, () =>
+                    AdoptionCosts.Call(AdoptionCost.SyncStatusRead, () => syncStatus!.GetUpdatedCache(syncState)).Cached.Name.Contains("Installing a validated incoming version.") &&
+                    !AdoptionCosts.Call(AdoptionCost.SyncEnabledRead, () => syncButton!.GetUpdatedCache(syncState)).Cached.IsEnabled &&
+                    adoption.Read() is { Held: true } state && state.ProcessId == controlled.Id)));
+                var oldReading = AdoptionCosts.Call(AdoptionCost.PublicReopen, () => OpenSmokeWorkspace(target));
+                try
+                {
+                    if (oldReading.Synchronization.LocalRevision != normalContinuation)
+                        throw new InvalidOperationException("The admitted pre-Commit phase did not retain the old committed reading.");
+                }
+                finally { AdoptionCosts.Call(AdoptionCost.PublicReopenDispose, oldReading.Dispose); }
                 heldAdmissionAt = DateTimeOffset.UtcNow;
             },
             () =>
@@ -448,7 +469,18 @@ internal static partial class Program
                 CaptureVisualEvidence(window, "sqlite-sync-held-adoption-draft");
                 heldActionsCompletedAt = DateTimeOffset.UtcNow;
             },
-            observation => WriteHeldSnapshotObservation(window, observation, NativeUsability(), productExecutable));
+            observation =>
+            {
+                diagnosticObservation = observation;
+                try { WriteHeldSnapshotObservation(window, observation, NativeUsability(), productExecutable); }
+                catch (Exception error) { componentCosts?.ReportFailed(error); throw; }
+            });
+        }
+        finally
+        {
+            componentCosts?.Dispose();
+            WriteAdoptionCosts(componentCosts, diagnosticObservation, productExecutable, controlled.Id, "after-held-driver");
+        }
         SetSettingsVisible(window, true);
         Await(() => Find(window, "SyncNow").Current.IsEnabled &&
             Find(window, "SynchronizationStatus").Current.Name.Contains("Locally saved and published.") &&
@@ -475,6 +507,8 @@ internal static partial class Program
             heldObservation.Milestones.Where(value => value.OperationId is not null)
                 .Any(value => value.OperationId != completedAdoption.OperationId))
             throw new InvalidOperationException("The same identified controlled adoption Commit did not complete after release.");
+        componentCosts?.ObserveGate(completedAdoption.DiagnosticSample);
+        WriteAdoptionCosts(componentCosts, diagnosticObservation, productExecutable, controlled.Id, "after-existing-completion-read");
         var controlledExecutable = controlled.MainModule!.FileName;
         var controlledExecutableSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(controlledExecutable)));
         var controlledProcessId = controlled.Id;
@@ -552,6 +586,45 @@ internal static partial class Program
         SelectTreePerson(window, "morgan@example.com");
         Await(() => CurrentPersonEmail(window) == "morgan@example.com");
         ClosePublishedWorkspace(resumed, source);
+    }
+
+    private static void WriteAdoptionCosts(AdoptionCosts? costs, SnapshotAdoptionObservation? observation,
+        string productExecutable, int producerProcessId, string boundary)
+    {
+        if (costs is null) return;
+        var binding = new AdoptionCostBinding(Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "",
+            Environment.GetEnvironmentVariable("ORG_EXPLORER_HELD_ADOPTION_SOURCE_REVISION") ?? "",
+            Environment.GetEnvironmentVariable("GITHUB_RUN_ID") ?? "", Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT") ?? "",
+            producerProcessId);
+        costs.TryReport(binding, report =>
+        {
+            var harness = typeof(Program).Assembly.Location;
+            var path = Path.Combine(Path.GetDirectoryName(diagnostics)!,
+                Path.GetFileNameWithoutExtension(diagnostics) + "-sqlite-held-adoption-costs-" + boundary + ".json");
+            var pathCompleted = observation?.Milestones.Any(value => value.Stage == "capture-completed") == true;
+            var json = SnapshotNativeUsability.SerializeDiagnostic(new
+            {
+                schemaVersion = 1, diagnosticOnly = true, complete = false, boundary,
+                diagnosticRevision = binding.ActualRevision, binding.RunId, binding.RunAttempt,
+                diagnosticsComplete = report.RecordedEvidenceComplete && observation?.DiagnosticsComplete == true && pathCompleted,
+                requiredPathReachedCapture = pathCompleted,
+                functionalObservationOutcome = observation?.Outcome,
+                originalObservationFile = Path.GetFileNameWithoutExtension(diagnostics) + "-sqlite-held-adoption-observation.json",
+                harnessProcessId = Environment.ProcessId, producerProcessId,
+                harnessAssemblySha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(harness))),
+                productExeSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(productExecutable))),
+                productDllSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.ChangeExtension(productExecutable, ".dll")))),
+                framework = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+                runtimeVersion = Environment.Version.ToString(),
+                runtimeScope = "Actual harness reader. Controlled host EXE/PID/hash are in the original observation; no binary-equivalence or independently queried producer-runtime claim.",
+                componentNames = Enum.GetNames<AdoptionCost>(), outcomeNames = Enum.GetNames<AdoptionCallOutcome>(),
+                report,
+                limits = "Fixed 2048 call/interval records and 256 samples of existing gate reads. Dropped, unfinished, unbound, invalid or faulted transport evidence is incomplete; missing cost is unknown, never zero. No at-kill state is inferred.",
+                interpretation = "Instrumented, nonaccepting observation. Stopwatch reads, delegates, bounded primitive writes and larger post-release output perturb execution; nothing is subtracted. Nested wait/predicate/provider intervals overlap. Save(FileStream) is inseparable PNG encoding plus writes. No pure encoding/I/O attribution or product/Commit latency claim."
+            });
+            using var output = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
+            output.Write(json);
+        });
     }
 
     private static void WriteHeldSnapshotObservation(AutomationElement window, SnapshotAdoptionObservation observation, object nativeUsability,
