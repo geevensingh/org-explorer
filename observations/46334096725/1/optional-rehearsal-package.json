@@ -1,0 +1,221 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "optional-rehearsal-package",
+  "revision": "5d32b17efbbd201839d3692b032291a78a2f71df",
+  "controllerRevision": "5d32b17efbbd201839d3692b032291a78a2f71df",
+  "runId": "46334096725",
+  "runAttempt": "1",
+  "writerRevision": "4589d6ab40156ec43b3f0ce71fde8b76f0eb3793",
+  "writerRunId": "46335728535",
+  "writerScope": "workflow controller",
+  "candidateState": "validated-runner-binding",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevensingh-release-automation-fix",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 141574672165,
+  "jobName": "Optional product release rehearsal / package",
+  "jobOutcome": "success",
+  "observedAt": "2026-11-30T01:37:30.0201231+00:00",
+  "hosted": {
+    "finishedAt": "2026-11-30T01:34:45Z",
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "seconds": 150.0,
+    "steps": [
+      {
+        "finishedAt": "2026-11-30T01:32:17Z",
+        "name": "Set up job",
+        "seconds": 2.0,
+        "startedAt": "2026-11-30T01:32:15Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "finishedAt": "2026-11-30T01:32:25Z",
+        "name": "Run actions/checkout@v4",
+        "seconds": 8.0,
+        "startedAt": "2026-11-30T01:32:17Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "finishedAt": "2026-11-30T01:32:34Z",
+        "name": "Run actions/setup-dotnet@v4",
+        "seconds": 9.0,
+        "startedAt": "2026-11-30T01:32:25Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "finishedAt": "2026-11-30T01:32:34Z",
+        "name": "Run actions/download-artifact@v4",
+        "seconds": 0.0,
+        "startedAt": "2026-11-30T01:32:34Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "finishedAt": "2026-11-30T01:32:36Z",
+        "name": "Run actions/download-artifact@v4",
+        "seconds": 2.0,
+        "startedAt": "2026-11-30T01:32:34Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "finishedAt": "2026-11-30T01:34:39Z",
+        "name": "Verify genuine candidate packaging with ephemeral signing and no publication",
+        "seconds": 123.0,
+        "startedAt": "2026-11-30T01:32:36Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "finishedAt": "2026-11-30T01:34:39Z",
+        "name": "Remove any interrupted ephemeral fixture",
+        "seconds": 0.0,
+        "startedAt": "2026-11-30T01:34:39Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "finishedAt": "2026-11-30T01:34:40Z",
+        "name": "Run actions/upload-artifact@v4",
+        "seconds": 1.0,
+        "startedAt": "2026-11-30T01:34:39Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "finishedAt": "2026-11-30T01:34:41Z",
+        "name": "Post Run actions/setup-dotnet@v4",
+        "seconds": 1.0,
+        "startedAt": "2026-11-30T01:34:40Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "finishedAt": "2026-11-30T01:34:44Z",
+        "name": "Post Run actions/checkout@v4",
+        "seconds": 3.0,
+        "startedAt": "2026-11-30T01:34:41Z",
+        "clockValid": true,
+        "outcome": "success"
+      },
+      {
+        "finishedAt": "2026-11-30T01:34:44Z",
+        "name": "Complete job",
+        "seconds": 0.0,
+        "startedAt": "2026-11-30T01:34:44Z",
+        "clockValid": true,
+        "outcome": "success"
+      }
+    ],
+    "startedAt": "2026-11-30T01:32:15Z",
+    "clockValid": true
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "rehearsal-original-v1",
+  "effectivePolicyVersion": "ci-timing-v4",
+  "sourcePolicyRevision": "5d32b17efbbd201839d3692b032291a78a2f71df",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": "rehearsal",
+  "validation": "success",
+  "verificationScope": "reported rehearsal only",
+  "diagnostics": [
+    "Rehearsal verifies reported ephemeral packaging/metadata renewal, not production publication, production signing-key provisioning or installer execution.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "success",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 6,
+    "success": 1,
+    "failure": 0,
+    "incomplete": 0,
+    "cancelled": 0,
+    "skipped": 5,
+    "failureRatePercent": 0
+  },
+  "recent": [
+    {
+      "executionSeconds": null,
+      "runId": "46226781501",
+      "runAttempt": "1",
+      "validation": "skipped",
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46226778601",
+      "runAttempt": "1",
+      "validation": "skipped",
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46226720020",
+      "runAttempt": "1",
+      "validation": "skipped",
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46226724741",
+      "runAttempt": "1",
+      "validation": "skipped",
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46226714561",
+      "runAttempt": "1",
+      "validation": "skipped",
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b"
+    }
+  ],
+  "historySnapshot": "e28d4dcdfc405abf7822d7ce2f66973cf1a3b866",
+  "evidence": {
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46334096725/attempts/1",
+    "state": "available",
+    "digest": "sha256:c6ba7680011183f8ef68193c41be0d2943a5304150415f2dc49735103268a662",
+    "expiresAt": "2026-12-30T01:34:39Z",
+    "artifactId": 15340180431
+  },
+  "timingEvaluation": {
+    "currentValidation": "success",
+    "health": "unbaselined",
+    "practicalFloors": {
+      "durationIncreaseSeconds": 30,
+      "productLatencyIncreaseMs": 100,
+      "medianIncreasePercent": 20
+    },
+    "historySnapshot": "",
+    "additionalSamples": [],
+    "mode": "enforced",
+    "version": "ci-timing-v4",
+    "promotion": "external; never a release prerequisite",
+    "metrics": {},
+    "validationBlocking": false,
+    "eligibility": "eligible",
+    "blocking": false,
+    "approval": "approved",
+    "prefixSafetySeconds": 900,
+    "prefixWatchdogMinutes": 30
+  }
+}
