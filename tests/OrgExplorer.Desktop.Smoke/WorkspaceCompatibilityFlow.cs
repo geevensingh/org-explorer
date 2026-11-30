@@ -19,7 +19,6 @@ internal static partial class Program
             Await(() => Status(window) == "Choose a Workspace.");
             Await(() => !Find(window, "SettingsTitle").Current.IsOffscreen &&
                 Find(window, "OpenWorkspace").Current.IsEnabled);
-            AssertEverydayChrome(window, "No Workspace open");
             ShowTechnicalSettings(window);
             if (Find(window, "WorkspacePath").Current.Name != "No Workspace open")
                 throw new InvalidOperationException("First-run Settings invented a current Workspace path.");
@@ -29,6 +28,7 @@ internal static partial class Program
             AssertNoFakeUpdater(window);
             PickWorkspaceFolder(window, workspace);
             AwaitRestoredWorkspace(window, workspace, "casey@example.com");
+            AssertEverydayChrome(window, "current");
             AssertSelectedPeopleRow(window, "casey@example.com");
             OpenPerson(window, "casey@example.com", "alex@example.com");
             Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");

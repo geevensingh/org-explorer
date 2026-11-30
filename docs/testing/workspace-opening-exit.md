@@ -67,7 +67,9 @@ existing retired Workspace. It does not inspect private tables as a business sea
 in-memory success. The existing `compatibility-settings` hosted journey also
 creates the app-managed local format without an opt-in, previews/applies, browses rendered Person facts and reporting
 navigation, closes and reopens the same population, and checks the old Workspace
-bytes. All prior scenario steps remain.
+bytes. All prior scenario steps remain. First-run Settings retains its visible
+management guidance; quiet everyday chrome is asserted after the chosen
+Workspace restores to Explorer.
 Compiling this journey or passing filesystem cases does not establish hosted
 WPF interaction evidence or any 10,000-Person responsiveness claim.
 The existing invisible `--verify-profile-refresh` contract also drives the
