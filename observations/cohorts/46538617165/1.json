@@ -1,0 +1,61 @@
+{
+  "repository": "geevensingh/org-explorer",
+  "controllerRevision": "698a6bf997534d413a2c744ad5fce1736123f77d",
+  "schemaVersion": 1,
+  "baselineEligible": false,
+  "cohortRunId": "46538617165",
+  "observedAt": "2026-11-30T23:41:23.5723411+00:00",
+  "jobs": [
+    {
+      "status": "completed",
+      "id": 142271128949,
+      "outcome": "skipped",
+      "name": "plan"
+    },
+    {
+      "status": "completed",
+      "id": 142271130258,
+      "outcome": "skipped",
+      "name": "rich-sample-3"
+    },
+    {
+      "status": "completed",
+      "id": 142271130905,
+      "outcome": "skipped",
+      "name": "decision"
+    },
+    {
+      "status": "completed",
+      "id": 142271131070,
+      "outcome": "skipped",
+      "name": "rich-sample-5"
+    },
+    {
+      "status": "completed",
+      "id": 142271131934,
+      "outcome": "skipped",
+      "name": "rich-sample-4"
+    },
+    {
+      "status": "completed",
+      "id": 142271180866,
+      "outcome": "skipped",
+      "name": "rich-sample-2"
+    },
+    {
+      "status": "completed",
+      "id": 142271200500,
+      "outcome": "skipped",
+      "name": "rich-sample-1"
+    }
+  ],
+  "cohortRunAttempt": "1",
+  "recordType": "cohort-observation",
+  "reason": "Exact-attempt plan is unavailable; no execution/candidate qualification can be inferred. Original hosted cancellation/failure is unchanged.",
+  "collectionOutcome": "skipped",
+  "revision": null,
+  "authority": "trusted-controller-observation",
+  "validation": "incomplete",
+  "comparisonInputEligible": false,
+  "timingHealth": "inconclusive"
+}
