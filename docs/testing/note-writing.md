@@ -52,6 +52,12 @@ Those fixtures drain the original public save completion rather than requiring
 rejection as cleanup's only possible outcome. A never-admitted save or unexpected
 success cannot replace the original assertion with a cleanup timeout; actual
 cleanup/reporting failures remain secondary and reported under the same5s bound.
+Submission is recorded explicitly at the actual Update call, not inferred from
+a transient retained-draft event. Completion checks current public state at that
+boundary and on LocalSave-property/Workspace notifications; dirty debounce and
+unfinished/unknown work are not completed. Both scopes defer real notifications
+until after a successful public flush, including an observer installed only
+after completion, while retaining before-drain/deadline phase evidence.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,
