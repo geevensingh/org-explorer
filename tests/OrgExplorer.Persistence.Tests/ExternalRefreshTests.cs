@@ -483,7 +483,8 @@ public sealed class ExternalRefreshTests : IDisposable
     {
         var workspace = Path.Combine(root, "receiver");
         using var source = ApplicationWorkflow.CreateFileBacked();
-        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
+        var clock = new SaveClock();
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(timeProvider: clock), timeProvider: clock);
         Assert.True(source.OpenWorkspace(Path.Combine(root, "source")), source.Status);
         Assert.True(source.ApplyImport(source.PreviewImport(Batch("""
             {"email":"reader@example.com","displayName":"Reader","managerEmail":null}

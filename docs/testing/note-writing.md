@@ -36,6 +36,10 @@ The held-profile save/browse fixture likewise holds the actual Commit with one
 shared controlled clock. Its50ms/1200ms observation cases distinguish an expired
 SQLite busy interval from a Commit still held. The original one-second browsing
 target, exact newer/other-owner drafts and independent committed reopens remain.
+The failed-creation and deferred-delivery semantic fixtures also share this
+controlled clock, so they observe the actual rejected save rather than an
+unrelated three-second scheduling stall. Dedicated stall tests still explicitly
+advance the same clock and retain their original production-boundary assertions.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,
