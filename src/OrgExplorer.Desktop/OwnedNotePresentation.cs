@@ -30,6 +30,21 @@ internal sealed class OwnedNotePresentation(NoteScope scope)
             retainedDraft || workflow.OperationError is not null ||
             workflow.LocalSaveError is not null || !workflow.IsWorkspaceCurrent);
 
+    internal void ShowAcceptedWriting(WorkspaceViewModel workflow, OwnedNotesView view)
+    {
+        string? fingerprint = null;
+        if (workflow.CanEditLocalWorkspace &&
+            view.SelectedNote is { } note && view.OwnerEmail == note.OwnerEmail)
+        {
+            var retained = workflow.GetRetainedNoteDraft(scope, note.Id);
+            var basis = retained?.Basis ?? workflow.BeginNoteDraft(scope, note.OwnerEmail, note.Id);
+            if (retained?.Error is null && basis?.Scope == scope && basis.Id == note.Id &&
+                basis.OwnerEmail == note.OwnerEmail)
+                fingerprint = basis.AcceptedWritingFingerprint;
+        }
+        AutomationProperties.SetHelpText(Surface, fingerprint ?? "");
+    }
+
     internal void Show(OwnedNotesView view, bool workspaceCurrent, bool retainedDraft)
     {
         Status.Text = view.IsEmpty ? "" : view.Feedback;
