@@ -40,6 +40,14 @@ The failed-creation and deferred-delivery semantic fixtures also share this
 controlled clock, so they observe the actual rejected save rather than an
 unrelated three-second scheduling stall. Dedicated stall tests still explicitly
 advance the same clock and retain their original production-boundary assertions.
+The reporting-tree retained-error fixture also shares its request clock with the
+real in-memory workflow. Its two-scope3200ms public-save delays still require an
+actually completed rejection and per-draft Error before profile editing and tree
+actions. A separate two-scope held-save case advances2s+1s: Flush returns false
+with Stalled/Unknown, Saving and no per-draft Error; browsing succeeds but profile
+editing is refused without losing exact owner writing. Only the original save's
+completed rejection admits editing. The five-second admission/completion bounds
+and production clocks remain unchanged; this does not identify a hosted scheduler.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,
