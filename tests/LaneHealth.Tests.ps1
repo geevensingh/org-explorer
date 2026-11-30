@@ -201,7 +201,7 @@ function Test-OriginalNativeRetention {
                 'Current publication rewrote old255 bytes, failed because of old metadata, or upgraded a legacy reference.'
         }
         & "$currentRoot\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $currentFixture.prefix -TailDirectory $currentFixture.tail `
-            -ExpectedRevision $run.head_sha -RunId 51 -RunAttempt 2 -ExpectedPolicyVersion ci-timing-v4 `
+            -ExpectedRevision $run.head_sha -RunId 51 -RunAttempt 2 -ExpectedPolicyVersion ci-timing-v4 -ExpectedTypingVersion rich-note-original-v1 `
             -ResultsDirectory (Join-Path $fixture 'release255-union')
         . "$currentRoot\eng\Release.ps1"
         $nonUi = Join-Path $fixture 'release255-non-ui'
@@ -759,7 +759,7 @@ try {
     $union = Join-Path $fixture 'union'
     & "$root\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $rich.prefix -TailDirectory $rich.tail `
         -ExpectedRevision $run.head_sha -RunId 51 -RunAttempt 1 -ResultsDirectory $union `
-        -RequiredJobOutcomes @('success', 'success', 'success') -ExpectedPolicyVersion rich-scale-original-v1
+        -RequiredJobOutcomes @('success', 'success', 'success') -ExpectedPolicyVersion rich-scale-original-v1 -ExpectedTypingVersion rich-note-original-v1
     $performance = Join-Path $fixture 'performance'
     $ownedRun = 'run-' + ('e' * 32)
     New-Item -ItemType Directory -Path (Join-Path $performance $ownedRun) -Force | Out-Null
@@ -918,7 +918,7 @@ try {
     }
     $activeUnion = Join-Path $fixture 'active-union'
     & "$root\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $active.prefix -TailDirectory $active.tail `
-        -ExpectedRevision $run.head_sha -RunId 51 -RunAttempt 1 -ResultsDirectory $activeUnion -ExpectedPolicyVersion ci-timing-v2
+        -ExpectedRevision $run.head_sha -RunId 51 -RunAttempt 1 -ResultsDirectory $activeUnion -ExpectedPolicyVersion ci-timing-v2 -ExpectedTypingVersion rich-note-original-v1
     foreach ($item in @(@('ui-scale-prefix', $active.prefix), @('ui-scale-tail', $active.tail), @('ui-scale', $activeUnion))) {
         $destination = Join-Path $evidence "$($item[0])-$($run.head_sha)-51-1"
         Remove-Item -LiteralPath $destination -Recurse -Force

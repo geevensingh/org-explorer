@@ -545,7 +545,19 @@ internal static partial class Program
                 ScaleFixture.Measure("UI-import-apply", () =>
                 {
                     Click(window, "ApplyImport");
-                    AwaitScale(() => Status(window).Contains("Import applied"));
+                    ControlReadiness.AwaitAppliedImport(
+                        () =>
+                        {
+                            var controls = ControlObservation.Capture(window, "ApplyImport", "PreviewImport");
+                            return new(controls["ApplyImport"].Cached.IsEnabled, controls["PreviewImport"].Cached.IsEnabled);
+                        },
+                        () =>
+                        {
+                            using var reopened = ApplicationWorkflow.CreateFileBacked();
+                            if (!reopened.OpenWorkspace(fixture.Workspace, WorkspaceOpenMode.ExistingOnly))
+                                throw new InvalidOperationException("Applied Import reopen failed: " + reopened.Status);
+                            return reopened.GetRelationships(ScaleFixture.Email(1000))?.Person.ManagerEmail == ScaleFixture.Email(12);
+                        }, AwaitScale);
                 });
                 ScaleFixture.Measure("UI-import-return", () =>
                 {

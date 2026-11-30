@@ -585,7 +585,8 @@ function Get-ScaleHealthMeasurement($Descriptor, $Evidence, $Run, [string]$Expec
         Assert-HealthNumber $seconds 'collectionSeconds'
         $finished = $report.collectionCompletedAt
         try {
-            Assert-UiScaleUnion (Join-Path $owned 'prefix') (Join-Path $owned 'tail') $candidate ([string]$Run.id) ([string]$Run.run_attempt) -ExpectedPolicyVersion $ExpectedPolicyVersion
+            $typingVersion = Get-SourceTimingPolicyVersion $candidate -Hosted -NoteTyping
+            Assert-UiScaleUnion (Join-Path $owned 'prefix') (Join-Path $owned 'tail') $candidate ([string]$Run.id) ([string]$Run.run_attempt) -ExpectedPolicyVersion $ExpectedPolicyVersion -ExpectedTypingVersion $typingVersion
             if ($report.outcome -ceq 'success') { $validation = 'success' }
         } catch { $diagnostics += "Complete prefix/tail/union rejected: $($_.Exception.Message)" }
         $diagnostics += 'Union collection seconds are validation/transfer cost, not summed worker time or product latency.'

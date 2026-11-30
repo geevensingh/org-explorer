@@ -206,7 +206,7 @@ function New-CompleteBaselineSample([int]$Number, [string]$Revision, [double]$Se
     }
     & "$root\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $rich.prefix -TailDirectory $rich.tail `
         -ExpectedRevision $Revision -RunId $runId -RunAttempt 1 -ResultsDirectory (Join-Path $directory 'active-union') `
-        -CohortId $cohortId -Sample $Number -ExpectedPolicyVersion $TimingPolicyVersion
+        -CohortId $cohortId -Sample $Number -ExpectedPolicyVersion $TimingPolicyVersion -ExpectedTypingVersion rich-note-original-v1
     $rich.union = Join-Path $directory 'active-union'
     foreach ($worker in @('non-ui', 'prefix', 'tail', 'union')) {
         $name = if ($worker -ceq 'non-ui') { "non-ui-cohort-$cohortId-sample-$Number" }
