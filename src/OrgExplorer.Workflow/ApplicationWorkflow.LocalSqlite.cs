@@ -75,8 +75,10 @@ public sealed partial class ApplicationWorkflow
             if (Directory.EnumerateFileSystemEntries(workspace!).Any())
                 throw new IOException("Create a local SQLite Workspace in a new empty folder. Existing Workspaces are never converted or overwritten.");
             if (openingAttempt) AdvanceOpening(WorkspaceOpeningStep.Creating);
+            cancellationToken.ThrowIfCancellationRequested();
             // The immutable discriminator prevents an interrupted creation or missing database
-            // from being interpreted as an empty legacy Workspace.
+            // from being interpreted as an empty legacy Workspace. Once it starts, cancellation
+            // waits for committed schema/metadata and resource disposal.
             WriteDurablyBytes(Path.Combine(workspace!, SqliteDiscriminator),
                 System.Text.Encoding.UTF8.GetBytes(SqliteFormat));
             using var connection = OpenLocalConnection(create: true);
@@ -105,17 +107,17 @@ public sealed partial class ApplicationWorkflow
             CreateLocalProfileSchema(command);
             WriteLocalFavoriteOrder(command, []);
             EnsureLocalSynchronization(command);
-            transaction.Commit();
+            ObserveStoragePhase("local-sqlite-commit", transaction.Commit);
+        }
+        if (create && openingAttempt)
+        {
+            lock (openingGate)
+                if (Opening is { Outcome: WorkspaceOpeningOutcome.Opening } current)
+                    PublishOpening(current with { CreatedWorkspace = true });
         }
         if (!File.Exists(Path.Combine(workspace!, SqliteDiscriminator)) ||
             File.ReadAllText(Path.Combine(workspace!, SqliteDiscriminator)) != SqliteFormat)
             throw new FormatException("Incompatible local SQLite Workspace discriminator. No migration or fallback is performed.");
-        if (openingAttempt && !create)
-        {
-            lock (openingGate)
-                if (Opening is { CancellationRequested: false } current)
-                    PublishOpening(current with { CanCancel = true });
-        }
         if (openingAttempt) AdvanceOpening(WorkspaceOpeningStep.Reading);
         cancellationToken.ThrowIfCancellationRequested();
         var loaded = new Dictionary<string, PersonProfile>(StringComparer.OrdinalIgnoreCase);

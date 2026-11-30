@@ -252,7 +252,7 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
         {
             openingCancellation = cancellation;
             PublishOpening(new(Guid.NewGuid(), path, mode, WorkspaceOpeningStep.Checking, [])
-                { CanCancel = mode == WorkspaceOpenMode.ExistingOnly && !memory });
+                { CanCancel = !memory });
         }
         CancelProfileEdit();
         lock (profileDraftGate) localProfileEdits.Clear();
@@ -276,6 +276,7 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
                 throw new IOException("Choose a Workspace outside the application installation.");
             localSqlite = !memory;
             if (localSqlite) RequireLocalSqliteLocation(fullPath);
+            cancellation.Token.ThrowIfCancellationRequested();
             if (!memory)
             {
                 if (mode == WorkspaceOpenMode.ExistingOnly)

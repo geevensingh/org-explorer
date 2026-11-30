@@ -43,6 +43,9 @@ internal static partial class Program
             VerifyCompiledPendingOpening(type, isolated);
             VerifyCompiledOpeningCancellation(type, isolated, holdReturn: false);
             VerifyCompiledOpeningCancellation(type, isolated, holdReturn: true);
+            VerifyCompiledCreationCancellation(type, holdReturn: false);
+            VerifyCompiledCreationCancellation(type, holdReturn: true);
+            VerifyCompiledCreationCancellation(type, holdReturn: false, failCreation: true);
             VerifyCompiledOpeningRecovery(type, isolated);
         }
         finally
@@ -141,6 +144,139 @@ internal static partial class Program
             Settle();
             ClosePublishedCompiledWindow(window);
         }
+    }
+
+    private static void VerifyCompiledCreationCancellation(Type type, bool holdReturn, bool failCreation = false)
+    {
+        var isolated = Path.GetFullPath(Path.Combine(".test-workspaces", "create-" + Guid.NewGuid().ToString("N")[..12]));
+        Directory.CreateDirectory(isolated);
+        File.WriteAllText(Path.Combine(isolated, "update-settings.json"),
+            """{"schemaVersion":1,"checkOnStartup":false}""");
+        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", isolated);
+        var saved = Path.Combine(isolated, "remembered");
+        WorkspaceFixtures.CopyCurrent(saved);
+        var preferencesPath = Path.Combine(isolated, "workspace-settings.json");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+            if (!new WorkspaceSettings(preferencesPath).OpenWorkspace(seed, saved))
+                throw new InvalidOperationException(seed.Status);
+        var preferences = File.ReadAllBytes(preferencesPath);
+        using var held = new OpeningHeldCreation(holdReturn);
+        var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: held), (Func<Window, string?>)(_ => null)], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        FileStream? blocked = null;
+        void Settle() => PumpUntil(() => Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+            Control<TextBlock>("WorkflowActivity").Text == "Ready");
+        try
+        {
+            window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            Settle();
+            Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Control<Button>("CreateLocalSqliteWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => held.Entered.Task.IsCompleted && Control<Button>("CancelWorkspaceOpeningButton").IsEnabled);
+            var attempt = model.Opening!;
+            var folder = attempt.Path;
+            if (!folder.StartsWith(Path.Combine(isolated, "LocalWorkspaces") + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidOperationException("Create did not use its isolated managed destination.");
+            Control<Button>("CancelWorkspaceOpeningButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (Control<TextBlock>("OpeningHeading").Text != "Cancelling..." ||
+                !Control<TextBlock>("OpeningSafeStop").Text.Contains("stop safely") ||
+                Control<Button>("CancelWorkspaceOpeningButton").IsEnabled ||
+                Control<FrameworkElement>("OpeningPanel").Visibility != Visibility.Visible ||
+                Control<FrameworkElement>("ExplorerChrome").Visibility != Visibility.Collapsed ||
+                Control<Button>("OpenWorkspaceButton").IsEnabled || Control<Button>("CreateLocalSqliteWorkspaceButton").IsEnabled ||
+                !Control<Button>("CopyOpeningDiagnosticsButton").IsEnabled || !holdReturn && model.IsWorkspaceCurrent)
+                throw new InvalidOperationException("Creation cancellation did not retain the shared safe-stop gate.");
+            Control<Button>("CancelWorkspaceOpeningButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (model.Opening!.AttemptId != attempt.AttemptId)
+                throw new InvalidOperationException("Duplicate creation Cancel changed the attempt.");
+            if (failCreation)
+                blocked = new FileStream(Path.Combine(folder, "workspace.sqlite"),
+                    FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            held.Release.Set();
+            Settle();
+            if (failCreation)
+            {
+                if (model.Opening.Outcome != WorkspaceOpeningOutcome.Failed || model.Opening.CreatedWorkspace ||
+                    !model.Opening.CancellationRequested || model.IsWorkspaceCurrent ||
+                    Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible ||
+                    !Control<TextBlock>("WorkspaceStartupStatus").Text.Contains("Failed step: Creating local Workspace") ||
+                    !Control<TextBlock>("WorkspaceStartupStatus").Text.Contains(model.Opening.FailureReason!) ||
+                    Control<TextBlock>("WorkspaceStartupStatus").Text.Contains("Workspace was created") ||
+                    Control<FrameworkElement>("WorkspaceOpeningFailureDetails").Visibility != Visibility.Visible ||
+                    Control<Button>("RetryStartupWorkspaceButton").Content.ToString() != "Retry" ||
+                    !preferences.SequenceEqual(File.ReadAllBytes(preferencesPath)))
+                    throw new InvalidOperationException("Actual creation failure during pending Cancel must retain persistent failure Settings, never confirmed creation.");
+                return;
+            }
+            using (var independent = ApplicationWorkflow.CreateFileBacked())
+                if (!independent.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly) || independent.People.Count != 0)
+                    throw new InvalidOperationException("Cancelled creation did not retain a valid committed Workspace.");
+            if (holdReturn)
+            {
+                if (!model.IsWorkspaceCurrent || model.Opening.Outcome != WorkspaceOpeningOutcome.Ready ||
+                    !model.Opening.CreatedWorkspace || new WorkspaceSettings(preferencesPath).LastWorkspacePath != folder ||
+                    Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Visible)
+                    throw new InvalidOperationException("Completed creation must beat late unobserved cancellation.");
+            }
+            else
+            {
+                if (model.Opening.Outcome != WorkspaceOpeningOutcome.Cancelled || !model.Opening.CreatedWorkspace ||
+                    Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible ||
+                    !Control<TextBlock>("WorkspaceStartupStatus").Text.Contains("Workspace was created") ||
+                    !Control<TextBlock>("WorkspaceStartupStatus").Text.Contains(folder) ||
+                    Control<FrameworkElement>("WorkspaceOpeningFailureDetails").Visibility != Visibility.Collapsed ||
+                    Control<Button>("RetryStartupWorkspaceButton").Content.ToString() != "Open again" ||
+                    !preferences.SequenceEqual(File.ReadAllBytes(preferencesPath)))
+                    throw new InvalidOperationException("Neutral Settings must explicitly explain confirmed retained creation and preserve preferences.");
+                var focused = false;
+                window.Dispatcher.BeginInvoke(() => focused = true, DispatcherPriority.ContextIdle);
+                PumpUntil(() => focused);
+                if (!ReferenceEquals(FocusManager.GetFocusedElement(window), Control<Button>("RetryStartupWorkspaceButton")))
+                    throw new InvalidOperationException("Retained creation did not focus Open again.");
+                Control<Button>("RetryStartupWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Settle();
+                if (!model.IsWorkspaceCurrent || model.Opening.Outcome != WorkspaceOpeningOutcome.Ready ||
+                    model.Opening.Mode != WorkspaceOpenMode.ExistingOnly || model.Opening.CreatedWorkspace ||
+                    new WorkspaceSettings(preferencesPath).LastWorkspacePath != folder)
+                    throw new InvalidOperationException("Retained-creation Open again must open the confirmed store without replacement.");
+            }
+            if (model.CancelWorkspaceOpening(attempt.AttemptId) ||
+                window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Creation checks accepted stale Cancel or used a native window.");
+        }
+        finally
+        {
+            held.Release.Set();
+            Settle();
+            blocked?.Dispose();
+            ClosePublishedCompiledWindow(window);
+            Directory.Delete(isolated, recursive: true);
+        }
+    }
+
+    private sealed class OpeningHeldCreation(bool holdReturn) : IWorkspaceFileObserver, IDisposable
+    {
+        private bool creating;
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim Release { get; } = new();
+        public void Observe(WorkspaceFileEffect effect)
+        {
+            if (effect.Kind != WorkspaceFileEffectKind.Flush || Path.GetFileName(effect.Path) != "local-workspace.format") return;
+            creating = true;
+            if (!holdReturn) Hold();
+        }
+        public void ObservePhase(WorkspaceStoragePhase phase)
+        {
+            if (creating && holdReturn && phase.Name == "local-sqlite-open" && phase.Kind == WorkspaceStoragePhaseKind.End) Hold();
+        }
+        private void Hold()
+        {
+            Entered.TrySetResult();
+            if (!Release.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("The creation owner did not release actual storage work.");
+        }
+        public void Dispose() => Release.Dispose();
     }
 
     private static void VerifyCompiledOpeningRecovery(Type type, string root)

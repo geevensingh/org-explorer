@@ -52,12 +52,11 @@ control IDs through the real runner readiness predicate. Only the held-opening
 host opts into loading-window discovery; ordinary callers still require Settings
 chrome before interacting with Explorer.
 
-## Existing-Workspace cancellation (#173)
+## Safe opening and creation cancellation (#173/#174)
 
-The shared opening seam accepts attempt-ID-scoped cancellation after an
-ExistingOnly attempt starts or a manual OpenOrCreate attempt identifies an
-existing discriminator. Creation and unclassified create-capable attempts
-remain deliberately non-cancellable until #174. Cancellation requests are
+The shared opening seam accepts attempt-ID-scoped cancellation for every
+file-backed opening route, including Create and unclassified OpenOrCreate.
+Cancellation requests are
 nonterminal; the actual current/completed steps, ten-second threshold and
 diagnostic access remain available behind the same gate.
 
@@ -76,6 +75,24 @@ but unobserved cancellation cannot replace Ready or ordinary preferences.
 Only cooperative read/validation checkpoints stop work; no worker is killed
 and completed durable preparation is not rolled back.
 
+Creation checks cancellation before starting its durable discriminator, then
+finishes schema and initial metadata Commit and resource disposal before the
+next checkpoint. The actual discriminator Flush and SQLite Commit observations
+hold both ends of that safe-stop span in real-file public-seam tests. Pending
+requests retain the gate, reject duplicates/overlap, and leave remembered
+preferences untouched on cancellation or failure. Independent reopening verifies
+committed schema/identity/revision and public data, including a subsequent real
+Import and reopen. A genuine exclusive-file access failure during pending
+cancellation stays Failed, never claims valid creation, and preserves the
+incomplete files for explicit recovery.
+
+The public attempt's `CreatedWorkspace` evidence is set only after successful
+creation Commit and disposal, not inferred from directory contents. Cancelled
+Settings explicitly explains the retained new Workspace and location; Open again
+uses ExistingOnly for that confirmed store. No folder/store/WAL is deleted or
+rolled back. Holding a completed creation return separately proves late
+unobserved Cancel still enters Ready and remembers normal success.
+
 `--verify-workspace-opening` drives the actual compiled Cancel control, disabled
 duplicate action, safe-stop heading, diagnostic access, competing-action gate,
 guarded Close/Cancel exit, neutral Settings/Open again and logical focus. It
@@ -83,6 +100,14 @@ also holds the completed real opening return to require ordinary ready
 browsing after late Cancel. The representative hosted `compatibility-settings`
 opening host extends these two actual-work boundaries with pointer Cancel,
 keyboard Cancel, pending captures, native Open again focus and physical recovery.
+The same two native hosts continue through actual managed Create, pointer or
+keyboard Cancel, pending creation captures, retained-creation Settings/Open again
+or late-success Ready, correct focus and independent reopening. Existing
+publication and normal-close assertions remain. The invisible compiled contract
+replays these Create controls without Show, native handles or desktop access,
+including real access-failure precedence in persistent Settings during Cancel,
+using a short isolated fixture root to keep nested snapshot-publication paths
+within the native SQLite path limit.
 Hosted source and invisible passes alone are not native acceptance; fresh
 coordinator-owned hosted execution remains required. Scenario selections,
 matrices, policies and budgets are unchanged.

@@ -109,9 +109,14 @@ public partial class MainWindow
         }
         else if (workspaceOpenCancelled)
         {
+            var created = workflow.Opening!.CreatedWorkspace;
+            if (created) failedWorkspaceOpen = (path, WorkspaceOpenMode.ExistingOnly);
             startupRestorePath = path;
             startupRestoreError = $"Opening cancelled: {Path.GetFileName(Path.TrimEndingDirectorySeparator(path))}\n" +
-                $"Location: {path}\nOpen this Workspace again when ready. " +
+                $"Location: {path}\n" + (created
+                    ? "A new Workspace was created and saved at this location before cancellation stopped opening. " +
+                        "It has been kept, not deleted or rolled back. "
+                    : "") + "Open this Workspace again when ready. " +
                 "The remembered Workspace is unchanged. No previous Workspace was automatically reopened.";
             WorkspaceOpeningFailureEvidence.Text = "";
             SettingsPanel.Visibility = Visibility.Visible;

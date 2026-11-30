@@ -32,6 +32,8 @@ internal static partial class Program
         var name = "OrgExplorer-Opening-" + Guid.NewGuid().ToString("N");
         using var release = new EventWaitHandle(false, EventResetMode.ManualReset, name + "-release");
         using var entered = new EventWaitHandle(false, EventResetMode.ManualReset, name + "-entered");
+        using var creationRelease = new EventWaitHandle(false, EventResetMode.ManualReset, name + "-creation-release");
+        using var creationEntered = new EventWaitHandle(false, EventResetMode.ManualReset, name + "-creation-entered");
         var start = new ProcessStartInfo("dotnet")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
         start.Environment["ORG_EXPLORER_SETTINGS_DIRECTORY"] = settings;
@@ -47,11 +49,11 @@ internal static partial class Program
             if (!frame.RootElement.GetProperty("openingVisible").GetBoolean() ||
                 !frame.RootElement.GetProperty("chromeExcluded").GetBoolean())
                 throw new InvalidOperationException("The first rendered app frame flashed Explorer instead of loading.");
-            void AssertGate()
+            void AssertGate(string? location = null, string? currentStep = null)
             {
                 if (Find(window, "WorkspaceOpening").Current.IsOffscreen ||
-                    Find(window, "OpeningLocation").Current.Name != Path.Combine(fixture, "local") ||
-                    Find(window, "OpeningStep").Current.Name != step)
+                    Find(window, "OpeningLocation").Current.Name != (location ?? Path.Combine(fixture, "local")) ||
+                    Find(window, "OpeningStep").Current.Name != (currentStep ?? step))
                     throw new InvalidOperationException("Native opening lost actual location/progress.");
                 foreach (var id in new[] { "SearchQuery", "OpenSettings", "OpenWorkspace", "EditProfile", "ImportPath" })
                 {
@@ -112,11 +114,59 @@ internal static partial class Program
             }
             AwaitRestoredWorkspace(window, Path.Combine(fixture, "local"), "casey@example.com");
             Await(() => Find(window, "SearchQuery").Current.HasKeyboardFocus);
-            ClosePublishedWorkspace(process, Path.Combine(fixture, "local"));
+            PublishSmokeWorkspace(window, Path.Combine(fixture, "local"));
+            SetSettingsVisible(window, true);
+            preferences = File.ReadAllBytes(preferencePath);
+            PrimaryClick(() => Find(window, "CreateLocalSqliteWorkspace"));
+            Await(() => creationEntered.WaitOne(0) && Find(window, "CancelWorkspaceOpening").Current.IsEnabled);
+            var created = Find(window, "OpeningLocation").Current.Name;
+            if (!created.StartsWith(Path.Combine(settings, "LocalWorkspaces") + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidOperationException("Native Create lost its real managed destination.");
+            var creationStep = holdReturn ? "Preparing local access" : "Creating local Workspace";
+            AssertGate(created, creationStep);
+            if (holdReturn)
+            {
+                Find(window, "CancelWorkspaceOpening").SetFocus();
+                Await(() => Find(window, "CancelWorkspaceOpening").Current.HasKeyboardFocus);
+                PressCopyKey(0x20);
+            }
+            else PrimaryClick(() => Find(window, "CancelWorkspaceOpening"));
+            Await(() => Find(window, "OpeningHeading").Current.Name == "Cancelling..." &&
+                !Find(window, "CancelWorkspaceOpening").Current.IsEnabled);
+            if (!Find(window, "OpeningSafeStop").Current.Name.Contains("stop safely") ||
+                !Find(window, "CopyOpeningDiagnostics").Current.IsEnabled)
+                throw new InvalidOperationException("Native creation lost safe-stop waiting or diagnostics.");
+            AssertGate(created, creationStep);
+            Await(() => Find(window, "CopyOpeningDiagnostics").Current.HasKeyboardFocus);
+            CaptureVisualEvidence(window, "workspace-creation-cancelling" + captureSuffix);
+            creationRelease.Set();
+            if (!holdReturn)
+            {
+                Await(() => Find(window, "WorkspaceStartupStatus").Current.Name.Contains("Workspace was created") &&
+                    Find(window, "RetryStartupWorkspace").Current.IsEnabled);
+                var notice = Find(window, "WorkspaceStartupStatus").Current.Name;
+                if (!notice.Contains("Opening cancelled") || !notice.Contains(created) ||
+                    Find(window, "RetryStartupWorkspace").Current.Name != "Open again" ||
+                    !preferences.SequenceEqual(File.ReadAllBytes(preferencePath)))
+                    throw new InvalidOperationException("Native Settings did not explain retained creation without changing preferences.");
+                using (var independent = OpenSmokeWorkspace(created))
+                    if (independent.People.Count != 0)
+                        throw new InvalidOperationException("Retained native creation did not reopen as its committed empty Workspace.");
+                Await(() => Find(window, "RetryStartupWorkspace").Current.HasKeyboardFocus);
+                CaptureVisualEvidence(window, "workspace-creation-retained-settings");
+                PrimaryClick(() => Find(window, "RetryStartupWorkspace"));
+            }
+            AwaitRestoredWorkspace(window, created);
+            if (new WorkspaceSettings(preferencePath).LastWorkspacePath != created)
+                throw new InvalidOperationException("Native creation success/open-again did not remember its actual location.");
+            Await(() => Find(window, "SearchQuery").Current.HasKeyboardFocus);
+            CaptureVisualEvidence(window, "workspace-creation-ready" + captureSuffix);
+            ClosePublishedWorkspace(process, created);
         }
         finally
         {
             release.Set();
+            creationRelease.Set();
             StopApplication(process);
         }
     }
@@ -138,6 +188,8 @@ internal static partial class Program
                 throw new InvalidOperationException(seed.Status);
         using var release = EventWaitHandle.OpenExisting(args[3] + "-release");
         using var entered = EventWaitHandle.OpenExisting(args[3] + "-entered");
+        using var creationRelease = EventWaitHandle.OpenExisting(args[3] + "-creation-release");
+        using var creationEntered = EventWaitHandle.OpenExisting(args[3] + "-creation-entered");
         var assemblyPath = Path.ChangeExtension(args[1], ".dll");
         var resolver = new AssemblyDependencyResolver(assemblyPath);
         AssemblyLoadContext.Default.Resolving += (context, name) =>
@@ -147,7 +199,8 @@ internal static partial class Program
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var window = (Window)Activator.CreateInstance(assembly.GetType("OrgExplorer.Desktop.MainWindow", true)!,
             BindingFlags.Instance | BindingFlags.NonPublic, null,
-            [ApplicationWorkflow.CreateFileBacked(fileObserver: new NativeOpeningRead(entered, release, args[4] == "return"))], null)!;
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: new NativeOpeningRead(entered, release,
+                creationEntered, creationRelease, args[4] == "return"))], null)!;
         window.ContentRendered += (_, _) => File.WriteAllText(Path.Combine(root, "first-frame.json"),
             JsonSerializer.Serialize(new
             {
@@ -161,16 +214,33 @@ internal static partial class Program
         return application.Run(window);
     }
 
-    private sealed class NativeOpeningRead(EventWaitHandle entered, EventWaitHandle release, bool holdReturn) : IWorkspaceFileObserver
+    private sealed class NativeOpeningRead(EventWaitHandle entered, EventWaitHandle release,
+        EventWaitHandle creationEntered, EventWaitHandle creationRelease, bool holdReturn) : IWorkspaceFileObserver
     {
-        public void Observe(WorkspaceFileEffect effect) { }
+        private bool creating;
+        public void Observe(WorkspaceFileEffect effect)
+        {
+            if (effect.Kind != WorkspaceFileEffectKind.Flush || Path.GetFileName(effect.Path) != "local-workspace.format") return;
+            creating = true;
+            if (!holdReturn) Hold(creationEntered, creationRelease);
+        }
         public void ObservePhase(WorkspaceStoragePhase phase)
         {
+            if (creating)
+            {
+                if (holdReturn && phase.Name == "local-sqlite-open" && phase.Kind == WorkspaceStoragePhaseKind.End)
+                    Hold(creationEntered, creationRelease);
+                return;
+            }
             if (phase.Name != (holdReturn ? "local-sqlite-open" : "local-sqlite-read-snapshot") ||
                 phase.Kind != (holdReturn ? WorkspaceStoragePhaseKind.End : WorkspaceStoragePhaseKind.Begin)) return;
-            entered.Set();
-            if (!release.WaitOne(TimeSpan.FromSeconds(60)))
-                throw new TimeoutException("The native owner did not release the actual opening read.");
+            Hold(entered, release);
+        }
+        private static void Hold(EventWaitHandle signal, EventWaitHandle resume)
+        {
+            signal.Set();
+            if (!resume.WaitOne(TimeSpan.FromSeconds(60)))
+                throw new TimeoutException("The native owner did not release actual opening work.");
         }
     }
 }

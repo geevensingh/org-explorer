@@ -9,6 +9,7 @@ public sealed record WorkspaceOpening(Guid AttemptId, string Path, WorkspaceOpen
 {
     public bool CanCancel { get; init; }
     public bool CancellationRequested { get; init; }
+    public bool CreatedWorkspace { get; init; }
     public string? FailureReason { get; init; }
     public string? TechnicalDetails { get; init; }
 
@@ -35,6 +36,7 @@ public sealed record WorkspaceOpeningPresentation(WorkspaceOpening Attempt, Time
     public string ElapsedText => $"Elapsed: {Math.Floor(Elapsed.TotalSeconds * 10) / 10:F1} seconds";
     public string Diagnostics => $"Workspace: {Attempt.Path}\nAttempt: {Attempt.AttemptId}\nMode: {Attempt.Mode}\n" +
         $"Outcome: {Attempt.Outcome}\nCancellation requested: {Attempt.CancellationRequested}\n" +
+        $"Workspace created: {Attempt.CreatedWorkspace}\n" +
         $"Current step: {CurrentStep}\nCompleted steps:\n{CompletedSteps}\n" +
         $"{ElapsedText}" + (Attempt.Error is { } error ? $"\nError: {error}" : "");
 }
