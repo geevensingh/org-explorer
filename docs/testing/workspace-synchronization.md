@@ -256,6 +256,21 @@ hash/framework/runtime, product EXE/DLL hashes and expected producer PID; the
 original observation separately identifies the controlled host EXE/PID/hash.
 These are identities, not binary-equivalence claims.
 
+Component sidecars are published only after the original held/release/report
+path. Each writes exact UTF-8 bytes to a unique same-directory `.stage` file,
+durably flushes the real file (`Flush(true)`) and closes it before one no-overwrite
+rename to its boundary's authoritative `.json` name. There is no publication
+retry or overwrite. Failed/interrupted pre-publication leaves no authoritative
+final; an uncommitted stage is retained, is not selected by uploaded `*.json`,
+and cannot advertise complete evidence. The two boundary names remain distinct.
+The original observation/PNG files and functional outcomes are not republished
+or modified. Refused output still records the original diagnostic failure marker.
+Real-file contracts read complete success-shaped bytes before forcing an actual
+durable-flush failure by closing the handle. An owned non-UI child additionally
+holds the real writer immediately before its durable flush: termination leaves
+no final, while release permits flush/close and publication. This controls the
+pre-flush boundary, not a claim that the OS flush itself is blocked.
+
 `report.costs.records` holds at most 2048 primitive records:
 sequence, component ordinal (see `componentNames`), raw start/end Stopwatch
 ticks, outcome ordinal (`outcomeNames`) and fault HResult. Each call/predicate/

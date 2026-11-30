@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Text.RegularExpressions;
 
 namespace OrgExplorer.Desktop.Smoke;
@@ -129,6 +130,17 @@ internal sealed class AdoptionCosts : IDisposable
     {
         if (reportFailures < int.MaxValue) reportFailures++;
         lastReportHResult = error.HResult;
+    }
+    internal static void PublishComponentSidecar(string path, byte[] bytes, Action<FileStream>? beforeDurableFlush = null)
+    {
+        var staging = path + "." + Guid.NewGuid().ToString("N") + ".stage";
+        using (var output = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+        {
+            output.Write(bytes);
+            beforeDurableFlush?.Invoke(output);
+            output.Flush(flushToDisk: true);
+        }
+        File.Move(staging, path, overwrite: false);
     }
     public void Dispose()
     {

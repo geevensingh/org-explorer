@@ -622,8 +622,7 @@ internal static partial class Program
                 limits = "Fixed 2048 call/interval records and 256 samples of existing gate reads. Dropped, unfinished, unbound, invalid or faulted transport evidence is incomplete; missing cost is unknown, never zero. No at-kill state is inferred.",
                 interpretation = "Instrumented, nonaccepting observation. Stopwatch reads, delegates, bounded primitive writes and larger post-release output perturb execution; nothing is subtracted. Nested wait/predicate/provider intervals overlap. Save(FileStream) is inseparable PNG encoding plus writes. No pure encoding/I/O attribution or product/Commit latency claim."
             });
-            using var output = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
-            output.Write(json);
+            AdoptionCosts.PublishComponentSidecar(path, System.Text.Encoding.UTF8.GetBytes(json));
         });
     }
 

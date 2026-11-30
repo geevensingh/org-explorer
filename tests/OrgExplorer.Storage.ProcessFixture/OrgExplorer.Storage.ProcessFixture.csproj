@@ -2,5 +2,6 @@
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\OrgExplorer.Workflow\OrgExplorer.Workflow.csproj" />
+    <Compile Include="..\OrgExplorer.Desktop.Smoke\AdoptionCosts.cs" Link="AdoptionCosts.cs" />
   </ItemGroup>
 </Project>

@@ -22,6 +22,13 @@ if ($diagnosticJob -match 'matrix:|continue-on-error:|run_scale_verification=tru
     ([regex]::Matches($diagnosticJob, 'Invoke-HeldAdoptionDiagnostic ')).Count -ne 1) {
     throw 'The bounded diagnostic route may admit only one original complete workspace invocation.'
 }
+$uploadPaths = @([regex]::Matches($diagnosticJob, '(?m)^            (\.ci-results/[^\r\n]+)').Groups |
+    Where-Object Name -eq 1 | ForEach-Object Value)
+if (($uploadPaths -join "`n") -cne (@('.ci-results/held-adoption-diagnostic.json',
+    '.ci-results/desktop-workspace/*.json', '.ci-results/desktop-workspace/*.log',
+    '.ci-results/desktop-workspace/*.png') -join "`n")) {
+    throw 'Only authoritative JSON, original logs and PNGs may upload; uncommitted .stage output must stay excluded.'
+}
 $baselineSource = '3bfff2af66ab289fe79f1bd9c629bc893d93d42c'
 function Get-Original([string]$Path) {
     $content = @(& git -C $root show "${baselineSource}:$Path")
