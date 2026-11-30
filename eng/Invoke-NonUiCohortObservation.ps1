@@ -16,6 +16,21 @@ try {
     if ($run.id -ne $RunId -or $run.run_attempt -ne $RunAttempt -or $run.status -cne 'completed' -or
         $run.path -cne '.github/workflows/non-ui-cohorts.yml' -or $run.event -cne 'workflow_run' -or
         $run.head_repository.full_name -cne $FilesystemHealthRepository) { throw 'Only a completed trusted automatic cohort can append history.' }
+    if ($run['conclusion'] -ceq 'skipped') {
+        $pages = Invoke-HealthApi "actions/runs/$RunId/attempts/$RunAttempt/jobs?per_page=100" @('--paginate', '--slurp')
+        $jobs = @($pages | ForEach-Object { $_.jobs })
+        if ($run.head_sha -cnotmatch '^[0-9a-f]{40}$' -or $jobs.Count -eq 0 -or
+            @($jobs | Where-Object { $_.name -ceq 'plan' }).Count -ne 1 -or
+            @($jobs.id | Sort-Object -Unique).Count -ne $jobs.Count -or
+            @($jobs | Where-Object { $_.id -le 0 -or $_.status -cne 'completed' -or
+                $_.conclusion -cne 'skipped' -or @($_.steps).Count -ne 0 }).Count -ne 0) {
+            throw 'Skipped cohort does not have complete, entirely nonexecuted exact-attempt jobs; candidate qualification remains unavailable.'
+        }
+        $summary = "### Non-UI cohort not executed`n`nNo cohort was executed: the exact-attempt plan and all jobs were skipped. Candidate qualification remains unavailable; no measurements, candidate or reference were created. Original historical verdicts remain unchanged."
+        $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md')
+        if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+        return
+    }
     $name = "non-ui-cohort-plan-$RunId-$RunAttempt"
     $pages = Invoke-HealthApi "actions/runs/$RunId/artifacts?per_page=100" @('--paginate', '--slurp')
     $artifacts = @($pages | ForEach-Object { $_.artifacts } | Where-Object { $_.name -ceq $name })
