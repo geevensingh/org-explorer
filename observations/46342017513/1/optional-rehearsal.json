@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "optional-rehearsal",
+  "revision": "983916e76473e43b40f8db10a113fafb165795e4",
+  "controllerRevision": "983916e76473e43b40f8db10a113fafb165795e4",
+  "runId": "46342017513",
+  "runAttempt": "1",
+  "writerRevision": "4589d6ab40156ec43b3f0ce71fde8b76f0eb3793",
+  "writerRunId": "46343649259",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "pull_request",
+  "sourceBranch": "geevensingh-release-automation-fix",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 141595627581,
+  "jobName": "Optional product release rehearsal",
+  "jobOutcome": "skipped",
+  "observedAt": "2026-11-30T02:54:49.5904732+00:00",
+  "hosted": {
+    "clockValid": false,
+    "steps": [],
+    "finishedAt": "2026-11-30T02:37:21Z",
+    "startedAt": "2026-11-30T02:37:22Z",
+    "seconds": null,
+    "scope": "API job wall time including setup and post/upload, not product latency"
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": "ci-timing-v4",
+  "sourcePolicyRevision": "983916e76473e43b40f8db10a113fafb165795e4",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "skipped",
+  "verificationScope": "controller job only",
+  "diagnostics": [
+    "Missing or duplicate current-attempt artifact; stale evidence cannot fill the gap.",
+    "Controller/job outcome only: optional skips or planning no-ops are not executed scale, product publication or release acceptance.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "skipped",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 26,
+    "success": 0,
+    "failure": 0,
+    "incomplete": 7,
+    "cancelled": 0,
+    "skipped": 19,
+    "failureRatePercent": 0
+  },
+  "recent": [
+    {
+      "revision": "5d32b17efbbd201839d3692b032291a78a2f71df",
+      "validation": "skipped",
+      "runAttempt": "2",
+      "runId": "46334101746",
+      "executionSeconds": null
+    },
+    {
+      "revision": "5d32b17efbbd201839d3692b032291a78a2f71df",
+      "validation": "incomplete",
+      "runAttempt": "1",
+      "runId": "46334096725",
+      "executionSeconds": null
+    },
+    {
+      "revision": "5d32b17efbbd201839d3692b032291a78a2f71df",
+      "validation": "skipped",
+      "runAttempt": "1",
+      "runId": "46334101746",
+      "executionSeconds": null
+    },
+    {
+      "revision": "48dd0b23bfb82ad74b1080b0764ad0d683d952ef",
+      "validation": "skipped",
+      "runAttempt": "1",
+      "runId": "46329247349",
+      "executionSeconds": null
+    },
+    {
+      "revision": "adf8550268daa1f37bd47f0596f4112c59ff6b8d",
+      "validation": "skipped",
+      "runAttempt": "1",
+      "runId": "46326170691",
+      "executionSeconds": null
+    },
+    {
+      "revision": "022ecdf6f1f7277106a210c69f73346efdfc6c0a",
+      "validation": "skipped",
+      "runAttempt": "1",
+      "runId": "46321389554",
+      "executionSeconds": null
+    },
+    {
+      "revision": "cee5335a98ca156f190350296036d9560eb5df79",
+      "validation": "incomplete",
+      "runAttempt": "1",
+      "runId": "46320803519",
+      "executionSeconds": null
+    },
+    {
+      "revision": "4589d6ab40156ec43b3f0ce71fde8b76f0eb3793",
+      "validation": "skipped",
+      "runAttempt": "1",
+      "runId": "46318251410",
+      "executionSeconds": null
+    },
+    {
+      "revision": "9703a24cfed5ef1a8ec6fbf62bed506249ced361",
+      "validation": "skipped",
+      "runAttempt": "1",
+      "runId": "46315127696",
+      "executionSeconds": null
+    },
+    {
+      "revision": "eaa5c4769ed1dd44c48b5ae75e362c5fd1a18010",
+      "validation": "skipped",
+      "runAttempt": "2",
+      "runId": "46313086949",
+      "executionSeconds": null
+    }
+  ],
+  "historySnapshot": "0bd0b73d67652a970f726981b5f8a98cdca550cf",
+  "evidence": {
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46342017513/attempts/1",
+    "artifactId": null,
+    "state": "missing",
+    "digest": null,
+    "expiresAt": null
+  },
+  "timingEvaluation": {
+    "currentValidation": "skipped",
+    "promotion": "external; never a release prerequisite",
+    "metrics": {},
+    "historySnapshot": "",
+    "approval": "approved",
+    "practicalFloors": {
+      "productLatencyIncreaseMs": 100,
+      "durationIncreaseSeconds": 30,
+      "medianIncreasePercent": 20
+    },
+    "prefixWatchdogMinutes": 30,
+    "blocking": true,
+    "health": "inconclusive",
+    "prefixSafetySeconds": 900,
+    "additionalSamples": [],
+    "eligibility": "rejected",
+    "mode": "enforced",
+    "validationBlocking": true,
+    "version": "ci-timing-v4"
+  }
+}
