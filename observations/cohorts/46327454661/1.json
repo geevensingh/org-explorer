@@ -1,0 +1,61 @@
+{
+  "cohortRunAttempt": "1",
+  "validation": "incomplete",
+  "comparisonInputEligible": false,
+  "collectionOutcome": "skipped",
+  "baselineEligible": false,
+  "observedAt": "2026-11-30T00:13:12.1222420+00:00",
+  "revision": null,
+  "jobs": [
+    {
+      "id": 141549426804,
+      "name": "rich-sample-1",
+      "status": "completed",
+      "outcome": "skipped"
+    },
+    {
+      "id": 141549427157,
+      "name": "plan",
+      "status": "completed",
+      "outcome": "skipped"
+    },
+    {
+      "id": 141549427843,
+      "name": "rich-sample-2",
+      "status": "completed",
+      "outcome": "skipped"
+    },
+    {
+      "id": 141549428067,
+      "name": "rich-sample-3",
+      "status": "completed",
+      "outcome": "skipped"
+    },
+    {
+      "id": 141549428079,
+      "name": "rich-sample-4",
+      "status": "completed",
+      "outcome": "skipped"
+    },
+    {
+      "id": 141549428897,
+      "name": "rich-sample-5",
+      "status": "completed",
+      "outcome": "skipped"
+    },
+    {
+      "id": 141549429101,
+      "name": "decision",
+      "status": "completed",
+      "outcome": "skipped"
+    }
+  ],
+  "recordType": "cohort-observation",
+  "timingHealth": "inconclusive",
+  "controllerRevision": "4589d6ab40156ec43b3f0ce71fde8b76f0eb3793",
+  "schemaVersion": 1,
+  "authority": "trusted-controller-observation",
+  "cohortRunId": "46327454661",
+  "repository": "geevensingh/org-explorer",
+  "reason": "Exact-attempt plan is unavailable; no execution/candidate qualification can be inferred. Original hosted cancellation/failure is unchanged."
+}
