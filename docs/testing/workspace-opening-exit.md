@@ -317,6 +317,12 @@ driver returns to browsing before the unchanged note-idle/normal-close checks.
 Those checks require the actual browsing note surfaces, not a Settings-only
 automation subtree. Neither local-idle criteria nor normal exit is bypassed.
 
+With no Email control, local-idle observation also recognizes visible Settings
+with the actual Workspace-unavailable notice and visible enabled recovery/Retry
+actions. It retains Ready/non-Pending root guards and fresh per-poll snapshots;
+Settings alone or old startup feedback is not idle. Attempted Workspace identity
+is not normalized, and a present Person still requires both real note surfaces.
+
 The compiled local-recovery fixture uses a separate synchronization scheduling
 clock, releases and joins its own admitted local save, then publishes through
 the shared real lifecycle and waits for actual normal Closed before returning.

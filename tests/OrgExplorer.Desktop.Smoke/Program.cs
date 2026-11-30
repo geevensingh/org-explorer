@@ -320,13 +320,16 @@ internal static partial class Program
         cache.Add(AutomationElement.NameProperty);
         cache.Add(AutomationElement.ItemStatusProperty);
         cache.Add(AutomationElement.IsOffscreenProperty);
+        cache.Add(AutomationElement.IsEnabledProperty);
         AutomationElementCollection controls;
         using (cache.Activate())
             controls = window.FindAll(TreeScope.Descendants, new OrCondition(
-                new[] { "Email", "WorkspaceStart", "PersonNotesSurface", "TeamNotesSurface" }
+                new[] { "Email", "WorkspaceStart", "PersonNotesSurface", "TeamNotesSurface",
+                    "SettingsTitle", "NoticeSummary", "NoticeRecovery", "NoticeRetry" }
                     .Select(id => new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray()));
         return controls.Cast<AutomationElement>().Select(control => new LocalWorkObservation.Control(
-            control.Cached.AutomationId, control.Cached.Name, control.Cached.ItemStatus, control.Cached.IsOffscreen)).ToArray();
+            control.Cached.AutomationId, control.Cached.Name, control.Cached.ItemStatus,
+            control.Cached.IsOffscreen, control.Cached.IsEnabled)).ToArray();
     }
     private static void AssertValue(AutomationElement window, string id, string expected)
     {
