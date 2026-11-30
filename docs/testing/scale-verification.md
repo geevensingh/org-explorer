@@ -86,6 +86,15 @@ The earlier `non_ui_cohort_pilot` is non-UI-only, never a full rich cohort.
 Original failed attempts and raw30-day evidence remain; no retry, diagnostic
 observation or canonical event rewrites those verdicts.
 
+The history observer distinguishes an entirely skipped automatic workflow from
+an attempted collection. It verifies trusted run/attempt/source metadata and
+fresh exact-attempt jobs: the plan and every job must be completed/skipped with
+no executed steps. This produces only a visible nonexecution summary, not
+measurements, candidate qualification or references. Empty, partial or
+contradictory jobs fail closed. Actual failed/cancelled attempts and missing,
+expired or malformed exact plans still retain their original unavailable/failure
+handling; historical failures are never rewritten.
+
 Both rich worker commands require `-ExpectedRevision`, `-RunId` and
 `-RunAttempt` (the last two default to the current GitHub Actions environment).
 These selectors are not standalone complete-suite commands. The hosted workflow
