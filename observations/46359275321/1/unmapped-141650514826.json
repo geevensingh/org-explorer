@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "unmapped-141650514826",
+  "revision": "c924ffbb980d94cb092bede99c2d1208b60a5101",
+  "controllerRevision": "c924ffbb980d94cb092bede99c2d1208b60a5101",
+  "runId": "46359275321",
+  "runAttempt": "1",
+  "writerRevision": "4589d6ab40156ec43b3f0ce71fde8b76f0eb3793",
+  "writerRunId": "46360258609",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevensingh-ci-admission-capture",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 141650514826,
+  "jobName": "Nonaccepting complete desktop workspace admission observation",
+  "jobOutcome": "failure",
+  "observedAt": "2026-11-30T05:33:27.8438288+00:00",
+  "hosted": {
+    "startedAt": "2026-11-30T05:23:40Z",
+    "steps": [
+      {
+        "startedAt": "2026-11-30T05:23:40Z",
+        "finishedAt": "2026-11-30T05:23:41Z",
+        "outcome": "success",
+        "name": "Set up job",
+        "clockValid": true,
+        "seconds": 1.0
+      },
+      {
+        "startedAt": "2026-11-30T05:23:41Z",
+        "finishedAt": "2026-11-30T05:23:42Z",
+        "outcome": "success",
+        "name": "Start original inclusive budget before setup",
+        "clockValid": true,
+        "seconds": 1.0
+      },
+      {
+        "startedAt": "2026-11-30T05:23:42Z",
+        "finishedAt": "2026-11-30T05:23:46Z",
+        "outcome": "success",
+        "name": "Run actions/checkout@v4",
+        "clockValid": true,
+        "seconds": 4.0
+      },
+      {
+        "startedAt": "2026-11-30T05:23:46Z",
+        "finishedAt": "2026-11-30T05:23:54Z",
+        "outcome": "success",
+        "name": "Run actions/setup-dotnet@v4",
+        "clockValid": true,
+        "seconds": 8.0
+      },
+      {
+        "startedAt": "2026-11-30T05:23:54Z",
+        "finishedAt": "2026-11-30T05:32:12Z",
+        "outcome": "failure",
+        "name": "Observe complete original workspace partition and verify executing source",
+        "clockValid": true,
+        "seconds": 498.0
+      },
+      {
+        "startedAt": "2026-11-30T05:32:12Z",
+        "finishedAt": "2026-11-30T05:32:13Z",
+        "outcome": "success",
+        "name": "Run actions/upload-artifact@v4",
+        "clockValid": true,
+        "seconds": 1.0
+      },
+      {
+        "startedAt": "2026-11-30T05:32:13Z",
+        "finishedAt": "2026-11-30T05:32:13Z",
+        "outcome": "skipped",
+        "name": "Post Run actions/setup-dotnet@v4",
+        "clockValid": true,
+        "seconds": null
+      },
+      {
+        "startedAt": "2026-11-30T05:32:13Z",
+        "finishedAt": "2026-11-30T05:32:15Z",
+        "outcome": "success",
+        "name": "Post Run actions/checkout@v4",
+        "clockValid": true,
+        "seconds": 2.0
+      },
+      {
+        "startedAt": "2026-11-30T05:32:15Z",
+        "finishedAt": "2026-11-30T05:32:15Z",
+        "outcome": "success",
+        "name": "Complete job",
+        "clockValid": true,
+        "seconds": 0.0
+      }
+    ],
+    "finishedAt": "2026-11-30T05:32:17Z",
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "clockValid": true,
+    "seconds": 517.0
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": null,
+  "sourcePolicyRevision": "c924ffbb980d94cb092bede99c2d1208b60a5101",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "failure",
+  "verificationScope": "controller job only",
+  "diagnostics": [
+    "Missing or duplicate current-attempt artifact; stale evidence cannot fill the gap.",
+    "Source policy unverified: Unknown or amended timing policy requires explicit approval and implementation.",
+    "Controller/job outcome only: optional skips or planning no-ops are not executed scale, product publication or release acceptance.",
+    "Unmapped hosted job: workload/acceptance scope is unknown, not guessed.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "failure",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 1,
+    "success": 0,
+    "failure": 1,
+    "incomplete": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "failureRatePercent": 100
+  },
+  "recent": [],
+  "historySnapshot": "9b574d1f25cc4b2f608d4c9aeb73ec60b1b92221",
+  "evidence": {
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46359275321/attempts/1",
+    "state": "missing",
+    "expiresAt": null,
+    "artifactId": null,
+    "digest": null
+  }
+}
