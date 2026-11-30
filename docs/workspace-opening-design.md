@@ -1,7 +1,8 @@
 # Workspace opening experience
 
-Status: approved design, not implemented. Shared understanding confirmed on
-2026-11-27 through `/grill-with-docs`.
+Status: implemented on `geevensingh-workspace-loading`; delivery remains subject
+to required final verification and authorization. Shared understanding confirmed
+on 2026-11-27 through `/grill-with-docs`.
 
 ## Problem and scope
 
@@ -179,9 +180,16 @@ This design preserves the local-first boundary in
 [ADR 0008](adr/0008-local-transactions-independent-sync.md), rather than the
 superseded readable-file assumptions in ADR 0007.
 
-Keep the focused design commit pushed and unmerged until delivery with its
-corresponding implementation. The producer returns the immutable source/base
-SHAs and exact changed file in the
-[documentation handoff](agents/documentation-handoff.md). Integration owner
-and branch are pending and must be established, with the documentation
-incorporated, before implementation or child dispatch.
+The approved documentation commit
+`137e22a0db209a1eac8743e04e6177dc0a3bb780`, immediately based on
+`65f50a43be06087cde7301ac7331c3e668caa2ac`, is preserved by ancestry alongside
+the four implementation slices (#171-#174) on `geevensingh-workspace-loading`.
+The integration owner is coordinating session
+`3fec115d-092f-4ab9-bf79-756289262947` for #170. The
+[documentation handoff](agents/documentation-handoff.md) retains that immutable
+source record; later implementation or status updates do not replace it.
+
+The complete behavior and this design must reach the default branch together.
+Integration review and fresh complete exact-final-candidate CI, including both
+native partition pairs and their required companions, remain delivery gates.
+Integration is not authorization to open a PR, merge to `main`, or release.
