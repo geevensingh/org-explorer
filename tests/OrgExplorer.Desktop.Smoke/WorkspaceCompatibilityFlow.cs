@@ -17,12 +17,16 @@ internal static partial class Program
         {
             var window = Window(process);
             Await(() => Status(window) == "Choose a Workspace.");
-            Await(() => !Find(window, "SettingsTitle").Current.IsOffscreen &&
-                Find(window, "OpenWorkspace").Current.IsEnabled);
+            Await(() =>
+            {
+                var state = ControlObservation.Capture(window, "SettingsTitle", "OpenWorkspace");
+                return !state["SettingsTitle"].Cached.IsOffscreen && state["OpenWorkspace"].Cached.IsEnabled;
+            });
             ShowTechnicalSettings(window);
-            if (Find(window, "WorkspacePath").Current.Name != "No Workspace open")
+            var firstRun = ControlObservation.Capture(window, "WorkspacePath", "OpenWorkspace");
+            if (firstRun["WorkspacePath"].Cached.Name != "No Workspace open")
                 throw new InvalidOperationException("First-run Settings invented a current Workspace path.");
-            if (!Find(window, "OpenWorkspace").Current.IsEnabled)
+            if (!firstRun["OpenWorkspace"].Cached.IsEnabled)
                 throw new InvalidOperationException("First launch did not leave usable Workspace-opening controls.");
             Await(() => Find(window, "SettingsGuidance").Current.Name.Contains("Settings"));
             AssertNoFakeUpdater(window);
@@ -201,8 +205,12 @@ internal static partial class Program
                     Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")!, "workspace-settings.json");
                 var preferences = File.ReadAllBytes(preferencesPath);
                 PickWorkspaceFolder(window, null, "ChooseAnotherWorkspace");
-                Await(() => !Find(window, "SettingsTitle").Current.IsOffscreen &&
-                    Find(window, "WorkspaceStartupStatus").Current.Name == failure);
+                Await(() =>
+                {
+                    var state = ControlObservation.Capture(window, "SettingsTitle", "WorkspaceStartupStatus");
+                    return !state["SettingsTitle"].Cached.IsOffscreen &&
+                        state["WorkspaceStartupStatus"].Cached.Name == failure;
+                });
                 if (!preferences.SequenceEqual(File.ReadAllBytes(preferencesPath)))
                     throw new InvalidOperationException("Cancelling recovery selection changed the remembered successful destination.");
                 AssertWorkspaceBytes(invalid, invalidBytes);
@@ -406,15 +414,19 @@ internal static partial class Program
 
     private static void AwaitStartupRecovery(AutomationElement window, string workspace)
     {
-        Await(() => !Find(window, "WorkspaceStartupStatus").Current.IsOffscreen &&
-            Find(window, "WorkspaceStartupStatus").Current.Name.Contains(workspace) &&
-            Find(window, "WorkspaceStartupStatus").Current.Name.Contains("could not be reopened") &&
-            Find(window, "WorkspaceName").Current.Name == "No Workspace open" &&
-            Activity(window) == "Ready");
-        var people = window.FindFirst(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.AutomationIdProperty, "People"));
-        if (!Find(window, "RetryStartupWorkspace").Current.IsEnabled ||
-            !Find(window, "ChooseAnotherWorkspace").Current.IsEnabled ||
+        Await(() =>
+        {
+            var state = ControlObservation.Capture(window, "WorkspaceStartupStatus", "WorkspaceName");
+            return !state["WorkspaceStartupStatus"].Cached.IsOffscreen &&
+                state["WorkspaceStartupStatus"].Cached.Name.Contains(workspace) &&
+                state["WorkspaceStartupStatus"].Cached.Name.Contains("could not be reopened") &&
+                state["WorkspaceName"].Cached.Name == "No Workspace open" &&
+                Activity(window) == "Ready";
+        });
+        var recovery = ControlObservation.Capture(window, "People", "RetryStartupWorkspace", "ChooseAnotherWorkspace");
+        var people = recovery.Contains("People") ? recovery["People"] : null;
+        if (!recovery["RetryStartupWorkspace"].Cached.IsEnabled ||
+            !recovery["ChooseAnotherWorkspace"].Cached.IsEnabled ||
             HasObservedPersonIdentity(window) ||
             people?.FindFirst(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)) is not null)

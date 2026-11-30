@@ -175,6 +175,9 @@ or text mismatch and preserves both the wait failure and latest cannot-open exce
 unexpected read errors propagate. Runner-category `ClipboardObservationTests` drive
 the same tooling observer with a controlled external reader and bounded wait, without
 accessing the local clipboard or opening a window. Actual native proof stays hosted.
+Opening diagnostics use their existing step-match predicate through that same protocol;
+path/privacy assertions inspect the accepted read, not a second clipboard read.
+The wait's final predicate recheck retains that accepted payload without reading again.
 
 ## Harness runtime diagnostics
 

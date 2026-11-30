@@ -51,15 +51,15 @@ internal static partial class Program
                 throw new InvalidOperationException("The first rendered app frame flashed Explorer instead of loading.");
             void AssertGate(string? location = null, string? currentStep = null)
             {
-                if (Find(window, "WorkspaceOpening").Current.IsOffscreen ||
-                    Find(window, "OpeningLocation").Current.Name != (location ?? Path.Combine(fixture, "local")) ||
-                    Find(window, "OpeningStep").Current.Name != (currentStep ?? step))
+                var state = ControlObservation.Capture(window, "WorkspaceOpening", "OpeningLocation", "OpeningStep",
+                    "SearchQuery", "OpenSettings", "OpenWorkspace", "EditProfile", "ImportPath");
+                if (state["WorkspaceOpening"].Cached.IsOffscreen ||
+                    state["OpeningLocation"].Cached.Name != (location ?? Path.Combine(fixture, "local")) ||
+                    state["OpeningStep"].Cached.Name != (currentStep ?? step))
                     throw new InvalidOperationException("Native opening lost actual location/progress.");
                 foreach (var id in new[] { "SearchQuery", "OpenSettings", "OpenWorkspace", "EditProfile", "ImportPath" })
                 {
-                    var control = window.FindFirst(TreeScope.Descendants,
-                        new PropertyCondition(AutomationElement.AutomationIdProperty, id));
-                    if (control is not null && (!control.Current.IsOffscreen || control.Current.IsEnabled))
+                    if (state.Contains(id) && (!state[id].Cached.IsOffscreen || state[id].Cached.IsEnabled))
                         throw new InvalidOperationException(id + " remains an available Explorer interaction target.");
                 }
             }
@@ -75,8 +75,7 @@ internal static partial class Program
             Await(() => Find(window, "CopyOpeningDiagnostics").Current.HasKeyboardFocus);
             System.Windows.Clipboard.SetText("Opening diagnostics not copied.");
             PrimaryClick(() => Find(window, "CopyOpeningDiagnostics"));
-            Await(() => System.Windows.Clipboard.GetText().Contains(step));
-            var copied = System.Windows.Clipboard.GetText();
+            var copied = ClipboardObservation.AwaitText(text => text.Contains(step), System.Windows.Clipboard.GetText, PumpUntil);
             if (!copied.Contains(Path.Combine(fixture, "local")) ||
                 copied.Contains("casey@example.com") || copied.Contains("Ancestor team"))
                 throw new InvalidOperationException("Native diagnostics omit the attempt or expose private records.");
@@ -92,8 +91,12 @@ internal static partial class Program
                 PressCopyKey(0x20);
             }
             else PrimaryClick(() => Find(window, "CancelWorkspaceOpening"));
-            Await(() => Find(window, "OpeningHeading").Current.Name == "Cancelling..." &&
-                !Find(window, "CancelWorkspaceOpening").Current.IsEnabled);
+            Await(() =>
+            {
+                var state = ControlObservation.Capture(window, "OpeningHeading", "CancelWorkspaceOpening");
+                return state["OpeningHeading"].Cached.Name == "Cancelling..." &&
+                    !state["CancelWorkspaceOpening"].Cached.IsEnabled;
+            });
             if (!Find(window, "OpeningSafeStop").Current.Name.Contains("stop safely"))
                 throw new InvalidOperationException("Native cancellation did not explain pending safe-stop waiting.");
             AssertGate();
@@ -102,10 +105,15 @@ internal static partial class Program
             release.Set();
             if (!holdReturn)
             {
-                Await(() => Find(window, "WorkspaceStartupStatus").Current.Name.Contains("Opening cancelled") &&
-                    Find(window, "RetryStartupWorkspace").Current.IsEnabled);
-                if (!Find(window, "WorkspaceStartupStatus").Current.Name.Contains(Path.Combine(fixture, "local")) ||
-                    Find(window, "RetryStartupWorkspace").Current.Name != "Open again" ||
+                Await(() =>
+                {
+                    var state = ControlObservation.Capture(window, "WorkspaceStartupStatus", "RetryStartupWorkspace");
+                    return state["WorkspaceStartupStatus"].Cached.Name.Contains("Opening cancelled") &&
+                        state["RetryStartupWorkspace"].Cached.IsEnabled;
+                });
+                var cancelled = ControlObservation.Capture(window, "WorkspaceStartupStatus", "RetryStartupWorkspace");
+                if (!cancelled["WorkspaceStartupStatus"].Cached.Name.Contains(Path.Combine(fixture, "local")) ||
+                    cancelled["RetryStartupWorkspace"].Cached.Name != "Open again" ||
                     !preferences.SequenceEqual(File.ReadAllBytes(preferencePath)))
                     throw new InvalidOperationException("Native cancellation lost its neutral attempted location or changed preferences.");
                 Await(() => Find(window, "RetryStartupWorkspace").Current.HasKeyboardFocus);
@@ -131,10 +139,15 @@ internal static partial class Program
                 PressCopyKey(0x20);
             }
             else PrimaryClick(() => Find(window, "CancelWorkspaceOpening"));
-            Await(() => Find(window, "OpeningHeading").Current.Name == "Cancelling..." &&
-                !Find(window, "CancelWorkspaceOpening").Current.IsEnabled);
-            if (!Find(window, "OpeningSafeStop").Current.Name.Contains("stop safely") ||
-                !Find(window, "CopyOpeningDiagnostics").Current.IsEnabled)
+            Await(() =>
+            {
+                var state = ControlObservation.Capture(window, "OpeningHeading", "CancelWorkspaceOpening");
+                return state["OpeningHeading"].Cached.Name == "Cancelling..." &&
+                    !state["CancelWorkspaceOpening"].Cached.IsEnabled;
+            });
+            var stopping = ControlObservation.Capture(window, "OpeningSafeStop", "CopyOpeningDiagnostics");
+            if (!stopping["OpeningSafeStop"].Cached.Name.Contains("stop safely") ||
+                !stopping["CopyOpeningDiagnostics"].Cached.IsEnabled)
                 throw new InvalidOperationException("Native creation lost safe-stop waiting or diagnostics.");
             AssertGate(created, creationStep);
             Await(() => Find(window, "CopyOpeningDiagnostics").Current.HasKeyboardFocus);
@@ -142,11 +155,16 @@ internal static partial class Program
             creationRelease.Set();
             if (!holdReturn)
             {
-                Await(() => Find(window, "WorkspaceStartupStatus").Current.Name.Contains("Workspace was created") &&
-                    Find(window, "RetryStartupWorkspace").Current.IsEnabled);
-                var notice = Find(window, "WorkspaceStartupStatus").Current.Name;
+                Await(() =>
+                {
+                    var state = ControlObservation.Capture(window, "WorkspaceStartupStatus", "RetryStartupWorkspace");
+                    return state["WorkspaceStartupStatus"].Cached.Name.Contains("Workspace was created") &&
+                        state["RetryStartupWorkspace"].Cached.IsEnabled;
+                });
+                var retained = ControlObservation.Capture(window, "WorkspaceStartupStatus", "RetryStartupWorkspace");
+                var notice = retained["WorkspaceStartupStatus"].Cached.Name;
                 if (!notice.Contains("Opening cancelled") || !notice.Contains(created) ||
-                    Find(window, "RetryStartupWorkspace").Current.Name != "Open again" ||
+                    retained["RetryStartupWorkspace"].Cached.Name != "Open again" ||
                     !preferences.SequenceEqual(File.ReadAllBytes(preferencePath)))
                     throw new InvalidOperationException("Native Settings did not explain retained creation without changing preferences.");
                 using (var independent = OpenSmokeWorkspace(created))
