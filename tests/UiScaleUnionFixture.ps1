@@ -135,6 +135,6 @@ function New-RichCohortSampleFixture([string]$Directory, [string]$Candidate, [in
     }
     $fixture.union = Join-Path $Directory 'union'
     & "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $fixture.prefix -TailDirectory $fixture.tail `
-        -ExpectedRevision $Candidate -RunId $RunId -RunAttempt $RunAttempt -ResultsDirectory $fixture.union -CohortId $cohortId -Sample $Sample -ExpectedPolicyVersion $TimingPolicyVersion
+        -ExpectedRevision $Candidate -RunId $RunId -RunAttempt $RunAttempt -ResultsDirectory $fixture.union -CohortId $cohortId -Sample $Sample -ExpectedPolicyVersion $TimingPolicyVersion -ExpectedTypingVersion rich-note-original-v1
     return $fixture
 }

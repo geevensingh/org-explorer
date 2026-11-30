@@ -11,14 +11,16 @@ public sealed class ControlReadinessTests
     {
         var observations = 0;
         var reopens = 0;
-        ControlReadiness.AwaitAppliedImport(() => ++observations > 1,
+        ControlReadiness.AwaitAppliedImport(() => new(++observations <= 1, true),
             () => ++reopens > 1, AwaitReady);
         Assert.Equal(3, observations);
         Assert.Equal(2, reopens);
         Assert.Throws<TimeoutException>(() =>
-            ControlReadiness.AwaitAppliedImport(() => true, () => false, AwaitReady));
+            ControlReadiness.AwaitAppliedImport(() => new(false, true), () => false, AwaitReady));
         Assert.Throws<TimeoutException>(() =>
-            ControlReadiness.AwaitAppliedImport(() => false, () => true, AwaitReady));
+            ControlReadiness.AwaitAppliedImport(() => new(true, true), () => true, AwaitReady));
+        Assert.Throws<TimeoutException>(() =>
+            ControlReadiness.AwaitAppliedImport(() => new(false, false), () => true, AwaitReady));
     }
 
     [Fact]

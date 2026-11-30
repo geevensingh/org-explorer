@@ -15,8 +15,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\DesktopResults.ps1"
 . "$PSScriptRoot\UiScaleResults.ps1"
 if (!$ExpectedTypingVersion) {
-    $ExpectedTypingVersion = if ($PSBoundParameters.ContainsKey('ExpectedPolicyVersion')) { 'rich-note-original-v1' }
-        else { Get-SourceTimingPolicyVersion $ExpectedRevision -NoteTyping }
+    $ExpectedTypingVersion = Get-SourceTimingPolicyVersion $ExpectedRevision -NoteTyping
 }
 if (!$ExpectedPolicyVersion) { $ExpectedPolicyVersion = Get-SourceTimingPolicyVersion $ExpectedRevision }
 if ($CohortId) {

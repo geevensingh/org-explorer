@@ -22,7 +22,7 @@ function Write-FixtureReport([string]$Suite, [string]$Outcome = 'success', [stri
     if ($Suite -eq 'ui-scale') {
         $fixture = New-UiScaleUnionFixture (Join-Path $root 'split-source') $Revision -StartedAt $Start
         & "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $fixture.prefix -TailDirectory $fixture.tail `
-            -ExpectedRevision $Revision -RunId '123' -RunAttempt '2' -ResultsDirectory $directory -ExpectedPolicyVersion rich-scale-original-v1
+            -ExpectedRevision $Revision -RunId '123' -RunAttempt '2' -ResultsDirectory $directory -ExpectedPolicyVersion rich-scale-original-v1 -ExpectedTypingVersion rich-note-original-v1
         $report = Get-Content (Join-Path $directory 'result.json') -Raw | ConvertFrom-Json
         $report.outcome = $Outcome
         $report | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $directory 'result.json')
@@ -111,7 +111,7 @@ try {
     $timingRemote = Join-Path $root 'timing-history.git'
     git init --bare --quiet $timingRemote
     & "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $active.prefix -TailDirectory $active.tail `
-        -ExpectedRevision $candidate -RunId 123 -RunAttempt 2 -ExpectedPolicyVersion ci-timing-v2 -ResultsDirectory $activeUnion
+        -ExpectedRevision $candidate -RunId 123 -RunAttempt 2 -ExpectedPolicyVersion ci-timing-v2 -ResultsDirectory $activeUnion -ExpectedTypingVersion rich-note-original-v1
     Assert-ReleaseVerification -PerformanceDirectory "$root\non-ui-performance" -UiScaleDirectory $activeUnion `
         -Candidate $candidate -StartedAt $started -ExpectedPolicyVersion ci-timing-v2 -TimingHistoryRemote $timingRemote -AllowLocalFixture
     $timing = @(Get-Content (Join-Path $activeUnion 'timing-evaluation.json') -Raw | ConvertFrom-Json)

@@ -1,6 +1,15 @@
 . "$PSScriptRoot\DesktopResults.ps1"
 . "$PSScriptRoot\UiScaleResults.ps1"
 
+$script:RichTypingVersions = @{}
+
+function Get-RichTypingVersion([string]$Revision) {
+    if (!$script:RichTypingVersions.ContainsKey($Revision)) {
+        $script:RichTypingVersions[$Revision] = Get-SourceTimingPolicyVersion $Revision -Hosted -NoteTyping
+    }
+    return $script:RichTypingVersions[$Revision]
+}
+
 function Read-RichCohortPhases([string[]]$Lines) {
     $phases = @{}
     $occurrences = @{}
@@ -143,7 +152,7 @@ function Read-RichCohortSample($Sample, [string]$Directory, [string]$Revision, [
     }
     if ($directories.Count -eq 3) {
         try {
-            $typingVersion = Get-SourceTimingPolicyVersion $Revision -Hosted -NoteTyping
+            $typingVersion = Get-RichTypingVersion $Revision
             Assert-UiScaleUnion $directories.prefix $directories.tail $Revision $RunId $RunAttempt $CohortId $Sample.number $ExpectedPolicyVersion $typingVersion
             $union = Join-Path $directories.union $Sample.rich.union.report.runDirectory
             Assert-UiScaleUnion (Join-Path $union 'prefix') (Join-Path $union 'tail') $Revision $RunId $RunAttempt $CohortId $Sample.number $ExpectedPolicyVersion $typingVersion
@@ -269,7 +278,7 @@ function Assert-RichCohortSample($Sample, $Record, $Seen, [string]$ExpectedPolic
             $evidence[$key] = $evidence[$key] | ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth 20
         }
         $handoff = $handoff | ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth 20
-        $typingVersion = Get-SourceTimingPolicyVersion $Record.revision -Hosted -NoteTyping
+        $typingVersion = Get-RichTypingVersion $Record.revision
         Assert-UiScaleRichEvidence $evidence $handoff $Record.revision $Record.cohortRunId $Record.cohortRunAttempt $ExpectedPolicyVersion -ExpectedTypingVersion $typingVersion
     }
     if ($null -ne $Sample.rich.seriesKey -and $Sample.rich.seriesKey -cne (Get-RichCohortSeriesKey $Sample $ExpectedPolicyVersion)) {

@@ -546,7 +546,11 @@ internal static partial class Program
                 {
                     Click(window, "ApplyImport");
                     ControlReadiness.AwaitAppliedImport(
-                        () => !Find(window, "ApplyImport").Current.IsEnabled,
+                        () =>
+                        {
+                            var controls = ControlObservation.Capture(window, "ApplyImport", "PreviewImport");
+                            return new(controls["ApplyImport"].Cached.IsEnabled, controls["PreviewImport"].Cached.IsEnabled);
+                        },
                         () =>
                         {
                             using var reopened = ApplicationWorkflow.CreateFileBacked();

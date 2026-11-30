@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Path $compiled -Force | Out-Null
 'raw TRX proof' | Set-Content (Join-Path $fixture.prefix "$($fixture.runName)\proof.trx")
 $selected = Join-Path $ResultsDirectory 'selected-evidence'
 & "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $fixture.prefix -TailDirectory $fixture.tail `
-    -ExpectedRevision $candidate -RunId 123 -RunAttempt 2 -ExpectedPolicyVersion rich-scale-original-v1 -ResultsDirectory $selected
+    -ExpectedRevision $candidate -RunId 123 -RunAttempt 2 -ExpectedPolicyVersion rich-scale-original-v1 -ResultsDirectory $selected -ExpectedTypingVersion rich-note-original-v1
 $selectedReport = Get-Content (Join-Path $selected 'result.json') -Raw | ConvertFrom-Json
 $selectedPrefix = Join-Path $selected "$($selectedReport.runDirectory)\prefix\$($fixture.runName)"
 if (Test-Path -LiteralPath (Join-Path $selectedPrefix 'build')) {
@@ -23,6 +23,29 @@ foreach ($file in @('result.json', 'scenarios.json', 'ui-scale.log', 'proof.trx'
     if (!(Test-Path -LiteralPath (Join-Path $selectedPrefix $file))) { throw "Artifact selection omitted required raw evidence: $file" }
 }
 $checks = 0
+& {
+    . "$PSScriptRoot\..\eng\RichScaleCohort.ps1"
+    $script:typingLookups = 0
+    function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [switch]$NoteTyping) {
+        if (!$Hosted -or !$NoteTyping) { throw 'Typing cache did not use independent hosted source verification.' }
+        $script:typingLookups++
+        return 'rich-note-continuous-v2'
+    }
+    $first = Get-RichTypingVersion ('a' * 40)
+    $again = Get-RichTypingVersion ('a' * 40)
+    $other = Get-RichTypingVersion ('b' * 40)
+    if ($first -cne $again -or $other -cne $first -or $script:typingLookups -ne 2) {
+        throw 'Cohort replay did not verify typing once per source revision.'
+    }
+}
+$checks++
+$realSource = (git -C (Split-Path $PSScriptRoot -Parent) rev-parse HEAD).Trim()
+$explicitPolicy = New-UiScaleUnionFixture (Join-Path $ResultsDirectory 'explicit-policy-source-typing') $realSource `
+    -TimingPolicyVersion ci-timing-v3 -TypingVersion rich-note-continuous-v2
+& "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $explicitPolicy.prefix -TailDirectory $explicitPolicy.tail `
+    -ExpectedRevision $realSource -RunId 123 -RunAttempt 2 -ExpectedPolicyVersion ci-timing-v3 `
+    -ResultsDirectory (Join-Path $ResultsDirectory 'explicit-policy-source-union')
+$checks++
 $typingSource = Join-Path $ResultsDirectory 'typing-source'
 New-Item -ItemType Directory -Path (Join-Path $typingSource 'eng') -Force | Out-Null
 git -C $typingSource init --quiet -b main
@@ -329,7 +352,7 @@ $rejected = $false
 try {
     & "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $fixture.prefix -TailDirectory $fixture.tail `
         -ExpectedRevision $candidate -RunId '123' -RunAttempt '2' -RequiredJobOutcomes @('failure', 'success', 'success') `
-        -ResultsDirectory $failedJobs -ExpectedPolicyVersion rich-scale-original-v1
+        -ResultsDirectory $failedJobs -ExpectedPolicyVersion rich-scale-original-v1 -ExpectedTypingVersion rich-note-original-v1
 } catch { $rejected = $true }
 $failure = Get-Content (Join-Path $failedJobs 'result.json') -Raw | ConvertFrom-Json
 if (!$rejected -or $failure.outcome -cne 'failure' -or !$failure.failure.Contains('Missing, failed')) {
@@ -361,7 +384,7 @@ foreach ($defect in @('primary-run-report', 'primary-both-reports', 'run-report'
             }
             & "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $fixture.prefix -TailDirectory $fixture.tail `
                 -ExpectedRevision $candidate -RunId '123' -RunAttempt '2' -RequiredJobOutcomes $outcomes `
-                -ResultsDirectory $blocked -ExpectedPolicyVersion rich-scale-original-v1
+                -ResultsDirectory $blocked -ExpectedPolicyVersion rich-scale-original-v1 -ExpectedTypingVersion rich-note-original-v1
         }
     } catch { $failure = $_ }
     if (!$failure) { throw "Union verification passed $defect." }

@@ -22,7 +22,8 @@ every exact final writing/owner independently reopens. The separate
 `eng\note-typing-policy.json` source marker binds the workload; historical sources
 retain their original six-update proof and verdicts.
 
-The rich tail observes applied Import through completed UI application and a fresh
+The rich tail observes applied Import through disabled Apply and re-enabled
+Preview controls from one fresh snapshot, followed by a fresh
 independent SQLite reopen showing the exact expected Manager change. It then
 retains the original rendered Manager assertion and complete downstream delivery
 checks. An ephemeral global status message is not the completion witness.
