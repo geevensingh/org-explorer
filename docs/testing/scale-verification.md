@@ -89,7 +89,9 @@ observation or canonical event rewrites those verdicts.
 The history observer distinguishes an entirely skipped automatic workflow from
 an attempted collection. It verifies trusted run/attempt/source metadata and
 fresh exact-attempt jobs: the plan and every job must be completed/skipped with
-no executed steps. This produces only a visible nonexecution summary, not
+no executed steps. Every page's numeric `total_count` must equal the complete
+collected job count; truncated or inconsistent pagination remains unavailable.
+This produces only a visible nonexecution summary, not
 measurements, candidate qualification or references. Empty, partial or
 contradictory jobs fail closed. Actual failed/cancelled attempts and missing,
 expired or malformed exact plans still retain their original unavailable/failure

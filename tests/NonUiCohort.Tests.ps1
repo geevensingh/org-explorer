@@ -62,7 +62,13 @@ function gh {
         '/git/ref/heads/main$' { @{ object = @{ sha = $global:NonUiCohortFixture.revision } } | ConvertTo-Json; return }
         '/actions/runs/99/attempts/[1-9][0-9]*$' { $global:NonUiCohortFixture.collection | ConvertTo-Json -Depth 10; return }
         '/actions/runs/99/attempts/[1-9][0-9]*/jobs\?per_page=100$' {
-            ConvertTo-Json -InputObject @(@{ jobs = $global:NonUiCohortFixture.sampleJobs }) -Depth 10; return
+            $pages = if ($global:NonUiCohortFixture.ContainsKey('sampleJobPages')) {
+                $global:NonUiCohortFixture.sampleJobPages
+            } else {
+                @(@{ total_count = $global:NonUiCohortFixture.sampleJobs.Count
+                    jobs = $global:NonUiCohortFixture.sampleJobs })
+            }
+            ConvertTo-Json -InputObject @($pages) -Depth 10; return
         }
         '/actions/runs/99/artifacts\?per_page=100$' {
             ConvertTo-Json -InputObject @(@{ artifacts = $global:NonUiCohortFixture.artifacts }) -Depth 10; return
@@ -88,6 +94,32 @@ try {
     Assert ($skippedSummary.Contains('No cohort was executed') -and
         $skippedSummary.Contains('Candidate qualification remains unavailable')) 'Entirely skipped workflow was not visibly nonexecuted/unqualified.'
     Assert (@(Get-ChildItem $skippedWork -Recurse -File).Count -eq 1) 'A nonexecuted workflow created candidate, measurement or history data.'
+    $routingJobs = $global:NonUiCohortFixture.sampleJobs
+    $global:NonUiCohortFixture.sampleJobPages = @(
+        @{ total_count = 2; jobs = @($routingJobs[0]) },
+        @{ total_count = 2; jobs = @($routingJobs[1]) }
+    )
+    $pagedWork = Join-Path $fixture 'not-executed-paginated'
+    & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 99 -RunAttempt 1 -WorkingDirectory $pagedWork
+    Assert ((Get-Content (Join-Path $pagedWork 'summary.md') -Raw).Contains('No cohort was executed')) 'Complete paginated jobs were not recognized.'
+    foreach ($case in @('truncated', 'inconsistent', 'missing', 'nonnumeric', 'boolean')) {
+        $global:NonUiCohortFixture.sampleJobPages = switch ($case) {
+            'truncated' { ,@(@{ total_count = 7; jobs = @($routingJobs[0]) }) }
+            'inconsistent' { ,@(
+                @{ total_count = 2; jobs = @($routingJobs[0]) },
+                @{ total_count = 3; jobs = @($routingJobs[1]) }
+            ) }
+            'missing' { ,@(@{ jobs = $routingJobs }) }
+            'nonnumeric' { ,@(@{ total_count = '2'; jobs = $routingJobs }) }
+            'boolean' { ,@(@{ total_count = $true; jobs = @($routingJobs[0]) }) }
+        }
+        $countWork = Join-Path $fixture "routing-count-$case"
+        Rejects {
+            & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 99 -RunAttempt 1 -WorkingDirectory $countWork
+        } 'An incomplete or malformed paginated job count was reported as nonexecuted.'
+        Assert ((Get-Content (Join-Path $countWork 'summary.md') -Raw).Contains('qualification remains unavailable')) 'Rejected count lost its unavailable qualification.'
+    }
+    $global:NonUiCohortFixture.Remove('sampleJobPages')
     foreach ($outcome in @('failure', 'cancelled', 'success')) {
         $global:NonUiCohortFixture.collection.conclusion = $outcome
         $missingWork = Join-Path $fixture "routing-missing-plan-$outcome"

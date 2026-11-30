@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json;
 using System.Windows.Automation;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
@@ -533,6 +534,11 @@ internal static partial class Program
                 OpenImportView(window);
                 Set(window, "ImportPath", import);
             });
+            using var reviewedBatch = JsonDocument.Parse(File.ReadAllText(import));
+            var expected = new ReviewedManagerChange(ScaleFixture.Target, ScaleFixture.Email(11),
+                ScaleFixture.Email(12), reviewedBatch.RootElement.GetProperty("batchId").GetGuid(),
+                reviewedBatch.RootElement.GetProperty("observedAt").GetDateTimeOffset());
+            RequireUnappliedReviewedImport(fixture.Workspace, expected);
             ScaleFixture.Measure("UI-validated-refresh", () =>
             {
                 ScaleFixture.Measure("UI-import-preview", () =>
@@ -544,10 +550,6 @@ internal static partial class Program
                 });
                 ScaleFixture.Measure("UI-import-apply", () =>
                 {
-                    var expected = new ReviewedManagerChange(ScaleFixture.Target, ScaleFixture.Email(11),
-                        ScaleFixture.Email(12), Guid.Parse("15000000-0000-4000-8000-000000000004"),
-                        DateTimeOffset.Parse("2026-11-04T17:00:00Z"));
-                    RequireUnappliedReviewedImport(fixture.Workspace, expected);
                     Click(window, "ApplyImport");
                     AwaitScale(() => ReviewedImportApplied(() => Activity(window), () => Status(window),
                         () => Find(window, "PreviewImport").Current.IsEnabled &&

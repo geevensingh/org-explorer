@@ -20,6 +20,9 @@ try {
         $pages = Invoke-HealthApi "actions/runs/$RunId/attempts/$RunAttempt/jobs?per_page=100" @('--paginate', '--slurp')
         $jobs = @($pages | ForEach-Object { $_.jobs })
         if ($run.head_sha -cnotmatch '^[0-9a-f]{40}$' -or $jobs.Count -eq 0 -or
+            @($pages | Where-Object { !$_.ContainsKey('total_count') -or
+                $_.total_count -isnot [ValueType] -or $_.total_count -is [bool] -or
+                $_.total_count -ne $jobs.Count }).Count -ne 0 -or
             @($jobs | Where-Object { $_.name -ceq 'plan' }).Count -ne 1 -or
             @($jobs.id | Sort-Object -Unique).Count -ne $jobs.Count -or
             @($jobs | Where-Object { $_.id -le 0 -or $_.status -cne 'completed' -or

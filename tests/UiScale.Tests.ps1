@@ -1,5 +1,21 @@
+param([switch]$ImportObservationOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+$flow = Get-Content "$root\tests\OrgExplorer.Desktop.Smoke\ScaleFlow.cs" -Raw
+$importStart = $flow.IndexOf('var import = Path.Combine(fixture.Root, "refresh.json");', [StringComparison]::Ordinal)
+$refreshStart = $flow.IndexOf('ScaleFixture.Measure("UI-validated-refresh"', $importStart, [StringComparison]::Ordinal)
+$baseline = $flow.IndexOf('RequireUnappliedReviewedImport(fixture.Workspace, expected);', $importStart, [StringComparison]::Ordinal)
+$refreshEnd = $flow.IndexOf('ScaleFixture.Measure("UI-external-delivery"', $refreshStart, [StringComparison]::Ordinal)
+if ($importStart -lt 0 -or $refreshStart -le $importStart -or $refreshEnd -le $refreshStart -or
+    $baseline -lt $importStart -or $baseline -ge $refreshStart) {
+    throw 'The rich reviewed-Import baseline must be prepared before either user-operation measurement starts.'
+}
+$refresh = $flow.Substring($refreshStart, $refreshEnd - $refreshStart)
+if ($refresh.Contains('RequireUnappliedReviewedImport') -or !$refresh.Contains('ReviewedImportApplied')) {
+    throw 'Timed Import must retain its fresh committed-state observation, not its harness-only unapplied baseline.'
+}
+Write-Host 'PASS: actual rich Import call-site prepares its baseline before refresh/apply clocks and retains fresh committed-state observation.'
+if ($ImportObservationOnly) { return }
 $results = Join-Path $root ".ci-results\ui-scale-contract-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory $results | Out-Null
 function Invoke-RunnerProbe([string[]] $Arguments, [string] $Log) {

@@ -215,7 +215,12 @@ and Observation time. Periodic publication may replace global HelpText without
 erasing that proof; unrelated/preexisting evidence cannot satisfy it.
 The rich native tail uses the same observer after its single Apply invocation,
 retaining the full 10,000-Person review/final identity, subsequent native Manager
-readback, 180-second wait and 660-second tail budget. Invisible checks are not
+readback, 180-second wait and 660-second tail budget. Its unapplied full-store
+baseline is prepared before the refresh/Apply operation clocks, still charged
+to the whole tail budget. Batch identity and Observation time come from the
+actual reviewed Import file rather than duplicated fixture-format constants.
+The fresh committed-state observation remains inside Apply's completion wait.
+Invisible checks are not
 hosted native acceptance or attribution of historical timeouts.
 
 The #94 reviewed-Import path uses that same SQLite commit boundary for partial
