@@ -757,33 +757,42 @@ public sealed partial class SqliteWorkspaceTests : IDisposable
         Assert.Null(reopened.GetRelationships("manager@example.com")!.Person.OfficeNumber);
     }
 
-    [Fact]
-    public async Task Held_profile_commit_never_blocks_browsing_or_overwrites_newer_owner_drafts()
+    [Theory]
+    [InlineData(50)]
+    [InlineData(1200)]
+    public async Task Held_profile_commit_never_blocks_browsing_or_overwrites_newer_owner_drafts(int observationDelayMilliseconds)
     {
-        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
+        using var boundary = new CommitBoundary();
+        var clock = new SaveClock();
+        using var app = new WorkspaceViewModel(
+            ApplicationWorkflow.CreateFileBacked(timeProvider: clock, fileObserver: boundary), timeProvider: clock);
         Assert.True(app.OpenWorkspace(Workspace, WorkspaceOpenMode.OpenOrCreate), app.Status);
         Assert.True(app.ApplyImport(app.PreviewImport(Initial).Id), app.Status);
         Assert.True(app.NavigatePerson("manager@example.com"), app.Status);
         Assert.True(app.BeginProfileEdit("manager@example.com"), app.Status);
         Assert.True(app.StageProfileText(PersonTextField.OfficeNumber, "Submitted value"), app.Status);
         var submitted = app.ProfileEdit!;
-        using var connection = new SqliteConnection($"Data Source={Path.Combine(Workspace, "workspace.sqlite")};Pooling=False");
-        connection.Open();
-        using var held = connection.BeginTransaction();
-        using var entered = new ManualResetEventSlim();
-        var saving = Task.Run(() => { entered.Set(); return app.SaveProfileEdit(submitted); });
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
-        await Task.Delay(50);
-        Assert.False(saving.IsCompleted);
-        Assert.False(app.CanSafelyClose);
-        var navigation = System.Diagnostics.Stopwatch.StartNew();
-        Assert.True(app.StageProfileText(PersonTextField.OfficeNumber, "Newer manager writing"), app.Status);
-        Assert.True(app.NavigatePerson("report@example.com"), app.Status);
-        Assert.True(app.BeginProfileEdit("report@example.com"), app.Status);
-        Assert.True(app.StageProfileText(PersonTextField.Department, "Other owner writing"), app.Status);
-        Assert.True(app.NavigatePerson("manager@example.com"), app.Status);
-        Assert.True(navigation.Elapsed < TimeSpan.FromSeconds(1), "Draft/browse operations waited behind SQLite I/O.");
-        held.Commit();
+        boundary.Hold = true;
+        var saving = Task.Run(() => app.SaveProfileEdit(submitted));
+        try
+        {
+            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(5)), "The actual profile Commit was not admitted.");
+            await Task.Delay(observationDelayMilliseconds);
+            Assert.False(saving.IsCompleted);
+            Assert.False(app.CanSafelyClose);
+            var navigation = System.Diagnostics.Stopwatch.StartNew();
+            Assert.True(app.StageProfileText(PersonTextField.OfficeNumber, "Newer manager writing"), app.Status);
+            Assert.True(app.NavigatePerson("report@example.com"), app.Status);
+            Assert.True(app.BeginProfileEdit("report@example.com"), app.Status);
+            Assert.True(app.StageProfileText(PersonTextField.Department, "Other owner writing"), app.Status);
+            Assert.True(app.NavigatePerson("manager@example.com"), app.Status);
+            Assert.True(navigation.Elapsed < TimeSpan.FromSeconds(1), "Draft/browse operations waited behind SQLite I/O.");
+        }
+        finally
+        {
+            boundary.Release.Set();
+            await saving.WaitAsync(TimeSpan.FromSeconds(10));
+        }
         Assert.True(await saving, app.Status);
         Assert.Equal("Submitted value", app.ProfileEdit!.Basis.OfficeNumber);
         Assert.Equal("Newer manager writing", app.ProfileEdit.Draft.OfficeNumber);
