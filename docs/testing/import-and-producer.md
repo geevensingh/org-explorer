@@ -205,6 +205,19 @@ prevents that admission; no fault is cleared to enter Import.
 
 ## Reviewed SQLite batches and held-Apply evidence
 
+`--verify-import-apply-observation` (also in `--verify-profile-refresh`) drives
+actual invisible compiled Preview/Apply controls against an isolated SQLite
+Workspace and its real 60-second synchronization clock. Preview, in-flight and
+physically refused Apply cannot satisfy completion. Successful completion
+requires Ready/reenabled controls, non-Pending feedback and a fresh public reader
+of the exact reviewed Manager change: old/new emails, Import source, batch ID
+and Observation time. Periodic publication may replace global HelpText without
+erasing that proof; unrelated/preexisting evidence cannot satisfy it.
+The rich native tail uses the same observer after its single Apply invocation,
+retaining the full 10,000-Person review/final identity, subsequent native Manager
+readback, 180-second wait and 660-second tail budget. Invisible checks are not
+hosted native acceptance or attribution of historical timeouts.
+
 The #94 reviewed-Import path uses that same SQLite commit boundary for partial
 multi-Person updates, photos, accepted evidence, Profile changes, reporting
 transitions, Team-note review and frozen context. `SqliteWorkspaceTests` compares

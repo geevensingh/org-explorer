@@ -241,6 +241,8 @@ internal static partial class Program
                     VerifyIndependentNoteLeaveContract(type, Path.Combine(settings, "il")));
                 HarnessRuntime.Run("compiled-import-recovery-admission", () =>
                     VerifyImportRecoveryAdmission(type, Path.Combine(settings, "ir")));
+                HarnessRuntime.Run("compiled-import-apply-observation", () =>
+                    VerifyImportApplyObservation(type, Path.Combine(settings, "ia")));
                 HarnessRuntime.Run("compiled-manager-choice-demand", () =>
                     VerifyManagerChoiceDemand(type, Path.Combine(settings, "mc")));
                 HarnessRuntime.Run("compiled-ordinary-fixture-state", () =>
