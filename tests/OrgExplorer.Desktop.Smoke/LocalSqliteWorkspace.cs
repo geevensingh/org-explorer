@@ -1260,7 +1260,7 @@ internal static partial class Program
             },
             workload = richFixture is null
                 ? "Ordinary two-Person SQLite fixture; 20 distinct Team creations, one Person creation, 20 predetermined continued edits at nominal 60-ms spacing and immediate report/Manager switches per note. All edits execute independently of save observation."
-                : "Full rich 10,000-Person SQLite fixture; 9,900 active/100 Archived, 42-edge chain, 2,500 photo references, 1,000 Person notes, 111 Team notes, 200 Historical contexts and complete Profile evidence before these additive edits. Each of 21 new notes receives six predetermined continued inputs at nominal 250-ms spacing, independent of save observation. Twenty Team-editor and 42 Person-navigation samples are informational; 21 durable-commit samples retain the one-second p95 goal with an approved enforced 1,500-ms ceiling.",
+                : $"Full rich 10,000-Person SQLite fixture; 9,900 active/100 Archived, 42-edge chain, 2,500 photo references, 1,000 Person notes, 111 Team notes, 200 Historical contexts and complete Profile evidence before these additive edits. Each of 21 new notes receives {continuedEdits} predetermined continued inputs at nominal 250-ms spacing, independent of save observation. Twenty Team-editor and 42 Person-navigation samples are informational; 21 durable-commit samples retain the one-second p95 goal with an approved enforced 1,500-ms ceiling.",
             richScale = richFixture is not null,
             heldExport = requireHeldExport is not null,
             actualRichWorkload,
