@@ -81,7 +81,7 @@ function gh {
     $method = if ($methodIndex -ge 0) { $arguments[$methodIndex + 1] } else { 'GET' }
     switch -Regex ($endpoint) {
         '/git/matching-refs/tags/v$' { ConvertTo-Json -InputObject @(@($script:reservedRefs)) -Depth 10 -Compress; return }
-        '/actions/runs/(42|44)/jobs\?per_page=100$' {
+        '/actions/runs/(42|44)(/attempts/5)?/jobs\?per_page=100$' {
             if ($arguments -cnotcontains '--paginate' -or $arguments -cnotcontains '--slurp') {
                 throw 'CI validation must inspect every jobs page.'
             }
@@ -98,7 +98,7 @@ function gh {
             @{ type = 'file'; path = '.github/workflows/ci.yml'; sha = $script:workflowBlob } | ConvertTo-Json -Compress
             return
         }
-        '/actions/runs/42$' { $script:run | ConvertTo-Json -Depth 10 -Compress; return }
+        '/actions/runs/42(/attempts/[45])?$' { $script:run | ConvertTo-Json -Depth 10 -Compress; return }
         '/actions/runs/44$' { $newRun = $script:run.Clone(); $newRun.id = 44; $newRun.head_sha = 'd' * 40; $newRun | ConvertTo-Json -Depth 10 -Compress; return }
         '/actions/workflows/ci.yml/runs\?' {
             @{ workflow_runs = if ($script:missingCurrentCi) { @() } else { @($script:run) } } | ConvertTo-Json -Depth 10 -Compress; return
@@ -142,6 +142,21 @@ function gh {
 try {
     Assert-TrustedMainCi -Candidate $candidate -CiRunId 42
     Assert-TrustedCi -Candidate $candidate -CiRunId 42
+    $run.run_attempt = 5
+    for ($i = 0; $i -lt $jobs.Count; $i++) {
+        $jobs[$i].id = 1000 + $i
+        $jobs[$i].run_attempt = 5
+        $jobs[$i].started_at = "2026-11-$('{0:d2}' -f (10 + $i))T12:00:00Z"
+    }
+    Assert-TrustedMainCi -Candidate $candidate -CiRunId 42
+    Assert-TrustedCi -Candidate $candidate -CiRunId 42 -RunAttempt 5
+    Rejects { Assert-TrustedCi -Candidate $candidate -CiRunId 42 -RunAttempt 4 } 'a different requested consuming attempt'
+    foreach ($event in @('pull_request', 'workflow_dispatch', 'pull_request_target')) {
+        $run.event = $event
+        Rejects { Assert-TrustedMainCi -Candidate $candidate -CiRunId 42 } "$event retry-composed CI"
+    }
+    $run.event = 'push'
+    Write-Host 'PASS: effective retry-composed trusted-main success retains release eligibility without granting PR/manual authority.'
     foreach ($field in @('id', 'event', 'head_branch', 'head_sha', 'status', 'conclusion', 'path')) {
         $old = $run[$field]; $run[$field] = 'untrusted'
         Rejects { Assert-TrustedMainCi -Candidate $candidate -CiRunId 42 } "untrusted CI $field"

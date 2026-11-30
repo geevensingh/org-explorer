@@ -87,8 +87,9 @@ Default local verification is non-UI:
 ```
 
 Every PR/main candidate retains workflow/view-model, filesystem, ordinary desktop
-and high-resolution desktop lanes. Both native partition pairs and their complete
-current-attempt artifacts remain required by `CI`; a local or focused pass is not
+and high-resolution desktop lanes. Both complete native partition pairs remain
+required by `CI`. Source-qualified retry receipts can retain same-run successful
+workers at their original producer attempts; a local or focused pass is not
 the complete candidate. For all selections, source-bound goal/safety policies,
 deadlines and failure/skip gates, read
 [required CI and artifacts](testing/ci-and-artifacts.md#required-prmain-execution).
