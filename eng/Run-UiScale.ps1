@@ -89,7 +89,8 @@ Invoke-ScaleSuite -Suite ui-scale -Label 'UI scale' `
                             -Nonce $env:ORG_NATIVE_FAILURE_PROBE_NONCE -ExpectedRevision $ExpectedRevision `
                             -RunId $RunId -RunAttempt $RunAttempt -Selector "--ui-scale-$Worker" -WorkingDirectory $root `
                             -HarnessAssembly (Join-Path $build 'bin\OrgExplorer.Desktop.Smoke\release\OrgExplorer.Desktop.Smoke.dll') `
-                            -ProductExecutable (Join-Path $build 'bin\OrgExplorer.Desktop\release\OrgExplorer.Desktop.exe')
+                            -ProductExecutable (Join-Path $build 'bin\OrgExplorer.Desktop\release\OrgExplorer.Desktop.exe') `
+                            -Chronology:($env:ORG_NATIVE_NOTE_CHRONOLOGY -ceq '1')
                         $marker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'native-failure-probe-marker.json')
                     } catch {
                         if (!$probePrimary) { throw }

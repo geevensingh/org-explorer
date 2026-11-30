@@ -89,7 +89,25 @@ public sealed partial class ApplicationWorkflow
     }
 
     public NoteDraft? SaveNoteDraft(NoteDraft draft, string title, string markdown)
-        => CanBeginLocalSave() ? TrackLocalSave(() => SaveNoteDraftCore(draft, title, markdown)) : null;
+    {
+        if (!CanBeginLocalSave()) return null;
+        var observer = NoteSaveObserver;
+        observer?.ObserveNoteSave(NoteSaveObservation.Capture("core-enter", draft, title, markdown));
+        var returned = false;
+        try
+        {
+            var result = TrackLocalSave(() => SaveNoteDraftCore(draft, title, markdown));
+            returned = true;
+            observer?.ObserveNoteSave(NoteSaveObservation.Capture("core-return", draft, title, markdown,
+                accepted: result is not null));
+            return result;
+        }
+        finally
+        {
+            if (!returned)
+                observer?.ObserveNoteSave(NoteSaveObservation.Capture("core-fault", draft, title, markdown));
+        }
+    }
 
     private NoteDraft? SaveNoteDraftCore(NoteDraft draft, string title, string markdown)
     {

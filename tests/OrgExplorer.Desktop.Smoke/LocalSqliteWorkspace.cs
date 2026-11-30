@@ -1112,10 +1112,15 @@ internal static partial class Program
                 var ownerMismatchReads = 0;
                 var identityMismatchReads = 0;
                 var requestMismatchReads = 0;
+                long? firstRequestObservedAt = null, firstRequestReturnedObservedAt = null;
+                long? typingClockAnchorStartedAt = null, typingClockAnchorCompletedAt = null;
+                double? typingClockAnchorElapsedMs = null;
                 NoteCommitObservation.Run(() =>
                 {
+                    if (noteChronology is not null) firstRequestObservedAt = Stopwatch.GetTimestamp();
                     bodyPattern.SetValue(prefix);
                     Volatile.Write(ref inputReturned, 1);
+                    if (noteChronology is not null) firstRequestReturnedObservedAt = Stopwatch.GetTimestamp();
                 }, () =>
                 {
                     if (richFixture is not null)
@@ -1185,6 +1190,12 @@ internal static partial class Program
                         bodyPattern.SetValue(text);
                     }, continuedEdits, editSpacingMs);
                     var completedTyping = continuedTyping.RequestCompletedMs[^1];
+                    if (noteChronology is not null)
+                    {
+                        typingClockAnchorStartedAt = Stopwatch.GetTimestamp();
+                        typingClockAnchorElapsedMs = firstCommit.ElapsedMs;
+                        typingClockAnchorCompletedAt = Stopwatch.GetTimestamp();
+                    }
                     if (continuedTyping.RequestStartedMs[^1] - continuedTyping.RequestCompletedMs[0] < 1000)
                         throw new InvalidOperationException("The predetermined native typing workload did not span the one-second durability observation window.");
                     durability.Add(firstCommit.Complete());
@@ -1202,7 +1213,9 @@ internal static partial class Program
                         scope, sample, ownerEmail, id, title = titleText,
                         requestSha256 = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(prefix))),
                         acknowledgmentReadCount, firstAcknowledgmentRead, pendingFeedbackReads, ownerMismatchReads,
-                        identityMismatchReads, requestMismatchReads, lastReads = acknowledgmentTrace.Recent
+                        identityMismatchReads, requestMismatchReads, lastReads = acknowledgmentTrace.Recent,
+                        firstRequestObservedAt, firstRequestReturnedObservedAt,
+                        typingClockAnchorStartedAt, typingClockAnchorElapsedMs, typingClockAnchorCompletedAt
                     });
                     requireHeldExport?.Invoke();
                     AssertNoteView(surface, family, editing: true);

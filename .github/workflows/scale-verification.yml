@@ -21,6 +21,11 @@ on:
         required: false
         default: ''
         type: string
+      native_note_chronology:
+        description: Bounded teardown-only note chronology; requires the explicit diagnostic nonce
+        required: false
+        default: false
+        type: boolean
       cleanup_signing_probe:
         description: One signing-only provenance probe; no workload or baseline authority
         required: false
@@ -215,6 +220,7 @@ jobs:
       PREFIX_ONLY_DIAGNOSTIC: ${{ inputs.prefix_only_diagnostic || false }}
       ORG_NATIVE_FAILURE_PROBE: ${{ inputs.native_failure_probe_nonce && '1' || '' }}
       ORG_NATIVE_FAILURE_PROBE_NONCE: ${{ inputs.native_failure_probe_nonce || '' }}
+      ORG_NATIVE_NOTE_CHRONOLOGY: ${{ inputs.native_note_chronology && '1' || '' }}
       PROBE_INCOMPATIBLE: ${{ inputs.cleanup_signing_probe || inputs.prefix_only_diagnostic || inputs.non_ui_cohort_pilot || inputs.rich_cohort_pilot || inputs.extended_observation || false }}
     steps:
       - name: Start shared execution budget before setup
@@ -234,6 +240,9 @@ jobs:
           if ($env:ORG_NATIVE_FAILURE_PROBE_NONCE) {
             . .\eng\NativeFailureProbe.ps1
             Assert-NativeFailureProbeSource -Nonce $env:ORG_NATIVE_FAILURE_PROBE_NONCE -ExpectedRevision $env:CANDIDATE_REVISION -ActualRevision $revision -WorkflowRevision $env:GITHUB_SHA -EventName $env:GITHUB_EVENT_NAME -IncompatibleSelection ([bool]::Parse($env:PROBE_INCOMPATIBLE))
+          }
+          if ($env:ORG_NATIVE_NOTE_CHRONOLOGY -eq '1' -and !$env:ORG_NATIVE_FAILURE_PROBE_NONCE) {
+            throw 'Note chronology requires the nonaccepting nonce route.'
           }
           "TESTED_REVISION=$revision" >> $env:GITHUB_ENV
       - uses: actions/setup-dotnet@v4
@@ -299,6 +308,7 @@ jobs:
       EXTENDED_OBSERVATION: ${{ inputs.extended_observation || false }}
       ORG_NATIVE_FAILURE_PROBE: ${{ inputs.native_failure_probe_nonce && '1' || '' }}
       ORG_NATIVE_FAILURE_PROBE_NONCE: ${{ inputs.native_failure_probe_nonce || '' }}
+      ORG_NATIVE_NOTE_CHRONOLOGY: ${{ inputs.native_note_chronology && '1' || '' }}
     steps:
       - name: Start shared execution budget before setup
         run: '"SCALE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'

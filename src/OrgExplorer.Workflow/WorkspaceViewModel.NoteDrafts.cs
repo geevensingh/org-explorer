@@ -45,6 +45,8 @@ public sealed partial class WorkspaceViewModel
             draft.Requests.Add((draft.Generation, localSaveRequests.Begin()));
             localNoteDrafts.Add((scope, basis.Id), draft);
             workflow.RetainNoteDraft(basis);
+            workflow.NoteSaveObserver?.ObserveNoteSave(NoteSaveObservation.Capture("edit", basis,
+                draft.Title, draft.Markdown, currentGeneration: draft.Generation, retained: true));
             ScheduleNoteAutosave();
         }
         noteViews[scope] = NoteViewFor(scope) with
@@ -81,6 +83,8 @@ public sealed partial class WorkspaceViewModel
             draft.Error = null;
             // The admitted writer owns retention until its accepted successor base is installed.
             if (!draft.Saving) workflow.RetainNoteDraft(draft.Basis);
+            workflow.NoteSaveObserver?.ObserveNoteSave(NoteSaveObservation.Capture("edit", draft.Basis,
+                title, markdown, currentGeneration: draft.Generation, retained: true));
             ScheduleNoteAutosave();
         }
         Notify();
@@ -150,6 +154,7 @@ public sealed partial class WorkspaceViewModel
             NoteDraft basis;
             string title, markdown;
             long generation;
+            NoteSaveObservation? submission = null;
             lock (noteDraftGate)
             {
                 if (epoch != noteAutosaveEpoch) return;
@@ -169,8 +174,14 @@ public sealed partial class WorkspaceViewModel
                 generation = draft.Generation;
                 draft.Submitted = (generation, title, markdown);
                 draft.Saving = true;
+                if (workflow.NoteSaveObserver is { } observer)
+                {
+                    submission = NoteSaveObservation.Capture("submitted", basis, title, markdown,
+                        Guid.NewGuid(), generation, generation, retained: true);
+                    observer.ObserveNoteSave(submission);
+                }
             }
-            NotifyLocalNoteDrafts();
+            NotifyLocalNoteDrafts(submission);
             NoteDraft? accepted = null;
             try { accepted = workflow.SaveNoteDraft(basis, title, markdown); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
@@ -202,9 +213,22 @@ public sealed partial class WorkspaceViewModel
                     draft.Order = ++noteDraftOrder;
                     workflow.RetainNoteDraft(accepted);
                 }
+                if (submission is not null)
+                    workflow.NoteSaveObserver!.ObserveNoteSave(submission with
+                    {
+                        Phase = "generation-completed", Timestamp = System.Diagnostics.Stopwatch.GetTimestamp(),
+                        ThreadId = Environment.CurrentManagedThreadId, CurrentGeneration = draft.Generation,
+                        Retained = accepted is null || generation != draft.Generation, Accepted = accepted is not null
+                    });
             }
-            NotifyLocalNoteDrafts();
+            NotifyLocalNoteDrafts(submission);
         }
+    }
+
+    private void NotifyLocalNoteDrafts(NoteSaveObservation? submission)
+    {
+        if (submission is null) NotifyLocalNoteDrafts();
+        else NotifyObservedLocalNoteDrafts(submission);
     }
 
     private void NotifyLocalNoteDrafts()
@@ -216,6 +240,35 @@ public sealed partial class WorkspaceViewModel
             WorkspaceChanged?.Invoke(this, EventArgs.Empty);
         }
         if (noteAutosaveContext is { } context) context.Post(_ => Changed(), null);
+        else Changed();
+    }
+
+    private void NotifyObservedLocalNoteDrafts(NoteSaveObservation submission)
+    {
+        void Trace(string phase)
+        {
+            workflow.NoteSaveObserver!.ObserveNoteSave(submission with
+            {
+                Phase = phase, Timestamp = System.Diagnostics.Stopwatch.GetTimestamp(),
+                ThreadId = Environment.CurrentManagedThreadId, CurrentGeneration = null, Retained = null
+            });
+        }
+        void Changed()
+        {
+            if (noteAutosaveStopped) return;
+            Trace("notify-start");
+            try
+            {
+                Notify();
+                WorkspaceChanged?.Invoke(this, EventArgs.Empty);
+            }
+            finally { Trace("notify-end"); }
+        }
+        if (noteAutosaveContext is { } context)
+        {
+            Trace("notify-posted");
+            context.Post(_ => Changed(), null);
+        }
         else Changed();
     }
 

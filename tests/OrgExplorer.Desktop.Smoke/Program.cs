@@ -9,6 +9,7 @@ internal static partial class Program
 {
     private static readonly List<Process> Applications = [];
     private static string diagnostics = "";
+    private static NativeNoteChronologyClient? noteChronology;
 
     [STAThread]
     private static int Main(string[] args)
@@ -45,9 +46,16 @@ internal static partial class Program
                     harnessSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                         File.ReadAllBytes(typeof(Program).Assembly.Location))),
                     productExeSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(executable))),
+                    noteChronology = Environment.GetEnvironmentVariable("ORG_NATIVE_NOTE_CHRONOLOGY") == "1",
+                    desktopDllSha256 = Environment.GetEnvironmentVariable("ORG_NATIVE_NOTE_CHRONOLOGY") == "1"
+                        ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.ChangeExtension(executable, ".dll")))) : null,
+                    workflowDllSha256 = Environment.GetEnvironmentVariable("ORG_NATIVE_NOTE_CHRONOLOGY") == "1"
+                        ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(
+                            Path.Combine(Path.GetDirectoryName(executable)!, "OrgExplorer.Workflow.dll")))) : null,
                     accepting = false, baselineEligible = false
                 }));
             }
+            noteChronology = NativeNoteChronologyClient.Prepare(executable);
             if (args.Length == 2 && args[1] == "--verify-ui-scale-handoff")
                 return VerifyUiScaleLogicalHandoff(executable);
             if (args.Length == 2 && args[1] == "--verify-cutover-publication")
@@ -60,6 +68,8 @@ internal static partial class Program
                 return VerifyHostedCutoverContracts(executable, DiagnoseImportApplyFeedback);
             if (args.Length == 2 && args[1] == "--diagnose-note-acknowledgment")
                 return VerifyHostedCutoverContracts(executable, DiagnoseNoteAcknowledgment);
+            if (args.Length == 2 && args[1] == "--verify-note-chronology-protocol")
+                return VerifyHostedCutoverContracts(executable, VerifyNoteChronologyProtocol);
             if (args.Length == 2 && args[1] == "--verify-cutover-failure-feedback")
                 return VerifyHostedCutoverContracts(executable, VerifyHostedMutationFeedbackContracts);
             if (args.Length == 2 && args[1] == "--verify-cutover-incoming")
@@ -215,8 +225,20 @@ internal static partial class Program
             }
             catch (Exception error) { text.AppendLine("UI diagnostic capture failed: " + error.Message); }
             File.AppendAllText(diagnostics, text.ToString());
-            process.Kill(true);
-            process.WaitForExit(5000);
+            if (noteChronology is null)
+            {
+                process.Kill(true);
+                process.WaitForExit(5000);
+            }
+            else
+            {
+                try { noteChronology.CaptureTeardown(process.Id); }
+                finally
+                {
+                    process.Kill(true);
+                    process.WaitForExit(5000);
+                }
+            }
         }
         catch (InvalidOperationException) { /* A using-scoped scenario already disposed this process. */ }
     }

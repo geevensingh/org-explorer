@@ -25,7 +25,13 @@ internal static partial class Program
             throw new ArgumentException("Unknown ORG_NOTE_PROBE_MODE.");
         var workspace = Path.Combine(root, "note-acknowledgment");
         using var barrier = new NoteAcknowledgmentCommitBarrier();
-        using var store = ApplicationWorkflow.CreateFileBacked(fileObserver: barrier);
+        var createTrace = windowType.Assembly.GetType("OrgExplorer.Desktop.NativeNoteChronology", throwOnError: true)!
+            .GetMethod("Create", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var traceInitializationStarted = Stopwatch.GetTimestamp();
+        var nativeTrace = (INoteSaveObserver?)createTrace.Invoke(null, null);
+        var traceInitializationMs = Stopwatch.GetElapsedTime(traceInitializationStarted).TotalMilliseconds;
+        using var store = ApplicationWorkflow.CreateFileBacked(fileObserver: nativeTrace is null
+            ? barrier : new NoteProbeObservedFiles(barrier, nativeTrace));
         if (!store.OpenWorkspace(workspace) ||
             !store.ApplyImport(store.PreviewImport("""
                 {"schemaVersion":1,"batchId":"10000000-0000-4000-8000-000000000103",
@@ -103,6 +109,7 @@ internal static partial class Program
         }
         var inputs = new List<object>();
         double typingCompleted = 0;
+        long typingCompletedTimestamp = 0;
         double firstRequestMs;
         string finalWriting = prefix;
         try
@@ -125,6 +132,7 @@ internal static partial class Program
                     index => $"\ncontinued input {index}"));
                 var started = timer.Elapsed.TotalMilliseconds;
                 body.SetValue(finalWriting);
+                typingCompletedTimestamp = Stopwatch.GetTimestamp();
                 var completed = timer.Elapsed.TotalMilliseconds;
                 typingCompleted = completed;
                 inputs.Add(new { input, startedMs = started, completedMs = completed });
@@ -161,6 +169,31 @@ internal static partial class Program
             throw new InvalidOperationException("The controlled negative did not preserve the original during-typing refusal.");
         if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
             throw new InvalidOperationException("The note probe cannot create a native window.");
+        JsonElement? chronology = null;
+        double? snapshotReadMs = null;
+        if (nativeTrace is not null)
+        {
+            var snapshotReadStarted = Stopwatch.GetTimestamp();
+            chronology = (noteChronology ?? throw new InvalidOperationException("Missing actual chronology collector."))
+                .Read(Environment.ProcessId, invisible: true).GetAwaiter().GetResult();
+            snapshotReadMs = Stopwatch.GetElapsedTime(snapshotReadStarted).TotalMilliseconds;
+            File.WriteAllText(Path.Combine(".ci-results", "investigation",
+                $"note-chronology-control-{Environment.ProcessId}-{Guid.NewGuid():N}.json"), chronology.Value.GetRawText());
+            var captured = chronology.Value.GetProperty("events").EnumerateArray()
+                .Select(row => row.Deserialize<NoteSaveObservation>()!).ToArray();
+            var commits = captured.Where(row => row.Phase == "commit-end").ToArray();
+            var submitted = captured.Where(row => row.Phase == "submitted").ToArray();
+            if (!chronology.Value.GetProperty("complete").GetBoolean() || commits.Length == 0 ||
+                commits.Any(commit => !commit.CoveredSubmission || !submitted.Any(request =>
+                    request.SubmissionId == commit.SubmissionId && request.SubmittedGeneration == commit.SubmittedGeneration &&
+                    request.Id == commit.Id && request.Owner == commit.Owner && request.Scope == commit.Scope &&
+                    request.TitleSha256 == commit.TitleSha256 && request.WritingSha256 == commit.WritingSha256)) ||
+                !captured.Any(row => row.Phase == "edit" && row.Id == note.Id &&
+                    row.WritingSha256 == Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(prefix)))))
+                throw new InvalidOperationException("Actual Commit did not bind its exact submitted generation and first request hash.");
+            if ((mode == "pre-commit") != (commits[0].Timestamp > typingCompletedTimestamp))
+                throw new InvalidOperationException("The actual Commit chronology did not distinguish the controlled first-write timing.");
+        }
         var result = new
         {
             mode, nativeWindow = false, accepting = false, note.Id, owner = note.OwnerEmail, title = note.Title,
@@ -168,7 +201,8 @@ internal static partial class Program
             inputs, firstRequestMs, nominalIntervalMs = 250, durablePrefixAtMs = durablePrefixAt,
             acknowledgedAtMs = acknowledgedAt, typingCompletedMs = typingCompleted,
             committedDuringTyping = acknowledgedAt < typingCompleted, cleanButPending,
-            queuedPosts = notifications.QueuedCount, finalIndependentlyVerified = true, trace
+            queuedPosts = notifications.QueuedCount, finalIndependentlyVerified = true, trace,
+            typingCompletedTimestamp, chronology, traceInitializationMs, snapshotReadMs
         };
         Console.WriteLine("NOTE-ACK-DISCRIMINATOR " + JsonSerializer.Serialize(result));
         var output = Path.GetFullPath(Path.Combine(".ci-results", "investigation", "note-acknowledgment"));
@@ -178,6 +212,18 @@ internal static partial class Program
         ClosePublishedCompiledWindow(window);
         if (acknowledgedAt >= typingCompleted)
             throw new InvalidOperationException("NOTE-ACK-DISCRIMINATOR RED: unchanged acknowledgment was not observed during typing.");
+    }
+
+    private sealed class NoteProbeObservedFiles(NoteAcknowledgmentCommitBarrier barrier, INoteSaveObserver trace) : INoteSaveObserver
+    {
+        public NoteSaveObservation? CurrentNotification => trace.CurrentNotification;
+        public void Observe(WorkspaceFileEffect effect) => barrier.Observe(effect);
+        public void ObserveNoteSave(NoteSaveObservation observation) => trace.ObserveNoteSave(observation);
+        public void ObservePhase(WorkspaceStoragePhase phase)
+        {
+            trace.ObservePhase(phase);
+            barrier.ObservePhase(phase);
+        }
     }
 
     public class NoteAcknowledgmentReturnBoundary : DispatchProxy

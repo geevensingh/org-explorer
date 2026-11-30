@@ -20,7 +20,8 @@ public partial class MainWindow : Window
     private readonly HashSet<string> expandedPeople = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TreeViewItem, object> treeRestorers = new();
 
-    public MainWindow() : this(ApplicationWorkflow.CreateFileBacked(new BrowserProfileLinkOpener())) { }
+    public MainWindow() : this(ApplicationWorkflow.CreateFileBacked(new BrowserProfileLinkOpener(),
+        fileObserver: NativeNoteChronology.Create())) { }
 
     internal MainWindow(IApplicationWorkflow application) : this(application, ChooseWorkspaceFolder) { }
 
@@ -54,7 +55,8 @@ public partial class MainWindow : Window
         });
         AttachTeamNotes();
         Photo.PhotoEdited += EditPersonPhoto;
-        workflow.WorkspaceChanged += (_, _) => Dispatcher.BeginInvoke(() =>
+        if (application.NoteSaveObserver is { } noteObserver) InitializeObservedNoteRefresh(noteObserver);
+        else workflow.WorkspaceChanged += (_, _) => Dispatcher.BeginInvoke(() =>
         {
             if (workPending)
             {
@@ -69,6 +71,43 @@ public partial class MainWindow : Window
             else RefreshExternalWorkspace();
         });
         InitializeExit();
+    }
+
+    private void InitializeObservedNoteRefresh(INoteSaveObserver observer)
+    {
+        workflow.WorkspaceChanged += (_, _) =>
+        {
+            var notification = observer?.CurrentNotification;
+            void Trace(string phase)
+            {
+                if (notification is not null)
+                    observer!.ObserveNoteSave(notification with
+                    {
+                        Phase = phase, Timestamp = System.Diagnostics.Stopwatch.GetTimestamp(),
+                        ThreadId = Environment.CurrentManagedThreadId
+                    });
+            }
+            Trace("window-refresh-posted");
+            Dispatcher.BeginInvoke(() =>
+            {
+                Trace("window-refresh-start");
+                try
+                {
+                    if (workPending)
+                    {
+                        externalRefreshPending = true;
+                        if (workflow.LocalSave.EditsPaused)
+                        {
+                            PersonNotes.RefreshExternalWorkspace();
+                            TeamNotes.RefreshExternalWorkspace();
+                            ShowStatus();
+                        }
+                    }
+                    else RefreshExternalWorkspace();
+                }
+                finally { Trace("window-refresh-end"); }
+            });
+        };
     }
     private static string? ChooseWorkspaceFolder(Window owner)
     {

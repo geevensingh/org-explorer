@@ -30,6 +30,61 @@ owner returns reopen Read; pending/failed writing returns Edit with its exact
 owner, identity, draft and error. The native journeys retain both-scope reading,
 historical context and independently reopened writing assertions.
 
+## Opt-in native note chronology investigation
+
+The manual scale workflow's `native_note_chronology` input defaults to false and
+requires the exclusive `native_failure_probe_nonce` diagnostic route. It retains
+the same-source/current-attempt successful prefix, actual snapshot handoff and
+tail dependency. A failed prefix stays failed and skips tail; no replacement is
+collected. Diagnostic results are never accepting, baseline-eligible or
+release-eligible. The original 21 requests, six continued inputs, final-input
+completion oracle and 900/660/180-second limits remain unchanged.
+
+Both explicit environment flags (`ORG_NATIVE_NOTE_CHRONOLOGY=1` and
+`ORG_NATIVE_FAILURE_PROBE=1`), a valid bounded nonce, source/run/attempt and the
+original deadline are required before hashing, ring allocation or pipe/thread
+creation. Default-empty factory/client guards allocate nothing after warmup.
+The actor retains at most 4,096 bodyless events and 64 bounded binding entries
+per category. It records existing edit/submission, successful SQLite Commit,
+return, generation retirement and queued/delivered notification boundaries,
+without new workspace/note/status getters, UIA reads or per-event files.
+Unknown current-generation/retained state is null rather than copied stale state.
+Only a matching admitted submission and storage phase can attribute a Commit;
+direct public saves without that submission are explicitly uncovered.
+
+Collection is **teardown-only**, immediately before existing Kill cleanup,
+including successful scenario teardown. Normal Close and Kill/wait behavior are
+unchanged. A current-user-only pipe admits one bounded `snapshot {nonce}` request
+and no mutating commands. The kernel server PID, source/run/attempt/nonce/cwd,
+loaded Desktop/Workflow DLL hashes, collector harness DLL hash, actor executable
+hash and common QPC frequency are checked independently. The response is bounded
+to 4 MiB. Connect/read/output cancellation uses the smaller of two seconds and
+the original remaining budget; actual elapsed cancellation/serialization time
+is reported, not assumed exact wall-clock preemption.
+
+Capture-trigger and pre-Kill timestamps remain separate from the raw scenario
+and worker verdict. Missing, malformed, timed-out, overflowed or mismatched
+captures are incomplete, never proof of zero events or an absent Commit.
+First-request coverage requires exact scope/owner/id/title/request hashes,
+admitted generation and paired Commit boundaries, under the preserved
+append-only input sequence. Native typing time is anchored to QPC only after
+the original completion timestamp; comparisons within that anchor interval
+remain uncertain. Pending feedback alone does not locate physical Commit.
+Commit begin/end observations bracket the successful storage call, with hooks
+and scheduling included. An interval overlapping typing completion is not proof
+that physical Commit itself was late.
+
+`--verify-note-chronology-protocol` exercises the actual invisible endpoint's
+default guards, binding refusals, overflow, read-only verb and single-request
+contracts. `--diagnose-note-acknowledgment`, with `ORG_NOTE_PROBE_MODE` set to
+`continuous`, `after-input`, `pre-commit`, `post-return` or `queued-feedback`,
+compares exact independent SQLite writing with the unchanged acknowledgment
+oracle. Controlled negatives exit nonzero. Paired flag-off/on attempts report
+initialization, request/acknowledgment, recording intervals and snapshot costs;
+these measurements and mechanism controls are not hosted attribution or native
+acceptance. Preserve earlier attempts and distinguish local fixture source
+stamps from frozen hosted source/binary identity.
+
 ## Running required desktop suites
 
 On that authorized desktop, the required command is:

@@ -39,6 +39,22 @@ try {
     function Save-Marker($Value) { "DEBUG-native-failure-probe-executed $($Value | ConvertTo-Json -Compress)" | Set-Content $log }
     Save-Marker $marker
     $null = Assert-NativeFailureProbeMarker @arguments
+    [IO.File]::WriteAllBytes([IO.Path]::ChangeExtension($product, '.dll'), [byte[]](7, 8, 9))
+    [IO.File]::WriteAllBytes("$directory\OrgExplorer.Workflow.dll", [byte[]](10, 11, 12))
+    $chronologyMarker = $marker.Clone()
+    $chronologyMarker.noteChronology = $true
+    $chronologyMarker.desktopDllSha256 = (Get-FileHash ([IO.Path]::ChangeExtension($product, '.dll'))).Hash
+    $chronologyMarker.workflowDllSha256 = (Get-FileHash "$directory\OrgExplorer.Workflow.dll").Hash
+    Save-Marker $chronologyMarker
+    $null = Assert-NativeFailureProbeMarker @arguments -Chronology
+    foreach ($field in @('noteChronology', 'desktopDllSha256', 'workflowDllSha256')) {
+        $bad = $chronologyMarker.Clone(); $bad.Remove($field)
+        Save-Marker $bad
+        Refuses { Assert-NativeFailureProbeMarker @arguments -Chronology }
+    }
+    $bad = $chronologyMarker.Clone(); $bad.workflowDllSha256 = '0' * 64
+    Save-Marker $bad
+    Refuses { Assert-NativeFailureProbeMarker @arguments -Chronology }
     foreach ($change in @(
         @{ nonce = 'different-probe' }, @{ revision = ('b' * 40) }, @{ runId = '124' },
         @{ runAttempt = '2' }, @{ selector = '--ui-scale-tail' }, @{ workingDirectory = $directory },
@@ -58,11 +74,12 @@ try {
     'DEBUG-native-failure-probe-executed {' | Set-Content $log
     Refuses { Assert-NativeFailureProbeMarker @arguments }
     $savedEnvironment = @{}
-    foreach ($name in @('GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')) {
+    foreach ($name in @('GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'ORG_NATIVE_NOTE_CHRONOLOGY')) {
         $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
     }
     try {
         $env:GITHUB_SHA = $revision; $env:GITHUB_RUN_ID = '123'; $env:GITHUB_RUN_ATTEMPT = '1'
+        $env:ORG_NATIVE_NOTE_CHRONOLOGY = ''
         $run = 'run-' + ('a' * 32)
         New-Item -ItemType Directory -Path "$directory\$run" | Out-Null
         $report = @{ runDirectory = $run; outcome = 'failure'; failure = 'Original note predicate refused.' }
@@ -80,6 +97,67 @@ try {
         $envelope = Get-Content "$directory\native-failure-probe-envelope.json" -Raw | ConvertFrom-Json
         if ($envelope.executedMarkerVerified -or $envelope.rawWorkerOutcome -cne 'failure' -or
             (Get-FileHash "$directory\result.json").Hash -cne $originalHash) { throw 'Missing marker lost the raw failure.' }
+        $env:ORG_NATIVE_NOTE_CHRONOLOGY = '1'
+        $chronologyMarker | ConvertTo-Json | Set-Content "$directory\$run\native-failure-probe-marker.json"
+        $events = @(); $requests = @()
+        foreach ($index in 1..21) {
+            $id = [guid]::NewGuid().ToString(); $submission = [guid]::NewGuid().ToString()
+            $phase = [guid]::NewGuid().ToString()
+            $title = "Exact title $index"
+            $titleHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($title)))
+            $row = @{ Scope = 1; Id = $id; Owner = 'owner@example.com'; TitleSha256 = $titleHash
+                WritingSha256 = ('C' * 64); CurrentGeneration = 3; SubmittedGeneration = 3
+                SubmissionId = $submission; StoragePhaseId = $phase; CoveredSubmission = $true }
+            foreach ($kind in @('edit', 'submitted', 'commit-begin', 'commit-end')) {
+                $item = $row.Clone(); $item.Phase = $kind; $events += $item
+            }
+            $requests += @{ scope = 1; id = $id; ownerEmail = 'owner@example.com'; title = $title; requestSha256 = ('C' * 64) }
+        }
+        $snapshot = @{ protocol = 1; nonce = $nonce; revision = $revision; runId = '123'; runAttempt = '1'
+            processId = 42; workingDirectory = $root; timestampFrequency = [Diagnostics.Stopwatch]::Frequency
+            snapshotTimestamp = [Diagnostics.Stopwatch]::GetTimestamp(); capacity = 4096; events = $events
+            desktopDllSha256 = $chronologyMarker.desktopDllSha256; workflowDllSha256 = $chronologyMarker.workflowDllSha256
+            actorExeSha256 = $marker.productExeSha256; complete = $true; overflow = 0; bindingFailures = 0
+            accepting = $false; baselineEligible = $false; releaseEligible = $false }
+        $capture = @{ complete = $true; processId = 42; collectorHarnessDllSha256 = $marker.harnessSha256; snapshot = $snapshot
+            captureTriggerStage = 'existing-StopApplication-pre-Kill'; kernelServerProcessId = 42
+            captureStartedTimestamp = 1; snapshotReceivedTimestamp = $snapshot.snapshotTimestamp + 1 }
+        $capturePath = "$directory\$run\native-note-chronology-42.json"
+        $latencyPath = "$directory\$run\note-latency-rich-test-executable.json"
+        function Check-Coverage($Value, $Inputs, [bool]$Expected) {
+            Remove-Item -LiteralPath "$directory\native-failure-probe-envelope.json" -ErrorAction SilentlyContinue
+            $Value | ConvertTo-Json -Depth 12 | Set-Content $capturePath
+            @{ localDurability = @{ acknowledgmentReadProbes = @($Inputs) } } | ConvertTo-Json -Depth 8 | Set-Content $latencyPath
+            Write-NativeFailureProbeEnvelope -ResultsDirectory $directory -Worker prefix -Nonce $nonce
+            $result = Get-Content "$directory\native-failure-probe-envelope.json" -Raw | ConvertFrom-Json
+            if ($result.noteChronologyNoteCoverageComplete -ne $Expected -or $result.rawWorkerOutcome -cne 'failure' -or
+                (Get-FileHash "$directory\result.json").Hash -cne $originalHash) { throw 'Chronology inferred unmatched coverage or changed the original failure.' }
+        }
+        Check-Coverage $capture $requests $true
+        foreach ($field in @('Scope', 'Owner', 'TitleSha256', 'WritingSha256', 'SubmittedGeneration', 'SubmissionId')) {
+            $changed = $capture | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            $changed.snapshot.events[3].$field = $(if ($field -in @('Scope', 'SubmittedGeneration')) { 0 } else { 'mismatch' })
+            Check-Coverage $changed $requests $false
+        }
+        $changed = $capture | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+        $changed.snapshot.events = @($changed.snapshot.events | Where-Object { $_.SubmissionId -cne $events[0].SubmissionId -or $_.Phase -cne 'submitted' })
+        Check-Coverage $changed $requests $false
+        $changed.snapshot.events = @($changed.snapshot.events | Where-Object { $_.SubmissionId -cne $events[0].SubmissionId -or $_.Phase -cne 'commit-begin' })
+        Check-Coverage $changed $requests $false
+        Check-Coverage $capture @() $false
+        Check-Coverage $capture @($requests[0]) $false
+        Check-Coverage $capture (@($requests[0]) * 21) $false
+        '{' | Set-Content $capturePath
+        Remove-Item -LiteralPath "$directory\native-failure-probe-envelope.json"
+        Write-NativeFailureProbeEnvelope -ResultsDirectory $directory -Worker prefix -Nonce $nonce
+        $broken = Get-Content "$directory\native-failure-probe-envelope.json" -Raw | ConvertFrom-Json
+        if ($broken.noteChronologyTransportComplete -or $broken.noteChronologyNoteCoverageComplete) { throw 'Malformed snapshot was complete.' }
+        $capture | ConvertTo-Json -Depth 12 | Set-Content $capturePath
+        '{' | Set-Content $latencyPath
+        Remove-Item -LiteralPath "$directory\native-failure-probe-envelope.json"
+        Write-NativeFailureProbeEnvelope -ResultsDirectory $directory -Worker prefix -Nonce $nonce
+        $broken = Get-Content "$directory\native-failure-probe-envelope.json" -Raw | ConvertFrom-Json
+        if ($broken.noteChronologyNoteCoverageComplete) { throw 'Malformed native request record was covered.' }
     } finally {
         foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
     }
