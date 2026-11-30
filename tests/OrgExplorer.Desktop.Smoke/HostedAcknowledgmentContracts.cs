@@ -14,6 +14,7 @@ internal static partial class Program
 {
     private static void VerifyHostedAcknowledgmentContract(Type windowType, string root)
     {
+        VerifyCommittedReceiptRefresh(windowType, root);
         VerifyRequestScopedNoteReceipt(windowType, root);
         var workspace = Path.Combine(root, "acknowledgment-workspace");
         var transport = Path.Combine(root, "acknowledgment-snapshots");
@@ -177,6 +178,97 @@ internal static partial class Program
         Console.WriteLine("PASS: actual provider input cannot acknowledge before held Commit and exact durable success can be observed without Pending or a retired word order after real SyncNow. Publication feedback remains unchanged; exact owner/request independently reopened; no native UI.");
     }
 
+    private static void VerifyCommittedReceiptRefresh(Type windowType, string root)
+    {
+        foreach (var scope in new[] { NoteScope.Person, NoteScope.Team })
+        {
+            var workspace = Path.Combine(root, "receipt-cache-" + scope);
+            using var store = ApplicationWorkflow.CreateFileBacked();
+            if (!store.OpenWorkspace(workspace) ||
+                !store.ApplyImport(store.PreviewImport("""
+                    {"schemaVersion":1,"batchId":"10000000-0000-4000-8000-000000000104",
+                     "observedAt":"2026-11-01T17:00:00Z","people":[
+                     {"email":"owner@example.com","displayName":"Owner","managerEmail":null},
+                     {"email":"other@example.com","displayName":"Other","managerEmail":"owner@example.com"}]}
+                    """).Id))
+                throw new InvalidOperationException(store.Status);
+            var first = store.SaveNoteDraft(store.BeginNoteDraft(scope, "owner@example.com")!,
+                "Original title", "# Original committed writing")!;
+            var other = store.SaveNoteDraft(store.BeginNoteDraft(scope, "other@example.com")!,
+                first.Title, first.Markdown)!;
+            var forwarded = DispatchProxy.Create<IApplicationWorkflow, HeldAcceptedNoteReturn>();
+            var observed = (HeldAcceptedNoteReturn)(object)forwarded;
+            using var entered = observed.Entered;
+            using var release = observed.Release;
+            observed.Inner = store;
+            using var model = new WorkspaceViewModel(forwarded);
+            var controlType = windowType.Assembly.GetType($"OrgExplorer.Desktop.{scope}NotesControl", throwOnError: true)!;
+            var surface = (UserControl)Activator.CreateInstance(controlType)!;
+            controlType.GetMethod("Attach")!.Invoke(surface, [model, (Action)(() => { })]);
+            void Open(string? owner) => controlType.GetMethod("OpenPerson")!.Invoke(surface, [owner]);
+            void Refresh() => controlType.GetMethod("RefreshExternalWorkspace")!.Invoke(surface, null);
+            void AssertReceipt(NoteDraft? expected)
+            {
+                if (AutomationProperties.GetHelpText(surface) != (expected?.AcceptedWritingFingerprint ?? ""))
+                    throw new InvalidOperationException($"{scope} receipt survived a changed writing, owner, note or empty context.");
+            }
+            void AssertCached()
+            {
+                var captures = observed.NoteBaseCaptures;
+                for (var index = 0; index < 4; index++) Refresh();
+                if (observed.NoteBaseCaptures != captures)
+                    throw new InvalidOperationException($"{scope} unchanged committed refresh recaptured its immutable base.");
+            }
+            Open(first.OwnerEmail);
+            AssertReceipt(first);
+            AssertCached();
+            first = store.SaveNoteDraft(first, "Changed title", first.Markdown)!;
+            Refresh();
+            AssertReceipt(first);
+            AssertCached();
+            first = store.SaveNoteDraft(first, first.Title, "# Changed committed writing")!;
+            Refresh();
+            AssertReceipt(first);
+            AssertCached();
+            Open(other.OwnerEmail);
+            AssertReceipt(other);
+            Open(null);
+            AssertReceipt(null);
+            Open(first.OwnerEmail);
+            AssertReceipt(first);
+            var second = store.SaveNoteDraft(store.BeginNoteDraft(scope, first.OwnerEmail)!,
+                first.Title, first.Markdown)!;
+            controlType.GetMethod("OpenNote")!.Invoke(surface, [second.Id]);
+            AssertReceipt(second);
+            AssertCached();
+            var beforeReopen = observed.NoteBaseCaptures;
+            if (!model.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly) ||
+                !model.OpenOwnedNotes(scope, first.OwnerEmail) || !model.OpenOwnedNote(scope, second.Id))
+                throw new InvalidOperationException(model.Status);
+            Refresh();
+            AssertReceipt(second);
+            if (observed.NoteBaseCaptures == beforeReopen)
+                throw new InvalidOperationException("Reopening the same Workspace reused the previous presentation receipt lifetime.");
+            AssertCached();
+            model.UpdateNoteDraft(scope, second.Id, "", "# Rejected newer writing");
+            PumpUntil(() => model.GetRetainedNoteDraft(scope, second.Id)?.Error is not null);
+            Refresh();
+            AssertReceipt(null);
+            model.DiscardUnsavedChanges(second.Id);
+            Refresh();
+            AssertReceipt(second);
+            AssertCached();
+            using var independent = ApplicationWorkflow.CreateFileBacked();
+            if (!independent.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly) ||
+                independent.BeginNoteDraft(scope, first.OwnerEmail, first.Id)?.AcceptedWritingFingerprint != first.AcceptedWritingFingerprint ||
+                independent.BeginNoteDraft(scope, first.OwnerEmail, second.Id)?.AcceptedWritingFingerprint != second.AcceptedWritingFingerprint ||
+                independent.BeginNoteDraft(scope, other.OwnerEmail, other.Id)?.AcceptedWritingFingerprint != other.AcceptedWritingFingerprint ||
+                surface.IsVisible || PresentationSource.FromVisual(surface) is not null)
+                throw new InvalidOperationException("Receipt refresh must preserve independently reopened owner writing without native UI.");
+            Console.WriteLine($"PASS: {scope} committed receipt is reused only for unchanged writing in the same presentation/Workspace lifetime; title/body/owner/note/empty/reopen invalidation independently verified.");
+        }
+    }
+
     private static void VerifyRequestScopedNoteReceipt(Type windowType, string root)
     {
         foreach (var scope in new[] { NoteScope.Person, NoteScope.Team })
@@ -216,6 +308,14 @@ internal static partial class Program
             Note<TabControl>("Views").SelectedItem = Note<TabItem>("EditTab");
             var body = (IValueProvider)UIElementAutomationPeer.CreatePeerForElement(Note<TextBox>("MarkdownEditor"))!
                 .GetPattern(PatternInterface.Value)!;
+            var captures = acceptedReturn.NoteBaseCaptures;
+            var committedReceipt = AutomationProperties.GetHelpText(surface);
+            for (var refresh = 0; refresh < 4; refresh++)
+                surface.GetType().GetMethod("RefreshExternalWorkspace")!.Invoke(surface, null);
+            if (acceptedReturn.NoteBaseCaptures != captures ||
+                AutomationProperties.GetHelpText(surface) != committedReceipt ||
+                committedReceipt != note.AcceptedWritingFingerprint)
+                throw new InvalidOperationException("Unchanged committed note refresh recaptured and rehashed its accepted writing.");
             const string prefix = "# First accepted request";
             const string final = "# First accepted request\nNewer pending writing";
             var acknowledgment = new NoteCommitAcknowledgment(scope, note.Id, note.OwnerEmail, note.Title, prefix,
@@ -342,10 +442,13 @@ internal static partial class Program
     {
         internal IApplicationWorkflow Inner = null!;
         internal bool Armed;
+        internal int NoteBaseCaptures;
         internal ManualResetEventSlim Entered { get; } = new();
         internal ManualResetEventSlim Release { get; } = new();
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
+            if (method!.Name == nameof(IApplicationWorkflow.BeginNoteDraft))
+                Interlocked.Increment(ref NoteBaseCaptures);
             object? result;
             try { result = method!.Invoke(Inner, args); }
             catch (TargetInvocationException error) when (error.InnerException is not null)

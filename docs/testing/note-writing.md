@@ -350,6 +350,11 @@ wrong-owner absence after release. These invisible checks never show a window or
 create an HWND; they establish provenance/race semantics, not hosted rendering
 or native latency acceptance. Unknown-outcome storage/recovery cases remain
 required independently.
+The same selection proves repeated unchanged committed-note refreshes do not
+recapture and rehash the full writing. Both scopes invalidate their single
+presentation cache on changed title/body, note/owner, empty selection or reopened
+Workspace lifetime; retained autosave always reads its current accepted Basis
+directly. Independent public reopens verify the committed owner writing.
 
 The pending-observation cancellation fixture holds the actual admitted app
 transaction before Commit through cancellation; a competing SQLite writer
