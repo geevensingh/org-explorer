@@ -147,7 +147,7 @@ public sealed partial class ApplicationWorkflow
         { SupportsNonblockingNoteAutosave = true };
     }
 
-    private static void ValidateAcceptedSource(JsonElement source)
+    private static void ValidateAcceptedSource(JsonElement source, CancellationToken cancellationToken = default)
     {
         var (_, _, records) = ValidateImportEnvelope(source, "Accepted batch", workspaceSource: true);
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -155,6 +155,7 @@ public sealed partial class ApplicationWorkflow
         {
             var email = ValidateImportRecord(record, "Accepted batch Person");
             if (!keys.Add(email)) throw new FormatException("Accepted batch: duplicate Person identity.");
+            cancellationToken.ThrowIfCancellationRequested();
         }
     }
 
@@ -175,7 +176,7 @@ public sealed partial class ApplicationWorkflow
         return person;
     }
 
-    private static void ValidateAcceptedBatch(string id, AcceptedBatch? batch)
+    private static void ValidateAcceptedBatch(string id, AcceptedBatch? batch, CancellationToken cancellationToken = default)
     {
         if (!Guid.TryParseExact(id, "D", out _) || batch is null ||
             batch.Fingerprint is null || !Regex.IsMatch(batch.Fingerprint, "^[A-F0-9]{64}$") ||
@@ -184,7 +185,7 @@ public sealed partial class ApplicationWorkflow
             !Guid.TryParse(batchId.GetString(), out var sourceId) || sourceId.ToString() != id ||
             batch.AppliedAt == default || batch.AppliedAt.Offset != TimeSpan.Zero)
             throw new FormatException("Invalid accepted batch identity, source evidence, fingerprint, or application time.");
-        ValidateAcceptedSource(batch.Source);
+        ValidateAcceptedSource(batch.Source, cancellationToken);
     }
 
     private static void RejectWorkspaceLink(string path, bool allowMissing = false)

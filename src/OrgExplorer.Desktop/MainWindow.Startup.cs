@@ -12,6 +12,7 @@ public partial class MainWindow
     private string? startupRestorePath;
     private string? startupRestoreError;
     private (string Path, WorkspaceOpenMode Mode)? failedWorkspaceOpen;
+    private bool workspaceOpenCancelled;
 
     private async Task RestoreStartupWorkspaceAsync()
     {
@@ -97,11 +98,24 @@ public partial class MainWindow
     private void ShowWorkspaceOpenOutcome(string path, WorkspaceOpenMode mode, bool opened, string? failure = null)
     {
         failedWorkspaceOpen = opened ? null : (path, mode);
+        workspaceOpenCancelled = !opened && failure is null &&
+            workflow.Opening is { Outcome: WorkspaceOpeningOutcome.Cancelled } cancelled &&
+            cancelled.Path == path && cancelled.Mode == mode;
         if (opened)
         {
             startupRestorePath = null;
             startupRestoreError = null;
             WorkspaceOpeningFailureEvidence.Text = "";
+        }
+        else if (workspaceOpenCancelled)
+        {
+            startupRestorePath = path;
+            startupRestoreError = $"Opening cancelled: {Path.GetFileName(Path.TrimEndingDirectorySeparator(path))}\n" +
+                $"Location: {path}\nOpen this Workspace again when ready. " +
+                "The remembered Workspace is unchanged. No previous Workspace was automatically reopened.";
+            WorkspaceOpeningFailureEvidence.Text = "";
+            SettingsPanel.Visibility = Visibility.Visible;
+            SettingsScroll.ScrollToTop();
         }
         else
         {
@@ -133,7 +147,9 @@ public partial class MainWindow
             .Where(text => !string.IsNullOrEmpty(text)));
         WorkspaceStartupPanel.Visibility = WorkspaceStartupStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         RetryStartupWorkspaceButton.Visibility = startupRestorePath is null ? Visibility.Collapsed : Visibility.Visible;
-        WorkspaceOpeningFailureDetails.Visibility = failedWorkspaceOpen is null ? Visibility.Collapsed : Visibility.Visible;
+        RetryStartupWorkspaceButton.Content = workspaceOpenCancelled ? "Open again" : "Retry";
+        WorkspaceOpeningFailureDetails.Visibility = failedWorkspaceOpen is null || workspaceOpenCancelled
+            ? Visibility.Collapsed : Visibility.Visible;
         RetryStartupWorkspaceButton.IsEnabled = ChooseAnotherWorkspaceButton.IsEnabled =
             !workPending && !openingViewPending && !updateHandoffPending && workflow.LocalSave.OutstandingRequests == 0;
     }

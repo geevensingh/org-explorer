@@ -84,7 +84,7 @@ public sealed partial class ApplicationWorkflow
                 "Editing is paused; browsing remains available. Reconcile before retrying. " + error.Message +
                 (diagnostic is null ? "" : "\n" + diagnostic));
 
-    private bool ReconcileLocalWriteEvidence()
+    private bool ReconcileLocalWriteEvidence(CancellationToken cancellationToken = default)
     {
         var stage = "enumerate";
         string? receipt = null;
@@ -99,6 +99,7 @@ public sealed partial class ApplicationWorkflow
                 receipt = Path.GetFileName(path);
                 handle = null;
                 acquired = false;
+                cancellationToken.ThrowIfCancellationRequested();
                 primaryFailure = null;
                 primaryStage = null;
                 stage = "inspect-path";
@@ -160,6 +161,7 @@ public sealed partial class ApplicationWorkflow
                 $"Receipt reconciliation: receipt-stage={failureStage}; managed-receipt-handle={lifetime}; " +
                 $"hresult=0x{failure.HResult:X8}; origin={origin}; receipt={receipt ?? "unavailable"}; process={Environment.ProcessId}. " +
                 "Handle state is a non-atomic observation after failure, not historical ownership proof." + cleanup);
+            if (cancellationToken.IsCancellationRequested) throw;
             return false;
         }
     }

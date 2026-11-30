@@ -82,6 +82,7 @@ public partial interface IApplicationWorkflow : IDisposable
     string Status { get; }
     bool OpenWorkspace(string path);
     bool OpenWorkspace(string path, WorkspaceOpenMode mode);
+    bool CancelWorkspaceOpening(Guid attemptId);
     ImportPreview PreviewImport(string json);
     ImportPreview PreviewImportFile(string path);
     bool ApplyImport(Guid previewId);
@@ -195,6 +196,19 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
     }
 
     private int openingActive;
+    private readonly object openingGate = new();
+    private CancellationTokenSource? openingCancellation;
+    public bool CancelWorkspaceOpening(Guid attemptId)
+    {
+        lock (openingGate)
+        {
+            if (Opening is not { Outcome: WorkspaceOpeningOutcome.Opening, CanCancel: true } current ||
+                current.AttemptId != attemptId || openingCancellation is null) return false;
+            openingCancellation.Cancel();
+            PublishOpening(current with { CanCancel = false, CancellationRequested = true });
+            return true;
+        }
+    }
     private WorkspaceOpening? opening;
     public WorkspaceOpening? Opening => Volatile.Read(ref opening);
     public event EventHandler? WorkspaceOpeningChanged;
@@ -207,19 +221,25 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
 
     private void AdvanceOpening(WorkspaceOpeningStep next)
     {
-        if (Opening is not { Outcome: WorkspaceOpeningOutcome.Opening } current) return;
-        PublishOpening(current with { Step = next,
-            CompletedSteps = Array.AsReadOnly(current.CompletedSteps.Append(current.Step).ToArray()) });
+        lock (openingGate)
+        {
+            if (Opening is not { Outcome: WorkspaceOpeningOutcome.Opening } current) return;
+            PublishOpening(current with { Step = next,
+                CompletedSteps = Array.AsReadOnly(current.CompletedSteps.Append(current.Step).ToArray()) });
+        }
     }
 
     private void FinishOpening(WorkspaceOpeningOutcome outcome, string? error = null,
         string? failureReason = null, string? technicalDetails = null)
     {
-        if (Opening is not { Outcome: WorkspaceOpeningOutcome.Opening } current) return;
-        PublishOpening(current with { Outcome = outcome, Error = error,
-            FailureReason = failureReason, TechnicalDetails = technicalDetails,
-            CompletedSteps = outcome == WorkspaceOpeningOutcome.Ready
-                ? Array.AsReadOnly(current.CompletedSteps.Append(current.Step).ToArray()) : current.CompletedSteps });
+        lock (openingGate)
+        {
+            if (Opening is not { Outcome: WorkspaceOpeningOutcome.Opening } current) return;
+            PublishOpening(current with { Outcome = outcome, Error = error, CanCancel = false,
+                FailureReason = failureReason, TechnicalDetails = technicalDetails,
+                CompletedSteps = outcome == WorkspaceOpeningOutcome.Ready
+                    ? Array.AsReadOnly(current.CompletedSteps.Append(current.Step).ToArray()) : current.CompletedSteps });
+        }
     }
 
     private bool OpenWorkspaceCore(string path, WorkspaceOpenMode mode)
@@ -227,7 +247,13 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
         if (disposed) return Fail("The Workspace workflow is closed.");
         if (HasUnsavedProfiles)
             return Fail("Unsaved profile: Save, Discard or Stay before switching Workspaces.");
-        PublishOpening(new(Guid.NewGuid(), path, mode, WorkspaceOpeningStep.Checking, []));
+        using var cancellation = new CancellationTokenSource();
+        lock (openingGate)
+        {
+            openingCancellation = cancellation;
+            PublishOpening(new(Guid.NewGuid(), path, mode, WorkspaceOpeningStep.Checking, [])
+                { CanCancel = mode == WorkspaceOpenMode.ExistingOnly && !memory });
+        }
         CancelProfileEdit();
         lock (profileDraftGate) localProfileEdits.Clear();
         workspaceCurrent = false;
@@ -263,7 +289,8 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
             if (localSqlite)
             {
                 var create = mode == WorkspaceOpenMode.OpenOrCreate && !Directory.EnumerateFileSystemEntries(fullPath).Any();
-                OpenLocalSqlite(create, openingAttempt: true);
+                ObserveStoragePhase("local-sqlite-open", () =>
+                    OpenLocalSqlite(create, openingAttempt: true, cancellationToken: cancellation.Token));
                 Status = localWalFault?.Message ?? (create
                     ? "SQLite Workspace created and saved locally."
                     : "Local SQLite Workspace opened.");
@@ -277,20 +304,26 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
             FinishOpening(WorkspaceOpeningOutcome.Ready);
             return true;
         }
+        catch (OperationCanceledException ex) when (ex.CancellationToken == cancellation.Token &&
+            cancellation.IsCancellationRequested)
+        {
+            ClearUnopenedWorkspace();
+            workspace = null;
+            revision = null;
+            localSqlite = false;
+            synchronization = new(false);
+            localAncestry = [];
+            localResolvedRevisions = [];
+            joiningWorkspace = false;
+            compatibility = new(WorkspaceCompatibilityState.NotOpened, "Opening cancelled. Open this Workspace again from Settings.");
+            Status = "Opening cancelled.";
+            FinishOpening(WorkspaceOpeningOutcome.Cancelled);
+            return false;
+        }
         catch (Exception ex) when (StorageError(ex))
         {
             MarkCompatibilityFailure(ex);
-            people.Clear();
-            favoriteOrder = [];
-            batches.Clear();
-            profileHistory.Clear();
-            historicalTeamContexts.Clear();
-            personNotes.Clear();
-            teamNotes.Clear();
-            teamNoteConfirmations.Clear();
-            teamContextRevisions.Clear();
-            photos.Clear();
-            InvalidateProjections();
+            ClearUnopenedWorkspace();
             var failed = Fail("Workspace could not be opened: " + ex.Message);
             // Storage messages may contain private record values. Diagnostics retain the type/code only.
             FinishOpening(WorkspaceOpeningOutcome.Failed, $"{ex.GetType().Name} (0x{ex.HResult:X8})",
@@ -300,7 +333,24 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
         finally
         {
             FinishOpening(WorkspaceOpeningOutcome.Failed, "Opening did not complete.");
+            lock (openingGate) openingCancellation = null;
         }
+    }
+
+    private void ClearUnopenedWorkspace()
+    {
+        workspaceCurrent = false;
+        people.Clear();
+        favoriteOrder = [];
+        batches.Clear();
+        profileHistory.Clear();
+        historicalTeamContexts.Clear();
+        personNotes.Clear();
+        teamNotes.Clear();
+        teamNoteConfirmations.Clear();
+        teamContextRevisions.Clear();
+        photos.Clear();
+        InvalidateProjections();
     }
 
     public ImportPreview PreviewImport(string json)
@@ -559,10 +609,11 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
         }
     }
     private static bool StorageError(Exception ex) => ex is IOException or UnauthorizedAccessException or JsonException or FormatException or ArgumentException or Microsoft.Data.Sqlite.SqliteException;
-    private static void ValidateGraph(Dictionary<string, PersonProfile> proposed)
+    private static void ValidateGraph(Dictionary<string, PersonProfile> proposed, CancellationToken cancellationToken = default)
     {
         foreach (var person in proposed.Values)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (person.ManagerEmail is { } manager)
             {
                 if (!proposed.TryGetValue(manager, out var ancestor))
@@ -579,6 +630,7 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
             var current = person;
             while (!complete.Contains(current.Email))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!path.Add(current.Email))
                     throw new FormatException($"{person.Email}.managerEmail: active reporting cycle or self-reporting.");
                 if (current.ManagerEmail is null) break;

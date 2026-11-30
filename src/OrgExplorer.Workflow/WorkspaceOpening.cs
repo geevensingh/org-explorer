@@ -1,12 +1,14 @@
 namespace OrgExplorer.Workflow;
 
 public enum WorkspaceOpeningStep { Checking, Creating, Reading, Preparing }
-public enum WorkspaceOpeningOutcome { Opening, Ready, Failed }
+public enum WorkspaceOpeningOutcome { Opening, Ready, Failed, Cancelled }
 
 public sealed record WorkspaceOpening(Guid AttemptId, string Path, WorkspaceOpenMode Mode,
     WorkspaceOpeningStep Step, IReadOnlyList<WorkspaceOpeningStep> CompletedSteps,
     WorkspaceOpeningOutcome Outcome = WorkspaceOpeningOutcome.Opening, string? Error = null)
 {
+    public bool CanCancel { get; init; }
+    public bool CancellationRequested { get; init; }
     public string? FailureReason { get; init; }
     public string? TechnicalDetails { get; init; }
 
@@ -22,12 +24,17 @@ public sealed record WorkspaceOpening(Guid AttemptId, string Path, WorkspaceOpen
 
 public sealed record WorkspaceOpeningPresentation(WorkspaceOpening Attempt, TimeSpan Elapsed)
 {
+    public string Heading => Attempt.CancellationRequested ? "Cancelling..." : "Opening workspace";
+    public string SafeStopMessage => Attempt.CancellationRequested
+        ? "Waiting for current work and local resources to stop safely. Opening has not finished." : "";
+    public bool ShowCancel => Attempt.CanCancel || Attempt.CancellationRequested;
     public bool IsTakingLonger => Attempt.Outcome == WorkspaceOpeningOutcome.Opening &&
         Elapsed >= TimeSpan.FromSeconds(10);
     public string CurrentStep => WorkspaceOpening.Describe(Attempt.Step);
     public string CompletedSteps => string.Join("\n", Attempt.CompletedSteps.Select(WorkspaceOpening.Describe));
     public string ElapsedText => $"Elapsed: {Math.Floor(Elapsed.TotalSeconds * 10) / 10:F1} seconds";
     public string Diagnostics => $"Workspace: {Attempt.Path}\nAttempt: {Attempt.AttemptId}\nMode: {Attempt.Mode}\n" +
-        $"Outcome: {Attempt.Outcome}\nCurrent step: {CurrentStep}\nCompleted steps:\n{CompletedSteps}\n" +
+        $"Outcome: {Attempt.Outcome}\nCancellation requested: {Attempt.CancellationRequested}\n" +
+        $"Current step: {CurrentStep}\nCompleted steps:\n{CompletedSteps}\n" +
         $"{ElapsedText}" + (Attempt.Error is { } error ? $"\nError: {error}" : "");
 }

@@ -1331,7 +1331,8 @@
       </GroupBox.Template>
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
-          <TextBlock Text="Opening workspace" FontSize="28" FontWeight="SemiBold" Margin="0,0,0,16"/>
+          <TextBlock x:Name="OpeningHeading" Text="{Binding Heading}" FontSize="28" FontWeight="SemiBold" Margin="0,0,0,16"
+                     AutomationProperties.AutomationId="OpeningHeading" AutomationProperties.LiveSetting="Polite"/>
           <TextBlock x:Name="OpeningLocation" Text="{Binding Attempt.Path}" TextWrapping="Wrap" Margin="0,0,0,16"
                      AutomationProperties.AutomationId="OpeningLocation"/>
           <ProgressBar IsIndeterminate="True" Height="3" Width="120" HorizontalAlignment="Left" Margin="0,0,0,16"/>
@@ -1342,6 +1343,8 @@
                      AutomationProperties.AutomationId="OpeningCompleted"/>
           <TextBlock x:Name="OpeningElapsed" Text="{Binding ElapsedText}" Margin="0,0,0,8"
                      AutomationProperties.AutomationId="OpeningElapsed"/>
+          <TextBlock x:Name="OpeningSafeStop" Text="{Binding SafeStopMessage}" TextWrapping="Wrap" Margin="0,0,0,8"
+                     AutomationProperties.AutomationId="OpeningSafeStop" AutomationProperties.LiveSetting="Polite"/>
           <TextBlock x:Name="OpeningSlow" Text="Opening is taking longer than usual" TextWrapping="Wrap"
                      AutomationProperties.AutomationId="OpeningSlow" AutomationProperties.LiveSetting="Polite">
             <TextBlock.Style>
@@ -1355,6 +1358,20 @@
               </Style>
             </TextBlock.Style>
           </TextBlock>
+          <Button x:Name="CancelWorkspaceOpeningButton" Content="_Cancel" HorizontalAlignment="Left"
+                  IsEnabled="{Binding Attempt.CanCancel}" Click="CancelWorkspaceOpening"
+                  AutomationProperties.AutomationId="CancelWorkspaceOpening">
+            <Button.Style>
+              <Style TargetType="Button">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding ShowCancel}" Value="True">
+                    <Setter Property="Visibility" Value="Visible"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Button.Style>
+          </Button>
           <Expander x:Name="OpeningDetails" Header="_Details" IsExpanded="False" Margin="0,16,0,8"
                     AutomationProperties.AutomationId="OpeningDetails">
             <TextBox x:Name="OpeningDiagnostics" Text="{Binding Diagnostics, Mode=OneWay}" IsReadOnly="True"

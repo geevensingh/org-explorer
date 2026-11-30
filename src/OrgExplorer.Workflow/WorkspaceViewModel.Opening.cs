@@ -10,6 +10,7 @@ public sealed partial class WorkspaceViewModel
     private int openingRequest;
 
     public event EventHandler? WorkspaceOpeningChanged;
+    public bool CancelWorkspaceOpening(Guid attemptId) => workflow.CancelWorkspaceOpening(attemptId);
     public WorkspaceOpening? Opening { get { lock (openingPresentationGate) return openingSnapshot; } }
     public WorkspaceOpeningPresentation? OpeningPresentation
     {

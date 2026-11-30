@@ -55,11 +55,15 @@ public sealed partial class ApplicationWorkflow
         command.CommandText = "PRAGMA journal_mode;";
         if (string.Equals(command.ExecuteScalar() as string, "wal", StringComparison.OrdinalIgnoreCase)) return;
         command.CommandText = "PRAGMA journal_mode=WAL;";
-        if (!string.Equals(command.ExecuteScalar() as string, "wal", StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Local SQLite WAL mode could not be established. The validated data is unchanged; close other local clients and reopen. No rollback-journal fallback is used.");
+        ObserveStoragePhase("local-sqlite-wal", () =>
+        {
+            if (!string.Equals(command.ExecuteScalar() as string, "wal", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Local SQLite WAL mode could not be established. The validated data is unchanged; close other local clients and reopen. No rollback-journal fallback is used.");
+        });
     }
 
-    private bool OpenLocalSqlite(bool create, bool recoverLocalSaves = false, bool openingAttempt = false)
+    private bool OpenLocalSqlite(bool create, bool recoverLocalSaves = false, bool openingAttempt = false,
+        CancellationToken cancellationToken = default)
     {
         RequireLocalSqliteLocation(workspace!);
         if (File.Exists(Path.Combine(workspace!, "workspace.json")))
@@ -106,7 +110,14 @@ public sealed partial class ApplicationWorkflow
         if (!File.Exists(Path.Combine(workspace!, SqliteDiscriminator)) ||
             File.ReadAllText(Path.Combine(workspace!, SqliteDiscriminator)) != SqliteFormat)
             throw new FormatException("Incompatible local SQLite Workspace discriminator. No migration or fallback is performed.");
+        if (openingAttempt && !create)
+        {
+            lock (openingGate)
+                if (Opening is { CancellationRequested: false } current)
+                    PublishOpening(current with { CanCancel = true });
+        }
         if (openingAttempt) AdvanceOpening(WorkspaceOpeningStep.Reading);
+        cancellationToken.ThrowIfCancellationRequested();
         var loaded = new Dictionary<string, PersonProfile>(StringComparer.OrdinalIgnoreCase);
         var history = new Dictionary<string, PersonHistory>(StringComparer.OrdinalIgnoreCase);
         var accepted = new Dictionary<string, AcceptedBatch>();
@@ -120,175 +131,203 @@ public sealed partial class ApplicationWorkflow
         string committedRevision;
         int version;
         using var readObservation = fileObserver is null ? null : new LocalReadSnapshotObservation(fileObserver);
-        using (var connection = OpenLocalConnection(validateOnly: true))
-        using (var transaction = connection.BeginTransaction(deferred: true))
-        using (var command = connection.CreateCommand())
+        try
         {
-            command.Transaction = transaction;
-            command.CommandText = "PRAGMA application_id;";
-            if (Convert.ToInt64(command.ExecuteScalar()) != 0x4f455850)
-                throw new FormatException("Incompatible SQLite database. This is not an Org explorer local Workspace.");
-            command.CommandText = "PRAGMA quick_check;";
-            if (command.ExecuteScalar() as string != "ok")
-                throw new FormatException("Local SQLite integrity validation failed. No partial Workspace was opened.");
-            command.CommandText = "SELECT format_version, identity, revision FROM workspace WHERE singleton=1;";
-            using var reader = command.ExecuteReader();
-            if (!reader.Read()) throw new FormatException("No committed local SQLite Workspace exists. Creation did not complete.");
-            version = reader.GetInt32(0);
-            if (version != 3) throw new UnsupportedWorkspaceVersion("SQLite Workspace", version);
-            if (!Guid.TryParseExact(reader.GetString(1), "D", out var identity) || identity == Guid.Empty ||
-                !Guid.TryParseExact(reader.GetString(2), "D", out var commit) || commit == Guid.Empty)
-                throw new FormatException("Invalid local SQLite Workspace identity or revision.");
-            committedRevision = commit.ToString("D");
-            reader.Close();
-            readObservation?.KnownHeld();
-            command.CommandText = "SELECT email, profile FROM people;";
-            using (var profiles = command.ExecuteReader())
-                while (profiles.Read())
-                {
-                    if (JsonNode.Parse(profiles.GetString(1)) is not JsonObject json)
-                        throw new FormatException("Invalid local Person record.");
-                    json.Add("schemaVersion", 2);
-                    var person = ReadPersonRecord(JsonSerializer.SerializeToElement(json));
-                    if (!profiles.GetString(0).Equals(person.Email, StringComparison.OrdinalIgnoreCase) ||
-                        !loaded.TryAdd(person.Email, person))
-                        throw new FormatException("Unsupported or inconsistent local Person data. Nothing is partially opened.");
-                }
-            ValidateGraph(loaded);
-            loadedFavorites = ReadLocalFavoriteOrder(command, loaded);
-            command.CommandText = "SELECT email, history FROM profile_history;";
-            using (var histories = command.ExecuteReader())
-                while (histories.Read())
-                {
-                    var item = JsonSerializer.Deserialize<PersonHistory>(histories.GetString(1), JsonOptions)
-                        ?? throw new FormatException("Invalid local Profile history.");
-                    if (!histories.GetString(0).Equals(item.Email, StringComparison.OrdinalIgnoreCase) ||
-                        !loaded.TryGetValue(item.Email, out var person) || !history.TryAdd(item.Email, item))
-                        throw new FormatException("Unknown or duplicate local Profile history owner.");
-                    ValidateProfileHistory(item, person);
-                }
-            if (history.Count != loaded.Count)
-                throw new FormatException("Every local Person requires complete Profile history.");
-            command.CommandText = "SELECT id, batch FROM accepted_batches;";
-            using (var imports = command.ExecuteReader())
-                while (imports.Read())
-                {
-                    var item = JsonSerializer.Deserialize<AcceptedBatch>(imports.GetString(1), JsonOptions);
-                    ValidateAcceptedBatch(imports.GetString(0), item);
-                    accepted.Add(imports.GetString(0), item!);
-                }
-            foreach (var item in history.Values)
+            using (var connection = OpenLocalConnection(validateOnly: true))
+            using (var transaction = connection.BeginTransaction(deferred: true))
+            using (var command = connection.CreateCommand())
             {
-                foreach (var evidence in item.Observations)
-                    RequireAcceptedEvidence(evidence);
-                foreach (var change in item.Changes)
-                {
-                    RequireAcceptedEvidence(change.Evidence);
-                    if (change.PreviousEvidence is { } prior) RequireAcceptedEvidence(prior);
-                }
-            }
-            {
-                command.CommandText = "SELECT scope, id, owner_email, metadata, markdown FROM notes;";
-                using (var notes = command.ExecuteReader())
-                    while (notes.Read())
+                command.Transaction = transaction;
+                command.CommandText = "PRAGMA application_id;";
+                if (Convert.ToInt64(command.ExecuteScalar()) != 0x4f455850)
+                    throw new FormatException("Incompatible SQLite database. This is not an Org explorer local Workspace.");
+                command.CommandText = "PRAGMA quick_check;";
+                if (command.ExecuteScalar() as string != "ok")
+                    throw new FormatException("Local SQLite integrity validation failed. No partial Workspace was opened.");
+                command.CommandText = "SELECT format_version, identity, revision FROM workspace WHERE singleton=1;";
+                using var reader = command.ExecuteReader();
+                if (!reader.Read()) throw new FormatException("No committed local SQLite Workspace exists. Creation did not complete.");
+                version = reader.GetInt32(0);
+                if (version != 3) throw new UnsupportedWorkspaceVersion("SQLite Workspace", version);
+                if (!Guid.TryParseExact(reader.GetString(1), "D", out var identity) || identity == Guid.Empty ||
+                    !Guid.TryParseExact(reader.GetString(2), "D", out var commit) || commit == Guid.Empty)
+                    throw new FormatException("Invalid local SQLite Workspace identity or revision.");
+                committedRevision = commit.ToString("D");
+                reader.Close();
+                readObservation?.KnownHeld();
+                command.CommandText = "SELECT email, profile FROM people;";
+                using (var profiles = command.ExecuteReader())
+                    while (profiles.Read())
                     {
-                        var scope = notes.GetString(0) switch
-                        {
-                            "person" => NoteScope.Person,
-                            "team" => NoteScope.Team,
-                            _ => throw new FormatException("Unknown local note scope.")
-                        };
-                        NoteMetadata metadata = scope == NoteScope.Team
-                            ? JsonSerializer.Deserialize<TeamNoteMetadata>(notes.GetString(3), JsonOptions)!
-                            : JsonSerializer.Deserialize<NoteMetadata>(notes.GetString(3), JsonOptions)!;
-                        if (metadata is null) throw new FormatException("Invalid local note metadata.");
-                        ValidateNoteMetadata(metadata, scope, loaded, "Local note " + notes.GetString(1));
-                        if (notes.GetString(1) != metadata.Id.ToString("D") ||
-                            !notes.GetString(2).Equals(metadata.OwnerEmail, StringComparison.OrdinalIgnoreCase))
-                            throw new FormatException("Inconsistent local note identity or owner.");
-                        if (scope == NoteScope.Person)
-                            loadedPersonNotes.Add(metadata.Id, new(metadata.Id, metadata.OwnerEmail, metadata.Title,
-                                notes.GetString(4), metadata.Archived, metadata.CreatedAt, metadata.UpdatedAt));
-                        else
-                        {
-                            loadedTeamNotes.Add(metadata.Id, new(metadata.Id, metadata.OwnerEmail, metadata.Title,
-                                notes.GetString(4), metadata.Archived, metadata.CreatedAt, metadata.UpdatedAt));
-                            confirmations.Add(metadata.Id, ((TeamNoteMetadata)metadata).ConfirmedContextRevision);
-                        }
+                        if (JsonNode.Parse(profiles.GetString(1)) is not JsonObject json)
+                            throw new FormatException("Invalid local Person record.");
+                        json.Add("schemaVersion", 2);
+                        var person = ReadPersonRecord(JsonSerializer.SerializeToElement(json));
+                        if (!profiles.GetString(0).Equals(person.Email, StringComparison.OrdinalIgnoreCase) ||
+                            !loaded.TryAdd(person.Email, person))
+                            throw new FormatException("Unsupported or inconsistent local Person data. Nothing is partially opened.");
+                        cancellationToken.ThrowIfCancellationRequested();
                     }
-                command.CommandText = "SELECT email, revision FROM team_context;";
-                using var context = command.ExecuteReader();
-                while (context.Read())
-                {
-                    if (!loaded.ContainsKey(context.GetString(0)) ||
-                        !Guid.TryParseExact(context.GetString(1), "D", out var contextRevision))
-                        throw new FormatException("Invalid local Team context revision.");
-                    contexts.Add(context.GetString(0), contextRevision);
-                }
-            }
-            {
-                command.CommandText = "SELECT email, contexts FROM historical_team_context;";
-                using (var captures = command.ExecuteReader())
-                {
-                    var ids = new HashSet<Guid>();
-                    while (captures.Read())
+                cancellationToken.ThrowIfCancellationRequested();
+                ValidateGraph(loaded, cancellationToken);
+                loadedFavorites = ReadLocalFavoriteOrder(command, loaded, cancellationToken);
+                command.CommandText = "SELECT email, history FROM profile_history;";
+                using (var histories = command.ExecuteReader())
+                    while (histories.Read())
                     {
-                        var email = captures.GetString(0);
-                        var items = JsonSerializer.Deserialize<List<HistoricalTeamContext>>(captures.GetString(1), SnapshotJson)
-                            ?? throw new FormatException("Invalid local Historical team context.");
-                        if (!loaded.ContainsKey(email) || !historical.TryAdd(email, items))
-                            throw new FormatException("Unknown or duplicate Historical team context owner.");
-                        foreach (var capture in items)
+                        var item = JsonSerializer.Deserialize<PersonHistory>(histories.GetString(1), JsonOptions)
+                            ?? throw new FormatException("Invalid local Profile history.");
+                        if (!histories.GetString(0).Equals(item.Email, StringComparison.OrdinalIgnoreCase) ||
+                            !loaded.TryGetValue(item.Email, out var person) || !history.TryAdd(item.Email, item))
+                            throw new FormatException("Unknown or duplicate local Profile history owner.");
+                        ValidateProfileHistory(item, person, cancellationToken);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+                if (history.Count != loaded.Count)
+                    throw new FormatException("Every local Person requires complete Profile history.");
+                command.CommandText = "SELECT id, batch FROM accepted_batches;";
+                using (var imports = command.ExecuteReader())
+                    while (imports.Read())
+                    {
+                        var item = JsonSerializer.Deserialize<AcceptedBatch>(imports.GetString(1), JsonOptions);
+                        ValidateAcceptedBatch(imports.GetString(0), item, cancellationToken);
+                        accepted.Add(imports.GetString(0), item!);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+                foreach (var item in history.Values)
+                {
+                    foreach (var evidence in item.Observations)
+                    {
+                        RequireAcceptedEvidence(evidence);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+                    foreach (var change in item.Changes)
+                    {
+                        RequireAcceptedEvidence(change.Evidence);
+                        if (change.PreviousEvidence is { } prior) RequireAcceptedEvidence(prior);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+                }
+                {
+                    command.CommandText = "SELECT scope, id, owner_email, metadata, markdown FROM notes;";
+                    using (var notes = command.ExecuteReader())
+                        while (notes.Read())
                         {
-                            ValidateHistoricalCapture(capture, email, ids);
-                            foreach (var transition in capture.Transitions)
+                            var scope = notes.GetString(0) switch
                             {
-                                RequireAcceptedEvidence(transition.Change.Evidence);
-                                if (transition.Change.PreviousEvidence is { } prior) RequireAcceptedEvidence(prior);
+                                "person" => NoteScope.Person,
+                                "team" => NoteScope.Team,
+                                _ => throw new FormatException("Unknown local note scope.")
+                            };
+                            NoteMetadata metadata = scope == NoteScope.Team
+                                ? JsonSerializer.Deserialize<TeamNoteMetadata>(notes.GetString(3), JsonOptions)!
+                                : JsonSerializer.Deserialize<NoteMetadata>(notes.GetString(3), JsonOptions)!;
+                            if (metadata is null) throw new FormatException("Invalid local note metadata.");
+                            ValidateNoteMetadata(metadata, scope, loaded, "Local note " + notes.GetString(1));
+                            if (notes.GetString(1) != metadata.Id.ToString("D") ||
+                                !notes.GetString(2).Equals(metadata.OwnerEmail, StringComparison.OrdinalIgnoreCase))
+                                throw new FormatException("Inconsistent local note identity or owner.");
+                            if (scope == NoteScope.Person)
+                                loadedPersonNotes.Add(metadata.Id, new(metadata.Id, metadata.OwnerEmail, metadata.Title,
+                                    notes.GetString(4), metadata.Archived, metadata.CreatedAt, metadata.UpdatedAt));
+                            else
+                            {
+                                loadedTeamNotes.Add(metadata.Id, new(metadata.Id, metadata.OwnerEmail, metadata.Title,
+                                    notes.GetString(4), metadata.Archived, metadata.CreatedAt, metadata.UpdatedAt));
+                                confirmations.Add(metadata.Id, ((TeamNoteMetadata)metadata).ConfirmedContextRevision);
+                            }
+                            cancellationToken.ThrowIfCancellationRequested();
+                        }
+                    command.CommandText = "SELECT email, revision FROM team_context;";
+                    using var context = command.ExecuteReader();
+                    while (context.Read())
+                    {
+                        if (!loaded.ContainsKey(context.GetString(0)) ||
+                            !Guid.TryParseExact(context.GetString(1), "D", out var contextRevision))
+                            throw new FormatException("Invalid local Team context revision.");
+                        contexts.Add(context.GetString(0), contextRevision);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+                }
+                {
+                    command.CommandText = "SELECT email, contexts FROM historical_team_context;";
+                    using (var captures = command.ExecuteReader())
+                    {
+                        var ids = new HashSet<Guid>();
+                        while (captures.Read())
+                        {
+                            var email = captures.GetString(0);
+                            var items = JsonSerializer.Deserialize<List<HistoricalTeamContext>>(captures.GetString(1), SnapshotJson)
+                                ?? throw new FormatException("Invalid local Historical team context.");
+                            if (!loaded.ContainsKey(email) || !historical.TryAdd(email, items))
+                                throw new FormatException("Unknown or duplicate Historical team context owner.");
+                            foreach (var capture in items)
+                            {
+                                ValidateHistoricalCapture(capture, email, ids, cancellationToken);
+                                foreach (var transition in capture.Transitions)
+                                {
+                                    RequireAcceptedEvidence(transition.Change.Evidence);
+                                    if (transition.Change.PreviousEvidence is { } prior) RequireAcceptedEvidence(prior);
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                }
                             }
                         }
                     }
+                    command.CommandText = "SELECT reference, content FROM photos;";
+                    using var resources = command.ExecuteReader();
+                    while (resources.Read())
+                    {
+                        var reference = resources.GetString(0);
+                        var bytes = (byte[])resources.GetValue(1);
+                        ValidateLocalPhoto(reference, bytes, cancellationToken);
+                        loadedPhotos.Add(reference, bytes);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
                 }
-                command.CommandText = "SELECT reference, content FROM photos;";
-                using var resources = command.ExecuteReader();
-                while (resources.Read())
+                foreach (var reference in RequiredPhotos(loaded, history, historical, cancellationToken))
                 {
-                    var reference = resources.GetString(0);
-                    var bytes = (byte[])resources.GetValue(1);
-                    ValidateLocalPhoto(reference, bytes);
-                    loadedPhotos.Add(reference, bytes);
+                    ValidateHistoryValue("photoPath", JsonSerializer.SerializeToElement(reference));
+                    if (!loadedPhotos.ContainsKey(reference))
+                        throw new FormatException("Required current or retained Profile photo is unavailable.");
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
-            }
-            foreach (var reference in RequiredPhotos(loaded, history, historical))
-            {
-                ValidateHistoryValue("photoPath", JsonSerializer.SerializeToElement(reference));
-                if (!loadedPhotos.ContainsKey(reference))
-                    throw new FormatException("Required current or retained Profile photo is unavailable.");
-            }
-            LoadLocalSynchronization(connection, identity, commit);
+                LoadLocalSynchronization(connection, identity, commit, cancellationToken);
 
-            void RequireAcceptedEvidence(FieldEvidence evidence)
-            {
-                if (evidence.Source == ProfileChangeSource.Import &&
-                    (evidence.BatchId is not { } batchId || !accepted.ContainsKey(batchId.ToString("D"))))
-                    throw new FormatException("Local Profile evidence requires its accepted Import.");
+                void RequireAcceptedEvidence(FieldEvidence evidence)
+                {
+                    if (evidence.Source == ProfileChangeSource.Import &&
+                        (evidence.BatchId is not { } batchId || !accepted.ContainsKey(batchId.ToString("D"))))
+                        throw new FormatException("Local Profile evidence requires its accepted Import.");
+                }
             }
         }
+        catch (OperationCanceledException)
+        {
+            // The using scopes have settled the physical reader before reporting release.
+            readObservation?.Released();
+            throw;
+        }
         readObservation?.Released();
+        cancellationToken.ThrowIfCancellationRequested();
         if (openingAttempt) AdvanceOpening(WorkspaceOpeningStep.Preparing);
+        cancellationToken.ThrowIfCancellationRequested();
         var walReady = false;
+        Exception? preparationFailure = null;
         try { EstablishLocalWal(); walReady = true; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SqliteException)
         {
+            if (cancellationToken.IsCancellationRequested) throw;
+            preparationFailure = error;
             localWalFault ??= new(LocalSavePhase.Failed, LocalSaveOutcome.NotCommitted,
                 CommittedRevision: committedRevision, Error:
                 $"Validated local Workspace is read-only: WAL mode is unavailable ({error.GetType().Name}). " +
                 "No ordinary write was attempted. Browsing remains available. Explicitly reconcile local storage before editing. " +
                 error.Message);
         }
+        ObservePreparationCancellation();
         if (revision != committedRevision) pending = null;
         revision = committedRevision;
-        var evidenceReady = ReconcileLocalWriteEvidence();
+        var evidenceReady = ReconcileLocalWriteEvidence(cancellationToken);
         if (recoverLocalSaves && walReady && evidenceReady)
         {
             localWalFault = null;
@@ -341,10 +380,13 @@ public sealed partial class ApplicationWorkflow
         catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6 &&
             !LocalSave.HasUnresolvedOutcome && committedRevision == initializationRevision)
         {
+            if (cancellationToken.IsCancellationRequested) throw;
+            preparationFailure = error;
             LocalStorageFailed(error);
             loadedFavorites ??= InitialFavoriteOrder(loaded.Values);
             canInitialize = false;
         }
+        ObservePreparationCancellation();
         people = loaded;
         batches = accepted;
         profileHistory = history;
@@ -364,10 +406,19 @@ public sealed partial class ApplicationWorkflow
         {
             SupportsOrdinaryEdits = canInitialize && !synchronization.Diverged,
             SupportsNoteEdits = canInitialize && !synchronization.Diverged,
-            SupportsNonblockingNoteAutosave = true, SupportedWorkspaceVersion = 3
+            SupportsNonblockingNoteAutosave = true,
+            SupportedWorkspaceVersion = 3
         };
-        ReconcileLocalWriteEvidence();
+        ReconcileLocalWriteEvidence(cancellationToken);
         return walReady;
+
+        void ObservePreparationCancellation()
+        {
+            if (!cancellationToken.IsCancellationRequested) return;
+            if (preparationFailure is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(preparationFailure).Throw();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
     }
 
     private string LocalSqliteRevision()
@@ -578,10 +629,10 @@ public sealed partial class ApplicationWorkflow
         command.ExecuteNonQuery();
     }
 
-    private static void ValidateLocalPhoto(string reference, byte[] bytes)
+    private static void ValidateLocalPhoto(string reference, byte[] bytes, CancellationToken cancellationToken = default)
     {
         ValidateHistoryValue("photoPath", JsonSerializer.SerializeToElement(reference));
-        var photo = DecodePhoto(bytes, "Local Workspace photo");
+        var photo = DecodePhoto(bytes, "Local Workspace photo", cancellationToken);
         if (reference != Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() +
             (photo.ContentType == "image/png" ? ".png" : ".jpg"))
             throw new FormatException("Local photo content does not match its immutable resource reference.");

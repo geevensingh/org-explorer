@@ -52,9 +52,40 @@ control IDs through the real runner readiness predicate. Only the held-opening
 host opts into loading-window discovery; ordinary callers still require Settings
 chrome before interacting with Explorer.
 
-The unmerged opening implementation intentionally has no Cancel control.
-Cooperative cancellation remains later slices of #170, not a capability
-claimed by these checks.
+## Existing-Workspace cancellation (#173)
+
+The shared opening seam accepts attempt-ID-scoped cancellation after an
+ExistingOnly attempt starts or a manual OpenOrCreate attempt identifies an
+existing discriminator. Creation and unclassified create-capable attempts
+remain deliberately non-cancellable until #174. Cancellation requests are
+nonterminal; the actual current/completed steps, ten-second threshold and
+diagnostic access remain available behind the same gate.
+
+`WorkspaceOpeningTests` holds actual SQLite reads and their settled-resource
+observations, checks duplicate/overlapping/stale actions, and independently
+reopens the complete public state, including Favorites, notes, photos and
+history. A 512-Person malformed-store fixture distinguishes an encountered
+validation failure from cancellation stopping before a later invalid record.
+The WAL cases hold actual negotiated command completion with its live
+connection, or a genuine competing DELETE-journal reader, and require resource
+release and retained WAL/delete mode before independent reopening. These are
+safe-boundary observations, not suspension inside a native SQLite instruction.
+The existing aggregate storage observer also exposes `local-sqlite-open`:
+holding its successful return after real local preparation proves accepted
+but unobserved cancellation cannot replace Ready or ordinary preferences.
+Only cooperative read/validation checkpoints stop work; no worker is killed
+and completed durable preparation is not rolled back.
+
+`--verify-workspace-opening` drives the actual compiled Cancel control, disabled
+duplicate action, safe-stop heading, diagnostic access, competing-action gate,
+guarded Close/Cancel exit, neutral Settings/Open again and logical focus. It
+also holds the completed real opening return to require ordinary ready
+browsing after late Cancel. The representative hosted `compatibility-settings`
+opening host extends these two actual-work boundaries with pointer Cancel,
+keyboard Cancel, pending captures, native Open again focus and physical recovery.
+Hosted source and invisible passes alone are not native acceptance; fresh
+coordinator-owned hosted execution remains required. Scenario selections,
+matrices, policies and budgets are unchanged.
 
 ## Failed-opening Settings recovery (#172)
 

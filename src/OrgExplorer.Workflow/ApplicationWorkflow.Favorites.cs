@@ -32,14 +32,24 @@ public sealed partial class ApplicationWorkflow
             .Select(person => person.Email)).ToArray());
     }
 
-    private static void ValidateFavoriteOrder(IReadOnlyList<string> order, Dictionary<string, PersonProfile> population)
+    private static void ValidateFavoriteOrder(IReadOnlyList<string> order, Dictionary<string, PersonProfile> population,
+        CancellationToken cancellationToken = default)
     {
         var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var email in order)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(email) || !identities.Add(email) ||
                 !population.TryGetValue(email, out var person) || !person.IsFavorite)
                 throw new FormatException("Invalid Favorites order: duplicate, unknown or non-Favorite identity.");
-        if (identities.Count != population.Values.Count(person => person.IsFavorite))
+        }
+        var favorites = 0;
+        foreach (var person in population.Values)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (person.IsFavorite) favorites++;
+        }
+        if (identities.Count != favorites)
             throw new FormatException("Invalid Favorites order: every Favorite must appear exactly once.");
     }
 
@@ -51,7 +61,7 @@ public sealed partial class ApplicationWorkflow
     }
 
     private static IReadOnlyList<string>? ReadLocalFavoriteOrder(SqliteCommand command,
-        Dictionary<string, PersonProfile> population)
+        Dictionary<string, PersonProfile> population, CancellationToken cancellationToken = default)
     {
         if (!LocalFavoriteOrderExists(command)) return null;
         command.CommandText = "SELECT singleton, format_version, sequence FROM favorite_order;";
@@ -63,7 +73,7 @@ public sealed partial class ApplicationWorkflow
         var order = JsonSerializer.Deserialize<string[]>(reader.GetString(2), JsonOptions)
             ?? throw new FormatException("Initialized Favorites order is missing.");
         if (reader.Read()) throw new FormatException("Duplicate Favorites ordering state.");
-        ValidateFavoriteOrder(order, population);
+        ValidateFavoriteOrder(order, population, cancellationToken);
         return Array.AsReadOnly(order);
     }
 

@@ -41,12 +41,105 @@ internal static partial class Program
             window.Close();
             window = null;
             VerifyCompiledPendingOpening(type, isolated);
+            VerifyCompiledOpeningCancellation(type, isolated, holdReturn: false);
+            VerifyCompiledOpeningCancellation(type, isolated, holdReturn: true);
             VerifyCompiledOpeningRecovery(type, isolated);
         }
         finally
         {
             window?.Close();
             Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previous);
+        }
+    }
+
+    private static void VerifyCompiledOpeningCancellation(Type type, string root, bool holdReturn)
+    {
+        var isolated = Path.Combine(root, holdReturn ? "late-cancellation" : "cancellation");
+        Directory.CreateDirectory(isolated);
+        File.WriteAllText(Path.Combine(isolated, "update-settings.json"),
+            """{"schemaVersion":1,"checkOnStartup":false}""");
+        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", isolated);
+        var folder = Path.Combine(isolated, "saved");
+        WorkspaceFixtures.CopyCurrent(folder);
+        var preferencesPath = Path.Combine(isolated, "workspace-settings.json");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+            if (!new WorkspaceSettings(preferencesPath).OpenWorkspace(seed, folder))
+                throw new InvalidOperationException(seed.Status);
+        var preferences = File.ReadAllBytes(preferencesPath);
+        using var held = new OpeningHeldRead(holdReturn);
+        var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: held), (Func<Window, string?>)(_ => null)], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        void Settle() => PumpUntil(() => Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+            Control<TextBlock>("WorkflowActivity").Text == "Ready");
+        try
+        {
+            if (Control<Button>("CancelWorkspaceOpeningButton").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("A planned, not-yet-established attempt exposed Cancel.");
+            window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            PumpUntil(() => held.Entered.Task.IsCompleted && Control<Button>("CancelWorkspaceOpeningButton").IsEnabled);
+            var attempt = model.Opening!.AttemptId;
+            Control<Button>("CancelWorkspaceOpeningButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (Control<TextBlock>("OpeningHeading").Text != "Cancelling..." ||
+                !Control<TextBlock>("OpeningSafeStop").Text.Contains("stop safely") ||
+                Control<Button>("CancelWorkspaceOpeningButton").IsEnabled ||
+                Control<FrameworkElement>("OpeningPanel").Visibility != Visibility.Visible ||
+                Control<FrameworkElement>("ExplorerChrome").Visibility != Visibility.Collapsed ||
+                Control<Button>("OpenWorkspaceButton").IsEnabled ||
+                Control<Button>("RetryStartupWorkspaceButton").IsEnabled ||
+                !Control<Button>("CopyOpeningDiagnosticsButton").IsEnabled)
+                throw new InvalidOperationException("Actual Cancel lost pending safe-stop feedback, diagnostics or competing-action gating.");
+            Control<Button>("CancelWorkspaceOpeningButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (model.Opening.AttemptId != attempt || !model.Opening.CancellationRequested)
+                throw new InvalidOperationException("Duplicate Cancel replaced or cleared the attempt.");
+            window.Close();
+            if (Control<FrameworkElement>("ExitDecision").Visibility != Visibility.Visible ||
+                Control<FrameworkElement>("OpeningPanel").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Closing during cancellation bypassed the existing guarded exit.");
+            Control<Button>("CancelExitButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            held.Release.Set();
+            Settle();
+            if (holdReturn)
+            {
+                if (!model.IsWorkspaceCurrent || model.Opening.Outcome != WorkspaceOpeningOutcome.Ready ||
+                    !model.Opening.CancellationRequested || model.PeopleNavigation.SelectedEmail != "casey@example.com" ||
+                    Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Visible ||
+                    Control<FrameworkElement>("WorkspaceStartupPanel").Visibility != Visibility.Collapsed ||
+                    new WorkspaceSettings(preferencesPath).LastWorkspacePath != folder ||
+                    model.CancelWorkspaceOpening(attempt))
+                    throw new InvalidOperationException("Completed real local opening must beat an unobserved Cancel and show normal browsing.");
+                return;
+            }
+            if (model.Opening.Outcome != WorkspaceOpeningOutcome.Cancelled || model.IsWorkspaceCurrent ||
+                Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible ||
+                !Control<TextBlock>("WorkspaceStartupStatus").Text.Contains("Opening cancelled") ||
+                !Control<TextBlock>("WorkspaceStartupStatus").Text.Contains(folder) ||
+                Control<FrameworkElement>("WorkspaceOpeningFailureDetails").Visibility != Visibility.Collapsed ||
+                Control<Button>("RetryStartupWorkspaceButton").Content.ToString() != "Open again" ||
+                !preferences.SequenceEqual(File.ReadAllBytes(preferencesPath)))
+                throw new InvalidOperationException("Cancelled opening lost neutral Settings recovery or changed remembered preferences.");
+            var focused = false;
+            window.Dispatcher.BeginInvoke(() => focused = true, DispatcherPriority.ContextIdle);
+            PumpUntil(() => focused);
+            if (!ReferenceEquals(FocusManager.GetFocusedElement(window), Control<Button>("RetryStartupWorkspaceButton")))
+                throw new InvalidOperationException("Cancellation did not direct logical focus to Open again.");
+            Control<Button>("RetryStartupWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            if (!model.IsWorkspaceCurrent || model.Opening.Outcome != WorkspaceOpeningOutcome.Ready ||
+                model.Opening.AttemptId == attempt || model.Opening.Mode != WorkspaceOpenMode.ExistingOnly ||
+                model.PeopleNavigation.SelectedEmail != "casey@example.com" ||
+                Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Visible ||
+                model.CancelWorkspaceOpening(attempt))
+                throw new InvalidOperationException("Actual Open again did not start a fresh, ready existing-only Workspace.");
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Cancellation checks must remain invisible without a native handle.");
+        }
+        finally
+        {
+            held.Release.Set();
+            Settle();
+            ClosePublishedCompiledWindow(window);
         }
     }
 
@@ -144,6 +237,8 @@ internal static partial class Program
             PumpUntil(() => held.Entered.Task.IsCompleted);
             if (Control<TextBlock>("OpeningStep").Text != "Reading and validating saved data")
                 PumpUntil(() => Control<TextBlock>("OpeningStep").Text == "Reading and validating saved data");
+                if (window.FindName("CancelWorkspaceOpeningButton") is not Button { IsEnabled: true, Visibility: Visibility.Visible })
+                    throw new InvalidOperationException("The actual existing-store opening must expose a working Cancel control.");
             held.Release.Set();
             Settle();
             if (!model.IsWorkspaceCurrent || model.PeopleNavigation.SelectedEmail != "casey@example.com" ||
@@ -331,14 +426,15 @@ internal static partial class Program
         }
     }
 
-    private sealed class OpeningHeldRead : IWorkspaceFileObserver, IDisposable
+    private sealed class OpeningHeldRead(bool holdReturn = false) : IWorkspaceFileObserver, IDisposable
     {
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ManualResetEventSlim Release { get; } = new();
         public void Observe(WorkspaceFileEffect effect) { }
         public void ObservePhase(WorkspaceStoragePhase phase)
         {
-            if (phase.Name != "local-sqlite-read-snapshot" || phase.Kind != WorkspaceStoragePhaseKind.Begin) return;
+            if (phase.Name != (holdReturn ? "local-sqlite-open" : "local-sqlite-read-snapshot") ||
+                phase.Kind != (holdReturn ? WorkspaceStoragePhaseKind.End : WorkspaceStoragePhaseKind.Begin)) return;
             Entered.TrySetResult();
             if (!Release.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Opening fixture did not release its actual SQLite reader.");
         }

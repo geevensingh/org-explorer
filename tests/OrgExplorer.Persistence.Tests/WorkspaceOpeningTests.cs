@@ -87,6 +87,81 @@ public sealed class WorkspaceOpeningTests : IDisposable
     [Theory]
     [InlineData(WorkspaceOpenMode.ExistingOnly)]
     [InlineData(WorkspaceOpenMode.OpenOrCreate)]
+    public async Task Cancelled_existing_switch_waits_for_real_read_cleanup_and_preserves_saved_data_and_preferences(
+        WorkspaceOpenMode mode)
+    {
+        var saved = Path.Combine(root, "previous");
+        var attempted = Path.Combine(root, "attempted");
+        WorkspaceFixtures.CopyCurrent(saved);
+        WorkspaceFixtures.CopyCurrent(attempted);
+        var settings = new WorkspaceSettings(Path.Combine(root, "settings.json"));
+        string expected;
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(settings.OpenWorkspace(seed, saved), seed.Status);
+            expected = WorkspacePublicState.Hash(seed);
+        }
+        using var held = new HeldRead(holdCleanup: true) { Enabled = false };
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(fileObserver: held), settings);
+        Assert.True(settings.OpenWorkspace(app, saved), app.Status);
+        Assert.Equal("casey@example.com", app.PeopleNavigation.SelectedEmail);
+        var preferences = File.ReadAllBytes(settingsPath());
+        held.Enabled = true;
+        var terminal = new List<WorkspaceOpening>();
+        app.WorkspaceOpeningChanged += (_, _) =>
+        {
+            if (app.Opening is { Outcome: not WorkspaceOpeningOutcome.Opening } result) terminal.Add(result);
+        };
+        var open = Task.Run(() => settings.OpenWorkspace(app, attempted, mode));
+        try
+        {
+            await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var attempt = app.Opening!;
+            Assert.True(app.CancelWorkspaceOpening(attempt.AttemptId));
+            Assert.True(app.Opening!.CancellationRequested);
+            Assert.False(app.CancelWorkspaceOpening(attempt.AttemptId));
+            Assert.False(app.OpenWorkspace(saved));
+            held.Release.Set();
+            await held.CleanupEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(open.IsCompleted);
+            Assert.Empty(terminal);
+            Assert.Equal(WorkspaceOpeningOutcome.Opening, app.Opening.Outcome);
+            Assert.False(app.OpenWorkspace(saved));
+            using var exclusive = new FileStream(Path.Combine(attempted, "workspace.sqlite"),
+                FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        finally
+        {
+            held.Release.Set();
+            held.CleanupRelease.Set();
+            await open;
+        }
+        Assert.False(await open);
+        Assert.Equal(WorkspaceOpeningOutcome.Cancelled, Assert.Single(terminal).Outcome);
+        Assert.False(app.IsWorkspaceCurrent);
+        Assert.Empty(app.People);
+        Assert.Null(app.PeopleNavigation.SelectedEmail);
+        Assert.Null(app.OperationError);
+        Assert.Equal(preferences, File.ReadAllBytes(settingsPath()));
+        Assert.False(app.CancelWorkspaceOpening(app.Opening!.AttemptId));
+        using (var independent = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(independent.OpenWorkspace(attempted, WorkspaceOpenMode.ExistingOnly), independent.Status);
+            Assert.Equal(expected, WorkspacePublicState.Hash(independent));
+        }
+        var old = app.Opening;
+        Assert.True(settings.OpenWorkspace(app, attempted, WorkspaceOpenMode.ExistingOnly), app.Status);
+        Assert.False(app.CancelWorkspaceOpening(old.AttemptId));
+        Assert.Equal(WorkspaceOpeningOutcome.Ready, app.Opening!.Outcome);
+        Assert.Equal("casey@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.Equal(attempted, new WorkspaceSettings(settingsPath()).LastWorkspacePath);
+
+        string settingsPath() => Path.Combine(root, "settings.json");
+    }
+
+    [Theory]
+    [InlineData(WorkspaceOpenMode.ExistingOnly)]
+    [InlineData(WorkspaceOpenMode.OpenOrCreate)]
     public void Failed_switch_retains_real_read_failure_after_later_feedback_and_requires_explicit_recovery(
         WorkspaceOpenMode mode)
     {
@@ -137,6 +212,181 @@ public sealed class WorkspaceOpeningTests : IDisposable
         var actual = WorkspaceFixtures.Bytes(path);
         Assert.Equal(expected.Keys.Order(), actual.Keys.Order());
         foreach (var (file, bytes) in expected) Assert.Equal(bytes, actual[file]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Pending_cancel_waits_for_WAL_and_keeps_real_access_failure_distinct(bool blockAccess)
+    {
+        var folder = Path.Combine(root, "wal");
+        WorkspaceFixtures.CopyCurrent(folder);
+        using (var fixture = new SqliteConnection($"Data Source={Path.Combine(folder, "workspace.sqlite")};Pooling=False"))
+        {
+            fixture.Open();
+            using var command = fixture.CreateCommand();
+            command.CommandText = "PRAGMA journal_mode=DELETE;";
+            Assert.Equal("delete", command.ExecuteScalar());
+        }
+        using var held = new HeldPhase("local-sqlite-wal",
+            blockAccess ? WorkspaceStoragePhaseKind.Begin : WorkspaceStoragePhaseKind.End);
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(fileObserver: held));
+        var open = Task.Run(() => app.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
+        SqliteConnection? blocker = null;
+        SqliteTransaction? reader = null;
+        try
+        {
+            await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(app.CancelWorkspaceOpening(app.Opening!.AttemptId));
+            if (blockAccess)
+            {
+                blocker = new SqliteConnection($"Data Source={Path.Combine(folder, "workspace.sqlite")};Pooling=False");
+                blocker.Open();
+                reader = blocker.BeginTransaction(deferred: true);
+                using var command = blocker.CreateCommand();
+                command.Transaction = reader;
+                command.CommandText = "SELECT revision FROM workspace;";
+                Assert.IsType<string>(command.ExecuteScalar());
+            }
+            Assert.Throws<IOException>(() => new FileStream(Path.Combine(folder, "workspace.sqlite"),
+                FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose());
+            Assert.False(open.IsCompleted);
+            Assert.Equal(WorkspaceOpeningStep.Preparing, app.Opening.Step);
+            Assert.False(app.OpenWorkspace(Path.Combine(root, "competing")));
+            held.Release.Set();
+            Assert.False(await open);
+            Assert.Equal(blockAccess ? WorkspaceOpeningOutcome.Failed : WorkspaceOpeningOutcome.Cancelled,
+                app.Opening!.Outcome);
+            if (blockAccess)
+            {
+                Assert.Contains("could not be opened", app.Opening.FailureReason);
+                Assert.NotNull(app.Opening.TechnicalDetails);
+            }
+        }
+        finally
+        {
+            held.Release.Set();
+            await open;
+            reader?.Dispose();
+            blocker?.Dispose();
+        }
+        using (var exclusive = new FileStream(Path.Combine(folder, "workspace.sqlite"),
+            FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+        using (var inspection = new SqliteConnection($"Data Source={Path.Combine(folder, "workspace.sqlite")};Mode=ReadOnly;Pooling=False"))
+        {
+            inspection.Open();
+            using var command = inspection.CreateCommand();
+            command.CommandText = "PRAGMA journal_mode;";
+            Assert.Equal(blockAccess ? "delete" : "wal", command.ExecuteScalar());
+        }
+        using var reopened = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(reopened.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), reopened.Status);
+        Assert.Equal(5, reopened.People.Count);
+    }
+
+    private sealed class HeldPhase(string name, WorkspaceStoragePhaseKind kind) : IWorkspaceFileObserver, IDisposable
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim Release { get; } = new();
+        public void Observe(WorkspaceFileEffect effect) { }
+        public void ObservePhase(WorkspaceStoragePhase phase)
+        {
+            if (phase.Name != name || phase.Kind != kind) return;
+            Entered.TrySetResult();
+            if (!Release.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Real storage phase was not released.");
+        }
+        public void Dispose() => Release.Dispose();
+    }
+
+    [Fact]
+    public async Task Completed_local_open_beats_unobserved_cancel_and_remembers_success_without_accepting_stale_actions()
+    {
+        var saved = Path.Combine(root, "previous");
+        var attempted = Path.Combine(root, "attempted");
+        WorkspaceFixtures.CopyCurrent(saved);
+        WorkspaceFixtures.CopyCurrent(attempted);
+        var settings = new WorkspaceSettings(Path.Combine(root, "settings.json"));
+        using (var seed = ApplicationWorkflow.CreateFileBacked()) Assert.True(settings.OpenWorkspace(seed, saved));
+        using var held = new HeldPhase("local-sqlite-open", WorkspaceStoragePhaseKind.End);
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(fileObserver: held), settings);
+        var open = Task.Run(() => settings.OpenWorkspace(app, attempted, WorkspaceOpenMode.ExistingOnly));
+        try
+        {
+            await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(app.CancelWorkspaceOpening(app.Opening!.AttemptId));
+            Assert.True(app.Opening.CancellationRequested);
+            Assert.False(open.IsCompleted);
+        }
+        finally { held.Release.Set(); await open; }
+        Assert.True(await open, app.Status);
+        Assert.Equal(WorkspaceOpeningOutcome.Ready, app.Opening!.Outcome);
+        Assert.True(app.IsWorkspaceCurrent);
+        Assert.False(app.CancelWorkspaceOpening(app.Opening.AttemptId));
+        Assert.Equal(attempted, new WorkspaceSettings(Path.Combine(root, "settings.json")).LastWorkspacePath);
+    }
+
+    [Theory]
+    [InlineData(true, WorkspaceOpeningOutcome.Failed)]
+    [InlineData(false, WorkspaceOpeningOutcome.Cancelled)]
+    public async Task Read_checkpoint_stops_a_long_population_but_does_not_hide_the_current_record_failure(
+        bool invalidFirst, WorkspaceOpeningOutcome expected)
+    {
+        var folder = Path.Combine(root, "population");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(seed.OpenWorkspace(folder), seed.Status);
+            var preview = seed.PreviewImport(ScaleFixture.Batch(Enumerable.Range(0, 512).Select(index => new
+            {
+                email = $"person{index:D4}@example.com", displayName = $"Person {index:D4}", managerEmail = (string?)null
+            }), 1));
+            Assert.True(seed.ApplyImport(preview.Id), seed.Status);
+        }
+        using (var fixture = new SqliteConnection($"Data Source={Path.Combine(folder, "workspace.sqlite")};Pooling=False"))
+        {
+            fixture.Open();
+            using var command = fixture.CreateCommand();
+            command.CommandText = $"UPDATE people SET profile=json_set(profile, '$.department', '') " +
+                $"WHERE rowid=(SELECT {(invalidFirst ? "MIN" : "MAX")}(rowid) FROM people);";
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+        var bytes = WorkspaceFixtures.Bytes(folder);
+        using var held = new HeldRead();
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(fileObserver: held));
+        var open = Task.Run(() => app.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
+        try
+        {
+            await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(app.CancelWorkspaceOpening(app.Opening!.AttemptId));
+        }
+        finally { held.Release.Set(); await open; }
+        Assert.False(await open);
+        Assert.Equal(expected, app.Opening!.Outcome);
+        Assert.Equal(WorkspaceOpeningStep.Reading, app.Opening.Step);
+        AssertWorkspaceBytes(folder, bytes);
+        Assert.False(app.IsWorkspaceCurrent);
+        Assert.Empty(app.People);
+        using var independent = ApplicationWorkflow.CreateFileBacked();
+        Assert.False(independent.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
+        Assert.Contains(".department", independent.Opening!.FailureReason);
+    }
+
+    [Fact]
+    public void Creation_and_unclassified_manual_attempts_do_not_accept_cancellation_in_this_slice()
+    {
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
+        var attempted = false;
+        app.WorkspaceOpeningChanged += (_, _) =>
+        {
+            if (app.Opening is not { Outcome: WorkspaceOpeningOutcome.Opening } current) return;
+            attempted = true;
+            Assert.False(current.CanCancel);
+            Assert.False(app.CancelWorkspaceOpening(current.AttemptId));
+        };
+        var folder = Path.Combine(root, "created-uncancellable");
+        Assert.True(app.OpenWorkspace(folder), app.Status);
+        Assert.True(attempted);
+        using var independent = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(independent.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), independent.Status);
     }
 
     [Fact]
@@ -206,18 +456,28 @@ public sealed class WorkspaceOpeningTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(root, "refused")));
     }
 
-    private sealed class HeldRead : IWorkspaceFileObserver, IDisposable
+    private sealed class HeldRead(bool holdCleanup = false) : IWorkspaceFileObserver, IDisposable
     {
+        public bool Enabled { get; set; } = true;
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource CleanupEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ManualResetEventSlim Release { get; } = new();
+        public ManualResetEventSlim CleanupRelease { get; } = new();
         public void Observe(WorkspaceFileEffect effect) { }
         public void ObservePhase(WorkspaceStoragePhase phase)
         {
-            if (phase.Name != "local-sqlite-read-snapshot" || phase.Kind != WorkspaceStoragePhaseKind.Begin) return;
+            if (!Enabled || phase.Name != "local-sqlite-read-snapshot") return;
+            if (phase.Kind != WorkspaceStoragePhaseKind.Begin)
+            {
+                if (!holdCleanup) return;
+                CleanupEntered.TrySetResult();
+                if (!CleanupRelease.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Read cleanup was not released.");
+                return;
+            }
             Entered.TrySetResult();
             if (!Release.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Opening test did not release its real read.");
         }
-        public void Dispose() => Release.Dispose();
+        public void Dispose() { Release.Dispose(); CleanupRelease.Dispose(); }
     }
 
     public void Dispose()

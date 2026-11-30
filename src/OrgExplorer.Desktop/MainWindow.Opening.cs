@@ -127,5 +127,15 @@ public partial class MainWindow
         {
             OpeningCopyFeedback.Text = "Opening diagnostics could not be copied: " + error.Message;
         }
+
+    }
+
+    private void CancelWorkspaceOpening(object sender, RoutedEventArgs e)
+    {
+        if (!openingViewPending || OpeningPanel.DataContext is not WorkspaceOpeningPresentation presentation) return;
+        if (!workflow.CancelWorkspaceOpening(presentation.Attempt.AttemptId)) return;
+        ShowOpeningProgress();
+        FocusManager.SetFocusedElement(this, CopyOpeningDiagnosticsButton);
+        if (IsVisible) CopyOpeningDiagnosticsButton.Focus();
     }
 }
