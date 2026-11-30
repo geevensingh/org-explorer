@@ -25,7 +25,7 @@ foreach ($operation in @('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebas
     if (Test-Path -LiteralPath $path) { throw "Finish or explicitly abort the in-progress $operation before implementation." }
 }
 if (@(Invoke-BaselineGit @('status', '--porcelain=v1', '--untracked-files=all')).Count -ne 0) {
-    throw 'Implementation preflight requires a clean worktree. Preserve existing work and agree on its disposition before continuing.'
+    throw 'Implementation preflight requires a clean worktree. Preserve existing work and follow Gate recovery in docs\agents\implementation-preflight.md; ask only when its disposition needs a decision or authorization.'
 }
 
 if ($LocalBase) {
@@ -92,7 +92,7 @@ $behind = [int]$counts[1]
     ahead = $ahead; behind = $behind; diverged = ($ahead -gt 0 -and $behind -gt 0); localBase = [bool]$LocalBase
 } | ConvertTo-Json -Compress
 if ($behind -gt 0) {
-    throw 'Stale implementation baseline. Stop before edits; agree to update or select the explicitly intended integration/stack base, then rerun preflight.'
+    throw 'Stale implementation baseline. Follow Gate recovery in docs\agents\implementation-preflight.md and rerun before edits; changing the intended base or user-owned work requires authorization.'
 }
 if ((Invoke-BaselineGit @('rev-parse', 'HEAD')) -cne $startingSha -or
     (Invoke-BaselineGit @('symbolic-ref', '--quiet', '--short', 'HEAD')) -cne $branch -or
