@@ -1,0 +1,317 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "filesystem",
+  "revision": "b58d288a72b488ccfb313acded9ffe10fad54395",
+  "controllerRevision": "b58d288a72b488ccfb313acded9ffe10fad54395",
+  "runId": "46532742273",
+  "runAttempt": "2",
+  "writerRevision": "698a6bf997534d413a2c744ad5fce1736123f77d",
+  "writerRunId": "46535869848",
+  "writerScope": "workflow controller",
+  "candidateState": "validated-runner-binding",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "integration/ci-retry-183",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 142260937891,
+  "jobName": "Real filesystem persistence",
+  "jobOutcome": "cancelled",
+  "observedAt": "2026-11-30T23:23:05.7338611+00:00",
+  "hosted": {
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "finishedAt": "2026-11-30T23:20:51Z",
+    "clockValid": true,
+    "steps": [
+      {
+        "outcome": "success",
+        "finishedAt": "2026-11-30T23:20:25Z",
+        "name": "Set up job",
+        "clockValid": true,
+        "seconds": 1.0,
+        "startedAt": "2026-11-30T23:20:24Z"
+      },
+      {
+        "outcome": "success",
+        "finishedAt": "2026-11-30T23:20:26Z",
+        "name": "Start execution budget before setup",
+        "clockValid": true,
+        "seconds": 1.0,
+        "startedAt": "2026-11-30T23:20:25Z"
+      },
+      {
+        "outcome": "success",
+        "finishedAt": "2026-11-30T23:20:31Z",
+        "name": "Run actions/checkout@v4",
+        "clockValid": true,
+        "seconds": 5.0,
+        "startedAt": "2026-11-30T23:20:26Z"
+      },
+      {
+        "outcome": "success",
+        "finishedAt": "2026-11-30T23:20:39Z",
+        "name": "Run actions/setup-dotnet@v4",
+        "clockValid": true,
+        "seconds": 8.0,
+        "startedAt": "2026-11-30T23:20:31Z"
+      },
+      {
+        "outcome": "cancelled",
+        "finishedAt": "2026-11-30T23:20:46Z",
+        "name": "Run .\\eng\\Run-CiLane.ps1 filesystem",
+        "clockValid": true,
+        "seconds": 7.0,
+        "startedAt": "2026-11-30T23:20:39Z"
+      },
+      {
+        "outcome": "success",
+        "finishedAt": "2026-11-30T23:20:48Z",
+        "name": "Run actions/upload-artifact@v4",
+        "clockValid": true,
+        "seconds": 2.0,
+        "startedAt": "2026-11-30T23:20:46Z"
+      },
+      {
+        "outcome": "skipped",
+        "finishedAt": "2026-11-30T23:20:48Z",
+        "name": "Publish successful execution receipt",
+        "clockValid": true,
+        "seconds": null,
+        "startedAt": "2026-11-30T23:20:48Z"
+      },
+      {
+        "outcome": "skipped",
+        "finishedAt": "2026-11-30T23:20:48Z",
+        "name": "Post Run actions/setup-dotnet@v4",
+        "clockValid": true,
+        "seconds": null,
+        "startedAt": "2026-11-30T23:20:48Z"
+      },
+      {
+        "outcome": "success",
+        "finishedAt": "2026-11-30T23:20:50Z",
+        "name": "Post Run actions/checkout@v4",
+        "clockValid": true,
+        "seconds": 2.0,
+        "startedAt": "2026-11-30T23:20:48Z"
+      },
+      {
+        "outcome": "success",
+        "finishedAt": "2026-11-30T23:20:50Z",
+        "name": "Complete job",
+        "clockValid": true,
+        "seconds": 0.0,
+        "startedAt": "2026-11-30T23:20:50Z"
+      }
+    ],
+    "seconds": 28.0,
+    "startedAt": "2026-11-30T23:20:23Z"
+  },
+  "measuredAt": "2026-11-30T23:20:46.8954421+00:00",
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "filesystem-original-v1",
+  "effectivePolicyVersion": "ci-timing-v4",
+  "sourcePolicyRevision": "b58d288a72b488ccfb313acded9ffe10fad54395",
+  "seriesKey": "5facdd080a5b777a4c41c2156f4ec78c88d18a1d60648b822fdd75c0a584fea6",
+  "configuration": {
+    "testTree": "cb16a98f21bf091f7c0f4e19d67d7518ca7bef3f",
+    "setup": "locked-restore;isolated-build;setup-and-cleanup-included",
+    "imageVersion": "20261123.321.1",
+    "powershell": "7.6.10",
+    "sdk": "10.0.404",
+    "architecture": "X64",
+    "processors": 4,
+    "workload": "OrgExplorer.Persistence.Tests",
+    "fixtureTree": "1a39b73944fbbd48a77b2186cec1c92a7f281dc7",
+    "runtimes": [
+      "Microsoft.AspNetCore.App 8.0.6",
+      "Microsoft.AspNetCore.App 8.0.22",
+      "Microsoft.AspNetCore.App 8.0.34",
+      "Microsoft.AspNetCore.App 9.0.6",
+      "Microsoft.AspNetCore.App 9.0.23",
+      "Microsoft.AspNetCore.App 10.0.8",
+      "Microsoft.AspNetCore.App 10.0.11",
+      "Microsoft.AspNetCore.App 10.0.15",
+      "Microsoft.AspNetCore.App 11.0.0",
+      "Microsoft.NETCore.App 8.0.6",
+      "Microsoft.NETCore.App 8.0.22",
+      "Microsoft.NETCore.App 8.0.34",
+      "Microsoft.NETCore.App 9.0.6",
+      "Microsoft.NETCore.App 9.0.23",
+      "Microsoft.NETCore.App 10.0.8",
+      "Microsoft.NETCore.App 10.0.11",
+      "Microsoft.NETCore.App 10.0.15",
+      "Microsoft.NETCore.App 11.0.0",
+      "Microsoft.WindowsDesktop.App 8.0.6",
+      "Microsoft.WindowsDesktop.App 8.0.22",
+      "Microsoft.WindowsDesktop.App 8.0.34",
+      "Microsoft.WindowsDesktop.App 9.0.6",
+      "Microsoft.WindowsDesktop.App 9.0.23",
+      "Microsoft.WindowsDesktop.App 10.0.8",
+      "Microsoft.WindowsDesktop.App 10.0.11",
+      "Microsoft.WindowsDesktop.App 10.0.15",
+      "Microsoft.WindowsDesktop.App 11.0.0"
+    ],
+    "image": "win25-vs2026",
+    "os": "Microsoft Windows 10.0.26100"
+  },
+  "nativeBinding": null,
+  "selector": "Category!=Performance",
+  "validation": "cancelled",
+  "verificationScope": "runner",
+  "diagnostics": [
+    "TRX evidence rejected: Expected exactly one filesystem TRX result.",
+    "Required execution failed or did not complete; timings are observations, not acceptance."
+  ],
+  "measurements": {
+    "headroomSeconds": 639.1335495,
+    "executionSeconds": 20.8664505,
+    "steps": [
+      {
+        "status": "Passed",
+        "name": "restore",
+        "outcome": "success",
+        "finishedAt": "2026-11-30T23:20:46.2367175+00:00",
+        "seconds": 6.2460998,
+        "startedAt": "2026-11-30T23:20:39.9886122+00:00"
+      }
+    ],
+    "finishedAt": "2026-11-30T23:20:46.8954421+00:00",
+    "metrics": [],
+    "startedAt": "2026-11-30T23:20:26.0129533+00:00",
+    "ceilingSeconds": 660
+  },
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "cancelled",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 43,
+    "success": 14,
+    "failure": 10,
+    "incomplete": 15,
+    "cancelled": 1,
+    "skipped": 3,
+    "failureRatePercent": 23.25581395348837
+  },
+  "recent": [
+    {
+      "executionSeconds": 125.5116321,
+      "revision": "b58d288a72b488ccfb313acded9ffe10fad54395",
+      "validation": "success",
+      "runId": "46532742273",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "revision": "11d8a0f9370f7c531dfaecdf98124665b2e5dd17",
+      "validation": "failure",
+      "runId": "46528190896",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "revision": "329510c06b8b6912e4020538b0b24ec914a5485f",
+      "validation": "incomplete",
+      "runId": "46523774391",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "revision": "96dff8e2b71ee7607801b3662257ce27957815a2",
+      "validation": "failure",
+      "runId": "46522364064",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "revision": "e4d29fc68f85701c0f0a9d74742d3b0545fcdb55",
+      "validation": "incomplete",
+      "runId": "46511720541",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": 125.9004978,
+      "revision": "b2cd9ce8e3372e22f0c29abd9768b623b426454b",
+      "validation": "success",
+      "runId": "46509216535",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "revision": "673bbdac46496345f8aa758d91155845c24c90bc",
+      "validation": "failure",
+      "runId": "46492757454",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "revision": "fae9c24f5aefa7a1d2f55097b65c6b48a8d1727a",
+      "validation": "incomplete",
+      "runId": "46491552148",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "revision": "5fd715011ccdcae56a69974c47a0a55e2cd1f599",
+      "validation": "incomplete",
+      "runId": "46487857081",
+      "runAttempt": "2"
+    },
+    {
+      "executionSeconds": null,
+      "revision": "5fd715011ccdcae56a69974c47a0a55e2cd1f599",
+      "validation": "failure",
+      "runId": "46487857081",
+      "runAttempt": "1"
+    }
+  ],
+  "historySnapshot": "760604532622dc09a22ea1443e531a528136ed88",
+  "evidence": {
+    "state": "available",
+    "digest": "sha256:c64999d5d85827e55d4d401bb18e879a8c2a54fb30f0b4df8107087521d8bfce",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46532742273/attempts/2",
+    "artifactId": 15433926691,
+    "expiresAt": "2026-12-30T23:20:47Z"
+  },
+  "timingEvaluation": {
+    "historySnapshot": "",
+    "version": "ci-timing-v4",
+    "health": "inconclusive",
+    "blocking": true,
+    "prefixWatchdogMinutes": 30,
+    "approval": "approved",
+    "promotion": "external; never a release prerequisite",
+    "validationBlocking": true,
+    "additionalSamples": [],
+    "practicalFloors": {
+      "durationIncreaseSeconds": 30,
+      "productLatencyIncreaseMs": 100,
+      "medianIncreasePercent": 20
+    },
+    "currentValidation": "cancelled",
+    "prefixSafetySeconds": 900,
+    "metrics": {
+      "executionSeconds": {
+        "reason": "A single lane execution is not an independent three-to-five reference cohort.",
+        "reference": null,
+        "limit": 660,
+        "headroom": 639.1335495,
+        "health": "inconclusive",
+        "count": 1,
+        "median": 20.8664505,
+        "range": null
+      }
+    },
+    "mode": "enforced",
+    "eligibility": "rejected"
+  }
+}
