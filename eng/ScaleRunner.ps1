@@ -339,7 +339,8 @@ function Invoke-ScaleSuite(
                     $phase = if ($worker -ceq 'prefix') { 'background-export' } else { 'normal-executable' }
                     $scenario = if ($worker -ceq 'prefix') { 'scale-mutation-save-prefix' } else { 'scale-mutation-delivery-tail' }
                     $proof.evidence["profile-$phase"] = Read-UiScaleEvidence $run "$scenario-ui-sqlite-rich-profile-latency-$phase.json" $state.revision $Selection.runId $Selection.runAttempt $handoff.binding
-                    Assert-UiScaleRichEvidence $proof.evidence $handoff $state.revision $Selection.runId $Selection.runAttempt $state.sourcePolicy -Worker $worker
+                    $typingVersion = if ($Selection.Contains('typingVersion')) { $Selection.typingVersion } else { 'rich-note-original-v1' }
+                    Assert-UiScaleRichEvidence $proof.evidence $handoff $state.revision $Selection.runId $Selection.runAttempt $state.sourcePolicy -Worker $worker -ExpectedTypingVersion $typingVersion
                     $proof.handoff = $handoff
                 }
                 $proof.files = @(Get-ScaleProofFiles $run)

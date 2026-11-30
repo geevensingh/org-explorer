@@ -213,7 +213,7 @@ try {
             }
             & "$root\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $rich.prefix -TailDirectory $rich.tail `
                 -ExpectedRevision $sourceRevision -RunId 99 -RunAttempt 1 -CohortId "$sourceRevision-99-1" -Sample $number `
-                -ResultsDirectory $rich.union -ExpectedPolicyVersion $activeVersion
+                -ResultsDirectory $rich.union -ExpectedPolicyVersion $activeVersion -ExpectedTypingVersion rich-note-original-v1
             foreach ($worker in @('prefix', 'tail', 'union')) {
                 $name = "rich-cohort-$sourceRevision-99-1-sample-$number-$worker"
                 $index = [array]::IndexOf(@('prefix', 'tail', 'union'), $worker)

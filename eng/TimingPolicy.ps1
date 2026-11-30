@@ -59,15 +59,15 @@ function Get-DesktopPartitionTimingPolicy(
 }
 
 function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [string]$GitDirectory,
-    [switch]$Core, [switch]$Desktop, [switch]$HighResolution) {
+    [switch]$Core, [switch]$Desktop, [switch]$HighResolution, [switch]$NoteTyping) {
     if ($Revision -cnotmatch '^[0-9a-f]{40}$') { throw 'Timing policy requires an exact trusted source revision.' }
-    if (([int]$Core.IsPresent + [int]$Desktop.IsPresent + [int]$HighResolution.IsPresent) -gt 1) {
+    if (([int]$Core.IsPresent + [int]$Desktop.IsPresent + [int]$HighResolution.IsPresent + [int]$NoteTyping.IsPresent) -gt 1) {
         throw 'Select only one timing-policy source.'
     }
     $path = if ($Core) { 'eng/core-timing-policy.json' } elseif ($Desktop) { 'eng/desktop-timing-policy.json' } `
-        elseif ($HighResolution) { 'eng/high-resolution-timing-policy.json' } else { 'eng/timing-policy.json' }
+        elseif ($HighResolution) { 'eng/high-resolution-timing-policy.json' } elseif ($NoteTyping) { 'eng/note-typing-policy.json' } else { 'eng/timing-policy.json' }
     $original = if ($Core) { 'core-original-v1' } elseif ($Desktop) { 'desktop-original-v1' } `
-        elseif ($HighResolution) { 'high-resolution-original-v1' } else { 'rich-scale-original-v1' }
+        elseif ($HighResolution) { 'high-resolution-original-v1' } elseif ($NoteTyping) { 'rich-note-original-v1' } else { 'rich-scale-original-v1' }
     if ($Hosted) {
         $tree = Invoke-HealthApi "git/trees/$Revision`?recursive=1"
         if ($tree.truncated) { throw 'Truncated source tree cannot establish timing policy.' }
@@ -88,7 +88,7 @@ function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [stri
     }
     $policy = $text | ConvertFrom-Json -AsHashtable
     $approved = if ($Core) { @('core-goal-safety-v2') } elseif ($Desktop) { @('desktop-reading-safety-v2') } `
-        elseif ($HighResolution) { @('high-resolution-headroom-v2') } else { @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5') }
+        elseif ($HighResolution) { @('high-resolution-headroom-v2') } elseif ($NoteTyping) { @('rich-note-continuous-v2') } else { @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5') }
     if ($policy.Count -ne 1 -or $policy.version -isnot [string] -or $policy.version -cnotin $approved) {
         throw 'Unknown or amended timing policy requires explicit approval and implementation.'
     }

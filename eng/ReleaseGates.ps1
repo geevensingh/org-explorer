@@ -2,12 +2,17 @@ function Assert-ReleaseVerification(
     [string]$PerformanceDirectory, [string]$UiScaleDirectory, [string]$Candidate, [DateTimeOffset]$StartedAt,
     [string]$ExpectedPolicyVersion,
     [string]$TimingHistoryRemote = 'https://github.com/geevensingh/org-explorer.git',
-    [switch]$AllowLocalFixture
+    [switch]$AllowLocalFixture,
+    [ValidateSet('rich-note-original-v1', 'rich-note-continuous-v2')][string]$ExpectedTypingVersion
 ) {
     . "$PSScriptRoot\PerformanceSuite.ps1"
     . "$PSScriptRoot\DesktopResults.ps1"
     . "$PSScriptRoot\UiScaleResults.ps1"
     if (!$ExpectedPolicyVersion) { $ExpectedPolicyVersion = Get-SourceTimingPolicyVersion $Candidate }
+    if (!$ExpectedTypingVersion) {
+        $ExpectedTypingVersion = if ($AllowLocalFixture -or $ExpectedPolicyVersion -ceq 'rich-scale-original-v1') { 'rich-note-original-v1' }
+            else { Get-SourceTimingPolicyVersion $Candidate -NoteTyping }
+    }
     $policy = Get-ApprovedTimingPolicy $ExpectedPolicyVersion
     foreach ($suite in @('non-ui-performance', 'ui-scale')) {
         $directory = if ($suite -eq 'non-ui-performance') { $PerformanceDirectory } else { $UiScaleDirectory }
@@ -24,7 +29,7 @@ function Assert-ReleaseVerification(
             if ((Get-Content (Join-Path $run 'result.json') -Raw) -cne $reportText) {
                 throw 'UI-scale union root and unique-run evidence disagree.'
             }
-            Assert-UiScaleUnion (Join-Path $run 'prefix') (Join-Path $run 'tail') $Candidate $report.runId $report.runAttempt -ExpectedPolicyVersion $ExpectedPolicyVersion
+            Assert-UiScaleUnion (Join-Path $run 'prefix') (Join-Path $run 'tail') $Candidate $report.runId $report.runAttempt -ExpectedPolicyVersion $ExpectedPolicyVersion -ExpectedTypingVersion $ExpectedTypingVersion
             foreach ($worker in @('prefix', 'tail')) {
                 $execution = (Get-UiScaleWorkerResult (Join-Path $run $worker) $worker $Candidate $report.runId $report.runAttempt -ExpectedPolicyVersion $ExpectedPolicyVersion).report
                 $limit = if ($worker -ceq 'prefix') { $policy.prefixSafetySeconds } else { $policy.tailSafetySeconds }
