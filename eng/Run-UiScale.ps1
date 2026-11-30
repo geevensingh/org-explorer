@@ -23,7 +23,8 @@ if ($LASTEXITCODE -ne 0) { throw 'UI-scale source revision is unavailable.' }
 $policy = Get-ApprovedTimingPolicy (Get-SourceTimingPolicyVersion $sourceRevision)
 $observation = if ($ExtendedObservation -or $Worker -ceq 'prefix') { 900 } else { 660 }
 $selection = @{ selector = "--ui-scale-$Worker"; worker = $Worker; requiredScenarios = $required
-    runId = $RunId; runAttempt = $RunAttempt; completedPhases = @() }
+    runId = $RunId; runAttempt = $RunAttempt; completedPhases = @()
+    typingVersion = Get-SourceTimingPolicyVersion $sourceRevision -NoteTyping }
 if ($CohortId) {
     if (!$ExpectedRevision -or $Sample -lt 1 -or $CohortId -cne "$ExpectedRevision-$RunId-$RunAttempt") {
         throw 'Rich cohort execution requires exact candidate, sample and run/attempt.'

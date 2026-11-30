@@ -551,10 +551,23 @@ internal static partial class Program
                 ScaleFixture.Measure("UI-import-apply", () =>
                 {
                     Click(window, "ApplyImport");
-                    AwaitScale(() => ReviewedImportApplied(() => Activity(window), () => Status(window),
-                        () => Find(window, "PreviewImport").Current.IsEnabled &&
-                            Find(window, "ImportPath").Current.IsEnabled && !Find(window, "ApplyImport").Current.IsEnabled,
-                        fixture.Workspace, expected));
+                    ControlObservation? applicationControls = null;
+                    ControlReadiness.AwaitAppliedImport(
+                        () =>
+                        {
+                            applicationControls = ControlObservation.Capture(window,
+                                "ApplyImport", "PreviewImport", "ImportPath", "WorkflowActivity");
+                            return new(applicationControls["ApplyImport"].Cached.IsEnabled,
+                                applicationControls["PreviewImport"].Cached.IsEnabled);
+                        },
+                        () =>
+                        {
+                            var controls = applicationControls ??
+                                throw new InvalidOperationException("Import completion has no current control observation.");
+                            return ReviewedImportApplied(() => controls["WorkflowActivity"].Cached.Name,
+                                () => Status(window), () => controls["ImportPath"].Cached.IsEnabled,
+                                fixture.Workspace, expected);
+                        }, AwaitScale);
                 });
                 ScaleFixture.Measure("UI-import-return", () =>
                 {
