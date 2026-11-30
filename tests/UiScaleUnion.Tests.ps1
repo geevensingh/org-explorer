@@ -64,6 +64,36 @@ foreach ($defect in @('missing-contract', 'missing-receipt', 'missing-sample', '
     $checks++
 }
 Write-Host 'PASS: v5 native receipts require complete scoped evidence and cannot upgrade trusted v4 artifacts.'
+$jointSource = (git -C (Split-Path $PSScriptRoot -Parent) rev-parse HEAD).Trim()
+$joint = New-UiScaleUnionFixture (Join-Path $ResultsDirectory 'receipt-current-typing') $jointSource `
+    -TimingPolicyVersion ci-timing-v5 -TypingVersion rich-note-continuous-v2
+& "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $joint.prefix -TailDirectory $joint.tail `
+    -ExpectedRevision $jointSource -RunId 123 -RunAttempt 2 `
+    -ResultsDirectory (Join-Path $ResultsDirectory 'receipt-current-source-union')
+$checks++
+foreach ($phase in @('normal-executable', 'background-export')) {
+    foreach ($defect in @('legacy-six-inputs', 'missing-typing-version', 'missing-receipt')) {
+        $case = New-UiScaleUnionFixture (Join-Path $ResultsDirectory "receipt-current-$phase-$defect") $jointSource `
+            -TimingPolicyVersion ci-timing-v5 -TypingVersion rich-note-continuous-v2
+        $path = Join-Path $case.prefix "$($case.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-$phase.json"
+        $note = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+        switch ($defect) {
+            'legacy-six-inputs' { $note.localDurability.continuedEditsPerNote = 6 }
+            'missing-typing-version' { $note.localDurability.Remove('typingWorkloadVersion') }
+            'missing-receipt' { $note.localDurability.acknowledgment.samples[0].Remove('acceptedWritingFingerprint') }
+        }
+        $note | ConvertTo-Json -Depth 15 | Set-Content $path
+        $rejected = $false
+        try {
+            & "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $case.prefix -TailDirectory $case.tail `
+                -ExpectedRevision $jointSource -RunId 123 -RunAttempt 2 `
+                -ResultsDirectory (Join-Path $ResultsDirectory "receipt-current-union-$phase-$defect")
+        } catch { $rejected = $true }
+        if (!$rejected) { throw "Current source accepted $defect with joint receipt/typing policies in $phase." }
+        $checks++
+    }
+}
+Write-Host 'PASS: trusted current source jointly requires v5 native receipts and twelve continued inputs in both phases.'
 & {
     . "$PSScriptRoot\..\eng\RichScaleCohort.ps1"
     $script:typingLookups = 0

@@ -293,6 +293,11 @@ Artifact-only upgrades cannot turn v4 observations into v5 evidence; original
 raw records, contracts and failed verdicts remain unchanged. All input schedules,
 20/42/21 matrices, during-typing checks,1000ms goal/1500ms ceiling and execution
 budgets are unchanged.
+Receipt v5 and the independent typing-workload marker compose: current source
+requires all21 accepted-writing receipts and12 continued inputs per note in
+both phases. The public union reader resolves both markers from the exact source;
+neither receipt metadata nor a typing artifact can upgrade the other contract.
+Historical six-input v5 observations keep their original source-bound verdicts.
 
 ## Independent reopen and latency boundaries
 
