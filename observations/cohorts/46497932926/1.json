@@ -1,0 +1,61 @@
+{
+  "timingHealth": "inconclusive",
+  "authority": "trusted-controller-observation",
+  "jobs": [
+    {
+      "outcome": "skipped",
+      "status": "completed",
+      "id": 142127752270,
+      "name": "rich-sample-1"
+    },
+    {
+      "outcome": "skipped",
+      "status": "completed",
+      "id": 142127753809,
+      "name": "rich-sample-2"
+    },
+    {
+      "outcome": "skipped",
+      "status": "completed",
+      "id": 142127755168,
+      "name": "rich-sample-3"
+    },
+    {
+      "outcome": "skipped",
+      "status": "completed",
+      "id": 142127755589,
+      "name": "decision"
+    },
+    {
+      "outcome": "skipped",
+      "status": "completed",
+      "id": 142127755685,
+      "name": "rich-sample-4"
+    },
+    {
+      "outcome": "skipped",
+      "status": "completed",
+      "id": 142127756902,
+      "name": "rich-sample-5"
+    },
+    {
+      "outcome": "skipped",
+      "status": "completed",
+      "id": 142127854139,
+      "name": "plan"
+    }
+  ],
+  "revision": null,
+  "cohortRunAttempt": "1",
+  "cohortRunId": "46497932926",
+  "comparisonInputEligible": false,
+  "recordType": "cohort-observation",
+  "repository": "geevensingh/org-explorer",
+  "observedAt": "2026-11-30T19:42:25.3461914+00:00",
+  "baselineEligible": false,
+  "reason": "Exact-attempt plan is unavailable; no execution/candidate qualification can be inferred. Original hosted cancellation/failure is unchanged.",
+  "collectionOutcome": "skipped",
+  "schemaVersion": 1,
+  "controllerRevision": "af1f5c7d366efa6bd8338aebaec51b122bd8a722",
+  "validation": "incomplete"
+}
