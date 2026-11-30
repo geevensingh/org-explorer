@@ -90,6 +90,7 @@ internal static partial class Program
             if (args.Length == 2 && args[1] == "--verify-cutover-ordinary-fixture-state")
                 return VerifyHostedCutoverContracts(executable, VerifyHostedOrdinaryFixtureStateContracts);
             if (args.Length == 2 && args[1] == "--verify-xaml") return VerifyCompiledXaml(executable);
+            if (args.Length == 2 && args[1] == "--verify-profile-submission") return VerifyProfileSubmissionDeadline();
             if (args.Length == 2 && args[1] == "--verify-exit") return VerifyCompiledXaml(executable, verifyExit: true);
             if (args.Length == 2 && args[1] == "--verify-exit-host-startup")
                 return VerifyCompiledXaml(executable, verifyExitStartup: true);

@@ -123,6 +123,11 @@ selection and keyboard assertions remain actual provider/desktop observations,
 with the same complete scenario selection, size matrices and execution budgets.
 Responsive editor checks acquire the displayed identity inside the existing
 readiness poll, so a transient post-resize absence cannot bypass that wait.
+The [profile submission contract](person-profiles.md#durable-saves-and-held-navigation)
+prepares and retains the complete pre-Save owner/path/edit-state/text/optional-Team
+observation and Save pattern together within that same bound. Its controlled
+Runner proof and actual compiled twenty-second absence check never open a window
+or replace native acceptance.
 
 UI Automation invocation can return before WPF processes the queued button
 handler. Click and value helpers acquire an enabled control and its required
