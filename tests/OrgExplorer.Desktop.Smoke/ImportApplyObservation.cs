@@ -39,10 +39,10 @@ internal static partial class Program
             throw new InvalidOperationException("The reviewed Import does not start from its exact unapplied Manager/batch baseline.");
     }
 
-    private static void VerifyImportApplyObservation(Type windowType, string root)
+    private static void RunImportApplyObservation(Type windowType, string root, ImportObservationFixture fixture)
     {
         var path = Path.Combine(root, "import-observation");
-        using var store = ApplicationWorkflow.CreateFileBacked();
+        var store = fixture.Store;
         if (!store.OpenWorkspace(path) || !store.ApplyImport(store.PreviewImport("""
             {"schemaVersion":1,"batchId":"91000000-0000-4000-8000-000000000010",
              "observedAt":"2026-11-01T17:00:00Z","people":[
@@ -53,6 +53,7 @@ internal static partial class Program
             !store.SyncNow()) throw new InvalidOperationException(store.Status);
         var clock = new SnapshotClock();
         var window = CreateAutomaticSnapshotWindow(windowType, store, path, clock);
+        fixture.Attach(window);
         var closed = false;
         window.Closed += (_, _) => closed = true;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
@@ -65,16 +66,7 @@ internal static partial class Program
             () => Control<Button>("PreviewButton").IsEnabled && Control<TextBox>("ImportPath").IsEnabled &&
                 !Control<Button>("ApplyButton").IsEnabled, path, change ?? expected);
         Exception? primary = null;
-        void Cleanup(Action action, string phase)
-        {
-            try { action(); }
-            catch (Exception secondary) when (primary is not null)
-            {
-                primary.Data["ImportObservationCleanup-" + phase] = secondary;
-                try { Console.Error.WriteLine($"IMPORT-OBSERVATION-CLEANUP-FAILURE {phase}: {secondary}"); }
-                catch (Exception reporting) { primary.Data["ImportObservationCleanupReportingFailure"] = reporting; }
-            }
-        }
+        void Cleanup(Action action, string phase) => ImportObservationCleanup(primary, action, phase);
         try
         {
             Invoke("OpenSettingsButton");
@@ -115,7 +107,15 @@ internal static partial class Program
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
                 Control<Button>("PreviewButton").IsEnabled && !Control<Button>("ApplyButton").IsEnabled);
             if (!Observed()) throw new InvalidOperationException("Reviewed Import was not observed before periodic synchronization.");
+            fixture.ArmPeriodicFailure();
             clock.Advance(TimeSpan.FromSeconds(60));
+            if (fixture.ForceError)
+            {
+                PumpUntil(() => fixture.PublicationEntered);
+                if (!model.IsSynchronizing || fixture.Active == 0)
+                    throw new InvalidOperationException("The periodic Import publication was not actually held.");
+                throw fixture.Primary;
+            }
             PumpUntil(() => !model.IsSynchronizing && !model.Synchronization.HasUnpublishedChanges &&
                 !AutomationProperties.GetHelpText(window).Contains("Import applied", StringComparison.Ordinal));
             if (!Observed())
@@ -137,17 +137,17 @@ internal static partial class Program
             PumpUntil(() => Control<Button>("Manager").Content?.ToString() == "New manager");
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Import observation verification cannot create a native window.");
-            window.Close();
-            PumpUntil(() => closed);
         }
         catch (Exception error) { primary = error; throw; }
         finally
         {
-            if (primary is not null)
+            Cleanup(() =>
             {
-                Cleanup(() => Invoke("CancelExitButton"), "cancel-exit");
-                Cleanup(model.Dispose, "dispose");
-            }
+                window.Close();
+                fixture.ReleasePublication();
+                PumpUntil(() => closed);
+            }, "close-join");
+            Cleanup(fixture.DeleteAfterOwnedWork, "fixture");
         }
         if (!closed)
             throw new InvalidOperationException("The compiled Import observation returned before actual Window.Closed.");

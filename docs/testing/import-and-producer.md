@@ -215,9 +215,15 @@ and Observation time. Periodic publication may replace global HelpText without
 erasing that proof; unrelated/preexisting evidence cannot satisfy it.
 Successful verification awaits the actual invisible window's `Closed` event
 through normal exit before returning; that event owns model disposal.
-Failure cleanup cancels any in-flight normal exit before disposing the model,
-retaining the initiating exception and explicitly attaching/reporting cleanup
-faults rather than replacing it.
+The window/model has sole workflow ownership after construction. A controlled
+real periodic publisher also holds synchronization while the probe raises an
+error: normal exit must be requested during that same hold, then join actual
+work and dispose once before removing the independently owned fixture.
+The same selector checks normal close and a real file-lease cleanup refusal.
+Cleanup keeps the existing bounded observation, preserves the initiating
+exception, explicitly attaches/reports secondary faults and retains an unsafe
+or refused fixture rather than deleting it under unfinished work. Passive
+public-workflow forwarding observes lifetime without replacing business results.
 The rich native tail uses the same observer after its single Apply invocation,
 retaining the full 10,000-Person review/final identity, subsequent native Manager
 readback, 180-second wait and 660-second tail budget. Its unapplied full-store
