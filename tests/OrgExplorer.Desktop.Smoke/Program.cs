@@ -58,6 +58,8 @@ internal static partial class Program
                 return VerifyHostedCutoverContracts(executable, VerifyHostedAcknowledgmentContract);
             if (args.Length == 2 && args[1] == "--diagnose-import-apply-feedback")
                 return VerifyHostedCutoverContracts(executable, DiagnoseImportApplyFeedback);
+            if (args.Length == 2 && args[1] == "--diagnose-note-acknowledgment")
+                return VerifyHostedCutoverContracts(executable, DiagnoseNoteAcknowledgment);
             if (args.Length == 2 && args[1] == "--verify-cutover-failure-feedback")
                 return VerifyHostedCutoverContracts(executable, VerifyHostedMutationFeedbackContracts);
             if (args.Length == 2 && args[1] == "--verify-cutover-incoming")

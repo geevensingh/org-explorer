@@ -197,6 +197,22 @@ Manager and actual capture. Neither probe changes the original assertions,
 input/sample counts, production behavior or clocks. Pending feedback alone
 does not identify physical Commit timing.
 
+The invisible `--diagnose-note-acknowledgment` selector drives actual compiled
+Team controls, real SQLite and the unchanged exact owner/id/title/writing
+acknowledgment oracle. `ORG_NOTE_PROBE_MODE` selects `continuous`, `after-input`,
+`pre-commit`, `post-return` or `queued-feedback`. Every variant keeps six
+predetermined nominal250ms continuations and uses the final input's actual return
+as the typing boundary. Only `after-input` changes observation scheduling; the
+three held-boundary variants keep continuous observation. Independent fresh
+public readers check the first request's prefix and exact final generation.
+Captured `NOTE-ACK-DISCRIMINATOR` JSON and unique ignored investigation files retain
+the actual verdict; a late acknowledgment exits1, not a success-shaped diagnostic.
+Controlled negatives distinguish first-write absence, committed writing whose
+return is held, and a clean model/storage with queued WPF feedback. The small
+invisible fixture establishes mechanism susceptibility, not native rich-scale
+timing or attribution. No native handle, latency-policy change or accepting
+workflow selection is introduced.
+
 Bounded `DIAGNOSTIC: harness-runtime` JSON lines investigate ordinary-lane
 runtime without changing the workload or acceptance clocks. Every native scenario
 and compiled profile-refresh/update invocation emits a start/end record; compiled
