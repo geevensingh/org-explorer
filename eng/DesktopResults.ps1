@@ -73,33 +73,50 @@ function Assert-DesktopPartitions([string] $Path, [string] $Revision, [string] $
     }
     foreach ($partition in $partitions.Keys) {
         $directory = Join-Path $Path "$lane-$partition-attempt-$RunAttempt"
-        $metadataPath = Join-Path $directory 'execution.json'
-        if (!(Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw 'Missing desktop execution binding.' }
-        $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
-        $ceiling = (Get-DesktopPartitionTimingPolicy $PolicyVersion $HighResolutionPolicyVersion `
-            -HighResolution:$HighResolution -Partition $partition).safetySeconds
-        if ($metadata.schemaVersion -ne 1 -or $metadata.lane -cne $lane -or
-            $metadata.partition -cne $partition -or $metadata.revision -cne $Revision -or
-            $metadata.runId -cne $RunId -or $metadata.runAttempt -cne $RunAttempt -or
-            $metadata.complete -isnot [bool] -or !$metadata.complete -or
-            $metadata.ceilingSeconds -ne $ceiling -or $null -eq $metadata.executionSeconds -or
-            ![double]::IsFinite($metadata.executionSeconds) -or
-            $metadata.executionSeconds -lt 0 -or $metadata.executionSeconds -gt $ceiling) {
-            throw 'Desktop execution is incomplete, stale, unbound or outside its deadline.'
-        }
-        $expectedSteps = @(Get-DesktopPartitionSteps $partition)
-        $steps = @($metadata.steps)
-        if ($steps.Count -ne $expectedSteps.Count -or
-            @($steps.name | Select-Object -Unique).Count -ne $expectedSteps.Count -or
-            (Compare-Object @($expectedSteps | Sort-Object) @($steps.name | Sort-Object) -CaseSensitive)) {
-            throw 'Desktop execution omitted or duplicated a required command.'
-        }
-        foreach ($step in $steps) {
-            if ($step.status -cne 'Passed' -or $null -eq $step.seconds -or
-                ![double]::IsFinite($step.seconds) -or $step.seconds -lt 0) {
-                throw "Desktop command '$($step.name)' did not succeed."
-            }
-        }
-        Assert-DesktopResults (Join-Path $directory 'scenarios.json') @($partitions[$partition])
+        Assert-DesktopPartition -Path $directory -Partition $partition -Revision $Revision -RunId $RunId `
+            -RunAttempt $RunAttempt -HighResolution:$HighResolution -PolicyVersion $PolicyVersion `
+            -HighResolutionPolicyVersion $HighResolutionPolicyVersion
     }
+}
+
+function Assert-DesktopPartition([string] $Path, [string] $Partition, [string] $Revision, [string] $RunId,
+    [string] $RunAttempt, [switch] $HighResolution,
+    [ValidateSet('desktop-original-v1', 'high-resolution-original-v1', 'desktop-reading-safety-v2')]
+    [string] $PolicyVersion = 'desktop-reading-safety-v2',
+    [ValidateSet('high-resolution-original-v1', 'high-resolution-headroom-v2')]
+    [string] $HighResolutionPolicyVersion = 'high-resolution-headroom-v2') {
+    $partitions = Get-DesktopPartitions -HighResolution:$HighResolution
+    if ($partitions.Keys -cnotcontains $Partition -or [string]::IsNullOrWhiteSpace($Revision) -or
+        [string]::IsNullOrWhiteSpace($RunId) -or [string]::IsNullOrWhiteSpace($RunAttempt)) {
+        throw 'Desktop partition requires an explicit selection, candidate, run and attempt.'
+    }
+    $lane = if ($HighResolution) { 'high-resolution' } else { 'desktop' }
+    $metadataPath = Join-Path $Path 'execution.json'
+    if (!(Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw 'Missing desktop execution binding.' }
+    $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+    $ceiling = (Get-DesktopPartitionTimingPolicy $PolicyVersion $HighResolutionPolicyVersion `
+        -HighResolution:$HighResolution -Partition $Partition).safetySeconds
+    if ($metadata.schemaVersion -ne 1 -or $metadata.lane -cne $lane -or
+        $metadata.partition -cne $Partition -or $metadata.revision -cne $Revision -or
+        $metadata.runId -cne $RunId -or $metadata.runAttempt -cne $RunAttempt -or
+        $metadata.complete -isnot [bool] -or !$metadata.complete -or
+        $metadata.ceilingSeconds -ne $ceiling -or $null -eq $metadata.executionSeconds -or
+        ![double]::IsFinite($metadata.executionSeconds) -or
+        $metadata.executionSeconds -lt 0 -or $metadata.executionSeconds -gt $ceiling) {
+        throw 'Desktop execution is incomplete, stale, unbound or outside its deadline.'
+    }
+    $expectedSteps = @(Get-DesktopPartitionSteps $Partition)
+    $steps = @($metadata.steps)
+    if ($steps.Count -ne $expectedSteps.Count -or
+        @($steps.name | Select-Object -Unique).Count -ne $expectedSteps.Count -or
+        (Compare-Object @($expectedSteps | Sort-Object) @($steps.name | Sort-Object) -CaseSensitive)) {
+        throw 'Desktop execution omitted or duplicated a required command.'
+    }
+    foreach ($step in $steps) {
+        if ($step.status -cne 'Passed' -or $null -eq $step.seconds -or
+            ![double]::IsFinite($step.seconds) -or $step.seconds -lt 0) {
+            throw "Desktop command '$($step.name)' did not succeed."
+        }
+    }
+    Assert-DesktopResults (Join-Path $Path 'scenarios.json') @($partitions[$Partition])
 }
