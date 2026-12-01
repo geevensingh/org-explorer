@@ -260,6 +260,9 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
         pending = null;
         workspace = null;
         localSqlite = false;
+        localWalFault = null;
+        localSaveFault = null;
+        localSavingRecovered = false;
         synchronization = new(false);
         localAncestry = [];
         localResolvedRevisions = [];
@@ -341,6 +344,9 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
     private void ClearUnopenedWorkspace()
     {
         workspaceCurrent = false;
+        localWalFault = null;
+        localSaveFault = null;
+        localSavingRecovered = false;
         people.Clear();
         favoriteOrder = [];
         batches.Clear();

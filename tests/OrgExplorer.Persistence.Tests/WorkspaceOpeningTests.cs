@@ -344,6 +344,8 @@ public sealed class WorkspaceOpeningTests : IDisposable
                 Assert.Contains("could not be opened", app.Opening.FailureReason);
                 Assert.NotNull(app.Opening.TechnicalDetails);
             }
+            Assert.True(app.CanSafelyClose);
+            Assert.Null(app.LocalSaveError);
             Assert.Single(Directory.GetFiles(folder, "local-write-*.json"));
         }
         finally
@@ -354,9 +356,11 @@ public sealed class WorkspaceOpeningTests : IDisposable
             blocker?.Dispose();
         }
 
-        using var reopened = ApplicationWorkflow.CreateFileBacked();
-        Assert.True(reopened.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), reopened.Status);
-        Assert.Equal(5, reopened.People.Count);
+        Assert.True(app.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), app.Status);
+        Assert.Equal(WorkspaceOpeningOutcome.Ready, app.Opening!.Outcome);
+        Assert.True(app.IsWorkspaceCurrent);
+        Assert.True(app.CanEditLocalWorkspace);
+        Assert.Equal(5, app.People.Count);
         Assert.Empty(Directory.GetFiles(folder, "local-write-*.json"));
     }
 

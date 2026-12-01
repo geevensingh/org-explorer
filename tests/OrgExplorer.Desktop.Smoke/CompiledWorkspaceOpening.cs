@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
+using Microsoft.Data.Sqlite;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
 
@@ -47,6 +48,7 @@ internal static partial class Program
             VerifyCompiledCreationCancellation(type, holdReturn: true);
             VerifyCompiledCreationCancellation(type, holdReturn: false, failCreation: true);
             VerifyCompiledOpeningRecovery(type, isolated);
+            VerifyCompiledWalFailureRecovery(type, isolated);
         }
         finally
         {
@@ -428,12 +430,117 @@ internal static partial class Program
             Settle();
             if (!model.IsWorkspaceCurrent || model.Compatibility.WorkspacePath != saved)
                 throw new InvalidOperationException("Explicit return to the original Workspace failed after Create recovery.");
+            // Preflight failure after closing Settings must collapse Explorer/WorkspaceSurface when reopening Settings.
+            choices.Enqueue(Path.Combine(AppContext.BaseDirectory, "inside-install-preflight"));
+            Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Control<Button>("OpenWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Collapsed ||
+                Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Visible ||
+                Control<Button>("NoticeRetryButton").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Closing Settings after preflight rejection must return to Explorer with the notice Retry action.");
+            Control<Button>("NoticeRetryButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible ||
+                Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Collapsed ||
+                Control<FrameworkElement>("WorkspaceSurface").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Preflight Retry must hide Explorer and WorkspaceSurface when showing Settings. " +
+                    $"Settings={Control<FrameworkElement>("SettingsPanel").Visibility}; " +
+                    $"Explorer={Control<FrameworkElement>("ExplorerPanel").Visibility}; " +
+                    $"Surface={Control<FrameworkElement>("WorkspaceSurface").Visibility}");
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Recovery control checks must not show a window or create a native handle.");
         }
         finally
         {
             held.Release.Set();
+            Settle();
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+
+    private static void VerifyCompiledWalFailureRecovery(Type type, string root)
+    {
+        var isolated = Path.Combine(root, "wal-recovery");
+        Directory.CreateDirectory(isolated);
+        File.WriteAllText(Path.Combine(isolated, "update-settings.json"),
+            """{"schemaVersion":1,"checkOnStartup":false}""");
+        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", isolated);
+        var folder = Path.Combine(isolated, "saved");
+        WorkspaceFixtures.CopyCurrent(folder);
+        var preferencesPath = Path.Combine(isolated, "workspace-settings.json");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+            if (!new WorkspaceSettings(preferencesPath).OpenWorkspace(seed, folder))
+                throw new InvalidOperationException(seed.Status);
+        string currentRevision;
+        using (var fixture = new SqliteConnection($"Data Source={Path.Combine(folder, "workspace.sqlite")};Pooling=False"))
+        {
+            fixture.Open();
+            using var command = fixture.CreateCommand();
+            command.CommandText = "PRAGMA journal_mode=DELETE;";
+            if (!Equals(command.ExecuteScalar(), "delete"))
+                throw new InvalidOperationException("Failed to prepare DELETE-journal fixture.");
+            command.CommandText = "SELECT revision FROM workspace WHERE singleton=1;";
+            currentRevision = (string)command.ExecuteScalar()!;
+        }
+        for (var i = 0; i < 2; i++)
+        {
+            var id = Guid.NewGuid();
+            var receipt = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                format = 1,
+                id,
+                baseRevision = currentRevision,
+                nextRevision = Guid.NewGuid().ToString("D")
+            });
+            File.WriteAllText(Path.Combine(folder, $"local-write-{id:N}.json"), receipt);
+        }
+        using var held = new OpeningHeldRead(phaseName: "local-write-reconcile");
+        using var blocker = new SqliteConnection($"Data Source={Path.Combine(folder, "workspace.sqlite")};Pooling=False");
+        blocker.Open();
+        var reader = blocker.BeginTransaction(deferred: true);
+        using (var command = blocker.CreateCommand())
+        {
+            command.Transaction = reader;
+            command.CommandText = "SELECT revision FROM workspace;";
+            if (!Equals(command.ExecuteScalar(), currentRevision))
+                throw new InvalidOperationException("Shared WAL blocker did not observe the expected revision.");
+        }
+        var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: held), (Func<Window, string?>)(_ => null)], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        void Settle() => PumpUntil(() => Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+            Control<TextBlock>("WorkflowActivity").Text == "Ready");
+        try
+        {
+            window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            PumpUntil(() => held.Entered.Task.IsCompleted);
+            PumpUntil(() => Control<Button>("CancelWorkspaceOpeningButton").IsEnabled);
+            Control<Button>("CancelWorkspaceOpeningButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            held.Release.Set();
+            Settle();
+            if (model.Opening?.Outcome != WorkspaceOpeningOutcome.Failed ||
+                Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible ||
+                model.LocalSaveError is not null || !model.CanSafelyClose)
+                throw new InvalidOperationException("Cancelled WAL setup failure must fail cleanly without leaving a blocking LocalSaveError. " +
+                    $"Outcome={model.Opening?.Outcome}; LocalSaveError={model.LocalSaveError}; CanSafelyClose={model.CanSafelyClose}");
+            reader.Dispose();
+            reader = null;
+            blocker.Dispose();
+            Control<Button>("RetryStartupWorkspaceButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            if (!model.IsWorkspaceCurrent || !model.CanEditLocalWorkspace ||
+                model.Opening?.Outcome != WorkspaceOpeningOutcome.Ready ||
+                Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Collapsed ||
+                Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Settings Retry after cancelled WAL setup failure must recover on the same MainWindow. " +
+                    $"Outcome={model.Opening?.Outcome}; Status={Control<TextBlock>("StatusText").Text}");
+        }
+        finally
+        {
+            held.Release.Set();
+            reader?.Dispose();
+            blocker.Dispose();
             Settle();
             ClosePublishedCompiledWindow(window);
         }
@@ -562,14 +669,15 @@ internal static partial class Program
         }
     }
 
-    private sealed class OpeningHeldRead(bool holdReturn = false) : IWorkspaceFileObserver, IDisposable
+    private sealed class OpeningHeldRead(bool holdReturn = false, string? phaseName = null) : IWorkspaceFileObserver, IDisposable
     {
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ManualResetEventSlim Release { get; } = new();
         public void Observe(WorkspaceFileEffect effect) { }
         public void ObservePhase(WorkspaceStoragePhase phase)
         {
-            if (phase.Name != (holdReturn ? "local-sqlite-open" : "local-sqlite-read-snapshot") ||
+            var expected = phaseName ?? (holdReturn ? "local-sqlite-open" : "local-sqlite-read-snapshot");
+            if (phase.Name != expected ||
                 phase.Kind != (holdReturn ? WorkspaceStoragePhaseKind.End : WorkspaceStoragePhaseKind.Begin)) return;
             Entered.TrySetResult();
             if (!Release.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Opening fixture did not release its actual SQLite reader.");

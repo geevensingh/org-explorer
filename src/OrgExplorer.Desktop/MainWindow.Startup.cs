@@ -71,6 +71,7 @@ public partial class MainWindow
             StatusText.Text = error.Message;
             ShowWorkspaceOpenOutcome(path, mode, false, error.Message);
             if (openingViewPending) EndOpeningView();
+            else UpdateMainViews();
             return;
         }
         SettingsPanel.Visibility = Visibility.Collapsed;
