@@ -34,23 +34,10 @@ function Get-SourceCiAcceptanceVersion {
         [string]$Repository = 'geevensingh/org-explorer'
     )
     if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Cannot authenticate candidate source revision for CI acceptance.' }
-    if ($ReadApi) {
-        $tree = & $ReadApi "repos/$Repository/git/trees/$Revision`?recursive=1" $false
-        if ($tree.truncated) { throw 'Truncated source tree cannot establish CI acceptance.' }
-        $entries = @($tree.tree | Where-Object path -CEQ 'eng/ci-acceptance-policy.json')
-        if (!$entries.Count) { return $null }
-        if ($entries.Count -ne 1 -or $entries[0].type -cne 'blob') { throw 'Invalid source CI acceptance entry.' }
-        $blob = & $ReadApi "repos/$Repository/git/blobs/$($entries[0].sha)" $false
-        if ($blob.encoding -cne 'base64') { throw 'Unsupported source CI acceptance encoding.' }
-        $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
-    } else {
-        $entry = @(git -C $SourceDirectory ls-tree $Revision -- eng/ci-acceptance-policy.json 2>$null)
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot authenticate candidate source revision for CI acceptance.' }
-        if (!$entry.Count) { return $null }
-        $text = git -C $SourceDirectory show "${Revision}:eng/ci-acceptance-policy.json" 2>$null
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot read authenticated source CI acceptance contract.' }
-    }
-    $policy = ($text -join "`n") | ConvertFrom-Json -AsHashtable
+    $text = Get-SourcePolicyText -Revision $Revision -Path 'eng/ci-acceptance-policy.json' `
+        -SourceDirectory $SourceDirectory -ReadApi $ReadApi -Repository $Repository
+    if ($null -eq $text) { return $null }
+    $policy = $text | ConvertFrom-Json -AsHashtable
     if ($policy.Count -ne 1 -or $policy.version -isnot [string] -or $policy.version -cne 'ci-retry-v1') {
         throw 'Unknown source CI acceptance contract.'
     }
@@ -96,7 +83,7 @@ function Invoke-CiGate {
             worker = $worker.worker; lane = $worker.lane; partition = $worker.partition
             dependencyResult = $dependencyResult; effectiveStatus = $null; effectiveResult = $null
             effectiveJobId = $null; originAttempt = $origin; producerAttempt = $null; execution = $null
-            artifactId = $null; artifactName = $null; accepted = $false; reason = $null
+            artifactId = $null; artifactName = $null; originAuthenticated = $false; accepted = $false; reason = $null
         }
     }
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
@@ -144,8 +131,12 @@ function Invoke-CiGate {
                 $row.effectiveJobId = $job[0].id
                 $row.effectiveStatus = $job[0].status
                 $row.effectiveResult = $job[0].conclusion
-                if ($row.dependencyResult -cne 'success' -or
-                    $job[0].status -cne 'completed' -or $job[0].conclusion -cne 'success') {
+                if ($job[0].status -cne 'completed' -or $job[0].conclusion -cne 'success') {
+                    if ($row.originAttempt -is [string] -and $row.originAttempt -ceq $RunAttempt) {
+                        $row.producerAttempt = $RunAttempt
+                        $row.execution = 'new'
+                        $row.originAuthenticated = $true
+                    }
                     throw "Current worker did not succeed: $($job[0].status)/$($job[0].conclusion)."
                 }
                 $outputs = $Dependencies[$worker.lane].outputs
@@ -190,6 +181,9 @@ function Invoke-CiGate {
                     if ($receipt.artifactId -isnot [string] -or $receipt.artifactId -cnotmatch '^[1-9][0-9]*\z' -or $receipt.artifactName -cne $expectedName) {
                         throw 'Native receipt lacks its exact successful upload identity/name.'
                     }
+                }
+                $row.originAuthenticated = $true
+                if ($worker.partition) {
                     $artifact = & $ReadApi "repos/$Repository/actions/artifacts/$($receipt.artifactId)" $false
                     if (@($artifact).Count -ne 1 -or $artifact.id -ne $receipt.artifactId -or $artifact.name -cne $expectedName -or
                         $artifact.expired -isnot [bool] -or $artifact.expired -or $artifact.size_in_bytes -le 0 -or
@@ -207,6 +201,9 @@ function Invoke-CiGate {
                         -RunId $RunId -RunAttempt $receipt.producerAttempt `
                         -HighResolution:($worker.lane -ceq 'high-resolution') `
                         -PolicyVersion $desktopPolicy -HighResolutionPolicyVersion $highPolicy
+                }
+                if ($row.dependencyResult -cne 'success') {
+                    throw "Current required lane did not succeed: $($row.dependencyResult)."
                 }
                 $row.accepted = $true
             } catch {
@@ -226,11 +223,11 @@ function Invoke-CiGate {
         $record | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'selection.json') -Encoding utf8NoBOM
         $summary = @('## Required CI evidence selection', '',
             "Repository: $Repository; candidate: $Revision; run: $RunId; consuming attempt: $RunAttempt.",
-            '', '| Worker | Effective result | Origin | Execution | Artifact ID | Accepted |',
-            '|---|---|---|---|---|---|')
+            '', '| Worker | Effective result | Origin | Execution | Artifact ID | Origin authenticated | Accepted |',
+            '|---|---|---|---|---|---|---|')
         foreach ($row in $record.workers) {
             $origin = if ($row.producerAttempt) { $row.producerAttempt } else { "$($row.originAttempt) (unverified)" }
-            $summary += "| $($row.worker) | $($row.effectiveStatus)/$($row.effectiveResult) | $origin | $($row.execution) | $($row.artifactId) | $($row.accepted) |"
+            $summary += "| $($row.worker) | $($row.effectiveStatus)/$($row.effectiveResult) | $origin | $($row.execution) | $($row.artifactId) | $($row.originAuthenticated) | $($row.accepted) |"
         }
         foreach ($errorMessage in $record.errors) {
             $summary += "`n" + [Net.WebUtility]::HtmlEncode([string]$errorMessage)

@@ -73,7 +73,7 @@ function Add-Artifact([string]$Id, [string]$Name) {
         workflow_run = @{ id = 51; repository_id = 7; head_repository_id = 7; head_sha = $run.head_sha }
     }
 }
-function Write-Selection([int[]]$Origins, [int]$Attempt) {
+function Write-Selection([int[]]$Origins, [int]$Attempt, [int]$FailedWorker = -1) {
     $run.run_attempt = $Attempt
     $dependencies = @{}
     for ($i = 0; $i -lt $workers.Count; $i++) {
@@ -90,10 +90,26 @@ function Write-Selection([int[]]$Origins, [int]$Attempt) {
             artifactName = "$($worker.worker)-attempt-$($Origins[$i])"
         } | ConvertTo-Json -Compress
     }
-    $directory = Join-Path $uploads "ci-selection-attempt-$Attempt"
-    Invoke-CiGate -Dependencies $dependencies -Repository geevensingh/org-explorer -Revision $revision `
-        -RunId '51' -RunAttempt ([string]$Attempt) -RunHeadRevision $run.head_sha -SourceDirectory $source -OutputDirectory $directory `
-        -ReadApi $readApi -DownloadArtifact $downloadArtifact
+    if ($FailedWorker -ge 0) {
+        $worker = $workers[$FailedWorker]
+        $dependencies[$worker.lane].result = 'failure'
+        $prefix = if ($worker.partition) { "$($worker.partition)_" } else { '' }
+        $dependencies[$worker.lane].outputs["${prefix}receipt"] = ''
+        $jobs[$FailedWorker].conclusion = 'failure'
+    }
+    $directory = Join-Path $fixture ('selection-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $failure = $null
+    try {
+        Invoke-CiGate -Dependencies $dependencies -Repository geevensingh/org-explorer -Revision $revision `
+            -RunId '51' -RunAttempt ([string]$Attempt) -RunHeadRevision $run.head_sha -SourceDirectory $source -OutputDirectory $directory `
+            -ReadApi $readApi -DownloadArtifact $downloadArtifact
+    } catch { $failure = $_.Exception.Message }
+    if ($FailedWorker -ge 0) {
+        Assert ($failure -clike '*Required CI lanes did not all succeed*') 'A failed matrix family did not keep CI red.'
+    } elseif ($failure) { throw $failure }
+    $upload = Join-Path $uploads "ci-selection-attempt-$Attempt"
+    New-Item -ItemType Directory -Path $upload -Force | Out-Null
+    Copy-Item (Join-Path $directory 'selection.json'), (Join-Path $directory 'summary.md') $upload
     Add-Artifact ([string](500 + $Attempt)) "ci-selection-attempt-$Attempt"
 }
 function Observe([switch]$Publish, [switch]$PublishObservations) {
@@ -123,6 +139,8 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $source 'eng'), $uploads -Force | Out-Null
     git init --bare --quiet $remote
     git -C $source init --quiet
+    git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet --allow-empty -m 'Legacy feature base'
+    $legacyRevision = (git -C $source rev-parse HEAD).Trim()
     '{"version":"ci-retry-v1"}' | Set-Content (Join-Path $source 'eng\ci-acceptance-policy.json')
     git -C $source add .
     git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Retry-qualified source'
@@ -274,7 +292,7 @@ try {
             { $document.runId = '99' },
             { $document.revision = 'f' * 40 },
             { $document.consumingAttempt = '5' },
-            { $document.workers[0].accepted = $false; $document.workers[0].reason = 'New origin receipt refused.' },
+            { $document.workers[0].originAuthenticated = $false; $document.workers[0].reason = 'New origin receipt refused.' },
             { $document.workers[0].producerAttempt = '7' },
             { $document.workers[0].effectiveResult = 'cancelled' },
             { $document.workers[0].effectiveJobId = 99999 }
@@ -294,7 +312,7 @@ try {
     } finally { $selectionText | Set-Content $selectionPath }
     try {
         $document = $selectionText | ConvertFrom-Json -AsHashtable
-        $document.workers[0].dependencyResult = 'failure'
+        $document.workers[0].dependencyResult = 'unknown'
         $document.workers[1].lane = 'desktop'
         $document.workers[2].artifactId = ''
         $document.workers[3].artifactName = 'desktop-workspace-attempt-999'
@@ -358,26 +376,129 @@ try {
     Assert ($legacyFailure -clike '*Invoke-LaneHealth.ps1*' -and
         (git --git-dir=$remote rev-parse refs/heads/ci-health-data) -ceq $oldTip) `
         'The standalone legacy filesystem writer could duplicate retry-aware execution samples.'
+    $ordinaryRemote = $remote
+    $remote = Join-Path $fixture 'failed-matrix-history.git'
+    git init --bare --quiet $remote
+    try {
+        Write-Selection @(1, 1, 1, 1, 1, 1) 1
+        $null = Observe -Publish
+        $baselineTip = git --git-dir=$remote rev-parse refs/heads/ci-health-data
+        New-Execution 2 2 141
+        $path = Join-Path $uploads 'desktop-people-attempt-2\execution.json'
+        $execution = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+        $execution.complete = $false
+        $execution.steps[-1].status = 'Failed'
+        $execution | ConvertTo-Json -Depth 12 | Set-Content $path
+        Write-Selection @(1, 1, 2, 1, 1, 1) 2 -FailedWorker 2
+        $failed = Observe -Publish
+        $workspace = @($failed.records | Where-Object {
+            $_.recordType -ceq 'ci-worker-reference' -and $_.worker -ceq 'desktop-workspace'
+        })
+        Assert ($workspace.Count -eq 1 -and $workspace[0].originalObservation.state -ceq 'retained' -and
+            $workspace[0].originalObservation.path -ceq 'lanes/51/1/desktop-workspace.json') `
+            'A failed native retry turned its successful reused sibling into a phantom history execution.'
+        $people = @($failed.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'desktop-people' })[0]
+        Assert ($people.validation -ceq 'failure' -and $people.executionOrigin.state -ceq 'new' -and
+            $people.measurements.executionSeconds -eq 141 -and $people.hosted.seconds -eq 125 -and
+            $people.evidence.artifactId -eq 222 -and $people.reliability.attempts -eq 2) `
+            'An actually failed producer lost its authenticated available execution measurements.'
+        Assert ((git --git-dir=$remote rev-parse "${baselineTip}:lanes/51/1/desktop-workspace.json") -ceq
+            (git --git-dir=$remote rev-parse refs/heads/ci-health-data:lanes/51/1/desktop-workspace.json)) `
+            'Failed-family observation rewrote the reused sibling original.'
+        $jobs[2].conclusion = 'success'
+        for ($i = 0; $i -lt 6; $i++) { New-Execution $i 3 112 }
+        Write-Selection @(3, 3, 3, 3, 3, 3) 3
+        $recovered = Observe -Publish
+        $workspace = @($recovered.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'desktop-workspace' })[0]
+        Assert ($workspace.reliability.attempts -eq 2 -and $workspace.reliability.incomplete -eq 0) `
+            'Persisted failed-family reuse inflated the next real execution reliability count.'
+        $retained = Open-HealthHistory (Join-Path $fixture 'failed-matrix-reader.git') $remote -AllowLocalFixture `
+            -RecordTypes (Get-LaneHealthRecordTypes)
+        Assert (@($retained.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'desktop-workspace' }).Count -eq 2 -and
+            @($retained.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'desktop-people' -and
+                $_.validation -ceq 'failure' -and $_.measurements.executionSeconds -eq 141 }).Count -eq 1) `
+            'The public history reader lost the real failed execution or persisted phantom sibling work.'
+        Write-Host 'PASS: failed matrix retries keep CI red, preserve sibling reuse and retain real failed measurements.'
+    } finally { $remote = $ordinaryRemote; $jobs[2].conclusion = 'success' }
     $ordinaryRevision = $revision
-    $tree = git -C $source rev-parse 'HEAD^{tree}'
-    $headRevision = 'PR head' | git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $tree -p $revision
+    $tree = git -C $source rev-parse "${legacyRevision}^{tree}"
+    $headRevision = 'Legacy PR head' | git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $tree -p $legacyRevision
+    $tree = git -C $source rev-parse "${ordinaryRevision}^{tree}"
     $revision = 'Tested merge' | git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $tree -p $ordinaryRevision -p $headRevision
     $run.head_sha = $headRevision; $run.event = 'pull_request'; $run.head_branch = 'feature'
+    $run.pull_requests = @(@{ number = 42; head = @{ sha = $headRevision; repo = @{ id = 7 } }
+        base = @{ sha = $ordinaryRevision; repo = @{ id = 7 } } })
+    $run.referenced_workflows = @(@{ path = "geevensingh/org-explorer/.github/workflows/scale-verification.yml@$revision"
+        ref = 'refs/pull/42/merge'; sha = $revision })
     $ordinaryRemote = $remote
     $remote = Join-Path $fixture 'pr-history.git'
     git init --bare --quiet $remote
     try {
         for ($i = 0; $i -lt 6; $i++) { New-Execution $i 8 115 }
         Write-Selection @(8, 8, 8, 8, 8, 8) 8
+        $legacyFailure = $null
+        try {
+            & "$root\eng\Invoke-FilesystemHealth.ps1" -RunId 51 -RunAttempt 8 -HistoryRemote $remote -AllowLocalFixture `
+                -WorkingDirectory (Join-Path $fixture 'legacy-pr-writer')
+        } catch { $legacyFailure = $_.Exception.Message }
+        Assert ($legacyFailure -clike '*Invoke-LaneHealth.ps1*') `
+            'The legacy filesystem observer bypassed a retry-aware tested merge because its PR head was old.'
         $pr = Observe -PublishObservations
         Assert (@($pr.records | Where-Object { $_.Contains('lane') -and $_.verificationScope -ceq 'runner' -and
             $_.validation -ceq 'success' -and $_.revision -ceq $revision -and !$_.comparisonInputEligible }).Count -eq 6) `
-            'The authenticated PR head was confused with its tested merge candidate or acquired comparison authority.'
+            'A legacy PR head hid its authenticated retry-aware tested merge or acquired comparison authority.'
         Write-Selection @(8, 8, 8, 8, 8, 8) 9
         $prRetry = Observe -PublishObservations
         Assert (@($prRetry.records | Where-Object { $_.recordType -ceq 'ci-worker-reference' -and
             $_.originalObservation.state -ceq 'retained' -and $_.originalObservation.path -clike 'observations/51/8/*' }).Count -eq 6) `
             'PR retry lost its baseline-ineligible original-observation namespace.'
+        $selectionPath = Join-Path $uploads 'ci-selection-attempt-9\selection.json'
+        $selectionText = Get-Content $selectionPath -Raw
+        $runText = $run | ConvertTo-Json -Depth 20
+        $forgedRevision = 'Unobserved merge with the same parents' |
+            git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $tree -p $ordinaryRevision -p $headRevision
+        $historyTip = git --git-dir=$remote rev-parse refs/heads/ci-health-data
+        foreach ($change in @(
+            { $run.Remove('referenced_workflows') },
+            { $run.referenced_workflows = @() },
+            { $run.referenced_workflows[0].ref = 'refs/pull/999/merge' },
+            { $run.pull_requests[0].base.sha = $legacyRevision },
+            { $run.pull_requests[0].head.sha = $ordinaryRevision },
+            { $run.referenced_workflows[0].sha = $headRevision },
+            { $run.referenced_workflows += @{ path = "geevensingh/org-explorer/.github/workflows/release-verification.yml@$headRevision"
+                ref = 'refs/pull/42/merge'; sha = $headRevision } },
+            { $document.revision = $forgedRevision }
+        )) {
+            try {
+                $document = $selectionText | ConvertFrom-Json -AsHashtable
+                & $change
+                $document | ConvertTo-Json -Depth 20 | Set-Content $selectionPath
+                $refused = Observe
+                Assert (@($refused.records | Where-Object recordType -CEQ 'ci-worker-reference').Count -eq 0 -and
+                    @($refused.records | Where-Object { $_.Contains('measurements') -and $null -ne $_.measurements }).Count -eq 0 -and
+                    $refused.summary.Contains('Execution origin refused')) `
+                    'Unbound/moving PR source or an artifact-declared merge chose the observation contract.'
+            } finally {
+                $run = $runText | ConvertFrom-Json -AsHashtable
+                $selectionText | Set-Content $selectionPath
+            }
+        }
+        Assert ((git --git-dir=$remote rev-parse refs/heads/ci-health-data) -ceq $historyTip) `
+            'Source-provenance refusals changed existing PR observations.'
+        $tree = git -C $source rev-parse "${legacyRevision}^{tree}"
+        $revision = 'Legacy tested merge' |
+            git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $tree -p $legacyRevision -p $headRevision
+        $run.pull_requests[0].base.sha = $legacyRevision
+        $run.referenced_workflows[0].sha = $revision
+        $run.referenced_workflows[0].path = "geevensingh/org-explorer/.github/workflows/scale-verification.yml@$revision"
+        $run.run_attempt = 10
+        New-Execution 0 10 126
+        $legacyPr = Observe -PublishObservations
+        $legacyCore = @($legacyPr.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+        Assert ($legacyCore.validation -ceq 'success' -and $legacyCore.measurements.executionSeconds -eq 126 -and
+            $legacyCore.revision -ceq $revision -and !$legacyCore.Contains('executionOrigin')) `
+            'An authenticated legacy tested merge lost its original same-attempt contract.'
+        Write-Host 'PASS: immutable tested PR source selects the merge contract and rejects artifact-only or conflicting source claims.'
     } finally {
         $remote = $ordinaryRemote; $revision = $ordinaryRevision; $run.head_sha = $revision
         $run.event = 'push'; $run.head_branch = 'main'

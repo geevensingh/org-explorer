@@ -99,6 +99,10 @@ function gh {
             @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($policy)) } |
                 ConvertTo-Json; return
         }
+        '/git/commits/([0-9a-f]{40})$' {
+            @{ sha = $Matches[1]; parents = @(@{ sha = 'a' * 40 }, @{ sha = $global:LaneHealthFixture.run.head_sha }) } |
+                ConvertTo-Json -Depth 5; return
+        }
         '/actions/runs/(51|102)/attempts/[1-9][0-9]*$' { $global:LaneHealthFixture.run | ConvertTo-Json -Depth 10 -Compress; return }
         '/actions/runs/(51|102)/attempts/[1-9][0-9]*/jobs\?per_page=100$' {
             ConvertTo-Json -InputObject @(@{ jobs = $global:LaneHealthFixture.jobs }) -Depth 10 -Compress; return
@@ -1075,9 +1079,15 @@ try {
     $run.event = 'pull_request'; $run.head_repository.full_name = 'attacker/fork'
     Rejects { Observe -Publish } 'A fork acquired authoritative history access.'
     $run.run_attempt = 5; $run.head_branch = 'feature'; $run.head_sha = '1' * 40; $coreJob.conclusion = 'success'
+    $mergeRevision = '3' * 40
+    $run.repository = @{ id = 7 }; $run.head_repository.id = 8
+    $run.pull_requests = @(@{ number = 42; head = @{ sha = $run.head_sha; repo = @{ id = 8 } }
+        base = @{ sha = 'a' * 40; repo = @{ id = 7 } } })
+    $run.referenced_workflows = @(@{ path = "geevensingh/org-explorer/.github/workflows/scale-verification.yml@$mergeRevision"
+        ref = 'refs/pull/42/merge'; sha = $mergeRevision })
     $fifthCore = Join-Path $evidence 'core-attempt-5'
     Copy-Item -LiteralPath $core -Destination $fifthCore -Recurse
-    $execution.revision = $run.head_sha; $execution.runAttempt = '5'; $execution.complete = $true
+    $execution.revision = $mergeRevision; $execution.runAttempt = '5'; $execution.complete = $true
     $execution.outcome = 'success'; $execution.executionSeconds = 120; $execution.finishedAt = '2026-11-25T10:02:40Z'
     $execution.baselineEligible = $true; $execution.comparisonInputEligible = $true
     $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $fifthCore 'execution.json')

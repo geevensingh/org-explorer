@@ -1,3 +1,32 @@
+function Get-SourcePolicyText {
+    param(
+        [Parameter(Mandatory)][string]$Revision,
+        [Parameter(Mandatory)][string]$Path,
+        [string]$GitDirectory,
+        [string]$SourceDirectory = (Split-Path $PSScriptRoot -Parent),
+        [scriptblock]$ReadApi,
+        [string]$Repository = 'geevensingh/org-explorer'
+    )
+    if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Source policy requires an exact authenticated revision.' }
+    if ($ReadApi) {
+        $tree = & $ReadApi "repos/$Repository/git/trees/$Revision`?recursive=1" $false
+        if ($tree.truncated) { throw 'Truncated source tree cannot establish source policy.' }
+        $entries = @($tree.tree | Where-Object path -CEQ $Path)
+        if (!$entries.Count) { return $null }
+        if ($entries.Count -ne 1 -or $entries[0].type -cne 'blob') { throw 'Invalid source policy entry.' }
+        $blob = & $ReadApi "repos/$Repository/git/blobs/$($entries[0].sha)" $false
+        if ($blob.encoding -cne 'base64') { throw 'Unsupported source policy encoding.' }
+        return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
+    }
+    [string[]]$gitArguments = if ($GitDirectory) { @("--git-dir=$GitDirectory") } else { @('-C', $SourceDirectory) }
+    $entry = @(git @gitArguments ls-tree $Revision -- $Path 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy revision is unavailable.' }
+    if (!$entry.Count) { return $null }
+    $text = git @gitArguments show "${Revision}:$Path" 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy cannot be read.' }
+    return ($text -join "`n")
+}
+
 function Get-TimingLane([string]$Lane) {
     if ($Lane -cmatch '(^|-)non-ui-performance$') { return 'non-ui-performance' }
     if ($Lane -cmatch '(^|-)ui-scale-prefix$') { return 'ui-scale-prefix' }
@@ -68,24 +97,11 @@ function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [stri
         elseif ($HighResolution) { 'eng/high-resolution-timing-policy.json' } elseif ($NoteTyping) { 'eng/note-typing-policy.json' } else { 'eng/timing-policy.json' }
     $original = if ($Core) { 'core-original-v1' } elseif ($Desktop) { 'desktop-original-v1' } `
         elseif ($HighResolution) { 'high-resolution-original-v1' } elseif ($NoteTyping) { 'rich-note-original-v1' } else { 'rich-scale-original-v1' }
-    if ($Hosted) {
-        $tree = Invoke-HealthApi "git/trees/$Revision`?recursive=1"
-        if ($tree.truncated) { throw 'Truncated source tree cannot establish timing policy.' }
-        $entries = @($tree.tree | Where-Object { $_.path -ceq $path })
-        if (!$entries.Count) { return $original }
-        if ($entries.Count -ne 1 -or $entries[0].type -cne 'blob') { throw 'Invalid timing policy source entry.' }
-        $blob = Invoke-HealthApi "git/blobs/$($entries[0].sha)"
-        if ($blob.encoding -cne 'base64') { throw 'Unsupported timing policy source encoding.' }
-        $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
-    } else {
-        [string[]]$gitArguments = if ($GitDirectory) { @("--git-dir=$GitDirectory") }
-            else { @('-C', (Split-Path $PSScriptRoot -Parent)) }
-        $entry = @(git @gitArguments ls-tree $Revision -- $path)
-        if ($LASTEXITCODE -ne 0) { throw 'Trusted timing policy source revision is unavailable.' }
-        if (!$entry.Count) { return $original }
-        $text = (git @gitArguments show "${Revision}:$path") -join "`n"
-        if ($LASTEXITCODE -ne 0) { throw 'Trusted timing policy source cannot be read.' }
-    }
+    $readApi = if ($Hosted) {
+        { param($Endpoint, $Paginate) Invoke-HealthApi ($Endpoint -creplace '^repos/geevensingh/org-explorer/', '') }
+    } else { $null }
+    $text = Get-SourcePolicyText -Revision $Revision -Path $path -GitDirectory $GitDirectory -ReadApi $readApi
+    if ($null -eq $text) { return $original }
     $policy = $text | ConvertFrom-Json -AsHashtable
     $approved = if ($Core) { @('core-goal-safety-v2') } elseif ($Desktop) { @('desktop-reading-safety-v2') } `
         elseif ($HighResolution) { @('high-resolution-headroom-v2') } elseif ($NoteTyping) { @('rich-note-continuous-v2') } else { @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4') }

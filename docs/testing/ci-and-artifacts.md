@@ -123,8 +123,12 @@ Selection schema 1 binds `contractVersion`, `repository`, `revision`,
 `hasReusedWorkers`, authenticated `sourcePolicies`, `errors` and six `workers`.
 Each row retains worker/lane/partition, `dependencyResult`, `effectiveStatus`, `effectiveResult`,
 `effectiveJobId`, early `originAttempt`, validated `producerAttempt`, `execution`
-(`new` or `reused` relative to the gate), original artifact ID/name, `accepted`
-and rejection `reason`. An unvalidated origin is diagnostic, not producer proof.
+(`new` or `reused` relative to the gate), original artifact ID/name,
+`originAuthenticated`, `accepted` and rejection `reason`. Origin authentication
+is separate from acceptance: a failed matrix family still blocks `CI`, but its
+successful sibling can retain authenticated reuse. A failed new worker's
+current-attempt early origin authenticates execution even though it cannot
+publish a successful receipt. An unvalidated origin is diagnostic, not producer proof.
 GitHub can relabel reused API job IDs/attempts: `effectiveJobId` is not an
 original execution or timing-sample identity.
 
@@ -140,12 +144,22 @@ on an old workflow revision.
 
 The independent lane-health controller reads the exact consuming selection
 artifact by ID and authenticates its source marker, repository/run/head and
-worker bindings. For PRs it separately binds the tested merge candidate to the
-authenticated PR head; neither PR nor manual/fork observations become qualified
-main comparison inputs. Actual new executions retain their existing runner,
+worker bindings. Before choosing legacy or retry semantics for a PR, it obtains
+the tested merge SHA from the attempt API's same-repository reusable-workflow
+references and checks its immutable Git parents against that run's PR base/head
+snapshot. The selection must name that exact candidate; artifact declarations
+and a current `refs/pull/.../merge` lookup cannot choose source policy. Missing or
+conflicting source metadata stays unavailable, not legacy. A legacy feature head
+merged with a retry-aware base therefore uses the merge's contract. Neither PR
+nor manual/fork observations become qualified main comparison inputs.
+Actual new executions retain their existing runner,
 source-policy and qualification checks. A newly executed native worker uses the
 same complete per-partition validator as `CI`; its reused sibling is not copied,
 renamed or measured again to manufacture a same-attempt pair.
+Actual failed workers retain available, independently bound runner measurements
+and their failing job outcomes; a missing successful receipt does not discard
+those observations or make the gate green. Earlier selection records without
+the separate authentication field retain their original accepted-row semantics.
 
 Reuse appends `ci-worker-references/<run>/<consumingAttempt>/<worker>.json`, not a
 second lane measurement. Each reference names the original

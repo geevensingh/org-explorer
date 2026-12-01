@@ -18,7 +18,8 @@ $readSource = {
     param($Endpoint, $Paginate)
     Invoke-HealthApi ($Endpoint -creplace "^repos/$FilesystemHealthRepository/", '')
 }
-if (Get-SourceCiAcceptanceVersion -Revision $run.head_sha -ReadApi $readSource) {
+$sourceRevision = Get-CiHealthSourceRevision $run
+if (Get-SourceCiAcceptanceVersion -Revision $sourceRevision -ReadApi $readSource) {
     throw 'Retry-aware CI observations require Invoke-LaneHealth.ps1 so original executions and reused references cannot become duplicate filesystem samples. This legacy writer changed no history.'
 }
 $trusted = $run.event -ceq 'push' -and $run.head_branch -ceq 'main' -and
@@ -51,7 +52,9 @@ if ($artifacts.Count -eq 1) {
         } else {
             $evidence.state = 'available'
             try {
-                $measurement = Get-FilesystemMeasurement $directory $run
+                $measurementRun = @{} + $run
+                $measurementRun.head_sha = $sourceRevision
+                $measurement = Get-FilesystemMeasurement $directory $measurementRun
                 $diagnostics += $measurement.diagnostics
             } catch {
                 $evidence.state = 'rejected'
@@ -84,7 +87,7 @@ if ($jobs[0].status -cne 'completed') {
 }
 $record = [ordered]@{
     schemaVersion = 1; repository = $FilesystemHealthRepository; lane = 'filesystem'
-    revision = $run.head_sha; runId = [string]$RunId; runAttempt = [string]$RunAttempt
+    revision = $sourceRevision; runId = [string]$RunId; runAttempt = [string]$RunAttempt
     authority = if ($trusted) { 'trusted-main-push' } else { 'untrusted-observation' }
     sourceEvent = $run.event; sourceBranch = $run.head_branch; sourceRepository = $run.head_repository.full_name
     workflowPath = $run.path; jobId = $jobs[0].id; jobStatus = $jobs[0].status

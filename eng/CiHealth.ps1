@@ -1,5 +1,42 @@
 . "$PSScriptRoot\CiGate.ps1"
 
+function Get-CiHealthSourceRevision($Run) {
+    if ($Run.event -cne 'pull_request') { return $Run.head_sha }
+    if (!$Run.Contains('referenced_workflows') -or !$Run.Contains('pull_requests')) {
+        throw 'Immutable tested PR merge source is unavailable in the authenticated run.'
+    }
+    $references = @($Run.referenced_workflows | Where-Object {
+        $_.path -clike "$FilesystemHealthRepository/.github/workflows/scale-verification.yml@*" -or
+        $_.path -clike "$FilesystemHealthRepository/.github/workflows/release-verification.yml@*"
+    })
+    if (!$references.Count) { throw 'Immutable tested PR merge source is unavailable in the authenticated run.' }
+    $revision = $references[0].sha
+    $mergeRef = $references[0].ref
+    if ($revision -cnotmatch '^[0-9a-f]{40}\z' -or $mergeRef -cnotmatch '^refs/pull/([1-9][0-9]*)/merge\z') {
+        throw 'Invalid authenticated PR workflow source.'
+    }
+    $number = $Matches[1]
+    foreach ($reference in $references) {
+        if ($reference.sha -cne $revision -or $reference.ref -cne $mergeRef -or
+            !$reference.path.EndsWith("@$revision", [StringComparison]::Ordinal)) {
+            throw 'Ambiguous authenticated PR workflow source.'
+        }
+    }
+    $pullRequests = @($Run.pull_requests | Where-Object { [string]$_.number -ceq $number })
+    if ($pullRequests.Count -ne 1 -or $pullRequests[0].head.sha -cne $Run.head_sha -or
+        $pullRequests[0].head.repo.id -ne $Run.head_repository.id -or
+        $pullRequests[0].base.repo.id -ne $Run.repository.id -or
+        $pullRequests[0].base.sha -cnotmatch '^[0-9a-f]{40}\z') {
+        throw 'Tested merge source is not bound to the authenticated run PR snapshot.'
+    }
+    $commit = Invoke-HealthApi "git/commits/$revision"
+    if ($commit.sha -cne $revision -or @($commit.parents).Count -ne 2 -or
+        $commit.parents[0].sha -cne $pullRequests[0].base.sha -or $commit.parents[1].sha -cne $Run.head_sha) {
+        throw 'Tested merge source is not bound to the authenticated PR base/head.'
+    }
+    return $revision
+}
+
 function Get-CiHealthSelection($Run, $Artifacts, $Descriptors, [string]$WorkingDirectory, [scriptblock]$DownloadArtifact) {
     $result = @{ state = 'legacy'; revision = $Run.head_sha; rows = @{}; artifactId = $null; diagnostic = $null }
     if ($Run.path -cne '.github/workflows/ci.yml') { return $result }
@@ -8,7 +45,8 @@ function Get-CiHealthSelection($Run, $Artifacts, $Descriptors, [string]$WorkingD
             param($Endpoint, $Paginate)
             Invoke-HealthApi ($Endpoint -creplace "^repos/$FilesystemHealthRepository/", '')
         }
-        $version = Get-SourceCiAcceptanceVersion -Revision $Run.head_sha -ReadApi $readApi
+        $result.revision = Get-CiHealthSourceRevision $Run
+        $version = Get-SourceCiAcceptanceVersion -Revision $result.revision -ReadApi $readApi
         if (!$version) { return $result }
         $result.state = 'unavailable'
         $name = "ci-selection-attempt-$($Run.run_attempt)"
@@ -28,18 +66,9 @@ function Get-CiHealthSelection($Run, $Artifacts, $Descriptors, [string]$WorkingD
             $selection.schemaVersion -ne 1 -or $selection.contractVersion -cne $version -or
             $selection.repository -cne $FilesystemHealthRepository -or $selection.runId -cne [string]$Run.id -or
             $selection.consumingAttempt -cne [string]$Run.run_attempt -or
-            $selection.runHeadRevision -cne $Run.head_sha -or $selection.revision -cnotmatch '^[0-9a-f]{40}\z' -or
+            $selection.runHeadRevision -cne $Run.head_sha -or $selection.revision -cne $result.revision -or
             $selection.accepted -isnot [bool] -or $selection.hasReusedWorkers -isnot [bool]) {
             throw 'CI selection does not bind this repository, candidate head, run and consuming attempt.'
-        }
-        if ($selection.revision -cne $Run.head_sha) {
-            if ($Run.event -cne 'pull_request') { throw 'CI selection candidate differs from the authenticated source.' }
-            $commit = Invoke-HealthApi "git/commits/$($selection.revision)"
-            if ($commit.sha -cne $selection.revision -or @($commit.parents).Count -ne 2 -or
-                $commit.parents[1].sha -cne $Run.head_sha -or
-                (Get-SourceCiAcceptanceVersion -Revision $selection.revision -ReadApi $readApi) -cne $version) {
-                throw 'CI selection merge candidate is not bound to the authenticated PR head/source contract.'
-            }
         }
         $workers = @($Descriptors | Where-Object { $_.kind -cin @('core', 'filesystem', 'desktop', 'high-resolution') })
         if (@($selection.workers).Count -ne $workers.Count) { throw 'CI selection lacks the exact required worker set.' }
@@ -70,19 +99,22 @@ function Assert-CiHealthArtifact($Artifact, $Run, [string]$Name) {
 function Get-CiHealthWorkerOrigin($Selection, $Descriptor, $Run) {
     if ($Selection.state -cne 'available') { throw $Selection.diagnostic }
     $row = $Selection.rows[$Descriptor.lane]
-    if ($row.accepted -isnot [bool] -or !$row.accepted) { throw "Worker selection refused: $($row.reason)" }
+    $authenticated = if ($row.Contains('originAuthenticated')) { $row.originAuthenticated } else { $row.accepted }
+    if ($authenticated -isnot [bool] -or !$authenticated) { throw "Worker selection origin refused: $($row.reason)" }
     $native = $Descriptor.kind -cin @('desktop', 'high-resolution')
     $partition = if ($native) { $Descriptor.lane.Substring($Descriptor.kind.Length + 1) } else { '' }
-    if ($row.lane -cne $Descriptor.kind -or $row.partition -cne $partition -or $row.dependencyResult -cne 'success' -or
+    if ($row.lane -cne $Descriptor.kind -or $row.partition -cne $partition -or
+        $row.dependencyResult -cnotin @('success', 'failure', 'cancelled', 'skipped') -or
         $row.producerAttempt -isnot [string] -or $row.producerAttempt -cnotmatch '^[1-9][0-9]*\z' -or
         [long]$row.producerAttempt -gt [long]$Run.run_attempt -or $row.originAttempt -cne $row.producerAttempt -or
         $row.execution -cne $(if ($row.producerAttempt -ceq [string]$Run.run_attempt) { 'new' } else { 'reused' }) -or
         $row.effectiveJobId -ne $Descriptor.job.id -or $row.effectiveStatus -cne $Descriptor.job.status -or
         $row.effectiveResult -cne $Descriptor.job.conclusion -or
-        $Descriptor.job.status -cne 'completed' -or $Descriptor.job.conclusion -cne 'success') {
+        ($row.execution -ceq 'reused' -and
+            ($Descriptor.job.status -cne 'completed' -or $Descriptor.job.conclusion -cne 'success'))) {
         throw 'Worker selection origin/current effective outcome is missing or mismatched.'
     }
-    if (($native -or $row.artifactId) -and
+    if ((($native -and $Descriptor.job.conclusion -ceq 'success') -or $row.artifactId) -and
         ($row.artifactId -isnot [string] -or $row.artifactId -cnotmatch '^[1-9][0-9]*\z' -or
             $row.artifactName -cne "$($Descriptor.lane)-attempt-$($row.producerAttempt)")) {
         throw 'Worker selection lacks its original artifact identity/name.'

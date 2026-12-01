@@ -126,7 +126,9 @@ foreach ($descriptor in $descriptors) {
     if ($effectivePolicy -and $descriptor.kind -cne 'controller' -and $evidence.state -ceq 'available') {
         try {
             $measurementRun = @{} + $run
-            if ($download.retryWorker) { $measurementRun.head_sha = $download.candidate }
+            if ($descriptor.kind -cin @('core', 'filesystem', 'desktop', 'high-resolution')) {
+                $measurementRun.head_sha = $download.candidate
+            }
             $measurement = Get-LaneHealthMeasurement $descriptor $downloads $measurementRun $effectivePolicy
             if ($measurement.ContainsKey('diagnostics')) { $diagnostics += $measurement.diagnostics }
         } catch { $evidence.state = 'rejected'; $diagnostics += "Runner evidence rejected: $($_.Exception.Message)" }
