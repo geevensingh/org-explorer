@@ -1,5 +1,5 @@
 param([switch]$BootstrapPreviewOnly, [switch]$RichPolicyPreviewOnly, [switch]$ActivePolicyOnly,
-    [switch]$NativeProfilePolicyOnly)
+    [switch]$NativeProfilePolicyOnly, [switch]$ObservationRoutingOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
@@ -62,7 +62,13 @@ function gh {
         '/git/ref/heads/main$' { @{ object = @{ sha = $global:NonUiCohortFixture.revision } } | ConvertTo-Json; return }
         '/actions/runs/99/attempts/[1-9][0-9]*$' { $global:NonUiCohortFixture.collection | ConvertTo-Json -Depth 10; return }
         '/actions/runs/99/attempts/[1-9][0-9]*/jobs\?per_page=100$' {
-            ConvertTo-Json -InputObject @(@{ jobs = $global:NonUiCohortFixture.sampleJobs }) -Depth 10; return
+            $pages = if ($global:NonUiCohortFixture.ContainsKey('sampleJobPages')) {
+                $global:NonUiCohortFixture.sampleJobPages
+            } else {
+                @(@{ total_count = $global:NonUiCohortFixture.sampleJobs.Count
+                    jobs = $global:NonUiCohortFixture.sampleJobs })
+            }
+            ConvertTo-Json -InputObject @($pages) -Depth 10; return
         }
         '/actions/runs/99/artifacts\?per_page=100$' {
             ConvertTo-Json -InputObject @(@{ artifacts = $global:NonUiCohortFixture.artifacts }) -Depth 10; return
@@ -74,6 +80,100 @@ function gh {
     }
 }
 try {
+    $collectionBeforeRouting = $global:NonUiCohortFixture.collection.Clone()
+    $global:NonUiCohortFixture.collection.status = 'completed'
+    $global:NonUiCohortFixture.collection.conclusion = 'skipped'
+    $global:NonUiCohortFixture.sampleJobs = @(
+        @{ id = 90; name = 'plan'; status = 'completed'; conclusion = 'skipped'; steps = @() },
+        @{ id = 91; name = 'Rich cohort non-ui (1)'; status = 'completed'; conclusion = 'skipped'; steps = @() }
+    )
+    $skippedWork = Join-Path $fixture 'not-executed-observer'
+    & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 99 -RunAttempt 1 -WorkingDirectory $skippedWork `
+        -ApprovedPolicyVersion ci-timing-v4
+    $skippedSummary = Get-Content (Join-Path $skippedWork 'summary.md') -Raw
+    Assert ($skippedSummary.Contains('No cohort was executed') -and
+        $skippedSummary.Contains('Candidate qualification remains unavailable')) 'Entirely skipped workflow was not visibly nonexecuted/unqualified.'
+    Assert (@(Get-ChildItem $skippedWork -Recurse -File).Count -eq 1) 'A nonexecuted workflow created candidate, measurement or history data.'
+    $routingJobs = $global:NonUiCohortFixture.sampleJobs
+    $global:NonUiCohortFixture.sampleJobPages = @(
+        @{ total_count = 2; jobs = @($routingJobs[0]) },
+        @{ total_count = 2; jobs = @($routingJobs[1]) }
+    )
+    $pagedWork = Join-Path $fixture 'not-executed-paginated'
+    & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 99 -RunAttempt 1 -WorkingDirectory $pagedWork
+    Assert ((Get-Content (Join-Path $pagedWork 'summary.md') -Raw).Contains('No cohort was executed')) 'Complete paginated jobs were not recognized.'
+    foreach ($case in @('truncated', 'inconsistent', 'missing', 'nonnumeric', 'boolean')) {
+        $global:NonUiCohortFixture.sampleJobPages = switch ($case) {
+            'truncated' { ,@(@{ total_count = 7; jobs = @($routingJobs[0]) }) }
+            'inconsistent' { ,@(
+                @{ total_count = 2; jobs = @($routingJobs[0]) },
+                @{ total_count = 3; jobs = @($routingJobs[1]) }
+            ) }
+            'missing' { ,@(@{ jobs = $routingJobs }) }
+            'nonnumeric' { ,@(@{ total_count = '2'; jobs = $routingJobs }) }
+            'boolean' { ,@(@{ total_count = $true; jobs = @($routingJobs[0]) }) }
+        }
+        $countWork = Join-Path $fixture "routing-count-$case"
+        Rejects {
+            & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 99 -RunAttempt 1 -WorkingDirectory $countWork
+        } 'An incomplete or malformed paginated job count was reported as nonexecuted.'
+        Assert ((Get-Content (Join-Path $countWork 'summary.md') -Raw).Contains('qualification remains unavailable')) 'Rejected count lost its unavailable qualification.'
+    }
+    $global:NonUiCohortFixture.Remove('sampleJobPages')
+    foreach ($outcome in @('failure', 'cancelled', 'success')) {
+        $global:NonUiCohortFixture.collection.conclusion = $outcome
+        $missingWork = Join-Path $fixture "routing-missing-plan-$outcome"
+        Rejects {
+            & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 99 -RunAttempt 1 -WorkingDirectory $missingWork
+        } 'An executed/failed/cancelled attempt bypassed its missing exact plan.'
+        Assert ((Get-Content (Join-Path $missingWork 'summary.md') -Raw).Contains('Exact-attempt plan is unavailable')) 'Missing-plan qualification was hidden.'
+    }
+    $global:NonUiCohortFixture.collection.conclusion = 'skipped'
+    $skippedJobs = $global:NonUiCohortFixture.sampleJobs
+    foreach ($case in @('empty', 'failed', 'running', 'executed-step', 'missing-plan-job', 'duplicate-job',
+        'nonnumeric-id', 'string-id', 'boolean-id', 'zero-id', 'negative-id', 'fractional-id')) {
+        $global:NonUiCohortFixture.sampleJobs = @($skippedJobs | ForEach-Object { $_.Clone() })
+        switch ($case) {
+            'empty' { $global:NonUiCohortFixture.sampleJobs = @() }
+            'failed' { $global:NonUiCohortFixture.sampleJobs[1].conclusion = 'failure' }
+            'running' { $global:NonUiCohortFixture.sampleJobs[1].status = 'in_progress' }
+            'executed-step' { $global:NonUiCohortFixture.sampleJobs[1].steps = @(@{ conclusion = 'success' }) }
+            'missing-plan-job' { $global:NonUiCohortFixture.sampleJobs[0].name = 'other' }
+            'duplicate-job' { $global:NonUiCohortFixture.sampleJobs[1].id = 90 }
+            'nonnumeric-id' { $global:NonUiCohortFixture.sampleJobs[1].id = 'not-an-id' }
+            'string-id' { $global:NonUiCohortFixture.sampleJobs[1].id = '91' }
+            'boolean-id' { $global:NonUiCohortFixture.sampleJobs[1].id = $true }
+            'zero-id' { $global:NonUiCohortFixture.sampleJobs[1].id = 0 }
+            'negative-id' { $global:NonUiCohortFixture.sampleJobs[1].id = -1 }
+            'fractional-id' { $global:NonUiCohortFixture.sampleJobs[1].id = 91.5 }
+        }
+        Rejects {
+            & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 99 -RunAttempt 1 `
+                -WorkingDirectory (Join-Path $fixture "routing-$case")
+        } 'Incomplete or contradictory jobs were reported as nonexecuted.'
+    }
+    $global:NonUiCohortFixture.sampleJobs = $skippedJobs
+    foreach ($change in @(
+        @{ field = 'id'; value = 100 }, @{ field = 'run_attempt'; value = 2 },
+        @{ field = 'path'; value = '.github/workflows/other.yml' }, @{ field = 'event'; value = 'pull_request' },
+        @{ field = 'status'; value = 'in_progress' }, @{ field = 'head_sha'; value = 'malformed' }
+    )) {
+        $before = $global:NonUiCohortFixture.collection[$change.field]
+        $global:NonUiCohortFixture.collection[$change.field] = $change.value
+        Rejects {
+            & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 99 -RunAttempt 1 `
+                -WorkingDirectory (Join-Path $fixture "routing-invalid-$($change.field)")
+        } 'Skipped routing bypassed run/attempt/source identity.'
+        $global:NonUiCohortFixture.collection[$change.field] = $before
+    }
+    $global:NonUiCohortFixture.collection.head_repository = @{ full_name = 'attacker/fork' }
+    Rejects {
+        & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 99 -RunAttempt 1 `
+            -WorkingDirectory (Join-Path $fixture 'routing-fork')
+    } 'Fork metadata bypassed skipped-cohort source controls.'
+    $global:NonUiCohortFixture.collection = $collectionBeforeRouting
+    $global:NonUiCohortFixture.sampleJobs = @()
+    if ($ObservationRoutingOnly) { "PASS: nonexecuted cohort observation routing ($checks checks)."; return }
     $work = Join-Path $fixture 'plan'
     & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
         -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $work
