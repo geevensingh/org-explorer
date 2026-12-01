@@ -285,6 +285,82 @@ public sealed class WorkspaceOpeningTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cancel_during_write_receipt_reconciliation_preserves_prior_WAL_setup_failure(bool walSetupFailed)
+    {
+        var folder = Path.Combine(root, walSetupFailed ? "wal-reconcile-cancel-failed" : "wal-reconcile-cancel-clean");
+        WorkspaceFixtures.CopyCurrent(folder);
+        string currentRevision;
+        using (var fixture = new SqliteConnection($"Data Source={Path.Combine(folder, "workspace.sqlite")};Pooling=False"))
+        {
+            fixture.Open();
+            using var command = fixture.CreateCommand();
+            command.CommandText = "PRAGMA journal_mode=DELETE;";
+            Assert.Equal("delete", command.ExecuteScalar());
+            command.CommandText = "SELECT revision FROM workspace WHERE singleton=1;";
+            currentRevision = Assert.IsType<string>(command.ExecuteScalar());
+        }
+        for (var i = 0; i < 2; i++)
+        {
+            var id = Guid.NewGuid();
+            var receipt = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                format = 1,
+                id,
+                baseRevision = currentRevision,
+                nextRevision = Guid.NewGuid().ToString("D")
+            });
+            File.WriteAllText(Path.Combine(folder, $"local-write-{id:N}.json"), receipt);
+        }
+
+        using var held = new HeldPhase("local-write-reconcile", WorkspaceStoragePhaseKind.Begin);
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(fileObserver: held));
+        SqliteConnection? blocker = null;
+        SqliteTransaction? reader = null;
+        if (walSetupFailed)
+        {
+            blocker = new SqliteConnection($"Data Source={Path.Combine(folder, "workspace.sqlite")};Pooling=False");
+            blocker.Open();
+            reader = blocker.BeginTransaction(deferred: true);
+            using var command = blocker.CreateCommand();
+            command.Transaction = reader;
+            command.CommandText = "SELECT revision FROM workspace;";
+            Assert.Equal(currentRevision, command.ExecuteScalar());
+        }
+
+        var open = Task.Run(() => app.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
+        try
+        {
+            await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(WorkspaceOpeningStep.Preparing, app.Opening!.Step);
+            Assert.True(app.CancelWorkspaceOpening(app.Opening.AttemptId));
+            held.Release.Set();
+            Assert.False(await open);
+            Assert.Equal(walSetupFailed ? WorkspaceOpeningOutcome.Failed : WorkspaceOpeningOutcome.Cancelled,
+                app.Opening!.Outcome);
+            if (walSetupFailed)
+            {
+                Assert.Contains("could not be opened", app.Opening.FailureReason);
+                Assert.NotNull(app.Opening.TechnicalDetails);
+            }
+            Assert.Single(Directory.GetFiles(folder, "local-write-*.json"));
+        }
+        finally
+        {
+            held.Release.Set();
+            await open;
+            reader?.Dispose();
+            blocker?.Dispose();
+        }
+
+        using var reopened = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(reopened.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), reopened.Status);
+        Assert.Equal(5, reopened.People.Count);
+        Assert.Empty(Directory.GetFiles(folder, "local-write-*.json"));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Cancel_pending_across_creation_retains_committed_store_after_resources_settle(bool holdCommit)

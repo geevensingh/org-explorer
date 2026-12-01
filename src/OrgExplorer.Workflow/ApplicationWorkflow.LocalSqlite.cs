@@ -329,7 +329,7 @@ public sealed partial class ApplicationWorkflow
         ObservePreparationCancellation();
         if (revision != committedRevision) pending = null;
         revision = committedRevision;
-        var evidenceReady = ReconcileLocalWriteEvidence(cancellationToken);
+        var evidenceReady = ReconcileOpeningWriteEvidence();
         if (recoverLocalSaves && walReady && evidenceReady)
         {
             localWalFault = null;
@@ -411,8 +411,19 @@ public sealed partial class ApplicationWorkflow
             SupportsNonblockingNoteAutosave = true,
             SupportedWorkspaceVersion = 3
         };
-        ReconcileLocalWriteEvidence(cancellationToken);
+        ReconcileOpeningWriteEvidence();
         return walReady;
+
+        bool ReconcileOpeningWriteEvidence()
+        {
+            try { return ReconcileLocalWriteEvidence(cancellationToken); }
+            catch (OperationCanceledException ex) when (ex.CancellationToken == cancellationToken &&
+                cancellationToken.IsCancellationRequested)
+            {
+                ObservePreparationCancellation();
+                throw;
+            }
+        }
 
         void ObservePreparationCancellation()
         {
