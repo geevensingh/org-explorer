@@ -41,6 +41,7 @@ internal static partial class Program
             executable, fixture, name, holdReturn ? "return" : "read" }) start.ArgumentList.Add(argument);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Opening host did not launch.");
         Applications.Add(process);
+        var clipboardDiagnostic = holdReturn ? null : OpeningClipboardNative.Create(executable, process);
         try
         {
             var window = Window(process, allowOpening: true);
@@ -75,7 +76,9 @@ internal static partial class Program
             Await(() => Find(window, "CopyOpeningDiagnostics").Current.HasKeyboardFocus);
             System.Windows.Clipboard.SetText("Opening diagnostics not copied.");
             PrimaryClick(() => Find(window, "CopyOpeningDiagnostics"));
-            var copied = ClipboardObservation.AwaitText(text => text.Contains(step), System.Windows.Clipboard.GetText, PumpUntil);
+            var copied = ClipboardObservation.AwaitText(text => text.Contains(step), System.Windows.Clipboard.GetText, PumpUntil,
+                clipboardDiagnostic);
+            clipboardDiagnostic?.Accepted();
             if (!copied.Contains(Path.Combine(fixture, "local")) ||
                 copied.Contains("casey@example.com") || copied.Contains("Ancestor team"))
                 throw new InvalidOperationException("Native diagnostics omit the attempt or expose private records.");
@@ -183,9 +186,18 @@ internal static partial class Program
         }
         finally
         {
-            release.Set();
-            creationRelease.Set();
-            StopApplication(process);
+            clipboardDiagnostic?.BeforeCleanup();
+            try
+            {
+                release.Set();
+                creationRelease.Set();
+                StopApplication(process);
+            }
+            finally
+            {
+                clipboardDiagnostic?.AfterCleanup();
+                OpeningClipboardNative.ReportOutputFailure(clipboardDiagnostic);
+            }
         }
     }
 

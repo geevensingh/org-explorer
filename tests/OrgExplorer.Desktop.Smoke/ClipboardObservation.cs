@@ -7,7 +7,8 @@ internal static class ClipboardObservation
     internal static void AwaitText(string expected, Func<string> readText, Action<Func<bool>> awaitState) =>
         AwaitText(text => text == expected, readText, awaitState);
 
-    internal static string AwaitText(Func<string, bool> matchesText, Func<string> readText, Action<Func<bool>> awaitState)
+    internal static string AwaitText(Func<string, bool> matchesText, Func<string> readText, Action<Func<bool>> awaitState,
+        OpeningClipboardDiagnostic? diagnostic = null)
     {
         COMException? lastUnavailable = null;
         string? matchedText = null;
@@ -20,7 +21,7 @@ internal static class ClipboardObservation
                 string text;
                 try
                 {
-                    text = readText();
+                    text = diagnostic is null ? readText() : diagnostic.ReadText(readText);
                 }
                 catch (COMException error) when (error.HResult == unchecked((int)0x800401D0))
                 {

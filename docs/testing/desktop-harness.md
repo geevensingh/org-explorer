@@ -188,6 +188,107 @@ Opening diagnostics use their existing step-match predicate through that same pr
 path/privacy assertions inspect the accepted read, not a second clipboard read.
 The wait's final predicate recheck retains that accepted payload without reading again.
 
+### Branch-only opening clipboard diagnostic (#170)
+
+`geevensingh-opening-clipboard-diagnostic` is a disposable, **nonaccepting**
+diagnostic branch based on `f5e11b44232ba985fc2f30423741d6d3582114e2`.
+Never merge/cherry-pick its collector, workflow or protocol changes into
+integration/main. The original source-bound run `46563691698`, attempt 1,
+remains Failed/incomplete. Its first read threw before matching; the later
+abnormal UI dump follows release/stop and is not original owner evidence.
+This preparation neither repairs nor classifies that failure.
+
+Only the coordinator may inspect/push this candidate and dispatch **once**:
+
+```powershell
+gh workflow run ci.yml --repo geevensingh/org-explorer `
+  --ref geevensingh-opening-clipboard-diagnostic `
+  -f opening_clipboard_diagnostic=true `
+  -f opening_clipboard_revision=<independently-reviewed-full-diagnostic-SHA> `
+  -f core_capacity_diagnostic=false -f run_scale_verification=false `
+  -f run_release_verification=false
+```
+
+Follow account routing before that command. The new flag defaults off.
+Admission requires the repository, workflow ref/SHA, dispatch SHA, independent
+full revision input, direct clean checkout, sourceRoot/working directory,
+original baseline ancestry, hosted Windows, actual positive run ID and attempt 1.
+Conflicting options, inherited binding, preexisting result directories and
+repeated entry are refused. No exported overlay or default-main substitution
+is used. The coordinator must independently confirm the actual dispatched
+head/run/attempt and retain the one-dispatch decision; attempt admission is
+not a cross-run authorization ledger.
+
+Only that explicit dispatch excludes other normal/accepting aggregate,
+scale/release and calibration jobs. Its one unchanged entry is
+`eng\Run-CiLane.ps1 desktop -DesktopPartition workspace`, including preceding
+archival context, the complete compatibility/update/refresh selection and all
+original compiled/trust/icon/output-isolation companions. Unreached work fails,
+not skips. The original before-setup 900-second clock, 15-minute watchdog,
+20-second read deadline, STA pump, physical Copy, holds, predicates, accepted
+payload/privacy assertions and owned-process kill remain unchanged.
+
+The optional typed collector wraps only the first `opening-native/read` host's
+existing reader. It calls it exactly once per original poll and rethrows each
+original error with `throw;`; only the original outer COM `0x800401D0` filter
+can remain pending. Normal/busy reads add in-memory primitive timestamps and
+counters only. There are no additional reads, formats/data-object access,
+seed/Copy/input retries, UIA queries, waits, COM error-state calls or global hooks.
+After an unexpected read fault and before the original finally release/stop,
+one sequential read-only GetClipboardOwner/GetWindowThreadProcessId observation
+and liveness queries of the existing owned harness/fixture processes are made.
+Other PIDs are only labelled Other; no unrelated process/window inspection or
+owner messaging occurs. Null/racy owner observations remain unknown, not empty.
+
+Schema 1 `opening-clipboard-read.json` binds diagnostic/baseline/product-source/
+harness-source/runner, actual binary SHA-256s, loaded runtime/WPF identity,
+sourceRoot, workflow/run/attempt and both owned PIDs. Bounded evidence keeps
+three read records at most (first, last, first unexpected fault), aggregate
+counts/total/max read cost, UTC and monotonic ticks/frequency, thread/apartment,
+exception type/immediate managed HResult, three timestamped query results and
+one binary-identity query. It contains no payload, formats, exception messages,
+IErrorInfo, arbitrary stacks or per-poll output. The managed HResult is explicitly
+translated/unavailable as independent raw-native proof. Sequential after-fault
+queries cannot establish the owner or liveness at the read instant, including
+unobservable intervening HWND/PID/ownership changes.
+The receipt reader refuses components above 1 MiB instead of truncating them.
+
+`RequiredFieldsAvailable` describes only retained boundary fields, not complete
+fault capture or a causal/native proof. Races, missing fields, identity mismatch,
+query faults or output loss prevent that claim. If the read succeeds, explicit
+`NoFaultObserved` is published only **after cleanup**, without owner/liveness
+probes; its fault fields stay unobserved. Early failures, missing pre-cleanup
+boundaries and unaccepted reads remain explicit. Callback/output faults cannot
+replace a reader result/exception. Missing output is incomplete; the bounded
+stderr marker and in-memory output-failure type/HResult are secondary evidence,
+not an authoritative replacement record.
+
+All new authoritative JSON uses one unique same-directory `.stage-*` file,
+exact UTF-8 bytes, real durable Flush and successful close, then one
+no-overwrite rename. Write/Flush/Dispose/rename failure leaves no new
+authoritative name; no retries, overwrites or uncertain-stage cleanup occur.
+Only final names are uploaded; stages have no authoritative/uploaded extension.
+Original capture/observation files are unchanged.
+
+Artifact `opening-clipboard-diagnostic-<run>-<attempt>` retains native evidence,
+original workspace artifacts and transactional `initial.json`, `run-start.json`,
+`run-end.json`, `receipt.json`. Every new receipt has `diagnosticOnly=true`,
+`complete=false`. Actual functional outcome, full required-partition verification
+and collection verdict are independent. Missing/faulted/mismatched lifecycle or
+post-kill boundaries are Unknown, never "runner never ran." Post-kill state is
+not collected/inferred by the finalizer; the original runner owns termination.
+Receipt clocks identify preparation, not completion of their own publication.
+All collection/publication remains charged to the original clock/watchdog;
+nothing is subtracted. NoFaultObserved explains nothing and authorizes no retry.
+
+Local checks use only the controlled reader/external query adapters, real
+file-publication failures and a held **non-UI** owned publication process:
+`OpeningClipboardDiagnostic.Tests.ps1` and Runner-category
+`OpeningClipboardDiagnosticTests` / `ClipboardObservationTests`. These prove
+collector/admission/publication contracts, not reproduction of the native
+incident or hosted feature acceptance. No local clipboard, native owner query,
+window, display or input execution is part of these checks.
+
 ## Harness runtime diagnostics
 
 Bounded `DIAGNOSTIC: harness-runtime` JSON lines investigate ordinary-lane
