@@ -40,6 +40,24 @@ The failed-creation and deferred-delivery semantic fixtures also share this
 controlled clock, so they observe the actual rejected save rather than an
 unrelated three-second scheduling stall. Dedicated stall tests still explicitly
 advance the same clock and retain their original production-boundary assertions.
+The reporting-tree retained-error fixture also shares its request clock with the
+real in-memory workflow. Its two-scope3200ms public-save delays still require an
+actually completed rejection and per-draft Error before profile editing and tree
+actions. A separate two-scope held-save case advances2s+1s: Flush returns false
+with Stalled/Unknown, Saving and no per-draft Error; browsing succeeds but profile
+editing is refused without losing exact owner writing. Only the original save's
+completed rejection admits editing. The five-second admission/completion bounds
+and production clocks remain unchanged; this does not identify a hosted scheduler.
+Those fixtures drain the original public save completion rather than requiring
+rejection as cleanup's only possible outcome. A never-admitted save or unexpected
+success cannot replace the original assertion with a cleanup timeout; actual
+cleanup/reporting failures remain secondary and reported under the same5s bound.
+Submission is recorded explicitly at the actual Update call, not inferred from
+a transient retained-draft event. Completion checks current public state at that
+boundary and on LocalSave-property/Workspace notifications; dirty debounce and
+unfinished/unknown work are not completed. Both scopes defer real notifications
+until after a successful public flush, including an observer installed only
+after completion, while retaining before-drain/deadline phase evidence.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,
@@ -343,6 +361,26 @@ independent full-writing check requires exact owner, note identity/title/body,
 Ready state and usable scoped editor; unrelated global English word order is
 not another success gate. Returning to a clean note explicitly selects its
 actual Edit tab before continued typing, without changing the request clock.
+
+The same `--verify-cutover-acknowledgment` public SQLite/actual compiled-control
+selection now proves both scopes' v5 request-scoped receipt while a second real
+Commit is held and newer writing remains Pending. It rejects optimistic input
+before Commit, holds the actual successful public SaveNoteDraft return, and
+separately holds its synchronization-context notifications: independently committed
+writing or an accepted model Basis cannot acknowledge before native metadata
+delivery. Missing/malformed/stale receipts, wrong scope/owner/note/title/writing,
+unsubmitted covering payloads, unreturned input, disabled editing and failure
+feedback remain negatives. Unsaved creations and failed first saves expose no
+receipt. Every case independently reopens exact latest title/body and owner with
+wrong-owner absence after release. These invisible checks never show a window or
+create an HWND; they establish provenance/race semantics, not hosted rendering
+or native latency acceptance. Unknown-outcome storage/recovery cases remain
+required independently.
+The same selection proves repeated unchanged committed-note refreshes do not
+recapture and rehash the full writing. Both scopes invalidate their single
+presentation cache on changed title/body, note/owner, empty selection or reopened
+Workspace lifetime; retained autosave always reads its current accepted Basis
+directly. Independent public reopens verify the committed owner writing.
 
 The pending-observation cancellation fixture holds the actual admitted app
 transaction before Commit through cancellation; a competing SQLite writer

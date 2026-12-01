@@ -7,6 +7,8 @@ namespace OrgExplorer.Desktop;
 
 internal sealed class OwnedNotePresentation(NoteScope scope)
 {
+    private (WorkspaceViewModel Workflow, WorkspaceCompatibility Workspace, OwnedNote Note, NoteDraft Basis)? committedWriting;
+
     internal required TextBlock Status { get; init; }
     internal required TextBlock Kind { get; init; }
     internal required TextBlock Heading { get; init; }
@@ -29,6 +31,34 @@ internal sealed class OwnedNotePresentation(NoteScope scope)
         ShowOperationStatus(workflow.LocalSaveError ?? workflow.Status,
             retainedDraft || workflow.OperationError is not null ||
             workflow.LocalSaveError is not null || !workflow.IsWorkspaceCurrent);
+
+    internal void ShowAcceptedWriting(WorkspaceViewModel workflow, OwnedNotesView view)
+    {
+        string? fingerprint = null;
+        if (workflow.CanEditLocalWorkspace &&
+            view.SelectedNote is { } note && view.OwnerEmail == note.OwnerEmail)
+        {
+            var retained = workflow.GetRetainedNoteDraft(scope, note.Id);
+            var basis = retained?.Basis;
+            if (retained is null)
+            {
+                var workspace = workflow.Compatibility;
+                if (committedWriting is not { } cached || !ReferenceEquals(cached.Workflow, workflow) ||
+                    !ReferenceEquals(cached.Workspace, workspace) || cached.Note != note)
+                {
+                    basis = workflow.BeginNoteDraft(scope, note.OwnerEmail, note.Id);
+                    committedWriting = basis is null ? null : (workflow, workspace, note, basis);
+                }
+                else basis = cached.Basis;
+            }
+            else committedWriting = null;
+            if (retained?.Error is null && basis?.Scope == scope && basis.Id == note.Id &&
+                basis.OwnerEmail == note.OwnerEmail)
+                fingerprint = basis.AcceptedWritingFingerprint;
+        }
+        else committedWriting = null;
+        AutomationProperties.SetHelpText(Surface, fingerprint ?? "");
+    }
 
     internal void Show(OwnedNotesView view, bool workspaceCurrent, bool retainedDraft)
     {

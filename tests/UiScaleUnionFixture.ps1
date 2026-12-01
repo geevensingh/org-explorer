@@ -58,15 +58,15 @@ function New-UiScaleUnionFixture([string] $Directory, [string] $Candidate,
                         MonitorWidth = 1920; MonitorHeight = 1080; WorkWidth = 1920; WorkHeight = 1040
                         Dpi = 96; MaximumTrackWidth = 1936; MaximumTrackHeight = 1096 } }
                 native = @{ version = 'synthetic-native'; sourceId = 'synthetic-source'; loadedSha256 = 'D' * 64 } }
-            ceilingSeconds = if ($TimingPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4') -and $worker -ceq 'prefix') { 900 } else { 660 }
-            observationSeconds = if ($TimingPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4') -and $worker -ceq 'prefix') { 900 } else { 660 }
+            ceilingSeconds = if ($TimingPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5') -and $worker -ceq 'prefix') { 900 } else { 660 }
+            observationSeconds = if ($TimingPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5') -and $worker -ceq 'prefix') { 900 } else { 660 }
             executionSeconds = 1
             startedAt = $StartedAt.ToString('O'); completedAt = $StartedAt.AddSeconds(1).ToString('O')
             runDirectory = $workerRun; requiredScenarios = @($plan.workers[$worker]); completedPhases = @($plan.phases[$worker])
             handoffSha256 = $hash; steps = @('restore-app', 'restore-tests', 'build-app', 'display-prerequisite', 'ui-scale') |
                 ForEach-Object { @{ name = $_; exitCode = 0; seconds = 0 } } }
-        if ($TimingPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')) { $report.policyVersion = $TimingPolicyVersion }
-        if ($TimingPolicyVersion -ceq 'ci-timing-v4') {
+        if ($TimingPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) { $report.policyVersion = $TimingPolicyVersion }
+        if ($TimingPolicyVersion -cin @('ci-timing-v4', 'ci-timing-v5')) {
             $report.policyVersion = $TimingPolicyVersion
             $report.acceptancePolicyVersion = $TimingPolicyVersion
             $report.verificationOutcome = 'success'
@@ -89,7 +89,7 @@ function New-UiScaleUnionFixture([string] $Directory, [string] $Candidate,
         $note.addTeamNote = @{ samplesMs = @(1) * 20; p95Ms = 1 }
         $note.personNavigation = @{ samplesMs = @(1) * 42; p95Ms = 1 }
         $note.localDurability = @{ samplesMs = @(1) * 21; p95Ms = 1; goalMs = 1000; goalMet = $true
-            budgetMs = if ($TimingPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')) { 1500 } else { 1050 }
+            budgetMs = if ($TimingPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) { 1500 } else { 1050 }
             budgetEnforced = $true; temporaryCeiling = $TimingPolicyVersion -ceq 'rich-scale-original-v1'; timingUse = 'acceptance'
             independentFullReopenVerificationMs = @(1) * 21
             independentVerificationScope = 'fresh-final-prefix-owner-and-exact-writing'
@@ -97,7 +97,16 @@ function New-UiScaleUnionFixture([string] $Directory, [string] $Candidate,
             continuedEditsPerNote = if ($TypingVersion -ceq 'rich-note-continuous-v2') { 12 } else { 6 }
             nominalEditSpacingMs = 250 }
         if ($TypingVersion -cne 'rich-note-original-v1') { $note.localDurability.typingWorkloadVersion = $TypingVersion }
-        if ($TimingPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')) { $note.localDurability.policyVersion = $TimingPolicyVersion }
+        if ($TimingPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) { $note.localDurability.policyVersion = $TimingPolicyVersion }
+        if ($TimingPolicyVersion -ceq 'ci-timing-v5') {
+            $note.localDurability.receiptContract = 'native-request-scoped-note-v1'
+            $note.localDurability.acknowledgment = @{ samples = @(1..21 | ForEach-Object {
+                @{ scope = if ($_ -eq 1) { 'Person' } else { 'Team' }; ownerEmail = 'owner@example.com'
+                    noteId = [guid]::NewGuid().ToString(); requestSha256 = 'A' * 64
+                    acceptedWritingFingerprint = 'note-writing-v1:' + ('B' * 64)
+                    acknowledgmentObservedAt = 123; independentlyVerifiedOwnerAndRequest = $true }
+            }) }
+        }
         Write-Json (Join-Path $prefix "$runName\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-$phase.json") $note
     }
     foreach ($sample in @(@($prefix, 'scale-mutation-save-prefix', 'background-export'),
@@ -105,7 +114,7 @@ function New-UiScaleUnionFixture([string] $Directory, [string] $Candidate,
         $profile = @{} + $common
         $profile.phase = $sample[2]; $profile.samplesMs = @(1) * 21; $profile.p95Ms = 1
         $profile.budgetMs = 1000; $profile.independentFullReopenVerificationMs = @(1) * 21
-        if ($TimingPolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4')) {
+        if ($TimingPolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) {
             $profile.policyVersion = $TimingPolicyVersion
             $profile.goalMs = 1000; $profile.goalMet = $true; $profile.budgetMs = 1500
             $profile.budgetEnforced = $true; $profile.timingUse = 'acceptance'

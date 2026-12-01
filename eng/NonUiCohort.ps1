@@ -214,10 +214,10 @@ function Assert-NonUiCohortRecord($Record, [string]$Path) {
         $Path -cne (Get-NonUiCohortPath $Record) -or
         $Record.mode -cnotin @('observation', 'automatic-baseline') -or
         (!$automatic -and $Record.promotion -cne 'disabled') -or
-        ($automatic -and (!$rich -or $Record.policyVersion -cnotin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4') -or
+        ($automatic -and (!$rich -or $Record.policyVersion -cnotin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5') -or
             $Record.promotion -cnotin @('eligible-after-comparison', 'retained') -or
             $Record.bootstrapRevision -cnotmatch '^[0-9a-f]{40}$' -or $Record.mainRevision -cnotmatch '^[0-9a-f]{40}$' -or
-            $Record.sourcePolicyVersion -cnotin @('rich-scale-original-v1', 'ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4'))) -or
+            $Record.sourcePolicyVersion -cnotin @('rich-scale-original-v1', 'ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5'))) -or
         $Record.validation -cnotin @('success', 'rejected') -or
         $Record.timingHealth -cnotin @('observation', 'unbaselined', 'inconclusive', 'green', 'yellow', 'red') -or
         (!$automatic -and $Record.timingHealth -cin @('green', 'yellow', 'red')) -or
@@ -225,7 +225,7 @@ function Assert-NonUiCohortRecord($Record, [string]$Path) {
         (!$rich -and ($Record.richScaleAcceptance -cne 'not-executed' -or
             $Record.policyVersion -cnotin @('non-ui-cohort-observation-v1', 'TEST-non-ui-range-v1'))) -or
         ($rich -and ($Record.richScaleAcceptance -cnotin @('complete', 'rejected') -or
-            $Record.policyVersion -cnotin @('rich-cohort-observation-v2', 'TEST-rich-range-v2', 'ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4') -or
+            $Record.policyVersion -cnotin @('rich-cohort-observation-v2', 'TEST-rich-range-v2', 'ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5') -or
             ($Record.validation -ceq 'success') -ne ($Record.richScaleAcceptance -ceq 'complete'))) -or
         $Record.authority -cnotin @('trusted-main-push', 'pilot-observation')) { throw 'Invalid non-UI cohort schema/provenance.' }
     if ($Record.authority -ceq 'trusted-main-push' -and $Record.ciRevision -cne $Record.revision) {
@@ -256,9 +256,9 @@ function Assert-NonUiCohortRecord($Record, [string]$Path) {
                 $seen[$key] = $true
             } elseif ($sample.validation -ceq 'success') { throw "Complete execution lacks independent $field." }
         }
-        if ($effectivePolicy -ceq 'ci-timing-v4' -and $sample.validation -ceq 'success' -and
+        if ($effectivePolicy -cin @('ci-timing-v4', 'ci-timing-v5') -and $sample.validation -ceq 'success' -and
             (!$sample.Contains('runnerReport') -or !$sample.runnerReport)) {
-            throw 'Accepted v4 sample lacks its retained verification/cleanup report.'
+            throw "Accepted $($effectivePolicy.Replace('ci-timing-', '')) sample lacks its retained verification/cleanup report."
         }
         if ($rich) { Assert-RichCohortSample $sample $Record $seen $effectivePolicy }
         if ($sample.Contains('runnerReport')) {
@@ -363,7 +363,7 @@ function Get-NonUiCohortRecordTypes {
             Validate = {
                 param($record, $path)
                 $automatic = $record.mode -ceq 'automatic-baseline'
-                if ($record.policyVersion -cnotin @('non-ui-cohort-observation-v1', 'rich-cohort-observation-v2', 'ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4') -or $record.authority -cne 'trusted-main-push' -or
+                if ($record.policyVersion -cnotin @('non-ui-cohort-observation-v1', 'rich-cohort-observation-v2', 'ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5') -or $record.authority -cne 'trusted-main-push' -or
                     (!$automatic -and $record.eligibility -cnotin @('pending-calibration', 'rejected', 'inconclusive')) -or
                     (!$automatic -and @($record.samples).Count -ne 3 -and
                         !(@($record.samples).Count -eq 5 -and $record.unexpectedExecutions -and $record.validation -ceq 'rejected'))) {
@@ -412,8 +412,8 @@ function Set-NonUiCohortComparison($Record, $History) {
 function Format-NonUiCohort($Record, [string]$Publication) {
     $rich = $Record.schemaVersion -eq 2
     $automatic = $Record.mode -ceq 'automatic-baseline'
-    $active = ($Record.Contains('effectivePolicyVersion') -and $Record.effectivePolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')) -or
-        ($automatic -and $Record.sourcePolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4'))
+    $active = ($Record.Contains('effectivePolicyVersion') -and $Record.effectivePolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) -or
+        ($automatic -and $Record.sourcePolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5'))
     $lines = @(
         if ($rich) { '### Complete performance/scale cohort' } else { '### Independent non-UI performance cohort' }
         ''
@@ -431,8 +431,8 @@ function Format-NonUiCohort($Record, [string]$Publication) {
             else { 'Original per-worker 660-second setup/workload/cleanup budgets and 1,000-ms profile p95 hard limit remain enforced.' }
         }
         if ($rich) {
-            if (($Record.Contains('effectivePolicyVersion') -and $Record.effectivePolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4')) -or
-                ($automatic -and $Record.sourcePolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4'))) {
+            if (($Record.Contains('effectivePolicyVersion') -and $Record.effectivePolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) -or
+                ($automatic -and $Record.sourcePolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5'))) {
                 'Native rich-profile Save in both phases retains all21 raw samples, a1,000ms goal and inclusive1,500ms ceiling. Ordinary and non-UI profile/note limits remain1,000ms.'
             } else { 'Native rich-profile Save p95 retains its original1,000ms hard limit.' }
             'Each sample owns non-UI, prefix, actual-snapshot Join/tail and strict union. The executionSeconds metric is NON-UI only; prefix/tail are separate. Their sum is consumed worker time, never one 660-second execution.'
