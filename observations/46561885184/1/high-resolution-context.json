@@ -1,0 +1,248 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "high-resolution-context",
+  "revision": "8829d0822ff4365e46412ccf93a2aa5696cce7f9",
+  "controllerRevision": "8829d0822ff4365e46412ccf93a2aa5696cce7f9",
+  "runId": "46561885184",
+  "runAttempt": "1",
+  "writerRevision": "698a6bf997534d413a2c744ad5fce1736123f77d",
+  "writerRunId": "46563911346",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "pull_request",
+  "sourceBranch": "integration/ci-retry-183",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 142351134681,
+  "jobName": "High-resolution Windows smoke (context)",
+  "jobOutcome": "success",
+  "observedAt": "2026-12-01T02:50:35.0299431+00:00",
+  "hosted": {
+    "steps": [
+      {
+        "startedAt": "2026-12-01T02:32:48Z",
+        "clockValid": true,
+        "seconds": 2.0,
+        "name": "Set up job",
+        "finishedAt": "2026-12-01T02:32:50Z",
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-12-01T02:32:50Z",
+        "clockValid": true,
+        "seconds": 0.0,
+        "name": "Start execution budget before setup",
+        "finishedAt": "2026-12-01T02:32:50Z",
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-12-01T02:32:50Z",
+        "clockValid": true,
+        "seconds": 5.0,
+        "name": "Run actions/checkout@v4",
+        "finishedAt": "2026-12-01T02:32:55Z",
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-12-01T02:32:55Z",
+        "clockValid": true,
+        "seconds": 8.0,
+        "name": "Run actions/setup-dotnet@v4",
+        "finishedAt": "2026-12-01T02:33:03Z",
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-12-01T02:33:03Z",
+        "clockValid": true,
+        "seconds": 506.0,
+        "name": "Run .\\eng\\Run-CiLane.ps1 high-resolution -HighResolutionPartition context",
+        "finishedAt": "2026-12-01T02:41:29Z",
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-12-01T02:41:29Z",
+        "clockValid": true,
+        "seconds": 1.0,
+        "name": "Run actions/upload-artifact@v4",
+        "finishedAt": "2026-12-01T02:41:30Z",
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-12-01T02:41:30Z",
+        "clockValid": true,
+        "seconds": 1.0,
+        "name": "Publish successful execution receipt",
+        "finishedAt": "2026-12-01T02:41:31Z",
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-12-01T02:41:31Z",
+        "clockValid": true,
+        "seconds": 0.0,
+        "name": "Post Run actions/setup-dotnet@v4",
+        "finishedAt": "2026-12-01T02:41:31Z",
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-12-01T02:41:31Z",
+        "clockValid": true,
+        "seconds": 2.0,
+        "name": "Post Run actions/checkout@v4",
+        "finishedAt": "2026-12-01T02:41:33Z",
+        "outcome": "success"
+      },
+      {
+        "startedAt": "2026-12-01T02:41:33Z",
+        "clockValid": true,
+        "seconds": 0.0,
+        "name": "Complete job",
+        "finishedAt": "2026-12-01T02:41:33Z",
+        "outcome": "success"
+      }
+    ],
+    "startedAt": "2026-12-01T02:32:48Z",
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "clockValid": true,
+    "seconds": 526.0,
+    "finishedAt": "2026-12-01T02:41:34Z"
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": "ci-timing-v4",
+  "sourcePolicyRevision": "8829d0822ff4365e46412ccf93a2aa5696cce7f9",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "incomplete",
+  "verificationScope": "runner",
+  "diagnostics": [
+    "Runner evidence rejected: Unbound desktop candidate/run/attempt/partition.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "incomplete",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 47,
+    "success": 9,
+    "failure": 1,
+    "incomplete": 35,
+    "cancelled": 2,
+    "skipped": 0,
+    "failureRatePercent": 2.127659574468085
+  },
+  "recent": [
+    {
+      "validation": "incomplete",
+      "runId": "46548103484",
+      "runAttempt": "5",
+      "revision": "8829d0822ff4365e46412ccf93a2aa5696cce7f9",
+      "executionSeconds": null
+    },
+    {
+      "validation": "incomplete",
+      "runId": "46548103484",
+      "runAttempt": "4",
+      "revision": "8829d0822ff4365e46412ccf93a2aa5696cce7f9",
+      "executionSeconds": null
+    },
+    {
+      "validation": "incomplete",
+      "runId": "46548103484",
+      "runAttempt": "3",
+      "revision": "8829d0822ff4365e46412ccf93a2aa5696cce7f9",
+      "executionSeconds": null
+    },
+    {
+      "validation": "incomplete",
+      "runId": "46532742273",
+      "runAttempt": "2",
+      "revision": "b58d288a72b488ccfb313acded9ffe10fad54395",
+      "executionSeconds": null
+    },
+    {
+      "validation": "success",
+      "runId": "46532742273",
+      "runAttempt": "1",
+      "revision": "b58d288a72b488ccfb313acded9ffe10fad54395",
+      "executionSeconds": 860.6137235
+    },
+    {
+      "validation": "incomplete",
+      "runId": "46528190896",
+      "runAttempt": "1",
+      "revision": "11d8a0f9370f7c531dfaecdf98124665b2e5dd17",
+      "executionSeconds": null
+    },
+    {
+      "validation": "incomplete",
+      "runId": "46523774391",
+      "runAttempt": "1",
+      "revision": "329510c06b8b6912e4020538b0b24ec914a5485f",
+      "executionSeconds": null
+    },
+    {
+      "validation": "incomplete",
+      "runId": "46522364064",
+      "runAttempt": "1",
+      "revision": "96dff8e2b71ee7607801b3662257ce27957815a2",
+      "executionSeconds": null
+    },
+    {
+      "validation": "incomplete",
+      "runId": "46511720541",
+      "runAttempt": "1",
+      "revision": "e4d29fc68f85701c0f0a9d74742d3b0545fcdb55",
+      "executionSeconds": null
+    },
+    {
+      "validation": "success",
+      "runId": "46509216535",
+      "runAttempt": "1",
+      "revision": "b2cd9ce8e3372e22f0c29abd9768b623b426454b",
+      "executionSeconds": 530.1841815
+    }
+  ],
+  "historySnapshot": "e79e0d1b9b954be26ecbb025df259833394a7c87",
+  "evidence": {
+    "artifactId": 15446951206,
+    "state": "rejected",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46561885184/attempts/1",
+    "expiresAt": "2026-12-31T02:41:29Z",
+    "digest": "sha256:0fef9b449c59468d1175b0ef85c064e87c307180cedb446365c0f72f01f6bdd9"
+  },
+  "timingEvaluation": {
+    "blocking": true,
+    "eligibility": "rejected",
+    "version": "ci-timing-v4",
+    "currentValidation": "incomplete",
+    "prefixSafetySeconds": 900,
+    "prefixWatchdogMinutes": 30,
+    "health": "inconclusive",
+    "promotion": "external; never a release prerequisite",
+    "metrics": {},
+    "additionalSamples": [],
+    "approval": "approved",
+    "practicalFloors": {
+      "productLatencyIncreaseMs": 100,
+      "medianIncreasePercent": 20,
+      "durationIncreaseSeconds": 30
+    },
+    "historySnapshot": "",
+    "validationBlocking": true,
+    "mode": "enforced"
+  }
+}
