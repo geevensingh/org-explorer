@@ -200,7 +200,9 @@ foreach ($descriptor in $descriptors) {
         if ($descriptor.kind -ceq 'ui-scale' -and $record.validation -ceq 'success') {
             $scope = $record.lane.Substring(0, $record.lane.Length - 'ui-scale'.Length)
             $nonUiLane = "${scope}non-ui-performance"
-            $nonUiRecords = @($records | Where-Object { $_.lane -ceq $nonUiLane -and $_.validation -ceq 'success' })
+            $nonUiRecords = @($records | Where-Object {
+                $_.Contains('lane') -and $_.lane -ceq $nonUiLane -and $_.validation -ceq 'success'
+            })
             if ($nonUiRecords.Count -eq 1 -and $downloads.ContainsKey($nonUiLane)) {
                 try {
                     $unionReport = Get-Content (Join-Path $download.directory 'result.json') -Raw | ConvertFrom-Json
@@ -232,7 +234,9 @@ elseif ($Publish -or $PublishObservations) {
 }
 $summary = Format-LaneHealth $records $publication
 if ($TimingPolicyPreview) {
-    foreach ($record in $records) { $summary += Format-TimingPolicyPreview $record.policyPreview }
+    foreach ($record in $records) {
+        if ($record.Contains('policyPreview')) { $summary += Format-TimingPolicyPreview $record.policyPreview }
+    }
 }
 foreach ($record in $records) {
     if ($record.Contains('timingEvaluation')) { $summary += Format-TimingPolicyEvaluation $record.timingEvaluation }

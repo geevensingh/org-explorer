@@ -174,7 +174,11 @@ still refuses an already recorded immutable attempt.
 
 Missing, expired, malformed or mismatched selection/source provenance leaves an
 explicit unverified origin and unavailable measurements/API clocks, not zero or
-a fresh sample inferred from a green job. The summary distinguishes new,
+a fresh sample inferred from a green job. Unverified diagnostic records remain
+immutable but are excluded from current and historical execution/reliability
+totals. Without authenticated execution history, reliability is unavailable.
+Legacy records without the execution-origin field retain their existing count
+semantics. The summary distinguishes new,
 unverified and reused workers and names the original reference. Inspect the
 source `ci-selection-attempt-<attempt>` summary for worker-specific recovery:
 rerun the affected worker and dependent `CI`, or all jobs, when selected producer

@@ -738,19 +738,27 @@ function Get-LaneHealthSeriesKey($Measurement) {
 
 function Set-LaneHealthComparison($Record, $History) {
     $Record.reference = $null; $Record.timingHealth = 'inconclusive'; $Record.seriesKey = $null
+    $Record.reliability = $null
     try { $Record.seriesKey = Get-LaneHealthSeriesKey $Record }
     catch {
         $diagnostic = "Comparison unavailable: $($_.Exception.Message)"
         if ($Record.diagnostics -cnotcontains $diagnostic) { $Record.diagnostics += $diagnostic }
     }
     $attempts = @($History.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq $Record.lane -and
-        $_.workflowPath -ceq $Record.workflowPath -and !($_.runId -ceq $Record.runId -and $_.runAttempt -ceq $Record.runAttempt) })
-    $counts = [ordered]@{ attempts = $attempts.Count + 1 }
-    foreach ($outcome in @('success', 'failure', 'incomplete', 'cancelled', 'skipped')) {
-        $counts[$outcome] = @($attempts + @($Record) | Where-Object { $_.validation -ceq $outcome }).Count
+        $_.workflowPath -ceq $Record.workflowPath -and
+        (!$_.Contains('executionOrigin') -or $_.executionOrigin.state -cne 'unverified') -and
+        !($_.runId -ceq $Record.runId -and $_.runAttempt -ceq $Record.runAttempt) })
+    $executions = @($attempts + @($Record) | Where-Object {
+        !$_.Contains('executionOrigin') -or $_.executionOrigin.state -cne 'unverified'
+    })
+    if ($executions.Count) {
+        $counts = [ordered]@{ attempts = $executions.Count }
+        foreach ($outcome in @('success', 'failure', 'incomplete', 'cancelled', 'skipped')) {
+            $counts[$outcome] = @($executions | Where-Object { $_.validation -ceq $outcome }).Count
+        }
+        $counts.failureRatePercent = 100 * $counts.failure / $counts.attempts
+        $Record.reliability = $counts
     }
-    $counts.failureRatePercent = 100 * $counts.failure / $counts.attempts
-    $Record.reliability = $counts
     $Record.recent = @($attempts | Sort-Object observedAt -Descending | Select-Object -First 10 |
         ForEach-Object { @{ revision = $_.revision; runId = $_.runId; runAttempt = $_.runAttempt
             validation = $_.validation; executionSeconds = if ($_.measurements) { $_.measurements.executionSeconds } else { $null } } })

@@ -112,11 +112,11 @@ function Write-Selection([int[]]$Origins, [int]$Attempt, [int]$FailedWorker = -1
     Copy-Item (Join-Path $directory 'selection.json'), (Join-Path $directory 'summary.md') $upload
     Add-Artifact ([string](500 + $Attempt)) "ci-selection-attempt-$Attempt"
 }
-function Observe([switch]$Publish, [switch]$PublishObservations) {
+function Observe([switch]$Publish, [switch]$PublishObservations, [switch]$TimingPolicyPreview) {
     $directory = Join-Path $fixture ('o-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     & "$root\eng\Invoke-LaneHealth.ps1" -RunId 51 -RunAttempt $run.run_attempt -HistoryRemote $remote `
         -AllowLocalFixture -WorkingDirectory $directory -Publish:$Publish -PublishObservations:$PublishObservations `
-        -DownloadArtifact $downloadArtifact
+        -DownloadArtifact $downloadArtifact -TimingPolicyPreview:$TimingPolicyPreview
     return @{
         records = @(Get-Content (Join-Path $directory 'records.json') -Raw | ConvertFrom-Json -AsHashtable)
         summary = Get-Content (Join-Path $directory 'summary.md') -Raw
@@ -225,6 +225,10 @@ try {
     }
     Assert (($artifactDownloads -join ',') -ceq '502' -and $reused.summary.Contains('not a new timing sample')) `
         'Reuse downloaded producers again or concealed its nonmeasurement scope.'
+    $preview = Observe -TimingPolicyPreview
+    Assert (@($preview.records | Where-Object recordType -CEQ 'ci-worker-reference').Count -eq 6 -and
+        $preview.summary.Contains('not a new timing sample')) `
+        'Timing preview failed to summarize reused workers without turning them into measurements.'
     New-Execution 2 3 140
     Write-Selection @(1, 1, 3, 1, 1, 1) 3
     $mixed = Observe -Publish
@@ -421,6 +425,52 @@ try {
         Write-Host 'PASS: failed matrix retries keep CI red, preserve sibling reuse and retain real failed measurements.'
     } finally { $remote = $ordinaryRemote; $jobs[2].conclusion = 'success' }
     $ordinaryRevision = $revision
+    $ordinaryRemote = $remote
+    $remote = Join-Path $fixture 'unverified-history.git'
+    git init --bare --quiet $remote
+    try {
+        $run.run_attempt = 13
+        $unverified = Observe -Publish
+        $core = @($unverified.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+        Assert ($core.executionOrigin.state -ceq 'unverified' -and $null -eq $core.reliability -and
+            $unverified.summary.Contains('Execution: unverified')) `
+            "Missing selection evidence invented execution statistics without authenticated history: $($core.reliability | ConvertTo-Json -Compress)"
+        $revision = $legacyRevision; $run.head_sha = $revision; $run.run_attempt = 14
+        for ($i = 0; $i -lt 6; $i++) { New-Execution $i 14 120 }
+        $legacy = Observe -Publish
+        $core = @($legacy.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+        Assert (!$core.Contains('executionOrigin') -and $core.reliability.attempts -eq 1 -and
+            $core.reliability.success -eq 1 -and $core.reliability.incomplete -eq 0) `
+            'Legacy execution counting included an unverified diagnostic or required the newer origin field.'
+        $revision = $ordinaryRevision; $run.head_sha = $revision
+        for ($i = 0; $i -lt 6; $i++) { New-Execution $i 15 120 }
+        Write-Selection @(15, 15, 15, 15, 15, 15) 15
+        $null = Observe -Publish
+        Write-Selection @(15, 15, 15, 15, 15, 15) 16
+        $fixtureArtifacts['516'].expired = $true
+        try { $expired = Observe -Publish }
+        finally { $fixtureArtifacts['516'].expired = $false }
+        $core = @($expired.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+        Assert ($core.executionOrigin.state -ceq 'unverified' -and $core.reliability.attempts -eq 2 -and
+            $core.reliability.success -eq 2 -and $core.reliability.incomplete -eq 0) `
+            'An expired gate-only retry was counted as a new execution instead of preserving the two real attempts.'
+        $diagnosticBlob = git --git-dir=$remote rev-parse refs/heads/ci-health-data:lanes/51/16/core.json
+        for ($i = 0; $i -lt 6; $i++) { New-Execution $i 17 120 }
+        Write-Selection @(17, 17, 17, 17, 17, 17) 17
+        $recovered = Observe -Publish
+        $core = @($recovered.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+        Assert ($core.reliability.attempts -eq 3 -and $core.reliability.success -eq 3 -and
+            $core.reliability.incomplete -eq 0 -and (@($core.recent.runAttempt | Sort-Object) -join ',') -ceq '14,15') `
+            'Later real execution reliability included missing/expired diagnostic attempts or lost legacy history.'
+        $retained = Open-HealthHistory (Join-Path $fixture 'unverified-reader.git') $remote -AllowLocalFixture `
+            -RecordTypes (Get-LaneHealthRecordTypes)
+        Assert (@($retained.records | Where-Object { $_.Contains('executionOrigin') -and
+            $_.executionOrigin.state -ceq 'unverified' -and $_.validation -ceq 'incomplete' -and
+            $null -eq $_.measurements }).Count -eq 12 -and
+            (git --git-dir=$remote rev-parse refs/heads/ci-health-data:lanes/51/16/core.json) -ceq $diagnosticBlob) `
+            'Excluding unverified executions deleted or rewrote their immutable diagnostic records.'
+    } finally { $remote = $ordinaryRemote; $revision = $ordinaryRevision; $run.head_sha = $revision }
+    $ordinaryRevision = $revision
     $tree = git -C $source rev-parse "${legacyRevision}^{tree}"
     $headRevision = 'Legacy PR head' | git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $tree -p $legacyRevision
     $tree = git -C $source rev-parse "${ordinaryRevision}^{tree}"
@@ -502,6 +552,44 @@ try {
     } finally {
         $remote = $ordinaryRemote; $revision = $ordinaryRevision; $run.head_sha = $revision
         $run.event = 'push'; $run.head_branch = 'main'
+    }
+    $ordinaryRevision = $revision
+    $ordinaryRemote = $remote
+    $ordinaryJobs = $jobs
+    '{"version":"ci-timing-v2"}' | Set-Content (Join-Path $source 'eng\timing-policy.json')
+    git -C $source add .
+    git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Source-qualified optional scale'
+    $revision = (git -C $source rev-parse HEAD).Trim()
+    $run.head_sha = $revision; $run.event = 'workflow_dispatch'; $run.head_branch = 'feature'
+    $remote = Join-Path $fixture 'optional-scale-history.git'
+    git init --bare --quiet $remote
+    try {
+        for ($i = 0; $i -lt 6; $i++) { New-Execution $i 11 120 }
+        Write-Selection @(11, 11, 11, 11, 11, 11) 11
+        $null = Observe -PublishObservations
+        Write-Selection @(11, 11, 11, 11, 11, 11) 12
+        . "$PSScriptRoot\UiScaleUnionFixture.ps1"
+        $rich = New-UiScaleUnionFixture (Join-Path $fixture 'optional-scale') $revision '51' '12' -TimingPolicyVersion ci-timing-v2
+        $name = "ui-scale-$revision-51-12"
+        & "$root\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $rich.prefix -TailDirectory $rich.tail `
+            -ExpectedRevision $revision -RunId 51 -RunAttempt 12 -ExpectedPolicyVersion ci-timing-v2 `
+            -ExpectedTypingVersion rich-note-original-v1 -ResultsDirectory (Join-Path $uploads $name) | Out-Null
+        Add-Artifact '900' $name
+        $jobs += @{ id = 900; name = 'Optional manual scale verification / Complete scale acceptance union'
+            status = 'completed'; conclusion = 'success'; steps = @()
+            started_at = '2026-11-25T10:00:00Z'; completed_at = '2026-11-25T10:03:00Z' }
+        $optional = Observe
+        $union = @($optional.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'optional-scale-ui-scale' })[0]
+        Assert ($union.validation -ceq 'success' -and
+            @($optional.records | Where-Object recordType -CEQ 'ci-worker-reference').Count -eq 6 -and
+            $optional.summary.Contains('Optional manual scale verification / Complete scale acceptance union') -and
+            $optional.summary.Contains('not a new timing sample')) `
+            "Optional scale observation failed to summarize its union alongside reused nonmeasurement workers: $($union.diagnostics -join '; ')"
+    } finally {
+        $remote = $ordinaryRemote; $jobs = $ordinaryJobs; $revision = $ordinaryRevision
+        $run.head_sha = $revision; $run.event = 'push'; $run.head_branch = 'main'
+        git -C $source rm --quiet eng/timing-policy.json
+        git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Restore original timing source'
     }
     '{"version":"unknown-future"}' | Set-Content (Join-Path $source 'eng\ci-acceptance-policy.json')
     git -C $source add .
