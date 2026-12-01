@@ -1,0 +1,61 @@
+{
+  "comparisonInputEligible": false,
+  "jobs": [
+    {
+      "status": "completed",
+      "id": 142314925177,
+      "outcome": "skipped",
+      "name": "plan"
+    },
+    {
+      "status": "completed",
+      "id": 142314926320,
+      "outcome": "skipped",
+      "name": "rich-sample-1"
+    },
+    {
+      "status": "completed",
+      "id": 142314926368,
+      "outcome": "skipped",
+      "name": "rich-sample-3"
+    },
+    {
+      "status": "completed",
+      "id": 142314926590,
+      "outcome": "skipped",
+      "name": "rich-sample-2"
+    },
+    {
+      "status": "completed",
+      "id": 142314927474,
+      "outcome": "skipped",
+      "name": "decision"
+    },
+    {
+      "status": "completed",
+      "id": 142314927526,
+      "outcome": "skipped",
+      "name": "rich-sample-4"
+    },
+    {
+      "status": "completed",
+      "id": 142314928572,
+      "outcome": "skipped",
+      "name": "rich-sample-5"
+    }
+  ],
+  "timingHealth": "inconclusive",
+  "authority": "trusted-controller-observation",
+  "validation": "incomplete",
+  "collectionOutcome": "skipped",
+  "schemaVersion": 1,
+  "observedAt": "2026-12-01T01:12:20.4049266+00:00",
+  "cohortRunId": "46551257946",
+  "recordType": "cohort-observation",
+  "revision": null,
+  "baselineEligible": false,
+  "reason": "Exact-attempt plan is unavailable; no execution/candidate qualification can be inferred. Original hosted cancellation/failure is unchanged.",
+  "repository": "geevensingh/org-explorer",
+  "cohortRunAttempt": "1",
+  "controllerRevision": "698a6bf997534d413a2c744ad5fce1736123f77d"
+}
