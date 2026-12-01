@@ -362,6 +362,26 @@ Ready state and usable scoped editor; unrelated global English word order is
 not another success gate. Returning to a clean note explicitly selects its
 actual Edit tab before continued typing, without changing the request clock.
 
+The same `--verify-cutover-acknowledgment` public SQLite/actual compiled-control
+selection now proves both scopes' v5 request-scoped receipt while a second real
+Commit is held and newer writing remains Pending. It rejects optimistic input
+before Commit, holds the actual successful public SaveNoteDraft return, and
+separately holds its synchronization-context notifications: independently committed
+writing or an accepted model Basis cannot acknowledge before native metadata
+delivery. Missing/malformed/stale receipts, wrong scope/owner/note/title/writing,
+unsubmitted covering payloads, unreturned input, disabled editing and failure
+feedback remain negatives. Unsaved creations and failed first saves expose no
+receipt. Every case independently reopens exact latest title/body and owner with
+wrong-owner absence after release. These invisible checks never show a window or
+create an HWND; they establish provenance/race semantics, not hosted rendering
+or native latency acceptance. Unknown-outcome storage/recovery cases remain
+required independently.
+The same selection proves repeated unchanged committed-note refreshes do not
+recapture and rehash the full writing. Both scopes invalidate their single
+presentation cache on changed title/body, note/owner, empty selection or reopened
+Workspace lifetime; retained autosave always reads its current accepted Basis
+directly. Independent public reopens verify the committed owner writing.
+
 The pending-observation cancellation fixture holds the actual admitted app
 transaction before Commit through cancellation; a competing SQLite writer
 would instead end the app attempt at the unchanged one-second busy limit and

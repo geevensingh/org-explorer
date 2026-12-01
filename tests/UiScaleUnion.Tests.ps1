@@ -23,6 +23,77 @@ foreach ($file in @('result.json', 'scenarios.json', 'ui-scale.log', 'proof.trx'
     if (!(Test-Path -LiteralPath (Join-Path $selectedPrefix $file))) { throw "Artifact selection omitted required raw evidence: $file" }
 }
 $checks = 0
+$source = Join-Path $ResultsDirectory 'receipt-source'
+New-Item -ItemType Directory -Path (Join-Path $source 'eng') -Force | Out-Null
+git -C $source init --quiet -b main
+'{"version":"ci-timing-v4"}' | Set-Content (Join-Path $source 'eng\timing-policy.json')
+git -C $source add .
+git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Retained v4 source'
+if ($LASTEXITCODE -ne 0) { throw 'Retained receipt-policy source fixture could not be committed.' }
+$v4Source = (git -C $source rev-parse HEAD).Trim()
+'{"version":"ci-timing-v5"}' | Set-Content (Join-Path $source 'eng\timing-policy.json')
+git -C $source add .
+git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Request-scoped receipt source'
+if ($LASTEXITCODE -ne 0) { throw 'Current receipt-policy source fixture could not be committed.' }
+$v5Source = (git -C $source rev-parse HEAD).Trim()
+if ((Get-SourceTimingPolicyVersion $v4Source -GitDirectory (Join-Path $source '.git')) -cne 'ci-timing-v4' -or
+    (Get-SourceTimingPolicyVersion $v5Source -GitDirectory (Join-Path $source '.git')) -cne 'ci-timing-v5') {
+    throw 'An immutable historical source acquired the newer request-scoped receipt contract.'
+}
+$checks++
+$receipt = New-UiScaleUnionFixture (Join-Path $ResultsDirectory 'receipt-v5') $candidate -TimingPolicyVersion ci-timing-v5
+Assert-UiScaleUnion $receipt.prefix $receipt.tail $candidate '123' '2' -ExpectedPolicyVersion ci-timing-v5
+$checks++
+foreach ($defect in @('missing-contract', 'missing-receipt', 'missing-sample', 'wrong-scope', 'artifact-upgrade')) {
+    $case = New-UiScaleUnionFixture (Join-Path $ResultsDirectory "receipt-$defect") $candidate -TimingPolicyVersion ci-timing-v5
+    $path = Join-Path $case.prefix "$($case.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-normal-executable.json"
+    $note = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+    $expected = 'ci-timing-v5'
+    switch ($defect) {
+        'missing-contract' { $note.localDurability.Remove('receiptContract') }
+        'missing-receipt' { $note.localDurability.acknowledgment.samples[0].Remove('acceptedWritingFingerprint') }
+        'missing-sample' { $note.localDurability.acknowledgment.samples = $note.localDurability.acknowledgment.samples[1..20] }
+        'wrong-scope' { $note.localDurability.acknowledgment.samples[0].scope = 'Team' }
+        'artifact-upgrade' { $expected = 'ci-timing-v4' }
+    }
+    $note | ConvertTo-Json -Depth 15 | Set-Content $path
+    $rejected = $false
+    try { Assert-UiScaleUnion $case.prefix $case.tail $candidate '123' '2' -ExpectedPolicyVersion $expected }
+    catch { $rejected = $true }
+    if (!$rejected) { throw "Request-scoped native receipt policy accepted $defect." }
+    $checks++
+}
+Write-Host 'PASS: v5 native receipts require complete scoped evidence and cannot upgrade trusted v4 artifacts.'
+$jointSource = (git -C (Split-Path $PSScriptRoot -Parent) rev-parse HEAD).Trim()
+$joint = New-UiScaleUnionFixture (Join-Path $ResultsDirectory 'receipt-current-typing') $jointSource `
+    -TimingPolicyVersion ci-timing-v5 -TypingVersion rich-note-continuous-v2
+& "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $joint.prefix -TailDirectory $joint.tail `
+    -ExpectedRevision $jointSource -RunId 123 -RunAttempt 2 `
+    -ResultsDirectory (Join-Path $ResultsDirectory 'receipt-current-source-union')
+$checks++
+foreach ($phase in @('normal-executable', 'background-export')) {
+    foreach ($defect in @('legacy-six-inputs', 'missing-typing-version', 'missing-receipt')) {
+        $case = New-UiScaleUnionFixture (Join-Path $ResultsDirectory "receipt-current-$phase-$defect") $jointSource `
+            -TimingPolicyVersion ci-timing-v5 -TypingVersion rich-note-continuous-v2
+        $path = Join-Path $case.prefix "$($case.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-$phase.json"
+        $note = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+        switch ($defect) {
+            'legacy-six-inputs' { $note.localDurability.continuedEditsPerNote = 6 }
+            'missing-typing-version' { $note.localDurability.Remove('typingWorkloadVersion') }
+            'missing-receipt' { $note.localDurability.acknowledgment.samples[0].Remove('acceptedWritingFingerprint') }
+        }
+        $note | ConvertTo-Json -Depth 15 | Set-Content $path
+        $rejected = $false
+        try {
+            & "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $case.prefix -TailDirectory $case.tail `
+                -ExpectedRevision $jointSource -RunId 123 -RunAttempt 2 `
+                -ResultsDirectory (Join-Path $ResultsDirectory "receipt-current-union-$phase-$defect")
+        } catch { $rejected = $true }
+        if (!$rejected) { throw "Current source accepted $defect with joint receipt/typing policies in $phase." }
+        $checks++
+    }
+}
+Write-Host 'PASS: trusted current source jointly requires v5 native receipts and twelve continued inputs in both phases.'
 & {
     . "$PSScriptRoot\..\eng\RichScaleCohort.ps1"
     $script:typingLookups = 0
