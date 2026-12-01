@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$RunId,
     [Parameter(Mandatory)][ValidateRange(1, [int]::MaxValue)][int]$RunAttempt,
     [Parameter(Mandatory)][string]$WorkingDirectory,
-    [ValidateSet('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')][string]$ApprovedPolicyVersion,
+    [ValidateSet('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')][string]$ApprovedPolicyVersion,
     [string]$HistoryRemote = 'https://github.com/geevensingh/org-explorer.git',
     [switch]$AllowLocalFixture
 )
@@ -16,6 +16,25 @@ try {
     if ($run.id -ne $RunId -or $run.run_attempt -ne $RunAttempt -or $run.status -cne 'completed' -or
         $run.path -cne '.github/workflows/non-ui-cohorts.yml' -or $run.event -cne 'workflow_run' -or
         $run.head_repository.full_name -cne $FilesystemHealthRepository) { throw 'Only a completed trusted automatic cohort can append history.' }
+    if ($run['conclusion'] -ceq 'skipped') {
+        $pages = Invoke-HealthApi "actions/runs/$RunId/attempts/$RunAttempt/jobs?per_page=100" @('--paginate', '--slurp')
+        $jobs = @($pages | ForEach-Object { $_.jobs })
+        if ($run.head_sha -cnotmatch '^[0-9a-f]{40}$' -or $jobs.Count -eq 0 -or
+            @($pages | Where-Object { !$_.ContainsKey('total_count') -or
+                $_.total_count -isnot [ValueType] -or $_.total_count -is [bool] -or
+                $_.total_count -ne $jobs.Count }).Count -ne 0 -or
+            @($jobs | Where-Object { $_.name -ceq 'plan' }).Count -ne 1 -or
+            @($jobs.id | Sort-Object -Unique).Count -ne $jobs.Count -or
+            @($jobs | Where-Object { ($_.id -isnot [long] -and $_.id -isnot [int]) -or
+                $_.id -le 0 -or $_.status -cne 'completed' -or
+                $_.conclusion -cne 'skipped' -or @($_.steps).Count -ne 0 }).Count -ne 0) {
+            throw 'Skipped cohort does not have complete, entirely nonexecuted exact-attempt jobs; candidate qualification remains unavailable.'
+        }
+        $summary = "### Non-UI cohort not executed`n`nNo cohort was executed: the exact-attempt plan and all jobs were skipped. Candidate qualification remains unavailable; no measurements, candidate or reference were created. Original historical verdicts remain unchanged."
+        $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md')
+        if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+        return
+    }
     $name = "non-ui-cohort-plan-$RunId-$RunAttempt"
     $pages = Invoke-HealthApi "actions/runs/$RunId/artifacts?per_page=100" @('--paginate', '--slurp')
     $artifacts = @($pages | ForEach-Object { $_.artifacts } | Where-Object { $_.name -ceq $name })
@@ -33,13 +52,13 @@ try {
         $plan.cohortId -cne "$($plan.revision)-$RunId-$RunAttempt" -or $plan.authority -cne 'trusted-main-push' -or
         $plan.collect -isnot [bool] -or $plan.mode -cnotin @('observation', 'automatic-baseline') -or $plan.promotion -cne 'disabled' -or
         ($plan.samples -join ',') -cne '1,2,3' -or
-        ($automatic -and $plan.policyVersion -cnotin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')) -or
+        ($automatic -and $plan.policyVersion -cnotin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) -or
         (!$automatic -and $plan.policyVersion -cne $(if ($plan.schemaVersion -eq 2) { 'rich-cohort-observation-v2' } else { 'non-ui-cohort-observation-v1' }))) {
         throw 'Collection plan is malformed/substituted; it is data, never execution or write authority.'
     }
     $policy = @{}
     if ($automatic) {
-        if ($ApprovedPolicyVersion -cnotin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4') -or $plan.schemaVersion -ne 2) {
+        if ($ApprovedPolicyVersion -cnotin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5') -or $plan.schemaVersion -ne 2) {
             throw 'A retrieved plan cannot approve or activate canonical policy; the trusted controller must select the approved version.'
         }
         Assert-TimingControl $plan (Get-TimingControlPath $plan)

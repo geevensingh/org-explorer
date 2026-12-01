@@ -1,5 +1,103 @@
+param([switch]$ImportObservationOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+$flow = Get-Content "$root\tests\OrgExplorer.Desktop.Smoke\ScaleFlow.cs" -Raw
+$importStart = $flow.IndexOf('var import = Path.Combine(fixture.Root, "refresh.json");', [StringComparison]::Ordinal)
+$refreshStart = $flow.IndexOf('ScaleFixture.Measure("UI-validated-refresh"', $importStart, [StringComparison]::Ordinal)
+$baseline = $flow.IndexOf('RequireUnappliedReviewedImport(fixture.Workspace, expected);', $importStart, [StringComparison]::Ordinal)
+$refreshEnd = $flow.IndexOf('ScaleFixture.Measure("UI-external-delivery"', $refreshStart, [StringComparison]::Ordinal)
+if ($importStart -lt 0 -or $refreshStart -le $importStart -or $refreshEnd -le $refreshStart -or
+    $baseline -lt $importStart -or $baseline -ge $refreshStart) {
+    throw 'The rich reviewed-Import baseline must be prepared before either user-operation measurement starts.'
+}
+$refresh = $flow.Substring($refreshStart, $refreshEnd - $refreshStart)
+if ($refresh.Contains('RequireUnappliedReviewedImport') -or !$refresh.Contains('ReviewedImportApplied')) {
+    throw 'Timed Import must retain its fresh committed-state observation, not its harness-only unapplied baseline.'
+}
+Write-Host 'PASS: actual rich Import call-site prepares its baseline before refresh/apply clocks and retains fresh committed-state observation.'
+$capture = [regex]::Match($refresh,
+    '(?s)applicationControls = ControlObservation\.Capture\(window,.*?return new\(applicationControls\["ApplyImport"\]\.Cached\.IsEnabled,\s*applicationControls\["PreviewImport"\]\.Cached\.IsEnabled\);').Value
+$completion = [regex]::Match($refresh,
+    'ReviewedImportApplied\((?<activity>\(\) => [^\r\n]+),\s*\(\) => Status\(window\), (?<path>\(\) => [^\r\n]+),\s*fixture\.Workspace, expected\)')
+$program = Get-Content "$root\tests\OrgExplorer.Desktop.Smoke\Program.cs" -Raw
+$activity = [regex]::Match($program,
+    'private static string Activity\(AutomationElement window\) => [^\r\n]+;').Value
+if (!$capture -or !$completion.Success -or !$activity) {
+    throw 'The actual native reviewed-Import read adapter could not be exercised.'
+}
+$typeName = 'ReviewedImportReadAdapter_' + [guid]::NewGuid().ToString('N')
+$nativeAdapter = Add-Type -PassThru -TypeDefinition @"
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+public static class $typeName {
+    private sealed class Info {
+        internal bool IsEnabled;
+        internal string ItemStatus = "Ready";
+        internal string Name = "";
+    }
+    private sealed class Element { internal Info Cached = new(); }
+    private sealed class AutomationElement {
+        internal Info Current = new();
+        internal bool PathEnabled = true;
+    }
+    private static class ControlReadiness {
+        internal sealed record ImportApplication(bool ApplyEnabled, bool PreviewEnabled);
+    }
+    private sealed class ControlObservation {
+        internal static int Captures;
+        private readonly Dictionary<string, Element> elements;
+        private ControlObservation(Dictionary<string, Element> elements) => this.elements = elements;
+        internal Element this[string id] => elements[id];
+        internal static ControlObservation Capture(AutomationElement window, params string[] ids) {
+            Captures++;
+            var available = new Dictionary<string, Element> {
+                ["ApplyImport"] = new() { Cached = new() { IsEnabled = false } },
+                ["PreviewImport"] = new() { Cached = new() { IsEnabled = true } },
+                ["ImportPath"] = new() { Cached = new() { IsEnabled = window.PathEnabled } }
+            };
+            foreach (var id in ids)
+                if (!available.ContainsKey(id))
+                    throw new InvalidOperationException("The read adapter requested an unavailable collapsed child: " + id);
+            return new(available.Where(pair => ids.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value));
+        }
+    }
+    $activity
+    public static void Verify() {
+        var window = new AutomationElement();
+        ControlObservation? applicationControls = null;
+        ControlReadiness.ImportApplication Observe() {
+            $capture
+        }
+        bool Ready() {
+            var controls = applicationControls ?? throw new InvalidOperationException("Missing current observation.");
+            Func<string> readActivity = $($completion.Groups['activity'].Value);
+            Func<bool> readPath = $($completion.Groups['path'].Value);
+            return readActivity() == "Ready" && readPath();
+        }
+        var first = Observe();
+        if (first.ApplyEnabled || !first.PreviewEnabled || !Ready())
+            throw new InvalidOperationException("Ready root activity and complete three-control state were not retained.");
+        window.Current.ItemStatus = "Applying";
+        Observe();
+        if (Ready()) throw new InvalidOperationException("Non-Ready window activity was accepted.");
+        window.Current.ItemStatus = "Ready";
+        window.PathEnabled = false;
+        Observe();
+        if (Ready()) throw new InvalidOperationException("A disabled Import path was accepted.");
+        window.PathEnabled = true;
+        Observe();
+        if (!Ready() || ControlObservation.Captures != 4)
+            throw new InvalidOperationException("The next read did not capture fresh controls and root activity.");
+    }
+}
+"@
+$nativeType = $nativeAdapter | Where-Object FullName -CEQ $typeName
+if ($nativeType -isnot [type]) { throw 'Actual native adapter compilation did not produce its expected type.' }
+$nativeType::Verify()
+Write-Host 'PASS: actual native Import read adapter uses fresh Apply/Preview/path and window activity with the collapsed child unavailable; controlled provider, not native UIA availability evidence.'
+if ($ImportObservationOnly) { return }
 $results = Join-Path $root ".ci-results\ui-scale-contract-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory $results | Out-Null
 function Invoke-RunnerProbe([string[]] $Arguments, [string] $Log) {

@@ -80,6 +80,13 @@ function gh {
     }
     if ($arguments[0] -cne 'api') { throw 'Unexpected GitHub fixture operation.' }
     switch -Regex ($arguments[1]) {
+        '/git/trees/[0-9a-f]{40}\?recursive=1$' {
+            @{ truncated = $false; tree = @() } | ConvertTo-Json -Depth 5; return
+        }
+        '/git/commits/([0-9a-f]{40})$' {
+            @{ sha = $Matches[1]; parents = @(@{ sha = 'b' * 40 }, @{ sha = $global:FilesystemHealthFixture.run.head_sha }) } |
+                ConvertTo-Json -Depth 5; return
+        }
         '/actions/runs/42/attempts/[1-9][0-9]*$' { $global:FilesystemHealthFixture.run | ConvertTo-Json -Depth 10 -Compress; return }
         '/actions/runs/42/attempts/[1-9][0-9]*/jobs\?per_page=100$' {
             ConvertTo-Json -InputObject @(@{ jobs = $global:FilesystemHealthFixture.jobs }) -Depth 10 -Compress; return
@@ -241,6 +248,12 @@ rm -- "`$PWD/hooks/pre-receive"
     Assert ((Get-Content -LiteralPath (Join-Path $publicationWork 'summary.md') -Raw).Contains('History publication: FAILED')) 'Publication refusal was not GitHub-visible.'
     Assert-CiResults @('success', 'success', 'success', 'success')
     $run.event = 'pull_request'; $run.head_repository.full_name = 'attacker/fork'
+    $mergeRevision = 'e' * 40
+    $run.repository = @{ id = 7 }; $run.head_repository.id = 8
+    $run.pull_requests = @(@{ number = 42; head = @{ sha = $run.head_sha; repo = @{ id = 8 } }
+        base = @{ sha = 'b' * 40; repo = @{ id = 7 } } })
+    $run.referenced_workflows = @(@{ path = "geevensingh/org-explorer/.github/workflows/scale-verification.yml@$mergeRevision"
+        ref = 'refs/pull/42/merge'; sha = $mergeRevision })
     $readOnlyWork = Join-Path $fixture 'fork'
     "'Candidate content must never execute' | Set-Content '$fixture\executed.txt'" |
         Set-Content -LiteralPath (Join-Path $evidence 'candidate.ps1')

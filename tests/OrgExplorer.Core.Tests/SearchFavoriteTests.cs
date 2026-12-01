@@ -1,13 +1,215 @@
 using System.Text.Json;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using OrgExplorer.Workflow;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace OrgExplorer.Core.Tests;
 
-public sealed class SearchFavoriteTests
+public sealed class SearchFavoriteTests(ITestOutputHelper output)
 {
+    private sealed class NoteFailureClock : TimeProvider
+    {
+        private long ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref ticks);
+        public void Advance(TimeSpan amount) => Interlocked.Add(ref ticks, amount.Ticks);
+    }
+
+    private static (Task Completed, Action Submitted) ObserveNoteSaveCompletion(
+        WorkspaceViewModel app, NoteScope scope, Guid noteId)
+    {
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requested = 0;
+        void Observe()
+        {
+            if (Volatile.Read(ref requested) == 0 || completed.Task.IsCompleted) return;
+            var retained = app.GetRetainedNoteDraft(scope, noteId);
+            if (app.LocalSave.OutstandingRequests == 0 &&
+                (retained is null || retained is { IsSaving: false, Error: not null }))
+                completed.TrySetResult();
+        }
+        app.WorkspaceChanged += (_, _) => Observe();
+        app.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(WorkspaceViewModel.LocalSave)) Observe();
+        };
+        return (completed.Task, () =>
+        {
+            Interlocked.Exchange(ref requested, 1);
+            Observe();
+        });
+    }
+
+    private static async Task DrainNoteSave(Task completed, Exception? primary, Action<string> report,
+        Action? release = null)
+    {
+        try
+        {
+            release?.Invoke();
+            await completed.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception cleanup) when (primary is not null)
+        {
+            primary.Data["NOTE-SAVE-CLEANUP-FAULT"] = cleanup;
+            try { report("NOTE-SAVE-CLEANUP-FAULT " + cleanup); }
+            catch (Exception reporting) { primary.Data["NOTE-SAVE-CLEANUP-REPORTING-FAULT"] = reporting; }
+        }
+    }
+
+    [Theory]
+    [InlineData(NoteScope.Person, false)]
+    [InlineData(NoteScope.Team, false)]
+    [InlineData(NoteScope.Person, true)]
+    [InlineData(NoteScope.Team, true)]
+    public async Task Rejected_save_fixture_preserves_primary_assertion_before_admission_or_after_unexpected_success(
+        NoteScope scope, bool requestSave)
+    {
+        var clock = new NoteFailureClock();
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, PersonNoteTests.NoteSaveBoundary>();
+        var boundary = (PersonNoteTests.NoteSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
+        var admitted = 0;
+        boundary.BeforeSave = () => Interlocked.Increment(ref admitted);
+        using var app = (WorkspaceViewModel)Open(proxy, clock);
+        var owner = scope == NoteScope.Person ? "avery@example.com" : "morgan@example.com";
+        var noteId = scope == NoteScope.Person
+            ? app.CreatePersonNote(owner, "Saved title", "Saved writing")!.Id
+            : app.CreateTeamNote(owner, "Saved title", "Saved writing")!.Id;
+        Assert.True(app.NavigatePerson(owner));
+        Assert.True(app.OpenOwnedNote(scope, noteId, editing: true));
+        var (completed, submitted) = ObserveNoteSaveCompletion(app, scope, noteId);
+        Exception? primary = null;
+        var reports = new List<string>();
+        var observed = await Record.ExceptionAsync(async () =>
+        {
+            try
+            {
+                if (!requestSave)
+                    Assert.True(Volatile.Read(ref admitted) != 0, "The actual note save was not admitted.");
+                app.UpdateNoteDraft(scope, noteId, "Unexpected accepted title", "Actually saved writing");
+                submitted();
+                Assert.False(await app.FlushNoteDraftsAsync());
+            }
+            catch (Exception error) { primary = error; throw; }
+            finally { await DrainNoteSave(completed, primary, reports.Add); }
+        });
+        Assert.NotNull(primary);
+        Assert.Same(primary, observed);
+        if (requestSave)
+        {
+            Assert.Equal(1, admitted);
+            Assert.Null(app.GetRetainedNoteDraft(scope, noteId));
+            Assert.Equal("Actually saved writing", app.BeginNoteDraft(scope, owner, noteId)!.Markdown);
+            Assert.Empty(reports);
+            Assert.False(primary.Data.Contains("NOTE-SAVE-CLEANUP-FAULT"));
+        }
+        else
+        {
+            Assert.Equal(0, admitted);
+            Assert.IsType<TimeoutException>(primary.Data["NOTE-SAVE-CLEANUP-FAULT"]);
+            Assert.Contains("NOTE-SAVE-CLEANUP-FAULT", Assert.Single(reports));
+        }
+    }
+
+    private sealed class QueuedNoteNotifications : SynchronizationContext
+    {
+        private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> pending = new();
+        internal int Delivered { get; private set; }
+        internal int Pending => pending.Count;
+        public override void Post(SendOrPostCallback callback, object? state) => pending.Enqueue((callback, state));
+        internal void Deliver()
+        {
+            while (pending.TryDequeue(out var item))
+            {
+                item.Callback(item.State);
+                Delivered++;
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(NoteScope.Person, false)]
+    [InlineData(NoteScope.Team, false)]
+    [InlineData(NoteScope.Person, true)]
+    [InlineData(NoteScope.Team, true)]
+    public async Task Successful_save_completion_does_not_require_observing_the_transient_retained_draft(
+        NoteScope scope, bool registerAfterCompletion)
+    {
+        var clock = new NoteFailureClock();
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, PersonNoteTests.NoteSaveBoundary>();
+        var boundary = (PersonNoteTests.NoteSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
+        long admittedAt = 0;
+        boundary.BeforeSave = () => Interlocked.Exchange(ref admittedAt, Stopwatch.GetTimestamp());
+        using var app = (WorkspaceViewModel)Open(proxy, clock);
+        var owner = scope == NoteScope.Person ? "avery@example.com" : "morgan@example.com";
+        var noteId = scope == NoteScope.Person
+            ? app.CreatePersonNote(owner, "Saved title", "Saved writing")!.Id
+            : app.CreateTeamNote(owner, "Saved title", "Saved writing")!.Id;
+        Assert.True(app.NavigatePerson(owner));
+        Assert.True(app.OpenOwnedNote(scope, noteId, editing: true));
+        var queued = new QueuedNoteNotifications();
+        (Task Completed, Action Submitted)? early = registerAfterCompletion
+            ? null : ObserveNoteSaveCompletion(app, scope, noteId);
+        var previous = SynchronizationContext.Current;
+        var requestedAt = Stopwatch.GetTimestamp();
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(queued);
+            app.UpdateNoteDraft(scope, noteId, "Completed title", "Completed writing");
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        if (early is { } requested) requested.Submitted();
+        var flushed = await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var terminalAt = Stopwatch.GetTimestamp();
+        Assert.True(flushed);
+        Assert.True(Interlocked.Read(ref admittedAt) >= requestedAt);
+        Assert.Null(app.GetRetainedNoteDraft(scope, noteId));
+        Assert.Equal(0, app.LocalSave.OutstandingRequests);
+        Assert.Equal("Completed writing", app.BeginNoteDraft(scope, owner, noteId)!.Markdown);
+        Assert.Equal(0, queued.Delivered);
+        Assert.True(queued.Pending > 0);
+        var observation = early ?? ObserveNoteSaveCompletion(app, scope, noteId);
+        if (registerAfterCompletion) observation.Submitted();
+        var completed = observation.Completed;
+        queued.Deliver();
+        var observedBeforeDrain = completed.IsCompleted;
+        var drainStartedAt = Stopwatch.GetTimestamp();
+        long deadlineObservedAt = 0;
+        bool? terminalAtDeadline = null;
+        Exception? primary = null;
+        var reports = new List<string>();
+        var observed = await Record.ExceptionAsync(async () =>
+        {
+            try { Assert.False(flushed); }
+            catch (Exception error) { primary = error; throw; }
+            finally
+            {
+                await DrainNoteSave(completed, primary, report =>
+                {
+                    deadlineObservedAt = Stopwatch.GetTimestamp();
+                    terminalAtDeadline = app.GetRetainedNoteDraft(scope, noteId) is null &&
+                        app.LocalSave.OutstandingRequests == 0;
+                    reports.Add(report);
+                });
+            }
+        });
+        output.WriteLine(JsonSerializer.Serialize(new
+        {
+            scope, registerAfterCompletion, timestampFrequency = Stopwatch.Frequency, requestedAt, admittedAt,
+            terminalAt, drainStartedAt, deadlineObservedAt, terminalBeforeDrain = true, terminalAtDeadline,
+            observedBeforeDrain, observedAfterDrain = completed.IsCompleted, queued.Delivered, queued.Pending,
+            boundary = "Actual public Flush and exact committed note prove completion before cleanup; deferred public notifications are delivered only afterward. No host scheduler attribution."
+        }));
+        Assert.Same(primary, observed);
+        Assert.Empty(reports);
+        Assert.True(completed.IsCompletedSuccessfully);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -321,47 +523,129 @@ public sealed class SearchFavoriteTests
     [InlineData(NoteScope.Team, PeopleTreeAction.CollapseOtherBranches)]
     [InlineData(NoteScope.Person, PeopleTreeAction.ExpandSubtree)]
     [InlineData(NoteScope.Team, PeopleTreeAction.ExpandSubtree)]
+    [InlineData(NoteScope.Person, PeopleTreeAction.ExpandSubtree, 3200)]
+    [InlineData(NoteScope.Team, PeopleTreeAction.ExpandSubtree, 3200)]
     public async Task Tree_actions_retain_the_open_profile_independent_writing_and_existing_errors(
-        NoteScope scope, PeopleTreeAction action)
+        NoteScope scope, PeopleTreeAction action, int rejectionDelayMilliseconds = 0)
     {
-        using var app = (WorkspaceViewModel)Open();
+        var clock = new NoteFailureClock();
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, PersonNoteTests.NoteSaveBoundary>();
+        var boundary = (PersonNoteTests.NoteSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
+        boundary.BeforeSave = () => Thread.Sleep(rejectionDelayMilliseconds);
+        using var app = (WorkspaceViewModel)Open(proxy, clock);
         var owner = scope == NoteScope.Person ? "avery@example.com" : "morgan@example.com";
         var noteId = scope == NoteScope.Person
             ? app.CreatePersonNote(owner, "Saved title", "Saved writing")!.Id
             : app.CreateTeamNote(owner, "Saved title", "Saved writing")!.Id;
         Assert.True(app.NavigatePerson(owner));
         Assert.True(app.OpenOwnedNote(scope, noteId, editing: true));
-        app.UpdateNoteDraft(scope, noteId, "", "  Exact failed owner writing\r\n");
-        Assert.False(await app.FlushNoteDraftsAsync());
-        Assert.True(app.NavigatePerson("avery@example.com"));
-        Assert.True(app.BeginProfileEdit("avery@example.com"));
-        Assert.True(app.StageProfileText(PersonTextField.OfficeNumber, "  Independent profile writing\r\n"));
-        Assert.False(app.NavigatePerson("unavailable@example.com"));
-        var error = app.OperationError;
-        var status = app.Status;
-        var profile = app.ProfileEdit;
-        var retained = app.GetRetainedNoteDraft(scope, noteId);
-        var savedPerson = app.GetRelationships("avery@example.com")!.Person;
-        app.RememberPeopleBrowsing(action == PeopleTreeAction.ExpandSubtree
-            ? ["alex@example.com"] : ["morgan@example.com", "alex@example.com"], 9);
-        app.ShowPeopleOverlay(true);
+        var (completed, submitted) = ObserveNoteSaveCompletion(app, scope, noteId);
+        Exception? primary = null;
+        try
+        {
+            app.UpdateNoteDraft(scope, noteId, "", "  Exact failed owner writing\r\n");
+            submitted();
+            Assert.False(await app.FlushNoteDraftsAsync());
+            var failure = Assert.IsType<RetainedNoteDraft>(app.GetRetainedNoteDraft(scope, noteId));
+            Assert.False(failure.IsSaving);
+            Assert.NotNull(failure.Error);
+            Assert.True(app.NavigatePerson("avery@example.com"));
+            Assert.True(app.BeginProfileEdit("avery@example.com"));
+            Assert.True(app.StageProfileText(PersonTextField.OfficeNumber, "  Independent profile writing\r\n"));
+            Assert.False(app.NavigatePerson("unavailable@example.com"));
+            var error = app.OperationError;
+            var status = app.Status;
+            var profile = app.ProfileEdit;
+            var retained = app.GetRetainedNoteDraft(scope, noteId);
+            var savedPerson = app.GetRelationships("avery@example.com")!.Person;
+            app.RememberPeopleBrowsing(action == PeopleTreeAction.ExpandSubtree
+                ? ["alex@example.com"] : ["morgan@example.com", "alex@example.com"], 9);
+            app.ShowPeopleOverlay(true);
 
-        Assert.True(app.ExecutePeopleTreeAction(action == PeopleTreeAction.CollapseOtherBranches
-            ? "alex@example.com" : "morgan@example.com", action));
-        while (app.PeopleTreeExpansion is { IsRunning: true }) app.ContinuePeopleTreeExpansion();
+            Assert.True(app.ExecutePeopleTreeAction(action == PeopleTreeAction.CollapseOtherBranches
+                ? "alex@example.com" : "morgan@example.com", action));
+            while (app.PeopleTreeExpansion is { IsRunning: true }) app.ContinuePeopleTreeExpansion();
 
-        Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
-        Assert.True(app.PeopleNavigation.OverlayOpen);
-        Assert.Equal(action == PeopleTreeAction.ExpandSubtree ? ["alex@example.com", "morgan@example.com"] :
-            ["alex@example.com"], app.PeopleNavigation.ExpandedPeople);
-        Assert.Same(profile, app.ProfileEdit);
-        Assert.Equal(retained, app.GetRetainedNoteDraft(scope, noteId));
-        Assert.Same(retained!.Basis, app.GetRetainedNoteDraft(scope, noteId)!.Basis);
-        Assert.Equal(savedPerson, app.GetRelationships("avery@example.com")!.Person);
-        Assert.Equal("Saved writing", app.BeginNoteDraft(scope, owner, noteId)!.Markdown);
-        Assert.Equal(error, app.OperationError);
-        Assert.Equal(status, app.Status);
-        Assert.False(app.CanSafelyClose);
+            Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
+            Assert.True(app.PeopleNavigation.OverlayOpen);
+            Assert.Equal(action == PeopleTreeAction.ExpandSubtree ? ["alex@example.com", "morgan@example.com"] :
+                ["alex@example.com"], app.PeopleNavigation.ExpandedPeople);
+            Assert.Same(profile, app.ProfileEdit);
+            Assert.Equal(retained, app.GetRetainedNoteDraft(scope, noteId));
+            Assert.Same(retained!.Basis, app.GetRetainedNoteDraft(scope, noteId)!.Basis);
+            Assert.Equal(savedPerson, app.GetRelationships("avery@example.com")!.Person);
+            Assert.Equal("Saved writing", app.BeginNoteDraft(scope, owner, noteId)!.Markdown);
+            Assert.Equal(error, app.OperationError);
+            Assert.Equal(status, app.Status);
+            Assert.False(app.CanSafelyClose);
+        }
+        catch (Exception error) { primary = error; throw; }
+        finally { await DrainNoteSave(completed, primary, output.WriteLine); }
+    }
+
+    [Theory]
+    [InlineData(NoteScope.Person)]
+    [InlineData(NoteScope.Team)]
+    public async Task Unfinished_note_rejection_pauses_profile_edit_at_three_seconds_without_blocking_browsing(NoteScope scope)
+    {
+        var clock = new NoteFailureClock();
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, PersonNoteTests.NoteSaveBoundary>();
+        var boundary = (PersonNoteTests.NoteSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        boundary.BeforeSave = () =>
+        {
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The rejected note save was not released.");
+        };
+        using var app = (WorkspaceViewModel)Open(proxy, clock);
+        var owner = scope == NoteScope.Person ? "avery@example.com" : "morgan@example.com";
+        var noteId = scope == NoteScope.Person
+            ? app.CreatePersonNote(owner, "Saved title", "Saved writing")!.Id
+            : app.CreateTeamNote(owner, "Saved title", "Saved writing")!.Id;
+        Assert.True(app.NavigatePerson(owner));
+        Assert.True(app.OpenOwnedNote(scope, noteId, editing: true));
+        var (completed, submitted) = ObserveNoteSaveCompletion(app, scope, noteId);
+        Exception? primary = null;
+        try
+        {
+            app.UpdateNoteDraft(scope, noteId, "", "  Exact failed owner writing\r\n");
+            submitted();
+            var flushing = app.FlushNoteDraftsAsync();
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "The actual note save was not admitted.");
+            clock.Advance(TimeSpan.FromSeconds(2));
+            Assert.Equal(LocalSavePhase.Pending, app.LocalSave.Phase);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.Equal(LocalSavePhase.Stalled, app.LocalSave.Phase);
+            Assert.Equal(LocalSaveOutcome.Unknown, app.LocalSave.Outcome);
+            Assert.False(completed.IsCompleted);
+            Assert.False(await flushing.WaitAsync(TimeSpan.FromSeconds(5)));
+            var retained = Assert.IsType<RetainedNoteDraft>(app.GetRetainedNoteDraft(scope, noteId));
+            Assert.True(retained.IsSaving);
+            Assert.Null(retained.Error);
+            Assert.True(app.NavigatePerson("avery@example.com"));
+            Assert.False(app.BeginProfileEdit("avery@example.com"));
+            Assert.Null(app.ProfileEdit);
+            Assert.Equal(retained, app.GetRetainedNoteDraft(scope, noteId));
+            Assert.Equal("", retained.Title);
+            Assert.Equal("  Exact failed owner writing\r\n", retained.Markdown);
+            Assert.Equal("Saved writing", app.BeginNoteDraft(scope, owner, noteId)!.Markdown);
+
+            release.Set();
+            await completed.WaitAsync(TimeSpan.FromSeconds(5));
+            var failure = Assert.IsType<RetainedNoteDraft>(app.GetRetainedNoteDraft(scope, noteId));
+            Assert.False(failure.IsSaving);
+            Assert.NotNull(failure.Error);
+            Assert.Same(retained.Basis, failure.Basis);
+            Assert.Equal(retained.Markdown, failure.Markdown);
+            Assert.True(app.BeginProfileEdit("avery@example.com"));
+            Assert.Equal("Saved writing", app.BeginNoteDraft(scope, owner, noteId)!.Markdown);
+            Assert.False(app.CanSafelyClose);
+        }
+        catch (Exception error) { primary = error; throw; }
+        finally { await DrainNoteSave(completed, primary, output.WriteLine, release.Set); }
     }
 
     [Theory]
@@ -1295,9 +1579,9 @@ public sealed class SearchFavoriteTests
         Assert.True(app.ApplyImport(preview.Id), app.Status);
     }
 
-    private static IApplicationWorkflow Open()
+    private static IApplicationWorkflow Open(IApplicationWorkflow? workflow = null, TimeProvider? timeProvider = null)
     {
-        var app = new WorkspaceViewModel(ApplicationWorkflow.CreateInMemory());
+        var app = new WorkspaceViewModel(workflow ?? ApplicationWorkflow.CreateInMemory(), timeProvider: timeProvider);
         Assert.True(app.OpenWorkspace("fictitious-search"));
         Apply(app, """
             {"email":"avery@example.com","displayName":"Avery Directory","preferredName":"Ave Preferred",

@@ -87,6 +87,21 @@ that a hosted Error 10 is safe, unrelated or attributable to its host.
 None of these is hosted-actor attribution, a natural-duration benchmark or
 native acceptance.
 
+The public full-reader semantic fixture shares the existing `SaveClock` between
+the real file-backed workflow and view model, including its initial committed
+prefix. Delayed setup must not become an unrelated three-second request stall;
+the actual reader hold, later same-owner generation, independent durable reads
+and original wall-clock waits remain. Its isolated folder is deleted only after
+the complete test succeeds. A failed save/read await cannot prove worker release,
+so failure preserves the fixture instead of adding a file-in-use deletion error.
+Production clocks and dedicated three-second stall/admission coverage are unchanged.
+The same maintained Person/Team public path runs with both zero delay and
+3200 ms of scoped notification backpressure; the prior synchronization context
+is restored on every exit. An adjacent failure case awaits the actual public
+worker fault, holds a real read handle, and observes public fixture Dispose
+preserving the original failure and folder. It does not set a private completion
+flag or infer completion from a transient notification.
+
 ## Browse-safe reconciliation and blocked replacement
 
 People and exact-note browsing remain available after failed Import or recovery

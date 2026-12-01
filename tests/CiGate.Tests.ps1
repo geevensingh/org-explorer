@@ -48,23 +48,37 @@ foreach ($lane in @('core', 'filesystem', 'desktop', 'high-resolution', 'ci')) {
             throw "Both isolated $lane partitions must execute without fail-fast cancellation."
         }
     }
+    if ($lane -ne 'ci') {
+        if ($job.IndexOf('id: origin') -lt 0 -or $job.IndexOf('id: origin') -gt $job.IndexOf('actions/checkout@v4') -or
+            $job.IndexOf('id: receipt') -lt $job.IndexOf('actions/upload-artifact@v4') -or
+            !$job.Contains('if: ${{ success() }}') -or !$job.Contains('Write-CiReceipt.ps1') -or
+            !$job.Contains('steps.evidence.outputs.artifact-id')) {
+            throw "$lane must capture execution origin before setup and publish receipts only after successful work/upload."
+        }
+        $keys = if ($lane -eq 'desktop') { @('people', 'workspace') } elseif ($lane -eq 'high-resolution') { @('reading', 'context') } else { @('') }
+        foreach ($key in $keys) {
+            $prefix = if ($key) { "${key}_" } else { '' }
+            $originKey = if ($key) { $key } else { 'attempt' }
+            $receiptKey = if ($key) { $key } else { 'receipt' }
+            if (!$job.Contains("${prefix}origin: " + '${{ steps.origin.outputs.' + $originKey + ' }}') -or
+                !$job.Contains("${prefix}receipt: " + '${{ steps.receipt.outputs.' + $receiptKey + ' }}')) {
+                throw "$lane lacks distinct preserved origin/receipt outputs for '$key'."
+            }
+        }
+        if ($lane -in @('desktop', 'high-resolution') -and !$job.Contains('if-no-files-found: error')) {
+            throw 'Native producer evidence upload must fail rather than report success without an artifact.'
+        }
+    }
 }
 if ($budget -ne 116) { throw "The partitioned four-lane workflow ceiling must total116 minutes: $budget" }
-if (!$workflow.Contains('needs: [core, filesystem, desktop, high-resolution]') -or
-    !$workflow.Contains('HIGH_RESOLUTION_RESULT: ${{ needs.high-resolution.result }}') -or
-    !$workflow.Contains('$env:HIGH_RESOLUTION_RESULT')) {
+if (!$workflow.Contains('needs: [core, filesystem, desktop, high-resolution]')) {
     throw 'The stable CI aggregate must require the independent high-resolution lane.'
 }
-if (!$workflow.Contains('Assert-DesktopPartitions') -or
-    !$workflow.Contains('desktop-${{ matrix.partition }}-attempt-${{ github.run_attempt }}') -or
-    !$workflow.Contains('desktop-*-attempt-${{ github.run_attempt }}')) {
-    throw 'The CI gate must collect and validate both exact-attempt desktop artifacts.'
-}
-if (!$workflow.Contains('high-resolution-${{ matrix.partition }}-attempt-${{ github.run_attempt }}') -or
-    !$workflow.Contains('high-resolution-*-attempt-${{ github.run_attempt }}') -or
-    !$workflow.Contains('Assert-DesktopPartitions -Path .ci-results\high-resolution-collection') -or
-    !$workflow.Contains('-RunAttempt $env:GITHUB_RUN_ATTEMPT -HighResolution')) {
-    throw 'The CI gate must collect and validate both exact-attempt high-resolution artifacts.'
+if (!$workflow.Contains('Invoke-CiGate -Dependencies') -or !$workflow.Contains('CI_NEEDS: ${{ toJSON(needs) }}') -or
+    !$workflow.Contains('CI_RUN_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}') -or
+    !$workflow.Contains('actions: read') -or !$workflow.Contains('ci-selection-attempt-${{ github.run_attempt }}') -or
+    $workflow.Contains('pattern: desktop-*-attempt-') -or $workflow.Contains('pattern: high-resolution-*-attempt-')) {
+    throw 'The CI gate must use the shared receipt selection interface, read-only exact artifact I/O and retained consuming-attempt reports.'
 }
 if ($workflow -match '(?m)^\s+paths(?:-ignore)?:') { throw 'Required CI cannot disappear on docs/test-only changes' }
 Write-Host "PASS: four required logical lanes include two ordinary and two high-resolution workers; summed ceiling $budget minutes."
@@ -76,3 +90,4 @@ if ($highPolicy.Count -ne 1 -or $highPolicy.version -cne 'high-resolution-headro
     throw 'The source marker and high-resolution runner/watchdog must describe the same temporary policy.'
 }
 & "$PSScriptRoot\CoreTimingPolicy.Tests.ps1"
+& "$PSScriptRoot\CiAcceptance.Tests.ps1"

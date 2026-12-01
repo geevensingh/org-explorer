@@ -4,8 +4,9 @@
 
 Before implementation edits, integration-branch creation or ticket dispatch,
 complete `docs/agents/implementation-preflight.md`. It owns fetched-base
-freshness, explicit integration/stack baselines and current-spec reconciliation;
-stop on a failed gate or material product contradiction.
+freshness, explicit integration/stack baselines, current-spec reconciliation and
+gate recovery. Recover routine failures under that contract and rerun before
+edits; material product contradictions require owner reconciliation.
 
 ### Issue tracker
 

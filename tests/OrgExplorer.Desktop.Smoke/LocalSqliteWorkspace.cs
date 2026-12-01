@@ -17,24 +17,38 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static partial class Program
 {
-    private sealed class NoteCommitAcknowledgment(NoteScope scope, Guid id, string owner, string title, string prefix)
+    private sealed class NoteCommitAcknowledgment(NoteScope scope, Guid id, string owner, string title, string prefix,
+        string? previousReceipt)
     {
+        private readonly object submittedGate = new();
+        private readonly HashSet<string> submitted = [NoteDraft.WritingFingerprint(scope, id, owner, title, prefix)];
+        internal void Submit(string writing)
+        {
+            if (!writing.StartsWith(prefix, StringComparison.Ordinal))
+                throw new InvalidOperationException("Submitted writing must cover the captured first request.");
+            lock (submittedGate) submitted.Add(NoteDraft.WritingFingerprint(scope, id, owner, title, writing));
+        }
         internal long? PendingObservedAt { get; private set; }
         internal long? AcknowledgmentObservedAt { get; private set; }
+        internal string? AcceptedWritingFingerprint { get; private set; }
         internal bool Observe(NoteEditorFrame frame, string currentOwner, string feedback, bool inputReturned)
         {
             if (!inputReturned || frame.Identity != id.ToString() || currentOwner != owner ||
-                frame.Title != title || frame.Markdown?.StartsWith(prefix, StringComparison.Ordinal) != true) return false;
+                frame.Title != title || frame.Markdown?.StartsWith(prefix, StringComparison.Ordinal) != true ||
+                !frame.Writable || !frame.Editing) return false;
             if (feedback.StartsWith("Pending private note edits", StringComparison.Ordinal))
             {
                 PendingObservedAt ??= Stopwatch.GetTimestamp();
-                return false;
             }
             var accepted = feedback == $"{scope} note saved locally." ||
                 scope == NoteScope.Team && feedback == "Team note saved locally and confirmed for current context." ||
                 feedback is "Locally saved and published. Provider delivery elsewhere is unknown." or
                     "Locally saved; latest version is not confirmed published. Provider delivery elsewhere is unknown.";
-            if (!accepted) return false;
+            if (!accepted && !feedback.StartsWith("Pending private note edits", StringComparison.Ordinal)) return false;
+            if (frame.AcceptedWritingReceipt is not { Length: > 0 } receipt || receipt == previousReceipt) return false;
+            lock (submittedGate)
+                if (!submitted.Contains(receipt)) return false;
+            AcceptedWritingFingerprint ??= receipt;
             AcknowledgmentObservedAt ??= Stopwatch.GetTimestamp();
             return true;
         }
@@ -339,12 +353,14 @@ internal static partial class Program
         T Note<T>(string name) where T : FrameworkElement => (T)surface.FindName(name);
         var saved = workflow.TeamNotesView.SelectedNote!;
         var expected = saved.Markdown + "\nCausal post-Commit acknowledgment request";
-        var acknowledgment = new NoteCommitAcknowledgment(NoteScope.Team, saved.Id, saved.OwnerEmail, saved.Title, expected);
+        var acknowledgment = new NoteCommitAcknowledgment(NoteScope.Team, saved.Id, saved.OwnerEmail, saved.Title, expected,
+            AutomationProperties.GetHelpText(surface));
         NoteEditorFrame Frame() => new(AutomationProperties.GetHelpText(Note<TextBlock>("NoteHeading")),
             Note<TextBox>("NoteTitle").Text, Note<TextBox>("MarkdownEditor").Text,
             Note<TextBox>("NoteTitle").IsEnabled && Note<TextBox>("MarkdownEditor").IsEnabled,
             Note<TabControl>("Views").SelectedItem == Note<TabItem>("EditTab"),
-            Note<TextBox>("NoteTitle").IsVisible, Note<TextBox>("NoteTitle").IsKeyboardFocused, 5);
+            Note<TextBox>("NoteTitle").IsVisible, Note<TextBox>("NoteTitle").IsKeyboardFocused, 5,
+            AcceptedWritingReceipt: AutomationProperties.GetHelpText(surface));
         string Owner() => ((TextBlock)window.FindName("Email")).Text;
         string Feedback() => AutomationProperties.GetItemStatus(surface);
         var originalFeedback = Feedback();
@@ -1003,7 +1019,7 @@ internal static partial class Program
         var durabilityCeilingMs = richFixture is null ? durabilityGoalMs : 1500;
         var ownerHeading = richFixture is null ? "Morgan Example" : "Reference 00011";
         var reportHeading = richFixture is null ? "Avery Example" : "Reference 01000";
-        var continuedEdits = richFixture is null ? NoteCommitObservation.ContinuedEditCount : 6;
+        var continuedEdits = richFixture is null ? NoteCommitObservation.ContinuedEditCount : NoteCommitObservation.RichContinuedEditCount;
         var editSpacingMs = richFixture is null ? NoteCommitObservation.ContinuedEditSpacingMs : 250;
         PersonNote[] originalPersonNotes;
         TeamNote[] originalTeamNotes;
@@ -1101,7 +1117,8 @@ internal static partial class Program
                 var prefix = text;
                 var inputReturned = 0;
                 var acknowledgment = richFixture is null ? null :
-                    new NoteCommitAcknowledgment(scope, id, ownerEmail, titleText, prefix);
+                    new NoteCommitAcknowledgment(scope, id, ownerEmail, titleText, prefix,
+                        ReadNoteEditor(surface, editorCache, family, includeAcknowledgment: true).AcceptedWritingReceipt);
                 NoteCommitObservation.Run(() =>
                 {
                     bodyPattern.SetValue(prefix);
@@ -1150,6 +1167,7 @@ internal static partial class Program
                     var continuedTyping = firstCommit.ContinueTyping(edit =>
                     {
                         text += richFixture is null ? $"\nContinuing entry {edit}" : $" {edit}";
+                        acknowledgment?.Submit(text);
                         bodyPattern.SetValue(text);
                     }, continuedEdits, editSpacingMs);
                     var completedTyping = continuedTyping.RequestCompletedMs[^1];
@@ -1199,6 +1217,7 @@ internal static partial class Program
                                     requestSha256 = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(prefix))),
                                     acknowledgment!.PendingObservedAt,
                                     acknowledgment.AcknowledgmentObservedAt,
+                                    acknowledgment.AcceptedWritingFingerprint,
                                     independentlyVerifiedOwnerAndRequest = true
                                 });
                             });
@@ -1260,7 +1279,7 @@ internal static partial class Program
             },
             workload = richFixture is null
                 ? "Ordinary two-Person SQLite fixture; 20 distinct Team creations, one Person creation, 20 predetermined continued edits at nominal 60-ms spacing and immediate report/Manager switches per note. All edits execute independently of save observation."
-                : "Full rich 10,000-Person SQLite fixture; 9,900 active/100 Archived, 42-edge chain, 2,500 photo references, 1,000 Person notes, 111 Team notes, 200 Historical contexts and complete Profile evidence before these additive edits. Each of 21 new notes receives six predetermined continued inputs at nominal 250-ms spacing, independent of save observation. Twenty Team-editor and 42 Person-navigation samples are informational; 21 durable-commit samples retain the one-second p95 goal with an approved enforced 1,500-ms ceiling.",
+                : $"Full rich 10,000-Person SQLite fixture; 9,900 active/100 Archived, 42-edge chain, 2,500 photo references, 1,000 Person notes, 111 Team notes, 200 Historical contexts and complete Profile evidence before these additive edits. Each of 21 new notes receives {continuedEdits} predetermined continued inputs at nominal 250-ms spacing, independent of save observation. Twenty Team-editor and 42 Person-navigation samples are informational; 21 durable-commit samples retain the one-second p95 goal with an approved enforced 1,500-ms ceiling.",
             richScale = richFixture is not null,
             heldExport = requireHeldExport is not null,
             actualRichWorkload,
@@ -1273,7 +1292,7 @@ internal static partial class Program
             observation = "All samples retain native-request-to-observed-state time, without subtracting instrumentation. Editor/navigation timings are informational; local durability and during-typing completion remain acceptance checks. Each post-action editor cache selects only the current scope's surface, exact note identity, title, Markdown and Edit tab; it does not request unrelated note reading/list controls. Identity properties come from freshly updated permanent native elements. " +
                 (richFixture is null
                     ? "An independent real-workflow reopen observer starts before the first Markdown request and timestamps its first coherent committed result while the native journey continues."
-                    : "An observer starts before the first Markdown request, waits for that actual native input to return, then requires actual WPF saved acknowledgment plus the exact note/title/current writing while typing continues. After all predetermined typing, each final check uses one fresh full-store reopen for the original prefix, exact final title/writing and owner/wrong-owner absence. A legitimately later pending generation keeps waiting within the original20s observation; only successful combined final verification is recorded, not counted as application Commit latency."),
+                    : "An observer starts before the first Markdown request, waits for that actual native input to return, then requires the native scoped accepted-writing fingerprint for the captured scope/owner/note/title and a known submitted payload covering that request, independently of newer Pending writing. After all predetermined typing, each final check uses one fresh full-store reopen for the original prefix, exact final title/writing and owner/wrong-owner absence. A legitimately later pending generation keeps final verification waiting within the original20s observation; only successful combined final verification is recorded, not counted as application Commit latency."),
             addTeamNote = new
             {
                 boundary = "Native Invoke request through new exact identity, enabled writable editor, visible title and actual keyboard focus.",
@@ -1303,7 +1322,7 @@ internal static partial class Program
             {
                 boundary = richFixture is null
                     ? "First native Markdown edit through independently reopened committed writing covering that request while typing continues; includes dispatch, scheduling and queueing."
-                    : "First native Markdown edit through the actual WPF post-Commit saved acknowledgment for the exact displayed note/title/writing, after native input returns and while typing continues. Every sample subsequently receives a fresh successful final-point full-store reopen checking its prefix, exact final title/writing and owner/wrong-owner absence; pending final checks reopen freshly within the original20s observation. Includes dispatch/scheduling/queueing. Successful combined final verification is separately timed, not substituted for application commit latency.",
+                    : "First native Markdown edit through the native scoped accepted-writing receipt for the captured request, after native input returns and while typing continues, independently of newer Pending writing. Every sample subsequently receives a fresh successful final-point full-store reopen checking its prefix, exact final title/writing and owner/wrong-owner absence; pending final checks reopen freshly within the original20s observation. Includes dispatch/scheduling/queueing and native receipt delivery. Successful combined final verification is separately timed, not substituted for application commit latency.",
                 samplesMs = durability,
                 p95Ms = P95(durability),
                 goalMs = durabilityGoalMs,
@@ -1311,7 +1330,8 @@ internal static partial class Program
                 budgetMs = durabilityCeilingMs,
                 budgetEnforced = true,
                 temporaryCeiling = false,
-                policyVersion = richFixture is null ? "ordinary-note-original-v1" : "ci-timing-v4",
+                policyVersion = richFixture is null ? "ordinary-note-original-v1" : "ci-timing-v5",
+                receiptContract = richFixture is null ? null : "native-request-scoped-note-v1",
                 timingUse = "acceptance",
                 independentVerificationMs,
                 requestToPostCommitAcknowledgmentMs = richFixture is null ? null : durability,
@@ -1319,9 +1339,9 @@ internal static partial class Program
                 independentVerificationScope = richFixture is null ? null : "fresh-final-prefix-owner-and-exact-writing",
                 acknowledgment = richFixture is null ? null : new
                 {
-                    source = "Actual scoped WPF ItemStatus snapshot, after exact pending owner/note/title/request writing is observed, then exact scope note saved locally. VM pending overrides all core status while retained generations exist; only accepted SaveNoteDraft removes a latest generation, after SQLite Commit.",
-                    latencyMeaning = "Conservative request-to-postcommit-acknowledgment upper bound on Commit latency, not direct storage-only time.",
-                    causalProof = "Existing invisible compiled --verify-profile-refresh includes NOTE-COMMIT-ACK-CAUSAL: same oracle cannot acknowledge the exact new input before a real held SQLite Commit, independent original state is unchanged, then exact acknowledgment/durable owner writing advance after release. Existing failed/unknown/no-stale-generation cases remain.",
+                    source = "Fresh scoped WPF surface HelpText in the same filtered native cache carries the immutable accepted Basis fingerprint. Pending/error ItemStatus remains independent and truthful. Exact scope/owner/note/title and a known submitted covering payload must match; a receipt retained before this request cannot acknowledge it.",
+                    latencyMeaning = "Request-to-native-delivered accepted-writing receipt, an upper bound on first covering Commit latency, not physical storage-only time or latest-draft completion.",
+                    causalProof = "Actual real-store/compiled --verify-cutover-acknowledgment proves first accepted writing over a held newer Pending generation, pre-Commit refusal, delayed native delivery, stale/wrong identity or writing refusal, failed first saves and independent exact final reopen. Invisible controls are not native timing acceptance.",
                     samples = noteAcknowledgments
                 },
                 nativeRequestMs = commitRequests,
@@ -1331,6 +1351,7 @@ internal static partial class Program
                 firstReadStartedMs,
                 successfulReadStartedMs,
                 continuedEditsPerNote = continuedEdits,
+                typingWorkloadVersion = richFixture is null ? "ordinary-note-original-v1" : NoteCommitObservation.RichTypingVersion,
                 nominalEditSpacingMs = editSpacingMs,
                 continuedEditRequestStartedMs,
                 continuedEditRequestCompletedMs,
@@ -1383,7 +1404,8 @@ internal static partial class Program
     }
 
     private sealed record NoteEditorFrame(string? Identity, string? Title, string? Markdown,
-        bool Writable, bool Editing, bool TitleVisible, bool TitleFocused, int ObservedNodes, string? OperationStatus = null);
+        bool Writable, bool Editing, bool TitleVisible, bool TitleFocused, int ObservedNodes,
+        string? OperationStatus = null, string? AcceptedWritingReceipt = null);
 
     private static void VerifyCompiledNoteObservation(UserControl surface, NoteScope scope, OwnedNote expected)
     {
@@ -1470,6 +1492,7 @@ internal static partial class Program
             Equals(Property(FindCached("NoteEditTab"), SelectionItemPattern.IsSelectedProperty), true),
             Equals(Property(title, AutomationElement.IsOffscreenProperty), false),
             Equals(Property(title, AutomationElement.HasKeyboardFocusProperty), true), nodes.Count,
-            includeAcknowledgment ? Property(FindCached("NotesSurface"), AutomationElement.ItemStatusProperty) as string : null);
+            includeAcknowledgment ? Property(FindCached("NotesSurface"), AutomationElement.ItemStatusProperty) as string : null,
+            includeAcknowledgment ? Property(FindCached("NotesSurface"), AutomationElement.HelpTextProperty) as string : null);
     }
 }

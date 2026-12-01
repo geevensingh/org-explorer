@@ -205,6 +205,50 @@ prevents that admission; no fault is cleared to enter Import.
 
 ## Reviewed SQLite batches and held-Apply evidence
 
+`--verify-import-apply-observation` (also in `--verify-profile-refresh`) drives
+actual invisible compiled Preview/Apply controls against an isolated SQLite
+Workspace and its real 60-second synchronization clock. Preview, in-flight and
+physically refused Apply cannot satisfy completion. Successful completion
+requires Ready/reenabled controls, non-Pending feedback and a fresh public reader
+of the exact reviewed Manager change: old/new emails, Import source, batch ID
+and Observation time. Periodic publication may replace global HelpText without
+erasing that proof; unrelated/preexisting evidence cannot satisfy it.
+Successful verification awaits the actual invisible window's `Closed` event
+through normal exit before returning; that event owns model disposal.
+The window/model has sole workflow ownership after construction. A controlled
+real periodic publisher also holds synchronization while the probe raises an
+error: normal exit must be requested during that same hold, then join actual
+work and dispose once before removing the independently owned fixture.
+The same selector checks normal close and a real file-lease cleanup refusal.
+Cleanup keeps the existing bounded observation, preserves the initiating
+exception, explicitly attaches/reports secondary faults and retains an unsafe
+or refused fixture rather than deleting it under unfinished work. Passive
+public-workflow forwarding observes lifetime without replacing business results.
+Setup/DataContext faults are inside that same protected ownership scope. The
+failure-cleanup selector also raises an error only after the actual refused
+Apply, failed local-save state, original lease, owner/batch and single Apply
+request are witnessed. Failed normal exit is canceled and owned work drained;
+only that error path may use a scoped harness Closing override. Actual Closed
+remains the sole model/workflow disposal owner, and backend completion is checked
+again afterward within the original20s close/join observation. Its fixture is
+retained and forced cleanup is never normal-exit or Import acceptance. Success
+and held-publication normal close require zero forced closures.
+Captured secondary stderr is forwarded in primary-preserving cleanup immediately
+after restoring its destination, even when later assertions or reporting fail.
+The rich native tail uses the same observer after its single Apply invocation,
+retaining the full 10,000-Person review/final identity, subsequent native Manager
+readback, 180-second wait and 660-second tail budget. Its unapplied full-store
+baseline is prepared before the refresh/Apply operation clocks, still charged
+to the whole tail budget. Batch identity and Observation time come from the
+actual reviewed Import file rather than duplicated fixture-format constants.
+The fresh committed-state observation remains inside Apply's completion wait.
+Invisible checks are not
+hosted native acceptance or attribution of historical timeouts.
+Native activity comes from the window-bound ItemStatus, not the TextBlock under
+collapsed operational Details. A compiled real-adapter regression controls only
+the external read provider and omits that child; fresh Apply/Preview/path gates
+and exact durable Import evidence remain separate requirements.
+
 The #94 reviewed-Import path uses that same SQLite commit boundary for partial
 multi-Person updates, photos, accepted evidence, Profile changes, reporting
 transitions, Team-note review and frozen context. `SqliteWorkspaceTests` compares

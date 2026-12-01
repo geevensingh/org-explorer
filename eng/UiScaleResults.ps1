@@ -135,7 +135,9 @@ function Assert-UiScaleEvidenceIdentity($Data, [string]$Revision, [string]$RunId
 
 function Assert-UiScaleUnion([string] $PrefixDirectory, [string] $TailDirectory, [string] $Revision,
     [string] $RunId, [string] $RunAttempt, [string] $CohortId, [int] $Sample,
-    [string] $ExpectedPolicyVersion = 'rich-scale-original-v1') {
+    [string] $ExpectedPolicyVersion = 'rich-scale-original-v1',
+    [ValidateSet('rich-note-original-v1', 'rich-note-continuous-v2')]
+    [string] $ExpectedTypingVersion = 'rich-note-original-v1') {
     $prefix = Get-UiScaleWorkerResult $PrefixDirectory prefix $Revision $RunId $RunAttempt $CohortId $Sample $ExpectedPolicyVersion
     $tail = Get-UiScaleWorkerResult $TailDirectory tail $Revision $RunId $RunAttempt $CohortId $Sample $ExpectedPolicyVersion
     $handoffPath = Join-Path $prefix.run 'handoff\handoff.json'
@@ -194,13 +196,16 @@ function Assert-UiScaleUnion([string] $PrefixDirectory, [string] $TailDirectory,
     $evidence['profile-background-export'] = Read-UiScaleEvidence $prefix.run 'scale-mutation-save-prefix-ui-sqlite-rich-profile-latency-background-export.json' $Revision $RunId $RunAttempt $handoff.binding
     $evidence['profile-normal-executable'] = Read-UiScaleEvidence $tail.run 'scale-mutation-delivery-tail-ui-sqlite-rich-profile-latency-normal-executable.json' $Revision $RunId $RunAttempt $handoff.binding
     $evidence.lifecycle = Read-UiScaleEvidence $prefix.run 'scale-mutation-save-prefix-ui-sqlite-rich-export-lifecycle.json' $Revision $RunId $RunAttempt $handoff.binding
-    Assert-UiScaleRichEvidence $evidence $handoff $Revision $RunId $RunAttempt $ExpectedPolicyVersion
+    Assert-UiScaleRichEvidence $evidence $handoff $Revision $RunId $RunAttempt $ExpectedPolicyVersion -ExpectedTypingVersion $ExpectedTypingVersion
 }
 
 function Assert-UiScaleRichEvidence($Evidence, $Handoff, [string] $Revision, [string] $RunId, [string] $RunAttempt,
     [string] $ExpectedPolicyVersion = 'rich-scale-original-v1',
-    [ValidateSet('complete', 'prefix', 'tail')][string]$Worker = 'complete') {
+    [ValidateSet('complete', 'prefix', 'tail')][string]$Worker = 'complete',
+    [ValidateSet('rich-note-original-v1', 'rich-note-continuous-v2')]
+    [string] $ExpectedTypingVersion = 'rich-note-original-v1') {
     $policy = Get-ApprovedTimingPolicy $ExpectedPolicyVersion
+    $typingEdits = if ($ExpectedTypingVersion -ceq 'rich-note-continuous-v2') { 12 } else { 6 }
     function Read-Evidence([string] $Name) {
         $data = $Evidence[$Name]
         Assert-UiScaleEvidenceIdentity $data $Revision $RunId $RunAttempt $handoff.binding
@@ -216,8 +221,32 @@ function Assert-UiScaleRichEvidence($Evidence, $Handoff, [string] $Revision, [st
     foreach ($phase in $(if ($Worker -cne 'tail') { @('normal-executable', 'background-export') } else { @() })) {
         $note = Read-Evidence "note-$phase"
         $durability = $note.localDurability
+        $typingVersion = if ($durability.PSObject.Properties['typingWorkloadVersion']) { $durability.typingWorkloadVersion } else { 'rich-note-original-v1' }
+        if ($typingVersion -cne $ExpectedTypingVersion) { throw 'Rich typing workload differs from its trusted source.' }
         $declaredPolicy = if ($durability.PSObject.Properties['policyVersion']) { $durability.policyVersion } else { 'rich-scale-original-v1' }
         if ($declaredPolicy -isnot [string] -or $declaredPolicy -cne $ExpectedPolicyVersion) { throw 'Raw rich-note policy differs from the trusted source policy.' }
+        if ($ExpectedPolicyVersion -ceq 'ci-timing-v5') {
+            $receipts = @($durability.acknowledgment.samples)
+            if ($durability.receiptContract -cne 'native-request-scoped-note-v1' -or $receipts.Count -ne 21) {
+                throw 'Request-scoped native receipt evidence is missing or incomplete.'
+            }
+            $ids = [Collections.Generic.HashSet[string]]::new()
+            for ($index = 0; $index -lt $receipts.Count; $index++) {
+                $receipt = $receipts[$index]
+                $scope = if ($index -eq 0) { 'Person' } else { 'Team' }
+                if ($receipt.scope -cne $scope -or [string]::IsNullOrWhiteSpace($receipt.ownerEmail) -or
+                    $receipt.noteId -cnotmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' -or
+                    !$ids.Add([string]$receipt.noteId) -or
+                    $receipt.requestSha256 -cnotmatch '^[A-F0-9]{64}$' -or
+                    $receipt.acceptedWritingFingerprint -cnotmatch '^note-writing-v1:[A-F0-9]{64}$' -or
+                    $receipt.acknowledgmentObservedAt -isnot [ValueType] -or
+                    $receipt.acknowledgmentObservedAt -is [bool] -or $receipt.acknowledgmentObservedAt -le 0 -or
+                    $receipt.independentlyVerifiedOwnerAndRequest -isnot [bool] -or
+                    !$receipt.independentlyVerifiedOwnerAndRequest) {
+                    throw 'Native receipt does not identify the captured scope/owner/note/request and final verification.'
+                }
+            }
+        }
         $editorP95 = Assert-Samples $note.addTeamNote.samplesMs 20
         $navigationP95 = Assert-Samples $note.personNavigation.samplesMs 42
         $durabilityP95 = Assert-Samples $durability.samplesMs 21
@@ -238,7 +267,7 @@ function Assert-UiScaleRichEvidence($Evidence, $Handoff, [string] $Revision, [st
             $durability.temporaryCeiling -isnot [bool] -or $durability.temporaryCeiling -ne ($ExpectedPolicyVersion -ceq 'rich-scale-original-v1') -or
             $durability.timingUse -cne 'acceptance' -or
             $durability.independentVerificationScope -cne 'fresh-final-prefix-owner-and-exact-writing' -or
-            $durability.continuedEditsPerNote -ne 6 -or $durability.nominalEditSpacingMs -ne 250) {
+            $durability.continuedEditsPerNote -ne $typingEdits -or $durability.nominalEditSpacingMs -ne 250) {
             throw 'Combined original normal/held-export 20/42/21 continuous-typing proof is incomplete or nonaccepting.'
         }
     }
@@ -255,7 +284,7 @@ function Assert-UiScaleRichEvidence($Evidence, $Handoff, [string] $Revision, [st
             ($profile.policyVersion -isnot [string] -or $profile.policyVersion -cne $ExpectedPolicyVersion)) {
             throw 'Raw rich-profile policy differs from the trusted source policy.'
         }
-        if ($ExpectedPolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4')) {
+        if ($ExpectedPolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) {
             $null = Assert-Samples $profile.independentFullReopenVerificationMs 21
             if ($profile.policyVersion -cne $ExpectedPolicyVersion -or
                 $profile.goalMs -isnot [ValueType] -or $profile.goalMs -is [bool] -or $profile.goalMs -ne 1000 -or

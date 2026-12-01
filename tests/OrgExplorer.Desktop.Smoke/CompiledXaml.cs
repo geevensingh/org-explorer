@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.ComponentModel;
 using System.IO;
 using System.Reflection;
@@ -57,6 +58,35 @@ internal static partial class Program
         return people;
     }
 
+    private static int VerifyProfileSubmissionDeadline()
+    {
+        var observations = 0;
+        var saves = 0;
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            ProfileSubmission.Save(() =>
+            {
+                observations++;
+                return new(id => id == "DirectoryNameEditor" ? null : new(
+                    id == "Email" ? "morgan@example.com" : "",
+                    id == "WorkspaceName" ? @"C:\isolated\profile workspace" : "", true, false,
+                    () => throw new InvalidOperationException("A missing required field must not be skipped."),
+                    () => () => saves++));
+            }, Await);
+            throw new InvalidOperationException("A permanently missing field was accepted for profile Save.");
+        }
+        catch (TimeoutException error)
+        {
+            if (error.Message != "Actual UI condition did not become true within 20 seconds." ||
+                timer.Elapsed < TimeSpan.FromSeconds(20) || observations < 2 || saves != 0)
+                throw new InvalidOperationException("Profile submission did not preserve the original native readiness deadline.", error);
+        }
+        Console.WriteLine($"PASS: profile submission permanent absence expired original 20s Await; " +
+            $"observations={observations}; Save={saves}; elapsedMs={timer.Elapsed.TotalMilliseconds:F1}; no desktop UI.");
+        return 0;
+    }
+
     private static int VerifyCompiledXaml(string executable, bool verifyProfileRefresh = false, bool verifyUpdateYield = false,
         bool verifyLegacySaveFeedback = false, bool verifySnapshotAdoption = false, bool verifyExit = false,
         bool verifyExitStartup = false, bool verifyProfileNoteRefresh = false, bool verifyPreferredNameRetention = false,
@@ -64,6 +94,7 @@ internal static partial class Program
     {
         AssertDisplayInterop();
         VerifyProfileCaptureStateNames();
+        if (verifyProfileRefresh) VerifyProfileSubmissionDeadline();
         if (verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
             verifySnapshotAdoption || verifyExit || verifyExitStartup || verifyPreferredNameRetention ||
             verifyPreferredSnapshotDeferral || verifyTreePresentation || verifyWorkspaceOpening)
@@ -245,6 +276,8 @@ internal static partial class Program
                     VerifyIndependentNoteLeaveContract(type, Path.Combine(settings, "il")));
                 HarnessRuntime.Run("compiled-import-recovery-admission", () =>
                     VerifyImportRecoveryAdmission(type, Path.Combine(settings, "ir")));
+                HarnessRuntime.Run("compiled-import-apply-observation", () =>
+                    VerifyImportApplyObservation(type, Path.Combine(settings, "ia")));
                 HarnessRuntime.Run("compiled-manager-choice-demand", () =>
                     VerifyManagerChoiceDemand(type, Path.Combine(settings, "mc")));
                 HarnessRuntime.Run("compiled-ordinary-fixture-state", () =>

@@ -4,6 +4,7 @@
 . "$PSScriptRoot\UiScaleResults.ps1"
 . "$PSScriptRoot\NonUiCohort.ps1"
 . "$PSScriptRoot\CoreContracts.ps1"
+. "$PSScriptRoot\CiHealth.ps1"
 
 function Get-CoreHealthSteps {
     return @('restore', 'test') + @((Get-CoreContractManifest $PSScriptRoot).name)
@@ -88,6 +89,13 @@ function Get-LaneHealthJobs($Run, $Jobs) {
 
 function Get-LaneHealthRecordTypes {
     $types = @{
+        'ci-worker-reference' = @{
+            PathPattern = '^ci-worker-references/[1-9][0-9]*/[1-9][0-9]*/[a-z][a-z0-9-]*\.json$'
+            GetPath = { param($record) "ci-worker-references/$($record.runId)/$($record.runAttempt)/$($record.worker).json" }
+            Validate = { param($record, $path) Assert-CiWorkerReference $record $path }
+            ValidateHistory = { param($history) Assert-CiWorkerReferenceHistory $history }
+            ObservationWriterAllowed = $true
+        }
         'lane-health' = @{
             PathPattern = '^lanes/[1-9][0-9]*/[1-9][0-9]*/[a-z][a-z0-9-]*\.json$'
             GetPath = { param($record) "lanes/$($record.runId)/$($record.runAttempt)/$($record.lane).json" }
@@ -159,6 +167,16 @@ function Assert-LaneHealthRecord($Record, [string]$Path) {
         throw 'Invalid durable lane observation schema/provenance.'
     }
     Assert-HealthDate $Record.observedAt 'observedAt'
+    if ($Record.Contains('executionOrigin')) {
+        $origin = $Record.executionOrigin
+        if ($origin.contractVersion -cne 'ci-retry-v1' -or $origin.state -cnotin @('new', 'unverified') -or
+            ($origin.state -ceq 'new' -and ($origin.producerAttempt -cne $Record.runAttempt -or
+                $origin.selectionArtifactId -cnotmatch '^[1-9][0-9]*\z')) -or
+            ($origin.state -ceq 'unverified' -and ($null -ne $origin.producerAttempt -or
+                $null -ne $Record.measurements -or $null -ne $Record.hosted.seconds))) {
+            throw 'Invalid original execution binding; relabeled API clocks cannot establish a new measurement.'
+        }
+    }
     if ($null -ne $Record.writerRevision -and $Record.writerRevision -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid writer revision.' }
     if ($Record.seriesKey -ne $null) {
         if ($null -eq $Record.measuredAt) { throw 'Resolved configuration or measurement clock unavailable.' }
@@ -216,7 +234,7 @@ function Assert-LaneHealthRecord($Record, [string]$Path) {
                     $desktopPolicy = Get-ApprovedDesktopTimingPolicy $(if ($Record.originalPolicy) { $Record.originalPolicy } else { 'desktop-original-v1' })
                     if ($Record.lane -ceq 'high-resolution-reading') { $desktopPolicy.readingSafetySeconds } else { $desktopPolicy.safetySeconds }
                 }
-                elseif ((Get-TimingLane $Record.lane) -ceq 'ui-scale-prefix' -and $Record.originalPolicy -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')) { 900 } else { 660 }
+                elseif ((Get-TimingLane $Record.lane) -ceq 'ui-scale-prefix' -and $Record.originalPolicy -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) { 900 } else { 660 }
             if ($Record.measurements.ceilingSeconds -ne $ceiling) { throw 'Lane measurement changed an original budget.' }
         }
         foreach ($step in @($Record.measurements.steps)) {
@@ -404,23 +422,31 @@ function Get-DesktopHealthMeasurement($Descriptor, $Evidence, $Run) {
     }
     Assert-HealthNumber $metadata.executionSeconds 'executionSeconds'
     foreach ($step in $metadata.steps) { Assert-HealthNumber $step.seconds $step.name }
-    $collection = Join-Path (Split-Path $directory -Parent) "$($Descriptor.kind)-collection"
-    New-Item -ItemType Directory -Path $collection -Force | Out-Null
     $partitions = Get-DesktopPartitions -HighResolution:($Descriptor.kind -ceq 'high-resolution')
-    foreach ($name in $partitions.Keys) {
-        $item = $Evidence["$($Descriptor.kind)-$name"]
-        if ($item.directory) {
-            $destination = Join-Path $collection "$($Descriptor.kind)-$name-attempt-$($Run.run_attempt)"
-            if (!(Test-Path -LiteralPath $destination)) { Copy-Item -LiteralPath $item.directory -Destination $destination -Recurse }
-        }
-    }
     $validation = 'success'
     $diagnostics = @()
     if ($metadata.ContainsKey('configurationErrors')) { $diagnostics += @($metadata.configurationErrors) }
     try {
-        Assert-DesktopPartitions $collection $Run.head_sha ([string]$Run.id) ([string]$Run.run_attempt) `
-            -HighResolution:($Descriptor.kind -ceq 'high-resolution') -PolicyVersion $policyVersion `
-            -HighResolutionPolicyVersion $highPolicyVersion
+        $selected = $Evidence[$Descriptor.lane]
+        if ($selected.Contains('origin') -and $selected.origin) {
+            Assert-DesktopPartition -Path $directory -Partition $partition -Revision $Run.head_sha `
+                -RunId ([string]$Run.id) -RunAttempt ([string]$Run.run_attempt) `
+                -HighResolution:($Descriptor.kind -ceq 'high-resolution') -PolicyVersion $policyVersion `
+                -HighResolutionPolicyVersion $highPolicyVersion
+        } else {
+            $collection = Join-Path (Split-Path $directory -Parent) "$($Descriptor.kind)-collection"
+            New-Item -ItemType Directory -Path $collection -Force | Out-Null
+            foreach ($name in $partitions.Keys) {
+                $item = $Evidence["$($Descriptor.kind)-$name"]
+                if ($item.directory) {
+                    $destination = Join-Path $collection "$($Descriptor.kind)-$name-attempt-$($Run.run_attempt)"
+                    if (!(Test-Path -LiteralPath $destination)) { Copy-Item -LiteralPath $item.directory -Destination $destination -Recurse }
+                }
+            }
+            Assert-DesktopPartitions $collection $Run.head_sha ([string]$Run.id) ([string]$Run.run_attempt) `
+                -HighResolution:($Descriptor.kind -ceq 'high-resolution') -PolicyVersion $policyVersion `
+                -HighResolutionPolicyVersion $highPolicyVersion
+        }
     } catch { $validation = 'incomplete'; $diagnostics += "Native selection/companions rejected: $($_.Exception.Message)" }
     $scenarios = Get-Content (Join-Path $directory 'scenarios.json') -Raw | ConvertFrom-Json -AsHashtable
     $steps = @($metadata.steps)
@@ -585,7 +611,8 @@ function Get-ScaleHealthMeasurement($Descriptor, $Evidence, $Run, [string]$Expec
         Assert-HealthNumber $seconds 'collectionSeconds'
         $finished = $report.collectionCompletedAt
         try {
-            Assert-UiScaleUnion (Join-Path $owned 'prefix') (Join-Path $owned 'tail') $candidate ([string]$Run.id) ([string]$Run.run_attempt) -ExpectedPolicyVersion $ExpectedPolicyVersion
+            $typingVersion = Get-SourceTimingPolicyVersion $candidate -Hosted -NoteTyping
+            Assert-UiScaleUnion (Join-Path $owned 'prefix') (Join-Path $owned 'tail') $candidate ([string]$Run.id) ([string]$Run.run_attempt) -ExpectedPolicyVersion $ExpectedPolicyVersion -ExpectedTypingVersion $typingVersion
             if ($report.outcome -ceq 'success') { $validation = 'success' }
         } catch { $diagnostics += "Complete prefix/tail/union rejected: $($_.Exception.Message)" }
         $diagnostics += 'Union collection seconds are validation/transfer cost, not summed worker time or product latency.'
@@ -711,19 +738,27 @@ function Get-LaneHealthSeriesKey($Measurement) {
 
 function Set-LaneHealthComparison($Record, $History) {
     $Record.reference = $null; $Record.timingHealth = 'inconclusive'; $Record.seriesKey = $null
+    $Record.reliability = $null
     try { $Record.seriesKey = Get-LaneHealthSeriesKey $Record }
     catch {
         $diagnostic = "Comparison unavailable: $($_.Exception.Message)"
         if ($Record.diagnostics -cnotcontains $diagnostic) { $Record.diagnostics += $diagnostic }
     }
     $attempts = @($History.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq $Record.lane -and
-        $_.workflowPath -ceq $Record.workflowPath -and !($_.runId -ceq $Record.runId -and $_.runAttempt -ceq $Record.runAttempt) })
-    $counts = [ordered]@{ attempts = $attempts.Count + 1 }
-    foreach ($outcome in @('success', 'failure', 'incomplete', 'cancelled', 'skipped')) {
-        $counts[$outcome] = @($attempts + @($Record) | Where-Object { $_.validation -ceq $outcome }).Count
+        $_.workflowPath -ceq $Record.workflowPath -and
+        (!$_.Contains('executionOrigin') -or $_.executionOrigin.state -cne 'unverified') -and
+        !($_.runId -ceq $Record.runId -and $_.runAttempt -ceq $Record.runAttempt) })
+    $executions = @($attempts + @($Record) | Where-Object {
+        !$_.Contains('executionOrigin') -or $_.executionOrigin.state -cne 'unverified'
+    })
+    if ($executions.Count) {
+        $counts = [ordered]@{ attempts = $executions.Count }
+        foreach ($outcome in @('success', 'failure', 'incomplete', 'cancelled', 'skipped')) {
+            $counts[$outcome] = @($executions | Where-Object { $_.validation -ceq $outcome }).Count
+        }
+        $counts.failureRatePercent = 100 * $counts.failure / $counts.attempts
+        $Record.reliability = $counts
     }
-    $counts.failureRatePercent = 100 * $counts.failure / $counts.attempts
-    $Record.reliability = $counts
     $Record.recent = @($attempts | Sort-Object observedAt -Descending | Select-Object -First 10 |
         ForEach-Object { @{ revision = $_.revision; runId = $_.runId; runAttempt = $_.runAttempt
             validation = $_.validation; executionSeconds = if ($_.measurements) { $_.measurements.executionSeconds } else { $null } } })
@@ -772,6 +807,16 @@ function Format-LaneHealth($Records, [string]$Publication) {
         'Original job/validation outcomes are preserved. Source-qualified ci-timing-v2/v3 evaluations are shown separately; legacy timing is observation only.',
         'Historical records never replace fresh exact-candidate release acceptance.', '')
     foreach ($record in $Records) {
+        if ($record.recordType -ceq 'ci-worker-reference') {
+            $origin = $record.originalObservation
+            $seconds = if ($null -ne $origin.executionSeconds) { "$($origin.executionSeconds) s" } else { 'unavailable, not zero' }
+            $lines += @("### $($record.worker) (reused)",
+                "Consuming run/attempt: $($record.runId)/$($record.runAttempt); original observation: ``$($origin.path)`` ($($origin.state)).",
+                "Original duration: $seconds; original outcome: $($origin.validation); artifact: $($origin.artifactId) / $($origin.artifactName).")
+            $lines += @($record.diagnostics | ForEach-Object { [Net.WebUtility]::HtmlEncode($_) })
+            $lines += ''
+            continue
+        }
         $lines += @("### $([Net.WebUtility]::HtmlEncode($record.jobName))",
             "Validation: **$($record.validation)**; timing: **$($record.timingHealth)**; original job: **$($record.jobOutcome)**.",
             "Candidate: ``$($record.revision)``; source controller: $(if ($record.controllerRevision) { '``' + $record.controllerRevision + '``' } else { 'unavailable (local result)' }); run/attempt: $($record.runId)/$($record.runAttempt).",
@@ -779,6 +824,9 @@ function Format-LaneHealth($Records, [string]$Publication) {
             "Observer code: $(if ($record.writerRevision) { '``' + $record.writerRevision + '``' } else { 'unavailable (local projection)' }) ($($record.writerScope)); source workflow revision is recorded separately.",
             "History eligibility: $(if ($record.comparisonInputEligible) { 'qualified main observation; this lane record is not a canonical baseline' } elseif ($record.recordType -ceq 'local-lane-observation') { 'baseline-ineligible local observation; never a comparison input' } else { 'baseline-ineligible PR/manual/fork observation; never a comparison input' }).",
             "Policy: ``$($record.originalPolicy)``; scope: $($record.verificationScope).")
+        if ($record.Contains('executionOrigin')) {
+            $lines += "Execution: $($record.executionOrigin.state); producer attempt: $($record.executionOrigin.producerAttempt); selection artifact: $($record.executionOrigin.selectionArtifactId)."
+        }
         if ($record.Contains('runnerOutcome') -and $null -ne $record.runnerOutcome) {
             $lines += "Raw runner outcome: **$($record.runnerOutcome)**; completed correctness checks: **$($record.correctnessChecks)**; original-policy acceptance: **$($record.originalPolicyAcceptance)**."
         }

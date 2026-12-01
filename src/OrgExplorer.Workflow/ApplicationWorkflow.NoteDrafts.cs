@@ -16,6 +16,7 @@ public sealed class NoteDraft
         Team = team;
         Confirmation = confirmation;
         IsNew = isNew;
+        AcceptedWritingFingerprint = isNew ? null : WritingFingerprint(Scope, Id, OwnerEmail, Title, Markdown);
     }
 
     public NoteScope Scope { get; }
@@ -23,6 +24,11 @@ public sealed class NoteDraft
     public string OwnerEmail => Person?.OwnerEmail ?? Team!.OwnerEmail;
     public string Title => Person?.Title ?? Team!.Title;
     public string Markdown => Person?.Markdown ?? Team!.Markdown;
+    public string? AcceptedWritingFingerprint { get; }
+    public static string WritingFingerprint(NoteScope scope, Guid id, string ownerEmail, string title, string markdown) =>
+        "note-writing-v1:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new[]
+            { scope.ToString(), id.ToString(), ownerEmail.ToUpperInvariant(), title, markdown })));
     internal object Workflow { get; }
     internal string Workspace { get; }
     internal PersonNote? Person { get; }

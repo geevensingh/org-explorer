@@ -4,15 +4,29 @@
 
 For full-rich non-UI performance or isolated rich WPF workers, logical handoff, latency policy, deadlines and union results, use this reference. These suites are distinct from [required PR/main smoke](ci-and-artifacts.md#required-prmain-execution). Read [release and manual execution](release-and-manual.md) for hosted dispatch and exact-candidate publication. For standalone causal and cancellation regressions, read [note acknowledgment](note-writing.md#commit-acknowledgment-and-cancellation).
 
-Current source-bound `ci-timing-v2`/v3/v4 rules and retained original policies are
+Current source-bound `ci-timing-v5` and retained v2/v3/v4/original policies are
 defined by the [approved policy](../ci-timing-policy-proposal.md). Current prefix
 safety is900s with a30-minute watchdog; tail/non-UI retain660s. Rich notes use a
-1000ms goal/1500ms inclusive ceiling under v2/v3/v4; native rich-profile saves in
-both phases use that split only under v3/v4. Ordinary/small-fixture and non-UI
+1000ms goal/1500ms inclusive ceiling under v2/v3/v4/v5; native rich-profile saves in
+both phases use that split only under v3/v4/v5. Ordinary/small-fixture and non-UI
 profile/note1000ms requirements remain. Historical1050ms/660s results below keep
 their original verdicts and cannot acquire a newer policy from artifact fields.
 Exact-source results and joint-main delivery are recorded on #133. Manual and
 pre-delivery pilots are read-only, never canonical-main authority.
+
+Owner-approved `rich-note-continuous-v2` extends each predetermined rich typing
+burst from6 to12 updates at the original250ms spacing. It does not extend typing
+conditionally on a save, skip samples or change1000ms goals/1500ms ceilings.
+All21 acknowledgments must still precede the actual final native input, and
+every exact final writing/owner independently reopens. The separate
+`eng\note-typing-policy.json` source marker binds the workload; historical sources
+retain their original six-update proof and verdicts.
+
+The rich tail observes applied Import through disabled Apply and re-enabled
+Preview controls from one fresh snapshot, followed by a fresh
+independent SQLite reopen showing the exact expected Manager change. It then
+retains the original rendered Manager assertion and complete downstream delivery
+checks. An ephemeral global status message is not the completion witness.
 
 On 2026-11-29 the owner approved temporary rich tree readiness/subtree-expansion
 observation headroom from180s to360s, including distant-row realization.
@@ -45,7 +59,7 @@ hosted workers. All original populations, selectors, size/phase matrices,
 reopen/publication proof remain. Each worker keeps its own setup-through-cleanup
 source budget; their sum is consumption, not one660s execution.
 
-Trusted automation explicitly selects approved `ci-timing-v4`, retaining earlier
+Trusted automation explicitly selects approved `ci-timing-v5`, retaining earlier
 policies. `PublishPlan` pins the verified main bootstrap once per policy before
 work; `InitializeBootstrap` is explicit, never a failed-fetch fallback. Queued
 candidates must remain in freshly fetched main ancestry. Otherwise-eligible
@@ -85,6 +99,19 @@ gh workflow run scale-verification.yml --repo geevensingh/org-explorer --ref YOU
 The earlier `non_ui_cohort_pilot` is non-UI-only, never a full rich cohort.
 Original failed attempts and raw30-day evidence remain; no retry, diagnostic
 observation or canonical event rewrites those verdicts.
+
+The history observer distinguishes an entirely skipped automatic workflow from
+an attempted collection. It verifies trusted run/attempt/source metadata and
+fresh exact-attempt jobs: the plan and every job must be completed/skipped with
+no executed steps. Every page's numeric `total_count` must equal the complete
+collected job count; truncated or inconsistent pagination remains unavailable.
+Job IDs must be positive JSON integers; strings, booleans and fractional values
+cannot satisfy identity or distinct-job evidence.
+This produces only a visible nonexecution summary, not
+measurements, candidate qualification or references. Empty, partial or
+contradictory jobs fail closed. Actual failed/cancelled attempts and missing,
+expired or malformed exact plans still retain their original unavailable/failure
+handling; historical failures are never rewritten.
 
 Both rich worker commands require `-ExpectedRevision`, `-RunId` and
 `-RunAttempt` (the last two default to the current GitHub Actions environment).
@@ -236,7 +263,8 @@ Only isolated hosted execution can establish the resulting native runtime;
 compiled or in-memory checks cannot prove that it fits the source-bound
 900-second prefix or 660-second tail gate.
 
-The rich save clock starts before native input and runs through actual WPF
+Retained v4 observations use the following original contract. The rich save
+clock starts before native input and runs through actual WPF
 post-Commit acknowledgment for the exact current owner/note/title/request.
 The shared observation lifecycle owns request, body and cleanup so an observer
 fault cannot replace an initiating input/assertion exception. Secondary faults
@@ -253,6 +281,37 @@ override every core status with Pending; the worker removes a generation only
 after accepted `SaveNoteDraft` and only when it is still the latest generation.
 That core acknowledgment is returned after actual SQLite Commit.
 
+Current v5 instead observes a request-scoped native accepted-writing receipt.
+The immutable `NoteDraft.AcceptedWritingFingerprint` covers scope, exact note
+identity, owner, title and complete submitted Markdown; an unsaved creation has
+no fingerprint. The shared owned-note presentation exposes the accepted retained
+Basis (or an existing committed base) in the existing surface HelpText. It never
+uses optimistic editor text, a pending creation, failed/paused work or the mere
+disappearance of Pending. Surface ItemStatus and visible feedback are unchanged.
+A genuinely accepted first Basis remains observable independently of a newer
+Pending generation. No public repository, receipt bus, RPC or storage observation
+side channel is added.
+
+The same fresh five-control native cache reads that metadata. After actual input
+returns, the consumer requires exact captured scope/owner/note/title, current
+covering editor writing, usable Edit controls and the fingerprint of one known
+submitted covering payload. It rejects the pre-request receipt, unsubmitted or
+wrong-identity writing, missing/malformed metadata and failure feedback. An
+accepted model base or physical Commit alone cannot replace native delivery.
+The first observation timestamp/fingerprint is retained, never redated by later
+typing or final verification. `localDurability.receiptContract` is
+`native-request-scoped-note-v1`; both phases require all21 scoped receipt records.
+The source manifest selects v5, with separate comparison/reference identity.
+Artifact-only upgrades cannot turn v4 observations into v5 evidence; original
+raw records, contracts and failed verdicts remain unchanged. All input schedules,
+20/42/21 matrices, during-typing checks,1000ms goal/1500ms ceiling and execution
+budgets are unchanged.
+Receipt v5 and the independent typing-workload marker compose: current source
+requires all21 accepted-writing receipts and12 continued inputs per note in
+both phases. The public union reader resolves both markers from the exact source;
+neither receipt metadata nor a typing artifact can upgrade the other contract.
+Historical six-input v5 observations keep their original source-bound verdicts.
+
 ## Independent reopen and latency boundaries
 
 Request-to-postcommit-acknowledgment latency is a conservative upper bound on
@@ -261,6 +320,10 @@ to verify its request is durably covered under the original owner, never the
 selected report. Full-population reopen verification duration is reported
 separately: load/validation cost is not substituted for application Commit latency.
 Reopen proves data correctness; it is not used to retroactively date Commit.
+Under v5, the upper bound ends at native delivery of the first accepted covering
+writing, not at latest-draft clean feedback. It is neither physical Commit tracing
+nor a harness-only independent-read substitute. The final reopen below remains
+mandatory regardless of an early receipt.
 The two former after-typing reads (prefix backing and final exact-writing
 readiness) now share one genuinely fresh public ExistingOnly reopen per check at
 the original final UI-readiness point. No harness mutation intervenes; late saves

@@ -1,3 +1,32 @@
+function Get-SourcePolicyText {
+    param(
+        [Parameter(Mandatory)][string]$Revision,
+        [Parameter(Mandatory)][string]$Path,
+        [string]$GitDirectory,
+        [string]$SourceDirectory = (Split-Path $PSScriptRoot -Parent),
+        [scriptblock]$ReadApi,
+        [string]$Repository = 'geevensingh/org-explorer'
+    )
+    if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Source policy requires an exact authenticated revision.' }
+    if ($ReadApi) {
+        $tree = & $ReadApi "repos/$Repository/git/trees/$Revision`?recursive=1" $false
+        if ($tree.truncated) { throw 'Truncated source tree cannot establish source policy.' }
+        $entries = @($tree.tree | Where-Object path -CEQ $Path)
+        if (!$entries.Count) { return $null }
+        if ($entries.Count -ne 1 -or $entries[0].type -cne 'blob') { throw 'Invalid source policy entry.' }
+        $blob = & $ReadApi "repos/$Repository/git/blobs/$($entries[0].sha)" $false
+        if ($blob.encoding -cne 'base64') { throw 'Unsupported source policy encoding.' }
+        return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
+    }
+    [string[]]$gitArguments = if ($GitDirectory) { @("--git-dir=$GitDirectory") } else { @('-C', $SourceDirectory) }
+    $entry = @(git @gitArguments ls-tree $Revision -- $Path 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy revision is unavailable.' }
+    if (!$entry.Count) { return $null }
+    $text = git @gitArguments show "${Revision}:$Path" 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy cannot be read.' }
+    return ($text -join "`n")
+}
+
 function Get-TimingLane([string]$Lane) {
     if ($Lane -cmatch '(^|-)non-ui-performance$') { return 'non-ui-performance' }
     if ($Lane -cmatch '(^|-)ui-scale-prefix$') { return 'ui-scale-prefix' }
@@ -7,7 +36,7 @@ function Get-TimingLane([string]$Lane) {
 }
 
 function Get-ApprovedTimingPolicy(
-    [ValidateSet('rich-scale-original-v1', 'ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')][string]$Version = 'ci-timing-v2') {
+    [ValidateSet('rich-scale-original-v1', 'ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')][string]$Version = 'ci-timing-v2') {
     return @{
         version = $Version
         prefixSafetySeconds = if ($Version -cne 'rich-scale-original-v1') { 900 } else { 660 }
@@ -16,7 +45,7 @@ function Get-ApprovedTimingPolicy(
         richNoteGoalMs = 1000
         richNoteCeilingMs = if ($Version -cne 'rich-scale-original-v1') { 1500 } else { 1050 }
         richProfileGoalMs = 1000
-        richProfileCeilingMs = if ($Version -cin @('ci-timing-v3', 'ci-timing-v4')) { 1500 } else { 1000 }
+        richProfileCeilingMs = if ($Version -cin @('ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) { 1500 } else { 1000 }
     }
 }
 
@@ -59,36 +88,23 @@ function Get-DesktopPartitionTimingPolicy(
 }
 
 function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [string]$GitDirectory,
-    [switch]$Core, [switch]$Desktop, [switch]$HighResolution) {
+    [switch]$Core, [switch]$Desktop, [switch]$HighResolution, [switch]$NoteTyping) {
     if ($Revision -cnotmatch '^[0-9a-f]{40}$') { throw 'Timing policy requires an exact trusted source revision.' }
-    if (([int]$Core.IsPresent + [int]$Desktop.IsPresent + [int]$HighResolution.IsPresent) -gt 1) {
+    if (([int]$Core.IsPresent + [int]$Desktop.IsPresent + [int]$HighResolution.IsPresent + [int]$NoteTyping.IsPresent) -gt 1) {
         throw 'Select only one timing-policy source.'
     }
     $path = if ($Core) { 'eng/core-timing-policy.json' } elseif ($Desktop) { 'eng/desktop-timing-policy.json' } `
-        elseif ($HighResolution) { 'eng/high-resolution-timing-policy.json' } else { 'eng/timing-policy.json' }
+        elseif ($HighResolution) { 'eng/high-resolution-timing-policy.json' } elseif ($NoteTyping) { 'eng/note-typing-policy.json' } else { 'eng/timing-policy.json' }
     $original = if ($Core) { 'core-original-v1' } elseif ($Desktop) { 'desktop-original-v1' } `
-        elseif ($HighResolution) { 'high-resolution-original-v1' } else { 'rich-scale-original-v1' }
-    if ($Hosted) {
-        $tree = Invoke-HealthApi "git/trees/$Revision`?recursive=1"
-        if ($tree.truncated) { throw 'Truncated source tree cannot establish timing policy.' }
-        $entries = @($tree.tree | Where-Object { $_.path -ceq $path })
-        if (!$entries.Count) { return $original }
-        if ($entries.Count -ne 1 -or $entries[0].type -cne 'blob') { throw 'Invalid timing policy source entry.' }
-        $blob = Invoke-HealthApi "git/blobs/$($entries[0].sha)"
-        if ($blob.encoding -cne 'base64') { throw 'Unsupported timing policy source encoding.' }
-        $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
-    } else {
-        [string[]]$gitArguments = if ($GitDirectory) { @("--git-dir=$GitDirectory") }
-            else { @('-C', (Split-Path $PSScriptRoot -Parent)) }
-        $entry = @(git @gitArguments ls-tree $Revision -- $path)
-        if ($LASTEXITCODE -ne 0) { throw 'Trusted timing policy source revision is unavailable.' }
-        if (!$entry.Count) { return $original }
-        $text = (git @gitArguments show "${Revision}:$path") -join "`n"
-        if ($LASTEXITCODE -ne 0) { throw 'Trusted timing policy source cannot be read.' }
-    }
+        elseif ($HighResolution) { 'high-resolution-original-v1' } elseif ($NoteTyping) { 'rich-note-original-v1' } else { 'rich-scale-original-v1' }
+    $readApi = if ($Hosted) {
+        { param($Endpoint, $Paginate) Invoke-HealthApi ($Endpoint -creplace '^repos/geevensingh/org-explorer/', '') }
+    } else { $null }
+    $text = Get-SourcePolicyText -Revision $Revision -Path $path -GitDirectory $GitDirectory -ReadApi $readApi
+    if ($null -eq $text) { return $original }
     $policy = $text | ConvertFrom-Json -AsHashtable
     $approved = if ($Core) { @('core-goal-safety-v2') } elseif ($Desktop) { @('desktop-reading-safety-v2') } `
-        elseif ($HighResolution) { @('high-resolution-headroom-v2') } else { @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4') }
+        elseif ($HighResolution) { @('high-resolution-headroom-v2') } elseif ($NoteTyping) { @('rich-note-continuous-v2') } else { @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5') }
     if ($policy.Count -ne 1 -or $policy.version -isnot [string] -or $policy.version -cnotin $approved) {
         throw 'Unknown or amended timing policy requires explicit approval and implementation.'
     }
@@ -97,7 +113,7 @@ function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [stri
 
 function New-TimingExecutionRecord([string]$PerformanceDirectory, [string]$PrefixDirectory, [string]$TailDirectory,
     [string]$Revision, [string]$RunId, [string]$RunAttempt,
-    [ValidateSet('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')][string]$ExpectedPolicyVersion = 'ci-timing-v2') {
+    [ValidateSet('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')][string]$ExpectedPolicyVersion = 'ci-timing-v2') {
     $record = @{
         schemaVersion = 2; recordType = 'verification-execution'; revision = $Revision; validation = 'success'
         runId = $RunId; runAttempt = $RunAttempt; policyVersion = $ExpectedPolicyVersion
@@ -403,7 +419,7 @@ function Set-TimingPolicyPreview($Record, $History,
 }
 
 function Set-TimingPolicyEvaluation($Record, $PinnedReference = $null, [string]$HistoryTip = $null,
-    [ValidateSet('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')][string]$PolicyVersion = 'ci-timing-v2') {
+    [ValidateSet('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')][string]$PolicyVersion = 'ci-timing-v2') {
     if ($Record.recordType -cin @('performance-cohort', 'verification-execution')) {
         foreach ($entry in @($Record.metrics.GetEnumerator())) {
             $metric = $entry.Value
@@ -424,7 +440,7 @@ function Set-TimingPolicyEvaluation($Record, $PinnedReference = $null, [string]$
         }
     }
     $previousPreview = if ($Record.Contains('policyPreview')) { $Record.policyPreview } else { $null }
-    $previewVersion = if ($PolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4')) { 'ci-timing-preview-v3' } else { 'ci-timing-preview-v2' }
+    $previewVersion = if ($PolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) { 'ci-timing-preview-v3' } else { 'ci-timing-preview-v2' }
     Set-TimingPolicyPreview $Record $null $previewVersion -PinnedReference $PinnedReference -Active
     $evaluation = $Record.policyPreview
     if ($null -ne $previousPreview) { $Record.policyPreview = $previousPreview } else { $Record.Remove('policyPreview') }

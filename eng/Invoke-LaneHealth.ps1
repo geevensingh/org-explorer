@@ -7,7 +7,8 @@ param(
     [switch]$Publish,
     [switch]$PublishObservations,
     [switch]$TimingPolicyPreview,
-    [ValidateSet('ci-timing-preview-v1', 'ci-timing-preview-v2', 'ci-timing-preview-v3')][string]$TimingPolicyVersion = 'ci-timing-preview-v2'
+    [ValidateSet('ci-timing-preview-v1', 'ci-timing-preview-v2', 'ci-timing-preview-v3')][string]$TimingPolicyVersion = 'ci-timing-preview-v2',
+    [scriptblock]$DownloadArtifact = { param($Repository, $ArtifactId, $Directory) Receive-CiArtifact $Repository $ArtifactId $Directory }
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -41,6 +42,7 @@ $jobs = @($pages | ForEach-Object { $_.jobs })
 $pages = Invoke-HealthApi "actions/runs/$RunId/artifacts?per_page=100" @('--paginate', '--slurp')
 $artifacts = @($pages | ForEach-Object { $_.artifacts })
 $descriptors = @(Get-LaneHealthJobs $run $jobs)
+$selection = Get-CiHealthSelection $run $artifacts $descriptors $WorkingDirectory $DownloadArtifact
 $downloads = @{}
 $sourcePolicies = @{}
 foreach ($descriptor in $descriptors) {
@@ -48,24 +50,48 @@ foreach ($descriptor in $descriptors) {
         url = "https://github.com/$FilesystemHealthRepository/actions/runs/$RunId/attempts/$RunAttempt" }
     $diagnostics = @()
     $directory = $null
-    $candidate = $run.head_sha
+    $candidate = $selection.revision
+    $origin = $null
+    $retryWorker = $selection.state -cne 'legacy' -and $descriptor.kind -cin @('core', 'filesystem', 'desktop', 'high-resolution')
+    if ($retryWorker) {
+        try { $origin = Get-CiHealthWorkerOrigin $selection $descriptor $run }
+        catch { $diagnostics += "Execution origin refused for $($descriptor.lane): $($_.Exception.Message)" }
+        if (!$origin -or $origin.execution -ceq 'reused') {
+            $downloads[$descriptor.lane] = @{ evidence = $evidence; directory = $null; diagnostics = $diagnostics
+                candidate = $candidate; origin = $origin; retryWorker = $true }
+            continue
+        }
+    }
     $selected = @($artifacts | Where-Object { $_.name -cmatch $descriptor.artifactPattern })
+    if ($origin -and $origin.artifactId) {
+        $selected = @($selected | Where-Object { [string]$_.id -ceq $origin.artifactId -and $_.name -ceq $origin.artifactName })
+    }
     if ($selected.Count -eq 1) {
         $artifact = $selected[0]
         if ($artifact.name -cmatch $descriptor.artifactPattern -and $Matches.ContainsKey('candidate')) { $candidate = $Matches.candidate }
         $evidence.artifactId = $artifact.id; $evidence.digest = $artifact.digest; $evidence.expiresAt = $artifact.expires_at
+        $evidence.artifactName = $artifact.name
         if ($artifact.expired) { $evidence.state = 'expired' }
         elseif ($artifact.workflow_run.id -ne $RunId -or $artifact.workflow_run.head_sha -cne $run.head_sha) {
             $evidence.state = 'rejected'
         } else {
             $directory = Join-Path $WorkingDirectory $descriptor.lane
             if (Test-Path -LiteralPath $directory) { throw 'Observation working directory already contains candidate evidence.' }
-            & gh run download $RunId --repo $FilesystemHealthRepository --name $artifact.name --dir $directory
-            if ($LASTEXITCODE -ne 0) { $evidence.state = 'unavailable'; $diagnostics += 'Artifact download failed.' }
-            else { $evidence.state = 'available' }
+            if ($retryWorker) {
+                try {
+                    Assert-CiHealthArtifact $artifact $run $artifact.name
+                    & $DownloadArtifact $FilesystemHealthRepository ([string]$artifact.id) $directory
+                    $evidence.state = 'available'
+                } catch { $evidence.state = 'unavailable'; $diagnostics += "Artifact download rejected: $($_.Exception.Message)" }
+            } else {
+                & gh run download $RunId --repo $FilesystemHealthRepository --name $artifact.name --dir $directory
+                if ($LASTEXITCODE -ne 0) { $evidence.state = 'unavailable'; $diagnostics += 'Artifact download failed.' }
+                else { $evidence.state = 'available' }
+            }
         }
     } else { $diagnostics += 'Missing or duplicate current-attempt artifact; stale evidence cannot fill the gap.' }
-    $downloads[$descriptor.lane] = @{ evidence = $evidence; directory = $directory; diagnostics = $diagnostics; candidate = $candidate }
+    $downloads[$descriptor.lane] = @{ evidence = $evidence; directory = $directory; diagnostics = $diagnostics; candidate = $candidate
+        origin = $origin; retryWorker = $retryWorker }
 }
 $history = $null
 $historyError = $null
@@ -78,6 +104,11 @@ $records = @()
 foreach ($descriptor in $descriptors) {
     $job = $descriptor.job
     $download = $downloads[$descriptor.lane]
+    if ($download.origin -and $download.origin.execution -ceq 'reused') {
+        $records += New-CiWorkerReference $selection $download.origin $descriptor $run $history $trusted ([bool]$PublishObservations) `
+            -WriterRevision $writerRevision
+        continue
+    }
     $evidence = $download.evidence
     $diagnostics = @($download.diagnostics)
     if ($writerRevisionError) { $diagnostics += $writerRevisionError }
@@ -94,7 +125,11 @@ foreach ($descriptor in $descriptors) {
     if ($sourcePolicies[$sourceRevision].failure) { $diagnostics += "Source policy unverified: $($sourcePolicies[$sourceRevision].failure)" }
     if ($effectivePolicy -and $descriptor.kind -cne 'controller' -and $evidence.state -ceq 'available') {
         try {
-            $measurement = Get-LaneHealthMeasurement $descriptor $downloads $run $effectivePolicy
+            $measurementRun = @{} + $run
+            if ($descriptor.kind -cin @('core', 'filesystem', 'desktop', 'high-resolution')) {
+                $measurementRun.head_sha = $download.candidate
+            }
+            $measurement = Get-LaneHealthMeasurement $descriptor $downloads $measurementRun $effectivePolicy
             if ($measurement.ContainsKey('diagnostics')) { $diagnostics += $measurement.diagnostics }
         } catch { $evidence.state = 'rejected'; $diagnostics += "Runner evidence rejected: $($_.Exception.Message)" }
     }
@@ -129,7 +164,10 @@ foreach ($descriptor in $descriptors) {
         baselineEligible = $false; comparisonInputEligible = [bool]$trusted
         sourceEvent = $run.event; sourceBranch = $sourceBranch; sourceRepository = $sourceRepository
         workflowPath = $run.path; jobId = $job.id; jobName = $job.name; jobOutcome = $job.conclusion
-        observedAt = [DateTimeOffset]::UtcNow.ToString('O'); hosted = Get-HostedHealth $job
+        observedAt = [DateTimeOffset]::UtcNow.ToString('O')
+        hosted = if ($download.retryWorker -and !$download.origin) {
+            @{ seconds = $null; steps = @(); scope = 'execution origin unverified; API clocks are not new measurements' }
+        } else { Get-HostedHealth $job }
         measuredAt = if ($measurement) { $measurement.measuredAt } else { $null }
         policyVersion = 'lane-observation-v2'; originalPolicy = if ($measurement) { $measurement.originalPolicy } else { 'unverified' }
         effectivePolicyVersion = $effectivePolicy; sourcePolicyRevision = $sourceRevision
@@ -148,14 +186,23 @@ foreach ($descriptor in $descriptors) {
         timingHealth = 'inconclusive'; reference = $null; variability = $null; reliability = $null; recent = @()
         historySnapshot = if ($history) { $history.tip } else { $null }; evidence = $evidence
     }
+    if ($download.retryWorker) {
+        $record.executionOrigin = @{
+            contractVersion = 'ci-retry-v1'; state = if ($download.origin) { 'new' } else { 'unverified' }
+            producerAttempt = if ($download.origin) { $download.origin.producerAttempt } else { $null }
+            selectionArtifactId = $selection.artifactId
+        }
+    }
     if ($history) { Set-LaneHealthComparison $record $history }
     if ($TimingPolicyPreview) { Set-TimingPolicyPreview $record $history $TimingPolicyVersion }
-    if (!$TimingPolicyPreview -and $effectivePolicy -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')) {
+    if (!$TimingPolicyPreview -and $effectivePolicy -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) {
         Set-TimingPolicyEvaluation $record -PolicyVersion $effectivePolicy
         if ($descriptor.kind -ceq 'ui-scale' -and $record.validation -ceq 'success') {
             $scope = $record.lane.Substring(0, $record.lane.Length - 'ui-scale'.Length)
             $nonUiLane = "${scope}non-ui-performance"
-            $nonUiRecords = @($records | Where-Object { $_.lane -ceq $nonUiLane -and $_.validation -ceq 'success' })
+            $nonUiRecords = @($records | Where-Object {
+                $_.Contains('lane') -and $_.lane -ceq $nonUiLane -and $_.validation -ceq 'success'
+            })
             if ($nonUiRecords.Count -eq 1 -and $downloads.ContainsKey($nonUiLane)) {
                 try {
                     $unionReport = Get-Content (Join-Path $download.directory 'result.json') -Raw | ConvertFrom-Json
@@ -187,7 +234,9 @@ elseif ($Publish -or $PublishObservations) {
 }
 $summary = Format-LaneHealth $records $publication
 if ($TimingPolicyPreview) {
-    foreach ($record in $records) { $summary += Format-TimingPolicyPreview $record.policyPreview }
+    foreach ($record in $records) {
+        if ($record.Contains('policyPreview')) { $summary += Format-TimingPolicyPreview $record.policyPreview }
+    }
 }
 foreach ($record in $records) {
     if ($record.Contains('timingEvaluation')) { $summary += Format-TimingPolicyEvaluation $record.timingEvaluation }

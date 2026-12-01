@@ -62,7 +62,7 @@ function Invoke-ScaleSuite(
         }
         if ($Suite -ceq 'ui-scale') { $report.policyVersion = $ExpectedPolicyVersion }
         foreach ($key in $Selection.Keys) { $report[$key] = $Selection[$key] }
-        if ($state.sourcePolicy -ceq 'ci-timing-v4') {
+        if ($state.sourcePolicy -cin @('ci-timing-v4', 'ci-timing-v5')) {
             $report.acceptancePolicyVersion = $state.sourcePolicy
             $report.verificationOutcome = $state.observedOutcome
             $report.cleanup = $state.cleanup
@@ -291,7 +291,7 @@ function Invoke-ScaleSuite(
             }
             try {
                 $native = Get-ScaleNativeCleanupTarget $cleanupFailure $build $Suite
-                if ($state.sourcePolicy -cne 'ci-timing-v4' -or !$native -or $state.outcome -cne 'success' -or
+                if ($state.sourcePolicy -cnotin @('ci-timing-v4', 'ci-timing-v5') -or !$native -or $state.outcome -cne 'success' -or
                     $state.observedOutcome -cne 'success' -or $state.failure -or $diagnostic -or !$ExpectedRevision -or
                     !$state.ownedCommandsExited -or $env:GITHUB_ACTIONS -cne 'true' -or
                     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
@@ -339,7 +339,8 @@ function Invoke-ScaleSuite(
                     $phase = if ($worker -ceq 'prefix') { 'background-export' } else { 'normal-executable' }
                     $scenario = if ($worker -ceq 'prefix') { 'scale-mutation-save-prefix' } else { 'scale-mutation-delivery-tail' }
                     $proof.evidence["profile-$phase"] = Read-UiScaleEvidence $run "$scenario-ui-sqlite-rich-profile-latency-$phase.json" $state.revision $Selection.runId $Selection.runAttempt $handoff.binding
-                    Assert-UiScaleRichEvidence $proof.evidence $handoff $state.revision $Selection.runId $Selection.runAttempt $state.sourcePolicy -Worker $worker
+                    $typingVersion = if ($Selection.Contains('typingVersion')) { $Selection.typingVersion } else { 'rich-note-original-v1' }
+                    Assert-UiScaleRichEvidence $proof.evidence $handoff $state.revision $Selection.runId $Selection.runAttempt $state.sourcePolicy -Worker $worker -ExpectedTypingVersion $typingVersion
                     $proof.handoff = $handoff
                 }
                 $proof.files = @(Get-ScaleProofFiles $run)
@@ -366,7 +367,7 @@ function Invoke-ScaleSuite(
                         $state.cleanup.attestation = Get-Content -LiteralPath $attestation -Raw
                         Write-ScaleReport
                         $report = Get-Content -LiteralPath (Join-Path $run 'result.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String
-                        Assert-ScaleCleanupDisposition $report ci-timing-v4 $results -DuringExecution
+                        Assert-ScaleCleanupDisposition $report $state.sourcePolicy $results -DuringExecution
                         $state.cleanup.warning = $true
                         $state.cleanup.authenticationSeconds = ([DateTimeOffset]::UtcNow - $authenticationStarted).TotalSeconds
                         $null = Assert-ScaleRemainingBudget

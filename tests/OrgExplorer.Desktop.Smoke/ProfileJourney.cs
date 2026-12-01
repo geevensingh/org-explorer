@@ -1194,44 +1194,49 @@ internal static partial class Program
         AssertMissingCopy(window, Find(window, "LinkedInProfileUrlValue"));
     }
 
-    private static readonly (string Control, Func<PersonProfile, string?> Read)[] SmokeProfileTextFields =
-    [
-        ("DirectoryNameEditor", person => person.DirectoryName),
-        ("Alias", person => person.Alias),
-        ("JobTitle", person => person.JobTitle),
-        ("Department", person => person.Department),
-        ("OfficeBuilding", person => person.OfficeBuilding),
-        ("OfficeNumber", person => person.OfficeNumber),
-        ("OfficeState", person => person.OfficeState),
-        ("OfficeCountry", person => person.OfficeCountry),
-        ("LinkedInProfileUrl", person => person.LinkedInProfileUrl)
-    ];
-
     private static bool IsSmokeExplicitProfileSaveComplete(string submittedOwner, string displayedOwner,
         bool editing, bool canEdit) =>
         submittedOwner == displayedOwner && !editing && canEdit;
 
     private static void SaveProfileEditing(AutomationElement window, PersonProfile? submittedProfile = null)
     {
-        var owner = Find(window, "Email").Current.Name;
-        var workspace = ControlReadiness.AwaitControl(
-            () => Find(window, "WorkspaceName").Current.HelpText,
-            path => !string.IsNullOrWhiteSpace(path), Await);
-        var submittedText = SmokeProfileTextFields.Select(field =>
-            (field.Control, Value: Value(window, field.Control) is { Length: > 0 } value ? value : null)).ToArray();
-        var hasTeamName = IsVisible(window, "TeamNameEditor");
-        var submittedTeamName = hasTeamName && Value(window, "TeamNameEditor") is { Length: > 0 } name ? name : null;
-        if (submittedProfile is not null && submittedProfile.Email != owner)
-            throw new InvalidOperationException("The explicit profile Save expectation belongs to a different owner.");
-        Click(window, "SaveProfile");
-        Await(() => IsSmokeExplicitProfileSaveComplete(owner, Find(window, "Email").Current.Name,
+        var submitted = ProfileSubmission.Save(() => ReadProfileSubmissionControls(window), Await, submittedProfile?.Email);
+        Await(() => IsSmokeExplicitProfileSaveComplete(submitted.Owner, Find(window, "Email").Current.Name,
             IsVisible(window, "ProfileEditingState"), Find(window, "EditProfile").Current.IsEnabled));
-        using var saved = OpenSmokeWorkspace(workspace);
-        var committed = saved.GetRelationships(owner)?.Person;
+        using var saved = OpenSmokeWorkspace(submitted.Workspace);
+        var committed = saved.GetRelationships(submitted.Owner)?.Person;
         if (committed is null || submittedProfile is not null && committed != submittedProfile ||
-            hasTeamName && committed.TeamName != submittedTeamName ||
-            SmokeProfileTextFields.Where((field, index) => field.Read(committed) != submittedText[index].Value).Any())
+            submitted.HasTeamName && committed.TeamName != submitted.TeamName ||
+            ProfileSubmission.TextFields.Where((field, index) => field.Read(committed) != submitted.Text[index]).Any())
             throw new InvalidOperationException("The accepted explicit profile Save did not independently reopen its exact submitted owner/text/profile.");
+    }
+
+    private static ProfileSubmission.Controls ReadProfileSubmissionControls(AutomationElement window)
+    {
+        using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery);
+        var request = new CacheRequest { TreeScope = TreeScope.Element };
+        request.Add(ValuePattern.Pattern);
+        request.Add(ValuePattern.ValueProperty);
+        request.Add(InvokePattern.Pattern);
+        var controls = ControlObservation.Capture(window, request,
+            ["Email", "WorkspaceName", "ProfileEditingState", "TeamNameEditor", "SaveProfile",
+                .. ProfileSubmission.TextFields.Select(field => field.Control)]);
+        return new(id =>
+        {
+            if (!controls.Contains(id)) return null;
+            var control = controls[id];
+            return new(control.Cached.Name, control.Cached.HelpText, control.Cached.IsEnabled, control.Cached.IsOffscreen,
+                () => ((ValuePattern)control.GetCachedPattern(ValuePattern.Pattern)).Cached.Value,
+                () =>
+                {
+                    var pattern = (InvokePattern)control.GetCachedPattern(InvokePattern.Pattern);
+                    return () =>
+                    {
+                        using var invoked = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
+                        pattern.Invoke();
+                    };
+                });
+        });
     }
 
     private static void CancelProfileEditing(AutomationElement window)

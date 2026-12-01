@@ -70,13 +70,125 @@ remain available for an explicitly isolated desktop; explicit scale is unchanged
 Each worker uploads `scenarios.json`, `execution.json`, timing, logs and captures
 in an artifact named `desktop-<partition>-attempt-<runAttempt>` or
 `high-resolution-<partition>-attempt-<runAttempt>`.
-`CI` validates both pairs of current-attempt artifacts against the exact candidate/run,
-complete native selections and successful required companion commands. Missing,
-duplicate, unexpected, stale or partial results fail closed even when a matrix
-job reports success. Rerun each complete partition pair together; an earlier attempt's
-successful artifact cannot fill a missing current-attempt result.
+For source-qualified `ci-retry-v1` candidates, `CI` validates both complete pairs
+against the exact candidate/run and each worker's actual producer attempt.
+Failed-job-only, individual-worker, successive partial and gate-only retries can
+reuse successful workers in the same run without new uploads. Current dependency
+and effective job outcomes must all succeed; a newer failed, cancelled, skipped,
+timed-out or unfinished execution always blocks. Missing, duplicate, unexpected,
+expired, stale or partial evidence fails closed even when jobs report success.
+There is no cross-run reuse or backward search for an older passing artifact.
+Older workflow sources retain their original same-attempt pair requirement.
 This changes execution capacity, not application performance targets or the
 unidentified cause of longer UI observation calls.
+
+### Retry receipts and selection reports
+
+The workflow and non-UI contracts call the same `Invoke-CiGate` interface in
+`eng/CiGate.ps1`. The gate authenticates `eng/ci-acceptance-policy.json` and native
+timing policies from the exact candidate's Git objects, not artifact claims.
+The acceptance marker contains only `{"version":"ci-retry-v1"}`. Missing/unknown
+source provenance cannot opt into this contract or regrade historical attempts.
+Core/filesystem still use successful job outcomes for correctness; their receipts
+do not add raw-result acceptance gates. Native evidence uses the existing complete
+scenario, companion-command and source-bound deadline validators.
+
+Each worker captures an origin output before setup. Core/filesystem expose
+`origin` and `receipt`; desktop exposes `people_origin`, `people_receipt`,
+`workspace_origin`, `workspace_receipt`; high-resolution exposes the corresponding
+`reading_*` and `context_*` keys. A matrix execution writes only its own keys.
+After successful work and upload, `Write-CiReceipt.ps1` publishes its usable JSON
+receipt. The independent early origin must match it: a new execution with a missing
+or invalid new receipt cannot inherit its older usable contribution. Native uploads
+fail on missing files and require a nonempty exact artifact ID.
+
+Receipt schema 1 has `contractVersion=ci-retry-v1`, `worker`, `repository`,
+`revision`, `runId`, `producerAttempt`, `artifactId` and `artifactName`, in addition
+to `schemaVersion`. Run IDs, attempts and supplied artifact IDs are canonical
+positive decimal strings. Core/filesystem artifact fields may be null or empty;
+only native evidence adds an exact-artifact acceptance requirement. The six
+worker names are `core`, `filesystem`, `desktop-people`, `desktop-workspace`,
+`high-resolution-reading` and `high-resolution-context`. Native names remain
+`<worker>-attempt-<producerAttempt>`. The gate reads metadata and downloads ZIPs by
+exact artifact ID using read-only `actions:read` access, validates authenticated
+run/repository association and preserves original names and embedded attempts.
+For PRs, `revision` is the tested merge candidate; `runHeadRevision` is the
+authenticated event's PR head used by GitHub run/artifact API metadata. They
+must not be confused.
+
+Every invocation retains `.ci-results/ci-selection/selection.json` and `summary.md`
+as `ci-selection-attempt-<consumingAttempt>` for 30 days, including on refusal.
+Selection schema 1 binds `contractVersion`, `repository`, `revision`,
+`runHeadRevision`, `runId` and `consumingAttempt`; it reports `accepted`,
+`hasReusedWorkers`, authenticated `sourcePolicies`, `errors` and six `workers`.
+Each row retains worker/lane/partition, `dependencyResult`, `effectiveStatus`, `effectiveResult`,
+`effectiveJobId`, early `originAttempt`, validated `producerAttempt`, `execution`
+(`new` or `reused` relative to the gate), original artifact ID/name,
+`originAuthenticated`, `accepted` and rejection `reason`. Origin authentication
+is separate from acceptance: a failed matrix family still blocks `CI`, but its
+successful sibling can retain authenticated reuse. A failed new worker's
+current-attempt early origin authenticates execution even though it cannot
+publish a successful receipt. An unvalidated origin is diagnostic, not producer proof.
+GitHub can relabel reused API job IDs/attempts: `effectiveJobId` is not an
+original execution or timing-sample identity.
+
+Evidence refusals identify the worker and expected origin. Rerun that worker
+and dependent `CI`, or all jobs; a gate-only retry helps a transient gate/API
+failure only when valid producer evidence exists. No automatic retry is added.
+A selection record cannot override the final job outcome or authorize release.
+Normal trusted-main release checks remain unchanged. Reuse is not a new timing
+sample or a fresh same-attempt cohort. Older candidates without the authenticated
+marker still need their complete same-attempt native pairs: rerun all required
+workers and `CI` for those sources, rather than expecting new receipts to appear
+on an old workflow revision.
+
+The independent lane-health controller reads the exact consuming selection
+artifact by ID and authenticates its source marker, repository/run/head and
+worker bindings. Before choosing legacy or retry semantics for a PR, it obtains
+the tested merge SHA from the attempt API's same-repository reusable-workflow
+references and checks its immutable Git parents against that run's PR base/head
+snapshot. The selection must name that exact candidate; artifact declarations
+and a current `refs/pull/.../merge` lookup cannot choose source policy. Missing or
+conflicting source metadata stays unavailable, not legacy. A legacy feature head
+merged with a retry-aware base therefore uses the merge's contract. Neither PR
+nor manual/fork observations become qualified main comparison inputs.
+Actual new executions retain their existing runner,
+source-policy and qualification checks. A newly executed native worker uses the
+same complete per-partition validator as `CI`; its reused sibling is not copied,
+renamed or measured again to manufacture a same-attempt pair.
+Actual failed workers retain available, independently bound runner measurements
+and their failing job outcomes; a missing successful receipt does not discard
+those observations or make the gate green. Earlier selection records without
+the separate authentication field retain their original accepted-row semantics.
+
+Reuse appends `ci-worker-references/<run>/<consumingAttempt>/<worker>.json`, not a
+second lane measurement. Each reference names the original
+`lanes/<run>/<producerAttempt>/<worker>.json` (or baseline-ineligible
+`observations/...`) and retains its clocks, outcome, artifact and original job
+identity. The consuming API job ID is diagnostic only. References have no
+measurements, comparison authority or cohort eligibility and are excluded from
+execution/reliability counts. Missing original observations remain unavailable;
+an earlier failed or incomplete observation is retained, never repaired into a
+green timing record by a later successful gate. Repeating an observer publication
+still refuses an already recorded immutable attempt.
+
+Missing, expired, malformed or mismatched selection/source provenance leaves an
+explicit unverified origin and unavailable measurements/API clocks, not zero or
+a fresh sample inferred from a green job. Unverified diagnostic records remain
+immutable but are excluded from current and historical execution/reliability
+totals. Without authenticated execution history, reliability is unavailable.
+Legacy records without the execution-origin field retain their existing count
+semantics. The summary distinguishes new,
+unverified and reused workers and names the original reference. Inspect the
+source `ci-selection-attempt-<attempt>` summary for worker-specific recovery:
+rerun the affected worker and dependent `CI`, or all jobs, when selected producer
+evidence is absent/expired. If only observation history is unavailable, restore
+that service and observe an unrecorded attempt; do not overwrite existing history
+or rerun unrelated workers merely to backfill old timing data.
+
+Real hosted failed-job-only, individual-matrix-worker and gate-only proof is a
+separate authorized integration requirement. Non-UI fixtures do not establish
+GitHub's actual preserved matrix outputs or grant hosted execution permission.
 
 ## Local contract checks
 
@@ -132,6 +244,7 @@ rebuilding/rerunning unrelated suites. Contract checks without launching WPF:
 .\tests\CoreContracts.Tests.ps1
 .\tests\FilesystemHealth.Tests.ps1
 .\tests\LaneHealth.Tests.ps1
+.\tests\CiHealth.Tests.ps1
 .\tests\MixedHealth.Tests.ps1
 .\tests\ImplementationBaseline.Tests.ps1
 .\tests\TestingDocumentation.Tests.ps1
@@ -145,6 +258,23 @@ dotnet build src\OrgExplorer.Desktop -c Release
 dotnet run --project tests\OrgExplorer.Desktop.Smoke -c Release --no-build -- `
   src\OrgExplorer.Desktop\bin\Release\net10.0-windows\OrgExplorer.Desktop.exe --verify-xaml
 ```
+
+`CiGate.Tests.ps1` includes `CiAcceptance.Tests.ps1`, crossing the actual final
+gate with real native validators and isolated source Git history. Only GitHub
+metadata/download effects are controlled. It exercises complete and partial
+retry selections, current-outcome dominance, origin invalidation, exact artifact
+identity, malformed/expired/cross-boundary evidence, source policies and retained
+worker-specific refusals. It does not prove GitHub's live matrix-output retention;
+that requires separately authorized hosted reruns, never local desktop automation.
+`MixedHealth.Tests.ps1` includes `CiHealth.Tests.ps1` without adding another core
+companion. Its real gate selections feed public observation and isolated Git
+history consumers: relabeled effective API jobs, mixed origins, new native and
+filesystem executions, full/gate-only retries, PR merge attribution, explicit
+provenance refusals, immutable failures and reference-only history are exercised.
+Only external GitHub reads/downloads are controlled. The legacy standalone
+`Invoke-FilesystemHealth.ps1` remains available for historical sources; it refuses
+retry-aware sources with a pointer to `Invoke-LaneHealth.ps1`, preventing a second
+filesystem writer from duplicating composed executions.
 
 `ImplementationBaseline.Tests.ps1` runs in the core lane and invokes the real
 preflight in child PowerShell processes against isolated local Git repositories

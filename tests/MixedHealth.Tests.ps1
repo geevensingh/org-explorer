@@ -9,7 +9,8 @@ New-Item -ItemType Directory -Path $evidence -Force | Out-Null
 git init --bare --quiet $remote
 $global:MixedHealthFixture = @{
     run = @{ id = 71; run_attempt = 1; head_sha = 'a' * 40; path = '.github/workflows/ci.yml'
-        event = 'push'; head_branch = 'main'; status = 'completed'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
+        event = 'push'; head_branch = 'main'; status = 'completed'
+        repository = @{ id = 7 }; head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' } }
     lane = 'core'; evidence = $evidence
 }
 function gh {
@@ -20,6 +21,8 @@ function gh {
         $directory = $a[[Array]::IndexOf($a, '--dir') + 1]
         New-Item -ItemType Directory -Path $directory -Force | Out-Null
         Copy-Item (Join-Path $f.evidence '*') $directory
+    } elseif ($a[1] -cmatch '/git/commits/([0-9a-f]{40})$') {
+        @{ sha = $Matches[1]; parents = @(@{ sha = 'b' * 40 }, @{ sha = $f.run.head_sha }) } | ConvertTo-Json -Depth 5
     } elseif ($a[1] -cmatch '/git/trees/[0-9a-f]{40}\?recursive=1$') {
         @{ truncated = $false; tree = @() } | ConvertTo-Json -Depth 5
     } elseif ($a[1] -cmatch '/jobs\?') {
@@ -39,8 +42,16 @@ function Run-Observation([string]$Lane, [int]$Attempt, [switch]$Unqualified) {
     $f.run.event = if ($Unqualified) { 'pull_request' } else { 'push' }
     $f.run.head_branch = if ($Unqualified) { 'feature' } else { 'main' }
     $f.run.head_repository.full_name = if ($Unqualified) { 'attacker/fork' } else { 'geevensingh/org-explorer' }
+    $revision = $f.run.head_sha
+    if ($Unqualified) {
+        $revision = 'd' * 40
+        $f.run.pull_requests = @(@{ number = 42; head = @{ sha = $f.run.head_sha; repo = @{ id = 7 } }
+            base = @{ sha = 'b' * 40; repo = @{ id = 7 } } })
+        $f.run.referenced_workflows = @(@{ path = "geevensingh/org-explorer/.github/workflows/scale-verification.yml@$revision"
+            ref = 'refs/pull/42/merge'; sha = $revision })
+    }
     $steps = if ($Lane -ceq 'core') { Get-CoreHealthSteps } else { @('restore', 'test') }
-    @{ schemaVersion = 1; lane = $Lane; revision = $f.run.head_sha; runId = '71'; runAttempt = [string]$Attempt
+    @{ schemaVersion = 1; lane = $Lane; revision = $revision; runId = '71'; runAttempt = [string]$Attempt
         complete = $true; outcome = 'success'; executionSeconds = 120; targetSeconds = 300
         ceilingSeconds = if ($Lane -ceq 'core') { 300 } else { 660 }
         policyVersion = "$Lane-original-v1"; selector = if ($Lane -ceq 'core') { 'all' } else { 'Category!=Performance' }
@@ -88,3 +99,4 @@ try {
     Remove-Variable MixedHealthFixture -Scope Global
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }
+& "$PSScriptRoot\CiHealth.Tests.ps1"

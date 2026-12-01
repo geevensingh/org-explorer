@@ -99,8 +99,8 @@ function Assert-ScaleCleanupDisposition($Report, [string]$ExpectedPolicyVersion,
     if ($report.ContainsKey('verificationMode')) {
         throw 'Worker cleanup validation cannot use a collection verification mode.'
     }
-    if ($ExpectedPolicyVersion -ceq 'ci-timing-v4' -and $report.suite -cin @('non-ui-performance', 'ui-scale') -and
-        ($report.acceptancePolicyVersion -cne 'ci-timing-v4' -or !$report.ContainsKey('cleanup') -or
+    if ($ExpectedPolicyVersion -cin @('ci-timing-v4', 'ci-timing-v5') -and $report.suite -cin @('non-ui-performance', 'ui-scale') -and
+        ($report.acceptancePolicyVersion -cne $ExpectedPolicyVersion -or !$report.ContainsKey('cleanup') -or
             $report.cleanup.warning -isnot [bool] -or
             ($report.outcome -ceq 'success' -and ($report.verificationOutcome -cne 'success' -or
                 ($report.cleanup.outcome -cne 'success' -and !$report.cleanup.warning))))) {
@@ -111,9 +111,9 @@ function Assert-ScaleCleanupDisposition($Report, [string]$ExpectedPolicyVersion,
     $policy = Get-ApprovedTimingPolicy $ExpectedPolicyVersion
     $ceiling = if ($report.suite -ceq 'ui-scale' -and $report.worker -ceq 'prefix') { $policy.prefixSafetySeconds } else { $policy.tailSafetySeconds }
     $sourceVersion = Get-SourceTimingPolicyVersion $report.revision -Hosted
-    if ($ExpectedPolicyVersion -cne 'ci-timing-v4' -or
-        $sourceVersion -cne 'ci-timing-v4' -or
-        $report.acceptancePolicyVersion -cne 'ci-timing-v4' -or
+    if ($ExpectedPolicyVersion -cnotin @('ci-timing-v4', 'ci-timing-v5') -or
+        $sourceVersion -cne $ExpectedPolicyVersion -or
+        $report.acceptancePolicyVersion -cne $ExpectedPolicyVersion -or
         $report.verificationOutcome -cne 'success' -or $report.observedOutcome -cne 'success' -or
         $report.failure -or $report.trackedChanges -or $report.untrackedChanges -or $report.diagnosticOnly -or
         $report.cleanup.outcome -cne 'failure' -or $report.cleanup.phase -cne 'build-housekeeping' -or
@@ -211,7 +211,7 @@ function Complete-ScalePreparedCleanup([hashtable]$Report, [string]$Directory) {
     try {
         if ([DateTimeOffset]::UtcNow -ge $deadline) { throw 'Prepared cleanup exhausted its original execution budget.' }
         $Report.cleanup.attestation = Get-Content -LiteralPath (Join-Path $Directory "$($Report.runDirectory)\cleanup-attestation.json") -Raw
-        Assert-ScaleCleanupDisposition $Report ci-timing-v4 $Directory -DuringExecution
+        Assert-ScaleCleanupDisposition $Report $Report.acceptancePolicyVersion $Directory -DuringExecution
         if ([DateTimeOffset]::UtcNow -ge $deadline) { throw 'Cleanup verification exhausted its original execution budget.' }
         $Report.cleanup.warning = $true
         $Report.cleanup.authenticationSeconds =
@@ -254,7 +254,7 @@ function Read-VerifiedScaleSignature(
     if ($proof.repository -cne 'geevensingh/org-explorer' -or $proof.revision -cne $Revision -or
         $proof.runId -cne $RunId -or $proof.runAttempt -cne $RunAttempt -or $proof.nonce -cne $ExpectedNonce -or
         $WitnessNotAfter -lt $WitnessNotBefore -or
-        (Get-SourceTimingPolicyVersion $Revision -Hosted) -cne 'ci-timing-v4') {
+        (Get-SourceTimingPolicyVersion $Revision -Hosted) -cnotin @('ci-timing-v4', 'ci-timing-v5')) {
         throw 'Signed proof differs from independent expected source/run/nonce context.'
     }
     $context = Read-ScaleCleanupRunContext $RunId $RunAttempt
@@ -305,7 +305,7 @@ function Read-VerifiedScaleSignature(
             $certificate.sourceRepositoryDigest -cne $context.head_sha -or
             $certificate.runInvocationURI -cne "https://github.com/geevensingh/org-explorer/actions/runs/$RunId/attempts/$RunAttempt" -or
             $expectedSignerSha -cnotmatch '^[0-9a-f]{40}$' -or $certificate.buildSignerDigest -cne $expectedSignerSha -or
-            (Get-SourceTimingPolicyVersion $expectedSignerSha -Hosted) -cne 'ci-timing-v4') {
+            (Get-SourceTimingPolicyVersion $expectedSignerSha -Hosted) -cnotin @('ci-timing-v4', 'ci-timing-v5')) {
             throw 'Verified signing certificate is not the expected disposable worker/source/run context.'
         }
         $timestamps = @($verified[0].verificationResult.verifiedTimestamps)

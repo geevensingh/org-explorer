@@ -54,6 +54,10 @@ internal static partial class Program
                 return VerifyHostedCutoverContracts(executable, VerifyIndependentNoteLeaveContract);
             if (args.Length == 2 && args[1] == "--verify-import-recovery-admission")
                 return VerifyHostedCutoverContracts(executable, VerifyImportRecoveryAdmission);
+            if (args.Length == 2 && args[1] == "--verify-import-apply-observation")
+                return VerifyHostedCutoverContracts(executable, VerifyImportApplyObservation);
+            if (args.Length == 2 && args[1] == "--verify-import-apply-failure-cleanup")
+                return VerifyHostedCutoverContracts(executable, VerifyImportObservationFailureCleanup);
             if (args.Length == 2 && args[1] == "--verify-import-review")
                 return VerifyHostedCutoverContracts(executable, VerifyCompiledImportReview);
             if (args.Length == 2 && args[1] == "--verify-import-review-reused")
@@ -94,6 +98,7 @@ internal static partial class Program
             if (args.Length == 2 && args[1] == "--verify-xaml") return VerifyCompiledXaml(executable);
             if (args.Length == 2 && args[1] == "--verify-workspace-opening")
                 return VerifyCompiledXaml(executable, verifyWorkspaceOpening: true);
+            if (args.Length == 2 && args[1] == "--verify-profile-submission") return VerifyProfileSubmissionDeadline();
             if (args.Length == 2 && args[1] == "--verify-exit") return VerifyCompiledXaml(executable, verifyExit: true);
             if (args.Length == 2 && args[1] == "--verify-exit-host-startup")
                 return VerifyCompiledXaml(executable, verifyExitStartup: true);

@@ -14,6 +14,14 @@ $run = Invoke-HealthApi "actions/runs/$RunId/attempts/$RunAttempt"
 if ($run.id -ne $RunId -or $run.run_attempt -ne $RunAttempt -or
     $run.head_sha -cnotmatch '^[0-9a-f]{40}$' -or $run.path -cne '.github/workflows/ci.yml' -or
     $run.status -cne 'completed') { throw 'A completed exact CI run/attempt is required for filesystem observation.' }
+$readSource = {
+    param($Endpoint, $Paginate)
+    Invoke-HealthApi ($Endpoint -creplace "^repos/$FilesystemHealthRepository/", '')
+}
+$sourceRevision = Get-CiHealthSourceRevision $run
+if (Get-SourceCiAcceptanceVersion -Revision $sourceRevision -ReadApi $readSource) {
+    throw 'Retry-aware CI observations require Invoke-LaneHealth.ps1 so original executions and reused references cannot become duplicate filesystem samples. This legacy writer changed no history.'
+}
 $trusted = $run.event -ceq 'push' -and $run.head_branch -ceq 'main' -and
     $run.head_repository.full_name -ceq $FilesystemHealthRepository
 if ($Publish -and !$trusted) { throw 'Only authenticated main-push CI observations can write durable history.' }
@@ -44,7 +52,9 @@ if ($artifacts.Count -eq 1) {
         } else {
             $evidence.state = 'available'
             try {
-                $measurement = Get-FilesystemMeasurement $directory $run
+                $measurementRun = @{} + $run
+                $measurementRun.head_sha = $sourceRevision
+                $measurement = Get-FilesystemMeasurement $directory $measurementRun
                 $diagnostics += $measurement.diagnostics
             } catch {
                 $evidence.state = 'rejected'
@@ -77,7 +87,7 @@ if ($jobs[0].status -cne 'completed') {
 }
 $record = [ordered]@{
     schemaVersion = 1; repository = $FilesystemHealthRepository; lane = 'filesystem'
-    revision = $run.head_sha; runId = [string]$RunId; runAttempt = [string]$RunAttempt
+    revision = $sourceRevision; runId = [string]$RunId; runAttempt = [string]$RunAttempt
     authority = if ($trusted) { 'trusted-main-push' } else { 'untrusted-observation' }
     sourceEvent = $run.event; sourceBranch = $run.head_branch; sourceRepository = $run.head_repository.full_name
     workflowPath = $run.path; jobId = $jobs[0].id; jobStatus = $jobs[0].status

@@ -309,6 +309,7 @@ public partial class TeamNotesControl : UserControl
     {
         if (workflow is null) return;
         presentation.Show(workflow.TeamNotesView, workflow.CanEditLocalWorkspace && workflow.Compatibility.SupportsNoteEdits, HasRetainedDraft);
+        presentation.ShowAcceptedWriting(workflow, workflow.TeamNotesView);
         ((MainWindow?)Window.GetWindow(this))?.ShowViewPreferenceStatus();
         var notes = owner is null ? [] : workflow.GetTeamNotes(owner, true);
         var note = notes.FirstOrDefault(n => n.Id == selected);

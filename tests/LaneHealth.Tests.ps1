@@ -99,6 +99,10 @@ function gh {
             @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($policy)) } |
                 ConvertTo-Json; return
         }
+        '/git/commits/([0-9a-f]{40})$' {
+            @{ sha = $Matches[1]; parents = @(@{ sha = 'a' * 40 }, @{ sha = $global:LaneHealthFixture.run.head_sha }) } |
+                ConvertTo-Json -Depth 5; return
+        }
         '/actions/runs/(51|102)/attempts/[1-9][0-9]*$' { $global:LaneHealthFixture.run | ConvertTo-Json -Depth 10 -Compress; return }
         '/actions/runs/(51|102)/attempts/[1-9][0-9]*/jobs\?per_page=100$' {
             ConvertTo-Json -InputObject @(@{ jobs = $global:LaneHealthFixture.jobs }) -Depth 10 -Compress; return
@@ -201,7 +205,7 @@ function Test-OriginalNativeRetention {
                 'Current publication rewrote old255 bytes, failed because of old metadata, or upgraded a legacy reference.'
         }
         & "$currentRoot\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $currentFixture.prefix -TailDirectory $currentFixture.tail `
-            -ExpectedRevision $run.head_sha -RunId 51 -RunAttempt 2 -ExpectedPolicyVersion ci-timing-v4 `
+            -ExpectedRevision $run.head_sha -RunId 51 -RunAttempt 2 -ExpectedPolicyVersion ci-timing-v4 -ExpectedTypingVersion rich-note-original-v1 `
             -ResultsDirectory (Join-Path $fixture 'release255-union')
         . "$currentRoot\eng\Release.ps1"
         $nonUi = Join-Path $fixture 'release255-non-ui'
@@ -759,7 +763,7 @@ try {
     $union = Join-Path $fixture 'union'
     & "$root\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $rich.prefix -TailDirectory $rich.tail `
         -ExpectedRevision $run.head_sha -RunId 51 -RunAttempt 1 -ResultsDirectory $union `
-        -RequiredJobOutcomes @('success', 'success', 'success') -ExpectedPolicyVersion rich-scale-original-v1
+        -RequiredJobOutcomes @('success', 'success', 'success') -ExpectedPolicyVersion rich-scale-original-v1 -ExpectedTypingVersion rich-note-original-v1
     $performance = Join-Path $fixture 'performance'
     $ownedRun = 'run-' + ('e' * 32)
     New-Item -ItemType Directory -Path (Join-Path $performance $ownedRun) -Force | Out-Null
@@ -918,7 +922,7 @@ try {
     }
     $activeUnion = Join-Path $fixture 'active-union'
     & "$root\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $active.prefix -TailDirectory $active.tail `
-        -ExpectedRevision $run.head_sha -RunId 51 -RunAttempt 1 -ResultsDirectory $activeUnion -ExpectedPolicyVersion ci-timing-v2
+        -ExpectedRevision $run.head_sha -RunId 51 -RunAttempt 1 -ResultsDirectory $activeUnion -ExpectedPolicyVersion ci-timing-v2 -ExpectedTypingVersion rich-note-original-v1
     foreach ($item in @(@('ui-scale-prefix', $active.prefix), @('ui-scale-tail', $active.tail), @('ui-scale', $activeUnion))) {
         $destination = Join-Path $evidence "$($item[0])-$($run.head_sha)-51-1"
         Remove-Item -LiteralPath $destination -Recurse -Force
@@ -1075,9 +1079,15 @@ try {
     $run.event = 'pull_request'; $run.head_repository.full_name = 'attacker/fork'
     Rejects { Observe -Publish } 'A fork acquired authoritative history access.'
     $run.run_attempt = 5; $run.head_branch = 'feature'; $run.head_sha = '1' * 40; $coreJob.conclusion = 'success'
+    $mergeRevision = '3' * 40
+    $run.repository = @{ id = 7 }; $run.head_repository.id = 8
+    $run.pull_requests = @(@{ number = 42; head = @{ sha = $run.head_sha; repo = @{ id = 8 } }
+        base = @{ sha = 'a' * 40; repo = @{ id = 7 } } })
+    $run.referenced_workflows = @(@{ path = "geevensingh/org-explorer/.github/workflows/scale-verification.yml@$mergeRevision"
+        ref = 'refs/pull/42/merge'; sha = $mergeRevision })
     $fifthCore = Join-Path $evidence 'core-attempt-5'
     Copy-Item -LiteralPath $core -Destination $fifthCore -Recurse
-    $execution.revision = $run.head_sha; $execution.runAttempt = '5'; $execution.complete = $true
+    $execution.revision = $mergeRevision; $execution.runAttempt = '5'; $execution.complete = $true
     $execution.outcome = 'success'; $execution.executionSeconds = 120; $execution.finishedAt = '2026-11-25T10:02:40Z'
     $execution.baselineEligible = $true; $execution.comparisonInputEligible = $true
     $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $fifthCore 'execution.json')

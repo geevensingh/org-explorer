@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json;
 using System.Windows.Automation;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
@@ -533,6 +534,11 @@ internal static partial class Program
                 OpenImportView(window);
                 Set(window, "ImportPath", import);
             });
+            using var reviewedBatch = JsonDocument.Parse(File.ReadAllText(import));
+            var expected = new ReviewedManagerChange(ScaleFixture.Target, ScaleFixture.Email(11),
+                ScaleFixture.Email(12), reviewedBatch.RootElement.GetProperty("batchId").GetGuid(),
+                reviewedBatch.RootElement.GetProperty("observedAt").GetDateTimeOffset());
+            RequireUnappliedReviewedImport(fixture.Workspace, expected);
             ScaleFixture.Measure("UI-validated-refresh", () =>
             {
                 ScaleFixture.Measure("UI-import-preview", () =>
@@ -545,7 +551,23 @@ internal static partial class Program
                 ScaleFixture.Measure("UI-import-apply", () =>
                 {
                     Click(window, "ApplyImport");
-                    AwaitScale(() => Status(window).Contains("Import applied"));
+                    ControlObservation? applicationControls = null;
+                    ControlReadiness.AwaitAppliedImport(
+                        () =>
+                        {
+                            applicationControls = ControlObservation.Capture(window,
+                                "ApplyImport", "PreviewImport", "ImportPath");
+                            return new(applicationControls["ApplyImport"].Cached.IsEnabled,
+                                applicationControls["PreviewImport"].Cached.IsEnabled);
+                        },
+                        () =>
+                        {
+                            var controls = applicationControls ??
+                                throw new InvalidOperationException("Import completion has no current control observation.");
+                            return ReviewedImportApplied(() => Activity(window),
+                                () => Status(window), () => controls["ImportPath"].Cached.IsEnabled,
+                                fixture.Workspace, expected);
+                        }, AwaitScale);
                 });
                 ScaleFixture.Measure("UI-import-return", () =>
                 {

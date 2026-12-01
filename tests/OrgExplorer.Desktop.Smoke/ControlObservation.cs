@@ -16,12 +16,14 @@ internal static partial class Program
         }
 
         // Capture again after an action or on the next readiness poll; this is not a window-wide cache.
-        internal static ControlObservation Capture(AutomationElement window, params string[] ids)
+        internal static ControlObservation Capture(AutomationElement window, params string[] ids) =>
+            Capture(window, new CacheRequest { TreeScope = TreeScope.Element }, ids);
+
+        internal static ControlObservation Capture(AutomationElement window, CacheRequest request, params string[] ids)
         {
             var conditions = ids.Distinct(StringComparer.Ordinal)
                 .Select(id => (Condition)new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray();
             if (conditions.Length == 0) throw new ArgumentException("Supply the controls to observe.", nameof(ids));
-            var request = new CacheRequest { TreeScope = TreeScope.Element };
             foreach (var property in new[] { AutomationElement.AutomationIdProperty, AutomationElement.NameProperty,
                 AutomationElement.ControlTypeProperty, AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty,
                 AutomationElement.IsKeyboardFocusableProperty, AutomationElement.HasKeyboardFocusProperty,
