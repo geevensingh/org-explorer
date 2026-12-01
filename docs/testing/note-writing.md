@@ -58,6 +58,17 @@ boundary and on LocalSave-property/Workspace notifications; dirty debounce and
 unfinished/unknown work are not completed. Both scopes defer real notifications
 until after a successful public flush, including an observer installed only
 after completion, while retaining before-drain/deadline phase evidence.
+If the unchanged five-second drain times out while the original save is still
+active, these fixtures retain their view model/backend and held-call latches
+until that original public invocation returns or faults, rather than letting
+an outer `using` dispose the admitted writer. Genuinely idle fixtures still
+dispose immediately even when the expected semantic observation never signals.
+The original assertion and cleanup timeout remain primary/secondary evidence;
+retained ownership and late worker/disposal/report failures are explicit. Held
+public-save controls keep semantic completion false through the timeout, prove
+no disposal while held, then release that same accepted, refused or faulted call
+and await exactly one disposal. A faulted invocation never becomes semantic
+completion, successful writing or resolution of Stalled/Unknown.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,
