@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json;
 using System.Windows.Automation;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
@@ -533,6 +534,11 @@ internal static partial class Program
                 OpenImportView(window);
                 Set(window, "ImportPath", import);
             });
+            using var reviewedBatch = JsonDocument.Parse(File.ReadAllText(import));
+            var expected = new ReviewedManagerChange(ScaleFixture.Target, ScaleFixture.Email(11),
+                ScaleFixture.Email(12), reviewedBatch.RootElement.GetProperty("batchId").GetGuid(),
+                reviewedBatch.RootElement.GetProperty("observedAt").GetDateTimeOffset());
+            RequireUnappliedReviewedImport(fixture.Workspace, expected);
             ScaleFixture.Measure("UI-validated-refresh", () =>
             {
                 ScaleFixture.Measure("UI-import-preview", () =>
@@ -545,18 +551,22 @@ internal static partial class Program
                 ScaleFixture.Measure("UI-import-apply", () =>
                 {
                     Click(window, "ApplyImport");
+                    ControlObservation? applicationControls = null;
                     ControlReadiness.AwaitAppliedImport(
                         () =>
                         {
-                            var controls = ControlObservation.Capture(window, "ApplyImport", "PreviewImport");
-                            return new(controls["ApplyImport"].Cached.IsEnabled, controls["PreviewImport"].Cached.IsEnabled);
+                            applicationControls = ControlObservation.Capture(window,
+                                "ApplyImport", "PreviewImport", "ImportPath");
+                            return new(applicationControls["ApplyImport"].Cached.IsEnabled,
+                                applicationControls["PreviewImport"].Cached.IsEnabled);
                         },
                         () =>
                         {
-                            using var reopened = ApplicationWorkflow.CreateFileBacked();
-                            if (!reopened.OpenWorkspace(fixture.Workspace, WorkspaceOpenMode.ExistingOnly))
-                                throw new InvalidOperationException("Applied Import reopen failed: " + reopened.Status);
-                            return reopened.GetRelationships(ScaleFixture.Email(1000))?.Person.ManagerEmail == ScaleFixture.Email(12);
+                            var controls = applicationControls ??
+                                throw new InvalidOperationException("Import completion has no current control observation.");
+                            return ReviewedImportApplied(() => Activity(window),
+                                () => Status(window), () => controls["ImportPath"].Cached.IsEnabled,
+                                fixture.Workspace, expected);
                         }, AwaitScale);
                 });
                 ScaleFixture.Measure("UI-import-return", () =>
