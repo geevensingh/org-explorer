@@ -13,7 +13,7 @@ $workers = @(
     @{ worker = 'high-resolution-context'; lane = 'high-resolution'; key = 'context'; job = 'High-resolution Windows smoke (context)' }
 )
 function Assert([bool]$Condition, [string]$Reason) { if (!$Condition) { throw $Reason } }
-function Reset-Selection([int[]]$Origins = @(1, 1, 1, 1, 1, 1), [int]$Attempt = 1) {
+function Reset-Selection([int[]]$Origins = @(1, 1, 1, 1, 1, 1), [int]$Attempt = 1, [string]$ContractVersion = 'ci-retry-v1') {
     $script:attempt = $Attempt
     $script:dependencies = @{}
     $script:gateRun = @{
@@ -32,10 +32,24 @@ function Reset-Selection([int[]]$Origins = @(1, 1, 1, 1, 1, 1), [int]$Attempt = 
         }
         $id = [string](100 + 10 * $Origins[$i] + $i)
         $name = "$($worker.worker)-attempt-$($Origins[$i])"
-        $receipt = @{
-            schemaVersion = 1; contractVersion = 'ci-retry-v1'; worker = $worker.worker
-            repository = 'geevensingh/org-explorer'; revision = $revision; runId = '123'
-            producerAttempt = [string]$Origins[$i]; artifactId = $id; artifactName = $name
+        $receipt = if ($ContractVersion -ceq 'ci-two-tier-v2') {
+            $workerSelection = switch -CaseSensitive ($worker.worker) {
+                'core' { 'Category!=HigherTierGraph' }
+                'filesystem' { 'Category!=Performance' }
+                default { $worker.worker }
+            }
+            [ordered]@{
+                schemaVersion = 2; contractVersion = 'ci-two-tier-v2'; tier = 'lower-tier-ci'
+                worker = $worker.worker; selection = $workerSelection
+                repository = 'geevensingh/org-explorer'; revision = $revision; runId = '123'
+                producerAttempt = [string]$Origins[$i]; artifactId = $id; artifactName = $name
+            }
+        } else {
+            @{
+                schemaVersion = 1; contractVersion = $ContractVersion; worker = $worker.worker
+                repository = 'geevensingh/org-explorer'; revision = $revision; runId = '123'
+                producerAttempt = [string]$Origins[$i]; artifactId = $id; artifactName = $name
+            }
         }
         $prefix = if ($worker.key) { "$($worker.key)_" } else { '' }
         $dependencies[$worker.lane].outputs["${prefix}origin"] = [string]$Origins[$i]
@@ -126,6 +140,11 @@ try {
     git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Receipt-qualified source'
     if ($LASTEXITCODE) { throw 'CI source fixture setup failed.' }
     $revision = (git -C $source rev-parse HEAD).Trim()
+    '{"version":"ci-two-tier-v2"}' | Set-Content (Join-Path $source 'eng\ci-acceptance-policy.json')
+    Copy-Item "$PSScriptRoot\..\eng\core-timing-policy.json" (Join-Path $source 'eng')
+    git -C $source add --all
+    git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Two-tier acceptance source'
+    $twoTierRevision = (git -C $source rev-parse HEAD).Trim()
     '{"version":"unknown"}' | Set-Content (Join-Path $source 'eng\ci-acceptance-policy.json')
     git -C $source add --all
     git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Unknown future contract'
@@ -238,7 +257,8 @@ try {
         $output = Join-Path $root "$($worker.worker)-outputs.txt"
         $json = & "$PSScriptRoot\..\eng\Write-CiReceipt.ps1" -Worker $worker.worker `
             -Repository geevensingh/org-explorer -Revision $revision -RunId 123 `
-            -ProducerAttempt $origin -ExecutionAttempt $origin -ArtifactId $old.artifactId -OutputPath $output
+            -ProducerAttempt $origin -ExecutionAttempt $origin -ArtifactId $old.artifactId -OutputPath $output `
+            -SourceDirectory $source
         $dependencies[$worker.lane].outputs["${prefix}receipt"] = $json
         $key = if ($worker.key) { $worker.key } else { 'receipt' }
         Assert ((Get-Content $output -Raw).Trim() -ceq "$key=$json") 'Producer did not publish its distinct preserved receipt output.'
@@ -336,6 +356,102 @@ try {
 
     $currentRevision = $revision
     try {
+        # Reject ci-two-tier-v2 receipts presented to a historical ci-retry-v1 candidate.
+        Reset-Selection @(1, 1, 1, 1, 1, 1) 1 'ci-two-tier-v2'
+        $null = Assert-Refused 'receipt' core
+
+        # Exercise ci-two-tier-v2 source acceptance, real Write-CiReceipt.ps1, retries, and cross-tier/cross-contract refusals.
+        $revision = $twoTierRevision
+        foreach ($case in @(
+            @{ name = 'initial'; origins = @(1, 1, 1, 1, 1, 1); attempt = 1; ids = '112,113,114,115'; writeReceipts = $true },
+            @{ name = 'full rerun'; origins = @(2, 2, 2, 2, 2, 2); attempt = 2; ids = '122,123,124,125'; writeReceipts = $false },
+            @{ name = 'filesystem-only retry'; origins = @(1, 2, 1, 1, 1, 1); attempt = 2; ids = '112,113,114,115'; writeReceipts = $false },
+            @{ name = 'one native retry'; origins = @(1, 1, 2, 1, 1, 1); attempt = 2; ids = '122,113,114,115'; writeReceipts = $false },
+            @{ name = 'successive partial retries'; origins = @(1, 2, 3, 1, 4, 2); attempt = 4; ids = '132,113,144,125'; writeReceipts = $false },
+            @{ name = 'gate-only retry'; origins = @(1, 2, 3, 1, 4, 2); attempt = 5; ids = '132,113,144,125'; writeReceipts = $true }
+        )) {
+            Reset-Selection $case.origins $case.attempt 'ci-two-tier-v2'
+            if ($case.writeReceipts) {
+                foreach ($worker in $workers) {
+                    $prefix = if ($worker.key) { "$($worker.key)_" } else { '' }
+                    $origin = $dependencies[$worker.lane].outputs["${prefix}origin"]
+                    $old = $dependencies[$worker.lane].outputs["${prefix}receipt"] | ConvertFrom-Json -AsHashtable
+                    $output = Join-Path $root "v2-$($case.name.Replace(' ', '-'))-$($worker.worker)-outputs.txt"
+                    $json = & "$PSScriptRoot\..\eng\Write-CiReceipt.ps1" -Worker $worker.worker `
+                        -Repository geevensingh/org-explorer -Revision $revision -RunId 123 `
+                        -ProducerAttempt $origin -ExecutionAttempt $origin -ArtifactId $old.artifactId -OutputPath $output `
+                        -SourceDirectory $source
+                    $dependencies[$worker.lane].outputs["${prefix}receipt"] = $json
+                }
+            }
+            $selection = Invoke-Selection
+            Assert ($selection.accepted -and $selection.schemaVersion -eq 2 -and
+                $selection.contractVersion -ceq 'ci-two-tier-v2' -and
+                $selection.tier -ceq 'lower-tier-ci' -and
+                $selection.sourcePolicies.acceptance -ceq 'ci-two-tier-v2' -and
+                $selection.sourcePolicies.core -ceq 'core-goal-safety-v2' -and
+                $selection.selections.core -ceq 'Category!=HigherTierGraph' -and
+                $selection.selections.coreSelectionId -ceq 'lower-tier-core-v1' -and
+                $selection.selections.filesystem -ceq 'Category!=Performance' -and
+                $selection.selections.higherTierGraphExcluded -ceq 'Category=HigherTierGraph' -and
+                $selection.selections.higherTierGraphSelectionId -ceq 'higher-tier-graph-v1' -and
+                ($downloads -join ',') -ceq $case.ids) `
+                "Two-tier CI gate lost selection/policy bindings or retry semantics after $($case.name)."
+            Assert ($selection.workers[0].selection -ceq 'Category!=HigherTierGraph' -and
+                $selection.workers[1].selection -ceq 'Category!=Performance' -and
+                $selection.workers[2].selection -ceq 'desktop-people') `
+                "Two-tier worker selection provenance was lost after $($case.name)."
+        }
+
+        # Historical ci-retry-v1 receipts cannot be accepted for ci-two-tier-v2.
+        Reset-Selection @(1, 1, 1, 1, 1, 1) 1 'ci-retry-v1'
+        $null = Assert-Refused 'receipt' core
+        $null = Assert-Refused 'receipt' desktop-people
+
+        # Forged tier, old selection ('all'), higher-tier selection, wrong schemaVersion, or missing selection fail closed.
+        foreach ($tamper in @(
+            @{ worker = 'core'; lane = 'core'; key = ''; field = 'tier'; value = 'higher-tier-validation' },
+            @{ worker = 'core'; lane = 'core'; key = ''; field = 'selection'; value = 'all' },
+            @{ worker = 'core'; lane = 'core'; key = ''; field = 'selection'; value = 'Category=HigherTierGraph' },
+            @{ worker = 'core'; lane = 'core'; key = ''; field = 'schemaVersion'; value = 1 },
+            @{ worker = 'core'; lane = 'core'; key = ''; field = 'contractVersion'; value = 'ci-retry-v1' },
+            @{ worker = 'filesystem'; lane = 'filesystem'; key = ''; field = 'selection'; value = 'all' },
+            @{ worker = 'desktop-people'; lane = 'desktop'; key = 'people'; field = 'selection'; value = 'desktop-workspace' }
+        )) {
+            Reset-Selection @(1, 1, 1, 1, 1, 1) 1 'ci-two-tier-v2'
+            $prefix = if ($tamper.key) { "$($tamper.key)_" } else { '' }
+            $receipt = $dependencies[$tamper.lane].outputs["${prefix}receipt"] | ConvertFrom-Json -AsHashtable
+            $receipt[$tamper.field] = $tamper.value
+            $dependencies[$tamper.lane].outputs["${prefix}receipt"] = $receipt | ConvertTo-Json -Compress
+            $null = Assert-Refused 'receipt' $tamper.worker
+        }
+
+        # Core null artifactId remains accepted under ci-two-tier-v2 (no native raw-artifact gate on core).
+        Reset-Selection @(1, 1, 1, 1, 1, 1) 1 'ci-two-tier-v2'
+        $core = $dependencies.core.outputs.receipt | ConvertFrom-Json -AsHashtable
+        $core.artifactId = $null
+        $core.artifactName = $null
+        $dependencies.core.outputs.receipt = $core | ConvertTo-Json -Compress
+        $selection = Invoke-Selection
+        Assert ($selection.accepted -and $selection.workers[0].selection -ceq 'Category!=HigherTierGraph') `
+            'Two-tier core receipt introduced a native-style raw-artifact gate.'
+
+        # Newer failed worker still blocks under ci-two-tier-v2 despite earlier passing receipt.
+        Reset-Selection @(1, 1, 1, 1, 1, 1) 2 'ci-two-tier-v2'
+        $dependencies.core.result = 'failure'
+        $gateJobs[0].conclusion = 'failure'
+        $null = Assert-Refused 'Current worker did not succeed' core
+
+        # Write-CiReceipt refuses legacy source without acceptance contract.
+        $legacyReceiptOut = Join-Path $root 'legacy-receipt.txt'
+        $refused = $false
+        try {
+            & "$PSScriptRoot\..\eng\Write-CiReceipt.ps1" -Worker core -Repository geevensingh/org-explorer `
+                -Revision $legacyRevision -RunId 123 -ProducerAttempt 1 -ExecutionAttempt 1 -ArtifactId '' `
+                -OutputPath $legacyReceiptOut -SourceDirectory $source
+        } catch { $refused = $true }
+        Assert ($refused -and !(Test-Path $legacyReceiptOut)) 'Write-CiReceipt published a receipt for a legacy source without an acceptance contract.'
+
         $revision = $originalPolicyRevision
         Reset-Selection
         $null = Assert-Refused 'deadline' high-resolution-reading
@@ -347,7 +463,7 @@ try {
         Reset-Selection
         $null = Assert-Refused 'Unknown source CI acceptance contract' ''
     } finally { $revision = $currentRevision }
-    Write-Host 'PASS: real native completeness/deadline validators, PR merge provenance and source-qualified historical refusals remain effective.'
+    Write-Host 'PASS: two-tier selection receipts, real native completeness/deadline validators, PR merge provenance and source-qualified historical refusals remain effective.'
 } finally {
     $env:GITHUB_STEP_SUMMARY = $originalSummary
     Remove-Item -LiteralPath $root -Recurse -Force

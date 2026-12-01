@@ -27,12 +27,17 @@ $companionSteps = [System.Collections.Generic.List[object]]::new()
 $index = 0
 $artifactBuild = Join-Path $results 'build'
 $corePolicy = $null
+$coreAcceptancePolicy = $null
+$coreSelector = 'all'
 $desktopPolicy = $null
 $highResolutionPolicyVersion = 'high-resolution-original-v1'
 if ($Lane -ceq 'core') {
     $coreRevision = (& git rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Core policy source revision is unavailable.' }
     $corePolicy = Get-ApprovedCoreTimingPolicy (Get-SourceTimingPolicyVersion $coreRevision -Core)
+    $coreAcceptanceVersion = Get-SourceCiAcceptanceVersion -Revision $coreRevision -SourceDirectory $root
+    if ($coreAcceptanceVersion) { $coreAcceptancePolicy = Get-ApprovedCiAcceptancePolicy $coreAcceptanceVersion }
+    $coreSelector = Get-SourceCoreSelector -AcceptanceVersion $coreAcceptanceVersion
 }
 if ($Lane -in @('desktop', 'high-resolution')) {
     $desktopRevision = (& git rev-parse HEAD).Trim()
@@ -135,8 +140,11 @@ try {
         core {
             Invoke-BudgetedDotnet restore @('restore', 'tests\OrgExplorer.Core.Tests', '--locked-mode')
             $testResults = if ($CoreCapacityDiagnostic) { $results } else { '.ci-results\core' }
-            Invoke-BudgetedDotnet test @('test', 'tests\OrgExplorer.Core.Tests', '-c', 'Release', '--no-restore', '--logger', 'trx',
+            $coreTestArguments = @('test', 'tests\OrgExplorer.Core.Tests', '-c', 'Release', '--no-restore', '--logger', 'trx',
                 '--results-directory', $testResults)
+            if ($coreSelector -cne 'all') { $coreTestArguments += @('--filter', $coreSelector) }
+            Invoke-BudgetedDotnet test $coreTestArguments
+            Assert-LowerTierCoreTrxResults -Directory $results -ExpectedSelector $coreSelector
             Invoke-CoreContracts $root $results $artifactBuild $started $ceilingSeconds $steps
         }
         filesystem {
@@ -296,7 +304,7 @@ try {
         $outcome = if ($terminalBudgetFailure) { 'timed_out' } elseif ($complete) { 'success' } `
             elseif ($executionFailure -ceq 'The lane budget (including setup) is exhausted.' -or
                 @($steps | Where-Object { $_.outcome -ceq 'timed_out' }).Count) { 'timed_out' } else { 'failure' }
-        @{ schemaVersion = 1; lane = $Lane; revision = $executionRevision
+        $executionRecord = [ordered]@{ schemaVersion = 1; lane = $Lane; revision = $executionRevision
             runId = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }
             runAttempt = if ($env:GITHUB_RUN_ATTEMPT) { $env:GITHUB_RUN_ATTEMPT } else { 'local' }
             startedAt = $started.ToString('O'); finishedAt = [DateTimeOffset]::UtcNow.ToString('O')
@@ -304,10 +312,15 @@ try {
             outcome = if ($CoreCapacityDiagnostic) { "diagnostic_$outcome" } else { $outcome }
             observedComplete = $complete; diagnosticOnly = [bool]$CoreCapacityDiagnostic; error = $executionFailure
             policyVersion = if ($CoreCapacityDiagnostic) { 'core-capacity-diagnostic-v1' } elseif ($Lane -ceq 'core') { $corePolicy.version } else { "$Lane-original-v1" }
-            selector = if ($Lane -eq 'core') { 'all' } else { 'Category!=Performance' }
+            selector = if ($Lane -eq 'core') { $coreSelector } else { 'Category!=Performance' }
             ceilingSeconds = $ceilingSeconds; targetSeconds = 300; executionSeconds = $elapsed
             steps = @($steps.ToArray()); configuration = $configuration; configurationErrors = $configurationErrors
-        } | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $results 'execution.json')
+        }
+        if ($Lane -ceq 'core' -and $coreAcceptancePolicy -and $coreAcceptancePolicy.version -ceq 'ci-two-tier-v2') {
+            $executionRecord.acceptanceContract = $coreAcceptancePolicy.version
+            $executionRecord.selectionId = $coreAcceptancePolicy.coreSelectionId
+        }
+        $executionRecord | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $results 'execution.json')
     }
     Write-Host "Lane $Lane execution (setup/restore/build/tests/fixtures): $([Math]::Round($elapsed, 2)) seconds; target 300; ceiling $ceilingSeconds."
     if ($env:GITHUB_STEP_SUMMARY) {

@@ -89,5 +89,17 @@ if ($highPolicy.Count -ne 1 -or $highPolicy.version -cne 'high-resolution-headro
     $approvedHighPolicy.safetySeconds -ne 1800 -or $approvedHighPolicy.watchdogMinutes -ne 30) {
     throw 'The source marker and high-resolution runner/watchdog must describe the same temporary policy.'
 }
+$acceptancePolicyFile = Get-Content "$PSScriptRoot\..\eng\ci-acceptance-policy.json" -Raw | ConvertFrom-Json -AsHashtable
+$approvedAcceptance = Get-ApprovedCiAcceptancePolicy $acceptancePolicyFile.version
+if ($acceptancePolicyFile.Count -ne 1 -or $acceptancePolicyFile.version -cne 'ci-two-tier-v2' -or
+    $approvedAcceptance.coreSelector -cne 'Category!=HigherTierGraph' -or
+    $approvedAcceptance.coreSelectionId -cne 'lower-tier-core-v1' -or
+    $approvedAcceptance.filesystemSelector -cne 'Category!=Performance' -or
+    $approvedAcceptance.higherTierGraphSelector -cne 'Category=HigherTierGraph' -or
+    $approvedAcceptance.higherTierGraphSelectionId -cne 'higher-tier-graph-v1' -or
+    @($approvedAcceptance.higherTierGraphTests).Count -ne 1 -or
+    $approvedAcceptance.higherTierGraphTests[0] -cne 'OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap') {
+    throw 'The source CI acceptance policy marker must bind the disjoint two-tier core and higher-tier graph selections.'
+}
 & "$PSScriptRoot\CoreTimingPolicy.Tests.ps1"
 & "$PSScriptRoot\CiAcceptance.Tests.ps1"

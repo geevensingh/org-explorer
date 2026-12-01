@@ -10,7 +10,7 @@ try {
     $record = Get-Content -LiteralPath (Join-Path $results 'execution.json') -Raw | ConvertFrom-Json
     if ($record.complete -or !$record.diagnosticOnly -or $record.observedComplete -or
         $record.outcome -cne 'diagnostic_timed_out' -or $record.policyVersion -cne 'core-capacity-diagnostic-v1' -or
-        $record.targetSeconds -ne 300 -or $record.ceilingSeconds -ne 900 -or $record.selector -cne 'all') {
+        $record.targetSeconds -ne 300 -or $record.ceilingSeconds -ne 900 -or $record.selector -cne 'Category!=HigherTierGraph') {
         throw 'Capacity observation changed acceptance, selection or the original goal.'
     }
     $workflow = Get-Content -LiteralPath "$root\.github\workflows\ci.yml" -Raw

@@ -73,7 +73,7 @@ function Add-Artifact([string]$Id, [string]$Name) {
         workflow_run = @{ id = 51; repository_id = 7; head_repository_id = 7; head_sha = $run.head_sha }
     }
 }
-function Write-Selection([int[]]$Origins, [int]$Attempt, [int]$FailedWorker = -1) {
+function Write-Selection([int[]]$Origins, [int]$Attempt, [int]$FailedWorker = -1, [string]$ContractVersion = 'ci-retry-v1') {
     $run.run_attempt = $Attempt
     $dependencies = @{}
     for ($i = 0; $i -lt $workers.Count; $i++) {
@@ -83,12 +83,28 @@ function Write-Selection([int[]]$Origins, [int]$Attempt, [int]$FailedWorker = -1
         }
         $prefix = if ($worker.partition) { "$($worker.partition)_" } else { '' }
         $dependencies[$worker.lane].outputs["${prefix}origin"] = [string]$Origins[$i]
-        $dependencies[$worker.lane].outputs["${prefix}receipt"] = @{
-            schemaVersion = 1; contractVersion = 'ci-retry-v1'; worker = $worker.worker
-            repository = 'geevensingh/org-explorer'; revision = $revision; runId = '51'
-            producerAttempt = [string]$Origins[$i]; artifactId = [string](200 + $i + 10 * $Origins[$i])
-            artifactName = "$($worker.worker)-attempt-$($Origins[$i])"
-        } | ConvertTo-Json -Compress
+        $receipt = if ($ContractVersion -ceq 'ci-two-tier-v2') {
+            $workerSelection = switch -CaseSensitive ($worker.worker) {
+                'core' { 'Category!=HigherTierGraph' }
+                'filesystem' { 'Category!=Performance' }
+                default { $worker.worker }
+            }
+            [ordered]@{
+                schemaVersion = 2; contractVersion = 'ci-two-tier-v2'; tier = 'lower-tier-ci'
+                worker = $worker.worker; selection = $workerSelection
+                repository = 'geevensingh/org-explorer'; revision = $revision; runId = '51'
+                producerAttempt = [string]$Origins[$i]; artifactId = [string](200 + $i + 10 * $Origins[$i])
+                artifactName = "$($worker.worker)-attempt-$($Origins[$i])"
+            }
+        } else {
+            @{
+                schemaVersion = 1; contractVersion = $ContractVersion; worker = $worker.worker
+                repository = 'geevensingh/org-explorer'; revision = $revision; runId = '51'
+                producerAttempt = [string]$Origins[$i]; artifactId = [string](200 + $i + 10 * $Origins[$i])
+                artifactName = "$($worker.worker)-attempt-$($Origins[$i])"
+            }
+        }
+        $dependencies[$worker.lane].outputs["${prefix}receipt"] = $receipt | ConvertTo-Json -Compress
     }
     if ($FailedWorker -ge 0) {
         $worker = $workers[$FailedWorker]
@@ -609,7 +625,121 @@ try {
     Assert ($legacyCore.validation -ceq 'success' -and $legacyCore.measurements.executionSeconds -eq 125 -and
         @($legacy.records | Where-Object recordType -CEQ 'ci-worker-reference').Count -eq 0) `
         'Historical source lost its original same-attempt measurement rules.'
-    Write-Host 'PASS: retry observation contracts.'
+
+    # Exercise ci-two-tier-v2 observation, non-sample reuse references, cross-tier/cross-contract refusals, and legacy-writer refusal.
+    New-Item -ItemType Directory -Path (Join-Path $source 'eng') -Force | Out-Null
+    '{"version":"ci-two-tier-v2"}' | Set-Content (Join-Path $source 'eng\ci-acceptance-policy.json')
+    git -C $source add .
+    git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Two-tier CI health source'
+    $twoTierRevision = (git -C $source rev-parse HEAD).Trim()
+    $twoTierRemote = Join-Path $fixture 'two-tier-history.git'
+    git init --bare --quiet $twoTierRemote
+    $ordinaryRevision = $revision; $ordinaryRemote = $remote
+    try {
+        $revision = $twoTierRevision; $run.head_sha = $twoTierRevision; $remote = $twoTierRemote
+        for ($i = 0; $i -lt 6; $i++) {
+            New-Execution $i 20 118
+            if ($i -eq 0) {
+                $corePath = Join-Path $uploads 'core-attempt-20\execution.json'
+                $coreExec = Get-Content $corePath -Raw | ConvertFrom-Json -AsHashtable
+                $coreExec.selector = 'Category!=HigherTierGraph'
+                $coreExec.acceptanceContract = 'ci-two-tier-v2'
+                $coreExec.selectionId = 'lower-tier-core-v1'
+                $coreExec | ConvertTo-Json -Depth 12 | Set-Content $corePath
+            }
+        }
+        Write-Selection @(20, 20, 20, 20, 20, 20) 20 -ContractVersion 'ci-two-tier-v2'
+        $v2Initial = Observe -Publish
+        $v2Core = @($v2Initial.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+        Assert ($v2Core.validation -ceq 'success' -and $v2Core.selector -ceq 'Category!=HigherTierGraph' -and
+            $v2Core.executionOrigin.contractVersion -ceq 'ci-two-tier-v2' -and $v2Core.executionOrigin.state -ceq 'new') `
+            "Two-tier initial observation lost core selector or v2 contract provenance: $($v2Core | ConvertTo-Json -Depth 8 -Compress)"
+
+        # Gate-only retry under ci-two-tier-v2: reused workers emit references, never new timing samples or cohort executions.
+        foreach ($job in $jobs) { $job.id += 2000; $job.run_attempt = 21 }
+        Write-Selection @(20, 20, 20, 20, 20, 20) 21 -ContractVersion 'ci-two-tier-v2'
+        $v2Reused = Observe -Publish
+        $v2Refs = @($v2Reused.records | Where-Object { $_.recordType -ceq 'ci-worker-reference' })
+        Assert ($v2Refs.Count -eq 6) "Two-tier gate-only retry did not emit six non-measurement references."
+        $v2CoreRef = @($v2Refs | Where-Object { $_.worker -ceq 'core' })[0]
+        Assert ($v2CoreRef.contractVersion -ceq 'ci-two-tier-v2' -and $v2CoreRef.tier -ceq 'lower-tier-ci' -and
+            $v2CoreRef.selection -ceq 'Category!=HigherTierGraph' -and
+            !$v2CoreRef.baselineEligible -and !$v2CoreRef.comparisonInputEligible -and $null -eq $v2CoreRef.measurements -and
+            $v2CoreRef.originalObservation.path -ceq 'lanes/51/20/core.json' -and
+            $v2CoreRef.originalObservation.state -ceq 'retained') `
+            'Two-tier reused worker reference lost tier/selection provenance or acquired measurement/cohort authority.'
+
+        # Partial retry re-executing core counts only actual executions, not the reused reference.
+        New-Execution 0 22 135
+        $core22Path = Join-Path $uploads 'core-attempt-22\execution.json'
+        $core22 = Get-Content $core22Path -Raw | ConvertFrom-Json -AsHashtable
+        $core22.selector = 'Category!=HigherTierGraph'
+        $core22.acceptanceContract = 'ci-two-tier-v2'
+        $core22.selectionId = 'lower-tier-core-v1'
+        $core22 | ConvertTo-Json -Depth 12 | Set-Content $core22Path
+        Write-Selection @(22, 20, 20, 20, 20, 20) 22 -ContractVersion 'ci-two-tier-v2'
+        $v2Partial = Observe -Publish
+        $v2Core22 = @($v2Partial.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+        Assert ($v2Core22.validation -ceq 'success' -and $v2Core22.reliability.attempts -eq 2 -and
+            $v2Core22.reliability.success -eq 2 -and $v2Core22.selector -ceq 'Category!=HigherTierGraph' -and
+            @($v2Partial.records | Where-Object recordType -CEQ 'ci-worker-reference').Count -eq 5) `
+            'Two-tier partial retry counted a reused worker as an execution or lost five sibling references.'
+
+        # Public history reader validates v2 records and references cleanly.
+        $v2History = Open-HealthHistory (Join-Path $fixture 'v2-reader.git') $twoTierRemote -AllowLocalFixture `
+            -RecordTypes (Get-LaneHealthRecordTypes)
+        Assert (@($v2History.records | Where-Object { $_.Contains('recordType') -and $_.recordType -ceq 'ci-worker-reference' -and $_.contractVersion -ceq 'ci-two-tier-v2' }).Count -eq 11) `
+            'Public history reader failed to validate ci-two-tier-v2 non-measurement references.'
+
+        # Tampered selection.json (relabelled v1 contract or old core selector='all') fails closed in CiHealth.
+        $v2SelPath = Join-Path $uploads 'ci-selection-attempt-21\selection.json'
+        $v2SelText = Get-Content $v2SelPath -Raw
+        try {
+            $run.run_attempt = 21
+            foreach ($tamper in @(
+                { $doc.schemaVersion = 1; $doc.contractVersion = 'ci-retry-v1' },
+                { $doc.tier = 'higher-tier-validation' },
+                { $doc.selections.core = 'all' },
+                { $doc.workers[0].selection = 'all' }
+            )) {
+                $doc = $v2SelText | ConvertFrom-Json -AsHashtable
+                & $tamper
+                $doc | ConvertTo-Json -Depth 12 | Set-Content $v2SelPath
+                $refusedObs = Observe
+                $refusedCore = @($refusedObs.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+                Assert ($refusedCore.validation -ceq 'incomplete' -and $null -eq $refusedCore.measurements -and
+                    $null -eq $refusedCore.hosted.seconds -and $refusedCore.executionOrigin.state -ceq 'unverified') `
+                    'Cross-tier or relabelled selection provenance was accepted by CiHealth.'
+            }
+        } finally { $v2SelText | Set-Content $v2SelPath }
+
+        # Relabelled core artifact (selector='all' or TRX containing moved test) fails closed in Invoke-LaneHealth.
+        $run.run_attempt = 22
+        $origCore22 = Get-Content $core22Path -Raw
+        try {
+            $badCore22 = $origCore22 | ConvertFrom-Json -AsHashtable
+            $badCore22.selector = 'all'
+            $badCore22 | ConvertTo-Json -Depth 12 | Set-Content $core22Path
+            $badObs = Observe
+            $badCoreRec = @($badObs.records | Where-Object { $_.Contains('lane') -and $_.lane -ceq 'core' })[0]
+            Assert ($badCoreRec.validation -ceq 'incomplete' -and $badCoreRec.evidence.state -ceq 'rejected' -and $null -eq $badCoreRec.measurements) `
+                'Old selector=all core artifact was accepted as a valid ci-two-tier-v2 observation.'
+        } finally { $origCore22 | Set-Content $core22Path }
+
+        # Legacy Invoke-FilesystemHealth refuses ci-two-tier-v2 source.
+        $v2Tip = git --git-dir=$twoTierRemote rev-parse refs/heads/ci-health-data
+        $legacyV2Failure = $null
+        try {
+            & "$root\eng\Invoke-FilesystemHealth.ps1" -RunId 51 -RunAttempt 22 -HistoryRemote $twoTierRemote -AllowLocalFixture `
+                -WorkingDirectory (Join-Path $fixture 'legacy-v2-writer') -Publish
+        } catch { $legacyV2Failure = $_.Exception.Message }
+        Assert ($legacyV2Failure -clike '*Invoke-LaneHealth.ps1*' -and
+            (git --git-dir=$twoTierRemote rev-parse refs/heads/ci-health-data) -ceq $v2Tip) `
+            'Legacy filesystem writer accepted a ci-two-tier-v2 run.'
+    } finally {
+        $revision = $ordinaryRevision; $run.head_sha = $ordinaryRevision; $remote = $ordinaryRemote
+    }
+    Write-Host 'PASS: retry and two-tier observation contracts.'
 } finally {
     Remove-Item Function:\gh
     Remove-Item -LiteralPath $fixture -Recurse -Force

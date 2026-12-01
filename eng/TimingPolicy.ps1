@@ -1,3 +1,9 @@
+$LowerTierCoreFilter = 'Category!=HigherTierGraph'
+$HigherTierGraphFilter = 'Category=HigherTierGraph'
+$HigherTierGraphTests = @(
+    'OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap'
+)
+
 function Get-SourcePolicyText {
     param(
         [Parameter(Mandatory)][string]$Revision,
@@ -554,4 +560,134 @@ function Format-TimingPolicyPreview($Preview) {
         $lines += 'Selected serious-relative gates also require BOTH median increase >=20% and >=100ms product latency or >=30s whole execution, inclusive. Missing/zero reference median cannot establish percentage significance.'
     }
     return $lines -join "`n"
+}
+
+function Get-ApprovedCiAcceptancePolicy([string]$Version) {
+    switch -CaseSensitive ($Version) {
+        'ci-retry-v1' {
+            return @{
+                version = 'ci-retry-v1'
+                tier = 'lower-tier-ci'
+                receiptSchemaVersion = 1
+                selectionSchemaVersion = 1
+                coreSelector = 'all'
+                coreSelectionId = 'core-all-v1'
+                filesystemSelector = 'Category!=Performance'
+                higherTierGraphSelector = $null
+                higherTierGraphSelectionId = $null
+                higherTierGraphTests = @()
+            }
+        }
+        'ci-two-tier-v2' {
+            return @{
+                version = 'ci-two-tier-v2'
+                tier = 'lower-tier-ci'
+                receiptSchemaVersion = 2
+                selectionSchemaVersion = 2
+                coreSelector = $LowerTierCoreFilter
+                coreSelectionId = 'lower-tier-core-v1'
+                filesystemSelector = 'Category!=Performance'
+                higherTierGraphSelector = $HigherTierGraphFilter
+                higherTierGraphSelectionId = 'higher-tier-graph-v1'
+                higherTierGraphTests = @($HigherTierGraphTests)
+            }
+        }
+        default { throw 'Unknown source CI acceptance contract.' }
+    }
+}
+
+function Get-SourceCiAcceptanceVersion {
+    param(
+        [Parameter(Mandatory)][string]$Revision,
+        [string]$SourceDirectory = (Split-Path $PSScriptRoot -Parent),
+        [string]$GitDirectory,
+        [switch]$Hosted,
+        [scriptblock]$ReadApi,
+        [string]$Repository = 'geevensingh/org-explorer'
+    )
+    if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Cannot authenticate candidate source revision for CI acceptance.' }
+    if ($Hosted -and !$ReadApi) {
+        $ReadApi = { param($Endpoint, $Paginate) Invoke-HealthApi ($Endpoint -creplace "^repos/$Repository/", '') }
+    }
+    $text = Get-SourcePolicyText -Revision $Revision -Path 'eng/ci-acceptance-policy.json' `
+        -GitDirectory $GitDirectory -SourceDirectory $SourceDirectory -ReadApi $ReadApi -Repository $Repository
+    if ($null -eq $text) { return $null }
+    $policy = $text | ConvertFrom-Json -AsHashtable
+    if ($policy.Count -ne 1 -or $policy.version -isnot [string] -or
+        $policy.version -cnotin @('ci-retry-v1', 'ci-two-tier-v2')) {
+        throw 'Unknown source CI acceptance contract.'
+    }
+    return $policy.version
+}
+
+function Get-SourceCoreSelector([AllowNull()][AllowEmptyString()][string]$AcceptanceVersion) {
+    if ([string]::IsNullOrEmpty($AcceptanceVersion)) { return 'all' }
+    return (Get-ApprovedCiAcceptancePolicy $AcceptanceVersion).coreSelector
+}
+
+function Get-LowerTierWorkerSelection([Parameter(Mandatory)][string]$PolicyVersion, [Parameter(Mandatory)][string]$Worker) {
+    $policy = Get-ApprovedCiAcceptancePolicy $PolicyVersion
+    switch -CaseSensitive ($Worker) {
+        'core' { return $policy.coreSelector }
+        'filesystem' { return $policy.filesystemSelector }
+        'desktop-people' { return 'desktop-people' }
+        'desktop-workspace' { return 'desktop-workspace' }
+        'high-resolution-reading' { return 'high-resolution-reading' }
+        'high-resolution-context' { return 'high-resolution-context' }
+        default { throw "Unsupported lower-tier CI worker: $Worker." }
+    }
+}
+
+function Read-TierTrxResults([Parameter(Mandatory)][string]$Directory, [string]$Label = 'TRX') {
+    $files = @(Get-ChildItem -LiteralPath $Directory -Filter '*.trx' -File)
+    if ($files.Count -ne 1) { throw "Expected exactly one fresh $Label TRX result." }
+    $settings = [Xml.XmlReaderSettings]::new()
+    $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $reader = [Xml.XmlReader]::Create($files[0].FullName, $settings)
+    try { $xml = [xml]::new(); $xml.Load($reader) } finally { $reader.Dispose() }
+    $testRun = $xml.DocumentElement
+    if ($null -eq $testRun -or $testRun.LocalName -cne 'TestRun') { throw "Invalid $Label TRX document." }
+    $summaryNode = $testRun.SelectSingleNode('*[local-name()="ResultSummary"]')
+    $countersNode = if ($summaryNode) { $summaryNode.SelectSingleNode('*[local-name()="Counters"]') } else { $null }
+    if ($null -eq $summaryNode -or $null -eq $countersNode) { throw "Missing $Label TRX summary or counters." }
+    $counters = @{}
+    foreach ($name in @('total', 'executed', 'passed', 'failed', 'notExecuted')) {
+        $text = $countersNode.GetAttribute($name)
+        if ($text -cnotmatch '^(0|[1-9][0-9]*)\z') { throw "Invalid $Label TRX counter: $name." }
+        $counters[$name] = [long]$text
+    }
+    $resultNodes = @($testRun.SelectNodes('*[local-name()="Results"]/*[local-name()="UnitTestResult"]'))
+    $results = @($resultNodes | ForEach-Object {
+        @{ testName = $_.GetAttribute('testName'); outcome = $_.GetAttribute('outcome') }
+    })
+    return @{
+        file = $files[0].FullName
+        summary = $summaryNode.GetAttribute('outcome')
+        counters = $counters
+        results = $results
+    }
+}
+
+function Assert-LowerTierCoreTrxExclusion([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string]$ExpectedSelector) {
+    if ($ExpectedSelector -cne $LowerTierCoreFilter) { return }
+    $trx = Read-TierTrxResults -Directory $Directory -Label 'lower-tier core'
+    foreach ($result in $trx.results) {
+        if ($HigherTierGraphTests -ccontains $result.testName) {
+            throw "Lower-tier core TRX executed a higher-tier graph test: $($result.testName)"
+        }
+    }
+}
+
+function Assert-LowerTierCoreTrxResults([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string]$ExpectedSelector) {
+    $trx = Read-TierTrxResults -Directory $Directory -Label 'lower-tier core'
+    $c = $trx.counters
+    if ($trx.summary -cne 'Completed' -or $c.total -le 0 -or
+        $c.executed -ne $c.total -or $c.passed -ne $c.total -or
+        $c.failed -ne 0 -or $c.notExecuted -ne 0 -or
+        $trx.results.Count -ne $c.total -or
+        @($trx.results | Where-Object { $_.outcome -cne 'Passed' }).Count -ne 0) {
+        throw 'Lower-tier core execution was failed, skipped, missing or incomplete.'
+    }
+    Assert-LowerTierCoreTrxExclusion -Directory $Directory -ExpectedSelector $ExpectedSelector
 }

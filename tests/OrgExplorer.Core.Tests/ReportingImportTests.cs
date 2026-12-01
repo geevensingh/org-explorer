@@ -623,6 +623,7 @@ public class ReportingImportTests
     }
 
     [Fact]
+    [Trait("Category", "HigherTierGraph")]
     public void Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap()
     {
         var app = Open();
