@@ -345,7 +345,7 @@ public sealed partial class ApplicationWorkflow
                 canInitialize)
             {
                 revision = committedRevision;
-                if (ReconcileLocalWriteEvidence())
+                if (ReconcileLocalWriteEvidence(onFailure: failure => preparationFailure ??= failure))
                 {
                     using var connection = OpenLocalConnection();
                     using var transaction = connection.BeginTransaction();
@@ -375,7 +375,7 @@ public sealed partial class ApplicationWorkflow
             else if (localSnapshotFormat == 1 && canInitialize)
             {
                 revision = committedRevision;
-                if (ReconcileLocalWriteEvidence())
+                if (ReconcileLocalWriteEvidence(onFailure: failure => preparationFailure ??= failure))
                     committedRevision = InitializeLocalFavoriteOrder(loadedFavorites, committedRevision, loaded);
             }
         }
@@ -383,7 +383,7 @@ public sealed partial class ApplicationWorkflow
             !LocalSave.HasUnresolvedOutcome && committedRevision == initializationRevision)
         {
             if (cancellationToken.IsCancellationRequested) throw;
-            preparationFailure = error;
+            preparationFailure ??= error;
             LocalStorageFailed(error);
             loadedFavorites ??= InitialFavoriteOrder(loaded.Values);
             canInitialize = false;
@@ -416,7 +416,7 @@ public sealed partial class ApplicationWorkflow
 
         bool ReconcileOpeningWriteEvidence()
         {
-            try { return ReconcileLocalWriteEvidence(cancellationToken); }
+            try { return ReconcileLocalWriteEvidence(cancellationToken, failure => preparationFailure ??= failure); }
             catch (OperationCanceledException ex) when (ex.CancellationToken == cancellationToken &&
                 cancellationToken.IsCancellationRequested)
             {

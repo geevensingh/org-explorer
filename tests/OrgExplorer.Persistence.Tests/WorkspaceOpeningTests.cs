@@ -364,6 +364,88 @@ public sealed class WorkspaceOpeningTests : IDisposable
         Assert.Empty(Directory.GetFiles(folder, "local-write-*.json"));
     }
 
+    [Fact]
+    public async Task Cancel_after_receipt_reconciliation_failure_with_healthy_WAL_preserves_failure_and_allows_retry()
+    {
+        var folder = Path.Combine(root, "receipt-fail-then-cancel");
+        WorkspaceFixtures.CopyCurrent(folder);
+        string currentRevision;
+        using (var fixture = new SqliteConnection($"Data Source={Path.Combine(folder, "workspace.sqlite")};Pooling=False"))
+        {
+            fixture.Open();
+            using var command = fixture.CreateCommand();
+            command.CommandText = "SELECT revision FROM workspace WHERE singleton=1;";
+            currentRevision = Assert.IsType<string>(command.ExecuteScalar());
+        }
+        var corruptReceipt = Path.Combine(folder, "local-write-ffffffffffffffffffffffffffffffff.json");
+        File.WriteAllText(corruptReceipt, "corrupt local write receipt");
+        var validId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var validReceipt = Path.Combine(folder, $"local-write-{validId:N}.json");
+        var validJson = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            format = 1,
+            id = validId,
+            baseRevision = currentRevision,
+            nextRevision = Guid.NewGuid().ToString("D")
+        });
+
+        using var observer = new ReconcileFailureThenCancelObserver(validReceipt, validJson);
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(fileObserver: observer));
+        var open = Task.Run(() => app.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
+        try
+        {
+            await observer.SecondPassEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(WorkspaceOpeningStep.Preparing, app.Opening!.Step);
+            Assert.True(app.CancelWorkspaceOpening(app.Opening.AttemptId));
+            observer.Release.Set();
+            Assert.False(await open);
+            Assert.Equal(WorkspaceOpeningOutcome.Failed, app.Opening!.Outcome);
+            Assert.Contains("could not be opened", app.Opening.FailureReason);
+            Assert.NotNull(app.Opening.TechnicalDetails);
+            Assert.True(app.CanSafelyClose);
+            Assert.Null(app.LocalSaveError);
+        }
+        finally
+        {
+            observer.Release.Set();
+            await open;
+        }
+
+        File.Delete(corruptReceipt);
+        Assert.True(app.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), app.Status);
+        Assert.Equal(WorkspaceOpeningOutcome.Ready, app.Opening!.Outcome);
+        Assert.True(app.IsWorkspaceCurrent);
+        Assert.True(app.CanEditLocalWorkspace);
+        Assert.Equal(5, app.People.Count);
+        Assert.Empty(Directory.GetFiles(folder, "local-write-*.json"));
+    }
+
+    private sealed class ReconcileFailureThenCancelObserver(string validReceiptPath, string validReceiptJson)
+        : IWorkspaceFileObserver, IDisposable
+    {
+        private bool firstFailureSeen;
+        public TaskCompletionSource SecondPassEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim Release { get; } = new();
+        public void Observe(WorkspaceFileEffect effect) { }
+        public void ObservePhase(WorkspaceStoragePhase phase)
+        {
+            if (phase.Name != "local-write-reconcile") return;
+            if (!firstFailureSeen && phase.Kind == WorkspaceStoragePhaseKind.Failed)
+            {
+                firstFailureSeen = true;
+                File.WriteAllText(validReceiptPath, validReceiptJson);
+                return;
+            }
+            if (firstFailureSeen && phase.Kind == WorkspaceStoragePhaseKind.Begin)
+            {
+                SecondPassEntered.TrySetResult();
+                if (!Release.Wait(TimeSpan.FromSeconds(20)))
+                    throw new TimeoutException("Second reconciliation pass was not released.");
+            }
+        }
+        public void Dispose() => Release.Dispose();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
