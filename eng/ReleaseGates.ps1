@@ -61,7 +61,7 @@ function Assert-ReleaseVerification(
             Assert-PerformanceResults $run
         }
     }
-    if ($ExpectedPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')) {
+    if ($ExpectedPolicyVersion -cin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) {
         $evaluations = @()
         $union = Get-Content (Join-Path $UiScaleDirectory 'result.json') -Raw | ConvertFrom-Json
         $owned = Join-Path $UiScaleDirectory $union.runDirectory
@@ -76,7 +76,7 @@ function Assert-ReleaseVerification(
                         samples = $note.localDurability.samplesMs; budgetMs = 1500; goalMs = 1000 }
                 }
             }
-            if ($ExpectedPolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4')) {
+            if ($ExpectedPolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) {
                 $phase = if ($worker -ceq 'prefix') { 'background-export' } else { 'normal-executable' }
                 $scenario = if ($worker -ceq 'prefix') { 'scale-mutation-save-prefix' } else { 'scale-mutation-delivery-tail' }
                 $profile = Get-Content (Join-Path $result.run "$scenario-ui-sqlite-rich-profile-latency-$phase.json") -Raw |

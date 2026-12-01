@@ -1,4 +1,30 @@
-# Timing policy: ci-timing-v4
+# Timing policy: ci-timing-v5
+
+## Request-scoped native note receipt
+
+V5 changes only the rich native note acknowledgment semantics, not timing
+thresholds, execution budgets, input schedules or scenario/sample matrices.
+The owner approved native observation of immutable accepted writing independently
+of newer Pending generations. Exact scope/owner/note/title and one known
+submitted payload covering the first request must match the scoped accepted
+Basis fingerprint delivered by WPF. Visible Pending/error feedback remains
+truthful and unchanged; optimistic text, unknown/failed first saves and stale
+receipt reuse cannot acknowledge. Final fresh complete-store exact latest-writing
+and owner/wrong-owner verification remains mandatory for every sample.
+
+`eng/timing-policy.json` binds v5 to its source revision. Earlier v4 and other
+records retain their original source contracts and verdicts, including failures;
+artifact metadata cannot upgrade them. V5 inherits v4's signed housekeeping
+policy and v3's1000ms goal/1500ms inclusive rich-profile ceiling unchanged.
+Its native note1000ms goal/1500ms ceiling and during-typing requirement are also
+unchanged. Comparison/reference identity includes the new policy version.
+Local real-store/compiled-control regressions establish provenance and races,
+not native rendering or complete candidate acceptance. Exact-candidate hosted
+CI and prefix/actual-snapshot/tail verification remain separate delivery evidence.
+See [the native contract](testing/scale-verification.md#independent-reopen-and-latency-boundaries)
+and [its regressions](testing/note-writing.md#commit-acknowledgment-and-cancellation).
+
+## Retained v4 status and contracts
 
 **Status:** v2/v3 remain integrated with their original verdicts.
 #164's source-bound v4 housekeeping policy is under public-contract verification.

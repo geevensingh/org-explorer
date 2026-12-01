@@ -229,6 +229,7 @@ public partial class PersonNotesControl : UserControl
     {
         if (workflow is null) return;
         presentation.Show(workflow.PersonNotesView, workflow.CanEditLocalWorkspace && workflow.Compatibility.SupportsNoteEdits, HasRetainedDraft);
+        presentation.ShowAcceptedWriting(workflow, workflow.PersonNotesView);
         ((MainWindow?)Window.GetWindow(this))?.ShowViewPreferenceStatus();
     }
 

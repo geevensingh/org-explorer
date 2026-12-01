@@ -7,7 +7,7 @@ function Get-TimingLane([string]$Lane) {
 }
 
 function Get-ApprovedTimingPolicy(
-    [ValidateSet('rich-scale-original-v1', 'ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')][string]$Version = 'ci-timing-v2') {
+    [ValidateSet('rich-scale-original-v1', 'ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')][string]$Version = 'ci-timing-v2') {
     return @{
         version = $Version
         prefixSafetySeconds = if ($Version -cne 'rich-scale-original-v1') { 900 } else { 660 }
@@ -16,7 +16,7 @@ function Get-ApprovedTimingPolicy(
         richNoteGoalMs = 1000
         richNoteCeilingMs = if ($Version -cne 'rich-scale-original-v1') { 1500 } else { 1050 }
         richProfileGoalMs = 1000
-        richProfileCeilingMs = if ($Version -cin @('ci-timing-v3', 'ci-timing-v4')) { 1500 } else { 1000 }
+        richProfileCeilingMs = if ($Version -cin @('ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) { 1500 } else { 1000 }
     }
 }
 
@@ -88,7 +88,7 @@ function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [stri
     }
     $policy = $text | ConvertFrom-Json -AsHashtable
     $approved = if ($Core) { @('core-goal-safety-v2') } elseif ($Desktop) { @('desktop-reading-safety-v2') } `
-        elseif ($HighResolution) { @('high-resolution-headroom-v2') } elseif ($NoteTyping) { @('rich-note-continuous-v2') } else { @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4') }
+        elseif ($HighResolution) { @('high-resolution-headroom-v2') } elseif ($NoteTyping) { @('rich-note-continuous-v2') } else { @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5') }
     if ($policy.Count -ne 1 -or $policy.version -isnot [string] -or $policy.version -cnotin $approved) {
         throw 'Unknown or amended timing policy requires explicit approval and implementation.'
     }
@@ -97,7 +97,7 @@ function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [stri
 
 function New-TimingExecutionRecord([string]$PerformanceDirectory, [string]$PrefixDirectory, [string]$TailDirectory,
     [string]$Revision, [string]$RunId, [string]$RunAttempt,
-    [ValidateSet('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')][string]$ExpectedPolicyVersion = 'ci-timing-v2') {
+    [ValidateSet('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')][string]$ExpectedPolicyVersion = 'ci-timing-v2') {
     $record = @{
         schemaVersion = 2; recordType = 'verification-execution'; revision = $Revision; validation = 'success'
         runId = $RunId; runAttempt = $RunAttempt; policyVersion = $ExpectedPolicyVersion
@@ -403,7 +403,7 @@ function Set-TimingPolicyPreview($Record, $History,
 }
 
 function Set-TimingPolicyEvaluation($Record, $PinnedReference = $null, [string]$HistoryTip = $null,
-    [ValidateSet('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4')][string]$PolicyVersion = 'ci-timing-v2') {
+    [ValidateSet('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')][string]$PolicyVersion = 'ci-timing-v2') {
     if ($Record.recordType -cin @('performance-cohort', 'verification-execution')) {
         foreach ($entry in @($Record.metrics.GetEnumerator())) {
             $metric = $entry.Value
@@ -424,7 +424,7 @@ function Set-TimingPolicyEvaluation($Record, $PinnedReference = $null, [string]$
         }
     }
     $previousPreview = if ($Record.Contains('policyPreview')) { $Record.policyPreview } else { $null }
-    $previewVersion = if ($PolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4')) { 'ci-timing-preview-v3' } else { 'ci-timing-preview-v2' }
+    $previewVersion = if ($PolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) { 'ci-timing-preview-v3' } else { 'ci-timing-preview-v2' }
     Set-TimingPolicyPreview $Record $null $previewVersion -PinnedReference $PinnedReference -Active
     $evaluation = $Record.policyPreview
     if ($null -ne $previousPreview) { $Record.policyPreview = $previousPreview } else { $Record.Remove('policyPreview') }

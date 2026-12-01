@@ -225,6 +225,28 @@ function Assert-UiScaleRichEvidence($Evidence, $Handoff, [string] $Revision, [st
         if ($typingVersion -cne $ExpectedTypingVersion) { throw 'Rich typing workload differs from its trusted source.' }
         $declaredPolicy = if ($durability.PSObject.Properties['policyVersion']) { $durability.policyVersion } else { 'rich-scale-original-v1' }
         if ($declaredPolicy -isnot [string] -or $declaredPolicy -cne $ExpectedPolicyVersion) { throw 'Raw rich-note policy differs from the trusted source policy.' }
+        if ($ExpectedPolicyVersion -ceq 'ci-timing-v5') {
+            $receipts = @($durability.acknowledgment.samples)
+            if ($durability.receiptContract -cne 'native-request-scoped-note-v1' -or $receipts.Count -ne 21) {
+                throw 'Request-scoped native receipt evidence is missing or incomplete.'
+            }
+            $ids = [Collections.Generic.HashSet[string]]::new()
+            for ($index = 0; $index -lt $receipts.Count; $index++) {
+                $receipt = $receipts[$index]
+                $scope = if ($index -eq 0) { 'Person' } else { 'Team' }
+                if ($receipt.scope -cne $scope -or [string]::IsNullOrWhiteSpace($receipt.ownerEmail) -or
+                    $receipt.noteId -cnotmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' -or
+                    !$ids.Add([string]$receipt.noteId) -or
+                    $receipt.requestSha256 -cnotmatch '^[A-F0-9]{64}$' -or
+                    $receipt.acceptedWritingFingerprint -cnotmatch '^note-writing-v1:[A-F0-9]{64}$' -or
+                    $receipt.acknowledgmentObservedAt -isnot [ValueType] -or
+                    $receipt.acknowledgmentObservedAt -is [bool] -or $receipt.acknowledgmentObservedAt -le 0 -or
+                    $receipt.independentlyVerifiedOwnerAndRequest -isnot [bool] -or
+                    !$receipt.independentlyVerifiedOwnerAndRequest) {
+                    throw 'Native receipt does not identify the captured scope/owner/note/request and final verification.'
+                }
+            }
+        }
         $editorP95 = Assert-Samples $note.addTeamNote.samplesMs 20
         $navigationP95 = Assert-Samples $note.personNavigation.samplesMs 42
         $durabilityP95 = Assert-Samples $durability.samplesMs 21
@@ -262,7 +284,7 @@ function Assert-UiScaleRichEvidence($Evidence, $Handoff, [string] $Revision, [st
             ($profile.policyVersion -isnot [string] -or $profile.policyVersion -cne $ExpectedPolicyVersion)) {
             throw 'Raw rich-profile policy differs from the trusted source policy.'
         }
-        if ($ExpectedPolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4')) {
+        if ($ExpectedPolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) {
             $null = Assert-Samples $profile.independentFullReopenVerificationMs 21
             if ($profile.policyVersion -cne $ExpectedPolicyVersion -or
                 $profile.goalMs -isnot [ValueType] -or $profile.goalMs -is [bool] -or $profile.goalMs -ne 1000 -or
