@@ -188,7 +188,8 @@ foreach ($descriptor in $descriptors) {
     }
     if ($download.retryWorker) {
         $record.executionOrigin = @{
-            contractVersion = 'ci-retry-v1'; state = if ($download.origin) { 'new' } else { 'unverified' }
+            contractVersion = if ($selection.contractVersion) { $selection.contractVersion } else { 'unverified' }
+            state = if ($download.origin) { 'new' } else { 'unverified' }
             producerAttempt = if ($download.origin) { $download.origin.producerAttempt } else { $null }
             selectionArtifactId = $selection.artifactId
         }

@@ -1,0 +1,280 @@
+param([string]$Assembly)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$root = Split-Path $PSScriptRoot -Parent
+. "$root\eng\HigherTierGraphSuite.ps1"
+. "$root\eng\ScaleRunner.ps1"
+
+function Assert([bool]$Condition, [string]$Reason) {
+    if (!$Condition) { throw $Reason }
+}
+
+function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
+    $rejected = $false
+    try { & $Action } catch { $rejected = $true }
+    if (!$rejected) { throw "Higher-tier graph contract accepted $Reason." }
+}
+
+function Get-DiscoveredTests([string]$TargetAssembly, [string]$Filter = '') {
+    $arguments = @('test', $TargetAssembly, '--list-tests')
+    if ($Filter) { $arguments += @('--filter', $Filter) }
+    $output = & dotnet @arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "dotnet test --list-tests failed (filter='$Filter'): $($output -join "`n")" }
+    $lines = @($output | ForEach-Object { [string]$_ })
+    $marker = [Array]::IndexOf($lines, 'The following Tests are available:')
+    if ($marker -lt 0) { throw "Test discovery header missing (filter='$Filter'): $($lines -join "`n")" }
+    $discovered = [Collections.Generic.List[string]]::new()
+    for ($i = $marker + 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^\s{4}(\S.*)$') { $discovered.Add($Matches[1].Trim()) }
+    }
+    return @($discovered.ToArray())
+}
+
+function Invoke-GraphRunnerProbe([string]$ScriptPath, [string[]]$Arguments, [string]$Log) {
+    $quoted = @('-NoProfile', '-File', $ScriptPath) + $Arguments |
+        ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }
+    $process = Start-Process pwsh -ArgumentList $quoted -PassThru -NoNewWindow -RedirectStandardOutput $Log -RedirectStandardError "$Log-errors"
+    try {
+        if (!$process.WaitForExit(120000)) {
+            $process.Kill($true)
+            $process.WaitForExit()
+            throw 'Higher-tier graph runner probe exceeded its bounded test deadline.'
+        }
+        return $process.ExitCode
+    } finally { $process.Dispose() }
+}
+
+$movedTest = 'OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap'
+$work = Join-Path $root ('.ci-results\htg-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $work -Force | Out-Null
+try {
+    # 1. Prove disjointness and completeness on the real compiled OrgExplorer.Core.Tests assembly (discovery only, no 10,001-Person execution).
+    $assemblyPath = $null
+    if ($Assembly) {
+        $assemblyPath = (Resolve-Path -LiteralPath $Assembly).Path
+    } else {
+        $buildDir = Join-Path $work 'b'
+        $restoreOut = & dotnet restore --artifacts-path $buildDir (Join-Path $root 'tests\OrgExplorer.Core.Tests') --locked-mode 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Core test restore failed during tier-selection contract check: $($restoreOut -join "`n")" }
+        $buildOut = & dotnet build --artifacts-path $buildDir (Join-Path $root 'tests\OrgExplorer.Core.Tests') -c Release --no-restore 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Core test build failed during tier-selection contract check: $($buildOut -join "`n")" }
+        $assemblyPath = Join-Path $buildDir 'bin\OrgExplorer.Core.Tests\release\OrgExplorer.Core.Tests.dll'
+    }
+    Assert (Test-Path -LiteralPath $assemblyPath -PathType Leaf) "Compiled core test assembly missing: $assemblyPath"
+
+    $allTests = @(Get-DiscoveredTests $assemblyPath)
+    $lowerTests = @(Get-DiscoveredTests $assemblyPath 'Category!=HigherTierGraph')
+    $higherTests = @(Get-DiscoveredTests $assemblyPath 'Category=HigherTierGraph')
+
+    Assert ($allTests.Count -gt 50) "Unexpectedly small core test set: $($allTests.Count)"
+    Assert ($higherTests.Count -eq 1 -and $higherTests[0] -ceq $movedTest) `
+        "Higher-tier graph selection must contain ONLY the 10,001-Person reporting-chain test; found: $($higherTests -join ', ')"
+    Assert ($lowerTests -cnotcontains $movedTest) 'Moved 10,001-Person graph test was not excluded from lower-tier core selection.'
+
+    $lowerSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($t in $lowerTests) { $null = $lowerSet.Add($t) }
+    foreach ($t in $higherTests) {
+        Assert (!$lowerSet.Contains($t)) "Lower-tier and higher-tier selections overlap on: $t"
+    }
+    $union = @($lowerTests + $higherTests)
+    Assert ($union.Count -eq $allTests.Count -and
+        !(Compare-Object @($allTests | Sort-Object) @($union | Sort-Object) -CaseSensitive)) `
+        "Disjoint tier selections lost or duplicated core tests (all=$($allTests.Count), lower=$($lowerTests.Count), higher=$($higherTests.Count))."
+
+    foreach ($retained in @(
+        'OrgExplorer.Core.Tests.ReportingImportTests.Batch_impact_counts_each_Person_once_and_existing_actions_overlap_without_counting_Add_baselines',
+        'OrgExplorer.Core.Tests.ReportingImportTests.Archived_people_stay_archived_on_partial_updates_and_reactivate_with_same_batch_Manager',
+        'OrgExplorer.Core.Tests.WorkspaceCompatibilityTests.Unsupported_future_workspace_version_is_refused_without_mutating_files',
+        'OrgExplorer.Core.Tests.DesktopScenarioRunnerTests.Required_desktop_partitions_cover_every_scenario_once'
+    )) {
+        if ($allTests -ccontains $retained) {
+            Assert ($lowerSet.Contains($retained)) "Required lower-tier core check disappeared from lower-tier selection: $retained"
+        }
+    }
+    # Verify remaining ReportingImportTests, Category=Filesystem, and Category=Runner stay in lower-tier selection.
+    $allReporting = @($allTests | Where-Object { $_.StartsWith('OrgExplorer.Core.Tests.ReportingImportTests.', [StringComparison]::Ordinal) })
+    $lowerReporting = @($lowerTests | Where-Object { $_.StartsWith('OrgExplorer.Core.Tests.ReportingImportTests.', [StringComparison]::Ordinal) })
+    Assert ($allReporting.Count -gt 10 -and $lowerReporting.Count -eq ($allReporting.Count - 1)) `
+        "Only one ReportingImportTests case may move (all=$($allReporting.Count), lower=$($lowerReporting.Count))."
+    $filesystemInCore = @(Get-DiscoveredTests $assemblyPath 'Category=Filesystem')
+    $runnerInCore = @(Get-DiscoveredTests $assemblyPath 'Category=Runner')
+    Assert ($filesystemInCore.Count -gt 0 -and $runnerInCore.Count -gt 0) 'Expected Category=Filesystem and Category=Runner cases in OrgExplorer.Core.Tests.'
+    foreach ($t in @($filesystemInCore + $runnerInCore)) {
+        Assert ($lowerSet.Contains($t)) "Lower-tier core dropped required categorized test: $t"
+    }
+    Write-Host "PASS: real OrgExplorer.Core.Tests discovery is disjoint and complete (lower=$($lowerTests.Count), higher=1, all=$($allTests.Count))."
+
+    # 2. Prove TRX validators for higher-tier graph and lower-tier core exclusion.
+    $trxDir = Join-Path $work 'trx'
+    New-Item -ItemType Directory -Path $trxDir -Force | Out-Null
+    function Write-GraphTrx([string]$Directory, [string]$Outcome = 'Passed', [int]$Total = 1, [string]$Name = $movedTest, [string]$ExtraTest = '') {
+        $rows = "<UnitTestResult testName=`"$Name`" outcome=`"$Outcome`" />"
+        if ($ExtraTest) { $rows += "<UnitTestResult testName=`"$ExtraTest`" outcome=`"Passed`" />" }
+        $passed = if ($Outcome -ceq 'Passed') { $Total } else { 0 }
+        $failed = if ($Outcome -ceq 'Failed') { 1 } else { 0 }
+        $notExecuted = if ($Outcome -cin @('NotExecuted', 'Skipped')) { 1 } else { 0 }
+        $executed = $Total - $notExecuted
+        @"
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>$rows</Results>
+  <ResultSummary outcome="Completed"><Counters total="$Total" executed="$executed" passed="$passed" failed="$failed" notExecuted="$notExecuted" /></ResultSummary>
+</TestRun>
+"@ | Set-Content -LiteralPath (Join-Path $Directory 'results.trx')
+    }
+
+    Assert-Rejected { Assert-HigherTierGraphResults $trxDir } 'missing TRX'
+    Write-GraphTrx $trxDir
+    $summary = Assert-HigherTierGraphResults $trxDir
+    Assert ($summary.total -eq 1 -and $summary.passed -eq 1 -and $summary.tests[0] -ceq $movedTest) 'Valid higher-tier graph TRX was rejected.'
+    foreach ($outcome in @('Failed', 'NotExecuted', 'Skipped', 'Timeout', 'Aborted', '')) {
+        Write-GraphTrx $trxDir -Outcome $outcome
+        Assert-Rejected { Assert-HigherTierGraphResults $trxDir } "outcome $outcome"
+    }
+    Write-GraphTrx $trxDir -Total 0
+    Assert-Rejected { Assert-HigherTierGraphResults $trxDir } 'zero discovered tests'
+    Write-GraphTrx $trxDir -Name 'OrgExplorer.Core.Tests.ReportingImportTests.Email_only_partial_update_has_visible_no_change_preview'
+    Assert-Rejected { Assert-HigherTierGraphResults $trxDir } 'a different passing test'
+    Write-GraphTrx $trxDir -Total 2 -ExtraTest 'OrgExplorer.Core.Tests.ReportingImportTests.Email_only_partial_update_has_visible_no_change_preview'
+    Assert-Rejected { Assert-HigherTierGraphResults $trxDir } 'an extra test alongside the moved test'
+    Write-GraphTrx $trxDir
+    Copy-Item -LiteralPath (Join-Path $trxDir 'results.trx') -Destination (Join-Path $trxDir 'stale.trx')
+    Assert-Rejected { Assert-HigherTierGraphResults $trxDir } 'duplicate TRX files'
+    Remove-Item -LiteralPath (Join-Path $trxDir 'stale.trx')
+    (Get-Content -LiteralPath (Join-Path $trxDir 'results.trx') -Raw).Replace('outcome="Completed"', 'outcome="Failed"') |
+        Set-Content -LiteralPath (Join-Path $trxDir 'results.trx')
+    Assert-Rejected { Assert-HigherTierGraphResults $trxDir } 'an unsuccessful ResultSummary'
+
+    # Lower-tier core TRX exclusion checks
+    $lowerTrxDir = Join-Path $work 'lower-trx'
+    New-Item -ItemType Directory -Path $lowerTrxDir -Force | Out-Null
+    Write-GraphTrx $lowerTrxDir -Name 'OrgExplorer.Core.Tests.ReportingImportTests.Email_only_partial_update_has_visible_no_change_preview'
+    Assert-LowerTierCoreTrxResults -Directory $lowerTrxDir -ExpectedSelector 'Category!=HigherTierGraph'
+    Write-GraphTrx $lowerTrxDir -Name $movedTest
+    Assert-Rejected { Assert-LowerTierCoreTrxResults -Directory $lowerTrxDir -ExpectedSelector 'Category!=HigherTierGraph' } 'lower-tier core TRX containing moved higher-tier graph test'
+    Assert-LowerTierCoreTrxResults -Directory $lowerTrxDir -ExpectedSelector 'all'
+    Write-Host 'PASS: higher-tier graph TRX validator and lower-tier core exclusion guard enforce exact disjoint coverage.'
+
+    # 3. Prove candidate mismatch and budget expiry on the real Run-HigherTierGraph.ps1 entry point.
+    $probe = Join-Path $work 'revision-probe'
+    New-Item -ItemType Directory -Path $probe | Out-Null
+    '{"outcome":"success","revision":"stale"}' | Set-Content -LiteralPath (Join-Path $probe 'result.json')
+    $exitCode = Invoke-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ExpectedRevision', ('0' * 40), '-ResultsDirectory', $probe) (Join-Path $work 'rev-probe.log')
+    $status = Get-Content -LiteralPath (Join-Path $probe 'result.json') -Raw | ConvertFrom-Json
+    Assert ($exitCode -ne 0 -and $status.outcome -ceq 'failure' -and $status.revision -cmatch '^[0-9a-f]{40}$' -and
+        $status.expectedRevision -ceq ('0' * 40) -and $status.steps.Count -eq 0) `
+        'Higher-tier graph runner accepted a mismatched candidate or launched commands before refusing.'
+
+    $previousStarted = $env:SCALE_STARTED_AT
+    try {
+        $env:SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddMinutes(-12).ToString('O')
+        $expired = Join-Path $work 'expired-probe'
+        $exitCode = Invoke-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ResultsDirectory', $expired) (Join-Path $work 'exp-probe.log')
+        $status = Get-Content -LiteralPath (Join-Path $expired 'result.json') -Raw | ConvertFrom-Json
+        Assert ($exitCode -ne 0 -and $status.outcome -ceq 'timed_out' -and $status.steps.Count -eq 0 -and $status.executionSeconds -gt 660) `
+            'Higher-tier graph runner did not enforce the shared setup-through-cleanup execution budget.'
+    } finally { $env:SCALE_STARTED_AT = $previousStarted }
+    Write-Host 'PASS: Run-HigherTierGraph.ps1 refuses candidate mismatch and expired budget before execution.'
+
+    # 4. End-to-end isolated git fixture proving source-authenticated execution and suite result validator.
+    $fixture = Join-Path $work 'fixture'
+    New-Item -ItemType Directory -Path (Join-Path $fixture 'eng'), (Join-Path $fixture 'tests\OrgExplorer.Core.Tests') -Force | Out-Null
+    foreach ($name in @('Run-HigherTierGraph.ps1', 'HigherTierGraphSuite.ps1', 'ScaleRunner.ps1', 'ScaleCleanupPolicy.ps1', 'FilesystemHealth.ps1', 'TimingPolicy.ps1')) {
+        Copy-Item -LiteralPath (Join-Path $root "eng\$name") -Destination (Join-Path $fixture "eng\$name")
+    }
+    @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath (Join-Path $fixture 'tests\OrgExplorer.Core.Tests\OrgExplorer.Core.Tests.csproj')
+    @'
+using Xunit;
+namespace OrgExplorer.Core.Tests;
+public class ReportingImportTests {
+    [Fact]
+    public void Lower_tier_case_must_not_run_in_higher_tier() => throw new System.InvalidOperationException("Lower-tier test ran in higher-tier graph runner.");
+
+    [Fact]
+    [Trait("Category", "HigherTierGraph")]
+    public void Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap() => Assert.True(true);
+}
+'@ | Set-Content -LiteralPath (Join-Path $fixture 'tests\OrgExplorer.Core.Tests\ReportingImportTests.cs')
+    & dotnet restore (Join-Path $fixture 'tests\OrgExplorer.Core.Tests') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Fixture lock-file generation failed.' }
+    Remove-Item -LiteralPath (Join-Path $fixture 'tests\OrgExplorer.Core.Tests\obj') -Recurse -Force
+    '.ci-results/' | Set-Content -LiteralPath (Join-Path $fixture '.gitignore')
+    '{"version":"ci-retry-v1"}' | Set-Content -LiteralPath (Join-Path $fixture 'eng\ci-acceptance-policy.json')
+    git -C $fixture init --quiet -b main
+    git -C $fixture add .
+    git -C $fixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'v1 source without two-tier split'
+    $v1Sha = (git -C $fixture rev-parse HEAD).Trim()
+
+    # v1 source must be refused by Run-HigherTierGraph.ps1 before running tests.
+    $v1Results = Join-Path $fixture '.ci-results\v1-refused'
+    $exitCode = Invoke-GraphRunnerProbe (Join-Path $fixture 'eng\Run-HigherTierGraph.ps1') `
+        @('-ExpectedRevision', $v1Sha, '-RunId', '77', '-RunAttempt', '1', '-ResultsDirectory', '.ci-results\v1-refused') (Join-Path $work 'v1-fixture.log')
+    $v1Report = Get-Content -LiteralPath (Join-Path $v1Results 'result.json') -Raw | ConvertFrom-Json
+    Assert ($exitCode -ne 0 -and $v1Report.outcome -ceq 'failure' -and $v1Report.steps.Count -eq 0) `
+        'Higher-tier graph runner accepted a historical ci-retry-v1 source.'
+    Remove-Item -LiteralPath (Join-Path $fixture '.ci-results') -Recurse -Force
+
+    # v2 source succeeds and passes Assert-HigherTierGraphSuiteResult.
+    '{"version":"ci-two-tier-v2"}' | Set-Content -LiteralPath (Join-Path $fixture 'eng\ci-acceptance-policy.json')
+    git -C $fixture add eng/ci-acceptance-policy.json
+    git -C $fixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'v2 two-tier split source'
+    $v2Sha = (git -C $fixture rev-parse HEAD).Trim()
+
+    $v2Results = Join-Path $fixture '.ci-results\higher-tier-graph'
+    $exitCode = Invoke-GraphRunnerProbe (Join-Path $fixture 'eng\Run-HigherTierGraph.ps1') `
+        @('-ExpectedRevision', $v2Sha, '-RunId', '77', '-RunAttempt', '1', '-ResultsDirectory', '.ci-results\higher-tier-graph') (Join-Path $work 'v2-fixture.log')
+    Assert ($exitCode -eq 0) "Fixture Run-HigherTierGraph.ps1 failed (exit $exitCode): $(Get-Content (Join-Path $work 'v2-fixture.log') -Raw)`n$(Get-Content (Join-Path $work 'v2-fixture.log-errors') -Raw)"
+
+    $validated = Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v2Sha -RunId '77' -RunAttempt '1' -SourceDirectory $fixture
+    Assert ($validated.contractVersion -ceq 'ci-two-tier-v2' -and $validated.selectionId -ceq 'higher-tier-graph-v1' -and
+        $validated.filter -ceq 'Category=HigherTierGraph' -and $validated.tests.passed -eq 1 -and
+        $validated.report.tier -ceq 'higher-tier-validation' -and
+        $validated.report.excludedFromLowerTierFilter -ceq 'Category!=HigherTierGraph') `
+        'Validated higher-tier graph result lost its source-authenticated tier/selection bindings.'
+
+    # Verify Assert-HigherTierGraphSuiteResult rejects tampered/mismatched provenance.
+    Assert-Rejected { Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v1Sha -RunId '77' -RunAttempt '1' -SourceDirectory $fixture } 'historical v1 source'
+    Assert-Rejected { Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v2Sha -RunId '78' -RunAttempt '1' -SourceDirectory $fixture } 'mismatched runId'
+    Assert-Rejected { Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v2Sha -RunId '77' -RunAttempt '2' -SourceDirectory $fixture } 'mismatched runAttempt'
+
+    $tamperCases = @(
+        @{ field = 'tier'; value = 'lower-tier-ci' },
+        @{ field = 'contractVersion'; value = 'ci-retry-v1' },
+        @{ field = 'selectionId'; value = 'lower-tier-core-v1' },
+        @{ field = 'filter'; value = 'Category!=HigherTierGraph' },
+        @{ field = 'excludedFromLowerTierFilter'; value = 'all' },
+        @{ field = 'diagnosticOnly'; value = $true },
+        @{ field = 'trackedChanges'; value = $true },
+        @{ field = 'outcome'; value = 'failure' }
+    )
+    $rootReportPath = Join-Path $v2Results 'result.json'
+    $runReportPath = Join-Path $validated.run 'result.json'
+    $originalReportText = Get-Content -LiteralPath $rootReportPath -Raw
+    try {
+        foreach ($case in $tamperCases) {
+            $tampered = $originalReportText | ConvertFrom-Json -AsHashtable -Depth 20
+            $tampered[$case.field] = $case.value
+            $json = $tampered | ConvertTo-Json -Depth 20
+            $json | Set-Content -LiteralPath $rootReportPath
+            $json | Set-Content -LiteralPath $runReportPath
+            Assert-Rejected { Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v2Sha -RunId '77' -RunAttempt '1' -SourceDirectory $fixture } "tampered $($case.field)"
+        }
+    } finally {
+        $originalReportText | Set-Content -LiteralPath $rootReportPath
+        $originalReportText | Set-Content -LiteralPath $runReportPath
+    }
+    Write-Host 'PASS: source-authenticated higher-tier graph runner and suite validator enforce exact tier/selection bindings.'
+} finally {
+    Remove-Item -LiteralPath $work -Recurse -Force
+}

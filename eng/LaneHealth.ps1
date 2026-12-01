@@ -169,7 +169,9 @@ function Assert-LaneHealthRecord($Record, [string]$Path) {
     Assert-HealthDate $Record.observedAt 'observedAt'
     if ($Record.Contains('executionOrigin')) {
         $origin = $Record.executionOrigin
-        if ($origin.contractVersion -cne 'ci-retry-v1' -or $origin.state -cnotin @('new', 'unverified') -or
+        $validContract = $origin.contractVersion -cin @('ci-retry-v1', 'ci-two-tier-v2') -or
+            ($origin.state -ceq 'unverified' -and $origin.contractVersion -ceq 'unverified')
+        if (!$validContract -or $origin.state -cnotin @('new', 'unverified') -or
             ($origin.state -ceq 'new' -and ($origin.producerAttempt -cne $Record.runAttempt -or
                 $origin.selectionArtifactId -cnotmatch '^[1-9][0-9]*\z')) -or
             ($origin.state -ceq 'unverified' -and ($null -ne $origin.producerAttempt -or
@@ -337,12 +339,20 @@ function Get-CoreHealthMeasurement([string]$Directory, $Run, [string]$SourceGitD
     $execution = Get-Content (Join-Path $Directory 'execution.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String
     $version = Get-SourceTimingPolicyVersion $Run.head_sha -Core -Hosted:(!$SourceGitDirectory) -GitDirectory $SourceGitDirectory
     $policy = Get-ApprovedCoreTimingPolicy $version
+    $acceptanceVersion = Get-SourceCiAcceptanceVersion -Revision $Run.head_sha -Hosted:(!$SourceGitDirectory) -GitDirectory $SourceGitDirectory
+    $acceptancePolicy = if ($acceptanceVersion) { Get-ApprovedCiAcceptancePolicy $acceptanceVersion } else { $null }
+    $expectedSelector = Get-SourceCoreSelector -AcceptanceVersion $acceptanceVersion
     foreach ($name in @('schemaVersion', 'ceilingSeconds', 'targetSeconds')) { Assert-HealthNumber $execution[$name] $name }
     if ($execution.schemaVersion -ne 1 -or $execution.lane -cne 'core' -or
         $execution.revision -cne $Run.head_sha -or $execution.runId -cne [string]$Run.id -or
-        $execution.runAttempt -cne [string]$Run.run_attempt -or $execution.selector -cne 'all' -or
+        $execution.runAttempt -cne [string]$Run.run_attempt -or $execution.selector -cne $expectedSelector -or
         $execution.policyVersion -cne $version -or $execution.ceilingSeconds -ne $policy.safetySeconds -or $execution.targetSeconds -ne $policy.goalSeconds -or
         $execution.complete -isnot [bool]) { throw 'Unbound core policy/selection.' }
+    if ($acceptancePolicy -and $acceptancePolicy.version -ceq 'ci-two-tier-v2' -and
+        (!$execution.Contains('acceptanceContract') -or $execution.acceptanceContract -cne $acceptancePolicy.version -or
+         !$execution.Contains('selectionId') -or $execution.selectionId -cne $acceptancePolicy.coreSelectionId)) {
+        throw 'Unbound core policy/selection.'
+    }
     Assert-HealthNumber $execution.executionSeconds 'executionSeconds'
     Assert-HealthDate $execution.startedAt 'startedAt'
     Assert-HealthDate $execution.finishedAt 'finishedAt'
@@ -350,6 +360,7 @@ function Get-CoreHealthMeasurement([string]$Directory, $Run, [string]$SourceGitD
         [DateTimeOffset]$execution.finishedAt -gt [DateTimeOffset]::UtcNow) { throw 'Invalid terminal core clocks.' }
     $validation = if ($execution.outcome -ceq 'failure') { 'failure' } else { 'incomplete' }
     $tests = Read-FilesystemTests $Directory
+    Assert-LowerTierCoreTrxExclusion -Directory $Directory -ExpectedSelector $expectedSelector
     $expected = @(Get-CoreHealthSteps)
     $steps = @($execution.steps)
     foreach ($step in $steps) { Assert-HealthNumber $step.seconds $step.name }
@@ -373,7 +384,7 @@ function Get-CoreHealthMeasurement([string]$Directory, $Run, [string]$SourceGitD
         measuredAt = $execution.finishedAt; runnerOutcome = $execution.outcome; runnerComplete = $execution.complete
         measurements = @{ executionSeconds = $execution.executionSeconds; ceilingSeconds = $policy.safetySeconds
             headroomSeconds = $policy.safetySeconds - $execution.executionSeconds; steps = $steps; metrics = @() }
-        selector = 'all'; originalPolicy = $version }
+        selector = $expectedSelector; originalPolicy = $version }
 }
 
 function Export-LocalCoreHealth([string]$Directory, [string]$WorkingDirectory, [Nullable[int]]$ObservedExitCode) {
@@ -392,7 +403,7 @@ function Export-LocalCoreHealth([string]$Directory, [string]$WorkingDirectory, [
         correctnessChecks = $result.correctnessChecks; originalPolicyAcceptance = $result.originalPolicyAcceptance
         observedAt = [DateTimeOffset]::UtcNow.ToString('O'); measuredAt = $result.measuredAt
         validation = $result.validation; verificationScope = 'shared-local runner only'; policyVersion = 'lane-observation-v2'
-        originalPolicy = $result.originalPolicy; measurements = $result.measurements; tests = $result.tests
+        originalPolicy = $result.originalPolicy; selector = $result.selector; measurements = $result.measurements; tests = $result.tests
         configuration = $result.configuration; diagnostics = @($result.diagnostics) + @('No hosted run, timing reference or canonical baseline eligibility is established.')
         hosted = @{ seconds = $null; steps = @() }; timingHealth = 'inconclusive'; reference = $null
         variability = $null; reliability = $null; recent = @()

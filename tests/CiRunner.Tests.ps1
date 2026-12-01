@@ -1,3 +1,4 @@
+param([string]$Assembly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $tokens = $null
@@ -229,7 +230,69 @@ try {
         $env:SCALE_TIMING_FILE = $previousTiming
     }
     Write-Host 'PASS: failed command metadata stays failed and desktop partitioning cannot alter another lane.'
+    # Prove Run-CiLane.ps1 core applies Category!=HigherTierGraph on ci-two-tier-v2 sources and keeps 'all' on historical sources.
+    $tierFixture = Join-Path $results 'tier-core'
+    New-Item -ItemType Directory -Path (Join-Path $tierFixture 'eng'), (Join-Path $tierFixture 'tests\OrgExplorer.Core.Tests') -Force | Out-Null
+    foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1', 'CoreContracts.ps1', 'TimingPolicy.ps1')) {
+        Copy-Item -LiteralPath (Join-Path $root "eng\$name") -Destination (Join-Path $tierFixture "eng\$name")
+    }
+    foreach ($name in @('DesktopScenarios.json', 'DesktopPartitions.json')) {
+        Copy-Item -LiteralPath (Join-Path $root "tests\$name") -Destination (Join-Path $tierFixture "tests\$name")
+    }
+    @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath (Join-Path $tierFixture 'tests\OrgExplorer.Core.Tests\OrgExplorer.Core.Tests.csproj')
+    @'
+using Xunit;
+namespace OrgExplorer.Core.Tests;
+public class ReportingImportTests {
+    [Fact]
+    public void Lower_tier_case_runs_in_core() => Assert.True(true);
+
+    [Fact]
+    [Trait("Category", "HigherTierGraph")]
+    public void Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap() =>
+        throw new System.InvalidOperationException("Moved higher-tier graph test must not execute in lower-tier core CI.");
+}
+'@ | Set-Content -LiteralPath (Join-Path $tierFixture 'tests\OrgExplorer.Core.Tests\ReportingImportTests.cs')
+    & dotnet restore (Join-Path $tierFixture 'tests\OrgExplorer.Core.Tests') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Tier-core fixture lock-file generation failed.' }
+    Remove-Item -LiteralPath (Join-Path $tierFixture 'tests\OrgExplorer.Core.Tests\obj') -Recurse -Force
+    foreach ($entry in (Get-CoreContractManifest $PSScriptRoot)) {
+        'param([string]$Assembly); exit 0' | Set-Content -LiteralPath (Join-Path $tierFixture "tests\$($entry.name)")
+    }
+    '.ci-results/' | Set-Content -LiteralPath (Join-Path $tierFixture '.gitignore')
+    '{"version":"ci-two-tier-v2"}' | Set-Content -LiteralPath (Join-Path $tierFixture 'eng\ci-acceptance-policy.json')
+    '{"version":"core-goal-safety-v2"}' | Set-Content -LiteralPath (Join-Path $tierFixture 'eng\core-timing-policy.json')
+    git -C $tierFixture init --quiet -b main
+    git -C $tierFixture add .
+    git -C $tierFixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Two-tier core runner fixture'
+    if ($LASTEXITCODE -ne 0) { throw 'Tier-core fixture could not be committed.' }
+    $tierOut = & pwsh -NoProfile -File (Join-Path $tierFixture 'eng\Run-CiLane.ps1') core 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Lower-tier core runner failed on ci-two-tier-v2 fixture: $($tierOut -join "`n")" }
+    $tierExecution = Get-Content -LiteralPath (Join-Path $tierFixture '.ci-results\core\execution.json') -Raw | ConvertFrom-Json
+    if (!$tierExecution.complete -or $tierExecution.outcome -cne 'success' -or
+        $tierExecution.selector -cne 'Category!=HigherTierGraph' -or
+        $tierExecution.acceptanceContract -cne 'ci-two-tier-v2' -or
+        $tierExecution.selectionId -cne 'lower-tier-core-v1' -or
+        $tierExecution.ceilingSeconds -ne 420) {
+        throw 'Lower-tier core runner did not record its source-authenticated two-tier selection and unchanged safety budget.'
+    }
+    Write-Host 'PASS: Run-CiLane.ps1 core enforces Category!=HigherTierGraph under ci-two-tier-v2 while excluding the moved graph test.'
     & "$PSScriptRoot\CoreContracts.Tests.ps1"
+    $graphArgs = @{}
+    if ($Assembly) { $graphArgs.Assembly = $Assembly }
+    & "$PSScriptRoot\HigherTierGraph.Tests.ps1" @graphArgs
 } finally {
     Remove-Item -LiteralPath $results -Recurse -Force
 }
