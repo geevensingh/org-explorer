@@ -92,6 +92,103 @@ public sealed class ControlReadinessTests
 
     [Fact]
     [Trait("Category", "Runner")]
+    public void Inherited_section_waits_for_discovery_before_requesting_expansion_once()
+    {
+        var observations = 0;
+        var expansions = 0;
+        var section = new Section();
+
+        ControlReadiness.AwaitSectionExpansion(
+            () => ++observations == 1
+                ? throw new InvalidOperationException("Missing actual UI control: CurrentTeamContext")
+                : section,
+            current => current.Expanded,
+            current => { current.Expanded = true; expansions++; }, AwaitReady);
+
+        Assert.Equal(1, expansions);
+        Assert.Equal(3, observations);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Section_expansion_reacquires_replaced_providers_within_one_wait_without_replaying_the_request()
+    {
+        var observations = 0;
+        var expansions = 0;
+        var waits = 0;
+        var original = new Section();
+        ControlReadiness.AwaitSectionExpansion(
+            () => ++observations switch
+            {
+                1 => original,
+                2 => throw new InvalidOperationException("Missing actual UI control: CurrentTeamContext"),
+                3 => new Section(),
+                _ => new Section { Expanded = true }
+            },
+            section => section.Expanded,
+            section => { Assert.Same(original, section); expansions++; },
+            condition => { waits++; AwaitReady(condition); });
+
+        Assert.False(original.Expanded);
+        Assert.Equal(1, expansions);
+        Assert.Equal(4, observations);
+        Assert.Equal(1, waits);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void An_expanded_section_needs_no_request_and_does_not_supply_readiness_for_the_next_owner()
+    {
+        var expansions = 0;
+        foreach (var section in new[] { new Section { Expanded = true }, new Section() })
+        {
+            ControlReadiness.AwaitSectionExpansion(() => section, current => current.Expanded,
+                current => { current.Expanded = true; expansions++; }, AwaitReady);
+            Assert.True(section.Expanded);
+        }
+        Assert.Equal(1, expansions);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_missing_or_never_expanded_section_exhausts_one_bound_without_input_retry(bool missing)
+    {
+        var expansions = 0;
+        var waits = 0;
+        Assert.Throws<TimeoutException>(() => ControlReadiness.AwaitSectionExpansion(
+            () => missing
+                ? throw new InvalidOperationException("Missing actual UI control: CurrentTeamContext")
+                : new Section(),
+            section => section.Expanded,
+            _ => expansions++,
+            condition => { waits++; AwaitReady(condition); }));
+
+        Assert.Equal(missing ? 0 : 1, expansions);
+        Assert.Equal(1, waits);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("discovery")]
+    [InlineData("state")]
+    [InlineData("expansion")]
+    public void A_section_provider_refusal_propagates_without_repeating_the_request(string phase)
+    {
+        var expansions = 0;
+        var refusal = new InvalidOperationException("The section provider refused " + phase);
+        var observed = Assert.Throws<InvalidOperationException>(() => ControlReadiness.AwaitSectionExpansion(
+            () => phase == "discovery" ? throw refusal : new Section(),
+            _ => phase == "state" ? throw refusal : false,
+            _ => { expansions++; throw refusal; }, AwaitReady));
+
+        Assert.Same(refusal, observed);
+        Assert.Equal(phase == "expansion" ? 1 : 0, expansions);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
     public void Selected_visible_header_is_observed_even_when_the_logical_row_reports_offscreen()
     {
         var header = new Reading("Morgan Example", false);
@@ -515,6 +612,10 @@ public sealed class ControlReadinessTests
     }
 
     private sealed record Control(bool Enabled, object Pattern);
+    private sealed class Section
+    {
+        internal bool Expanded { get; set; }
+    }
     private sealed record Viewport(bool Offscreen, double Width, double Height);
     private sealed record Reading(string Name, bool Offscreen);
 }

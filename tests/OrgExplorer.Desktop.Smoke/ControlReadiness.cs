@@ -24,6 +24,21 @@ internal static class ControlReadiness
         return AwaitControl(find, pattern => pattern is not null, awaitState);
     }
 
+    internal static void AwaitSectionExpansion<TPattern>(Func<TPattern> find, Func<TPattern, bool> isExpanded,
+        Action<TPattern> expand, Action<Func<bool>> awaitState)
+    {
+        var requested = false;
+        awaitState(() =>
+        {
+            var pattern = find();
+            var expanded = isExpanded(pattern);
+            if (requested || expanded) return expanded;
+            requested = true;
+            expand(pattern);
+            return false;
+        });
+    }
+
     internal static TControl AwaitControl<TControl>(Func<TControl> find, Func<TControl, bool> isReady,
         Action<Func<bool>> awaitState) where TControl : class
     {

@@ -163,6 +163,15 @@ refusal remain failures. Read-only capture/batch/version and actual clipboard
 assertions remain. Controlled delayed-discovery/absence/provider-refusal cases
 do not replace the hosted native journey.
 
+Secondary Team/history section discovery and expansion share one existing
+20-second observation bound. Every poll reacquires the actual section/provider;
+an already-expanded section needs no input, otherwise Expand is requested once.
+Post-request missing or replaced providers cannot cause another request, and
+an action-side unavailable-provider error propagates rather than becoming a
+readiness retry. Permanent absence or failure to expand still fails. Controlled
+provider regressions prove this observation protocol, not the historical Windows
+actor behind a hosted missing-control failure or native acceptance.
+
 ## Clipboard observation
 
 Exact clipboard-copy observation uses the existing bounded STA dispatcher pump,
