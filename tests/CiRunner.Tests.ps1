@@ -84,7 +84,29 @@ $artifactBuild = Join-Path $results 'build output'
 $steps = [Collections.Generic.List[object]]::new()
 $index = 0
 $null = New-Item -ItemType Directory -Path $results
+$graphProc = $null
+$graphOut = $null
+$graphErr = $null
 try {
+    # Launch independent HigherTierGraph.Tests.ps1 in its own process right away so it finishes
+    # during CiRunner's own checks and CoreContracts Phase 1 (well before Phase 2 overlap/timeout controls).
+    $graphStart = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    $graphStart.UseShellExecute = $false
+    $graphStart.CreateNoWindow = $true
+    $graphStart.RedirectStandardOutput = $true
+    $graphStart.RedirectStandardError = $true
+    $graphStart.WorkingDirectory = $root
+    foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', "$PSScriptRoot\HigherTierGraph.Tests.ps1")) {
+        $graphStart.ArgumentList.Add($arg)
+    }
+    if ($Assembly) {
+        $graphStart.ArgumentList.Add('-Assembly')
+        $graphStart.ArgumentList.Add($Assembly)
+    }
+    $graphProc = [Diagnostics.Process]::Start($graphStart)
+    $graphOut = $graphProc.StandardOutput.ReadToEndAsync()
+    $graphErr = $graphProc.StandardError.ReadToEndAsync()
+
     $companionSteps = [Collections.Generic.List[object]]::new()
     'published component' | Set-Content -LiteralPath (Join-Path $results 'component.txt')
     $component = Invoke-CiCompanion 'read-published-component' {
@@ -137,8 +159,7 @@ try {
         } else { $null }
         . ([scriptblock]::Create($budgetAssignment.Extent.Text))
         $expiredSeconds = if ($Lane -eq 'core') {
-            . "$root\eng\TimingPolicy.ps1"
-            (Get-ApprovedCoreTimingPolicy (Get-SourceTimingPolicyVersion (git -C $root rev-parse HEAD).Trim() -Core)).safetySeconds + 1
+            $corePolicy.safetySeconds + 1
         } elseif ($Lane -eq 'high-resolution') { 1801 } elseif ($Lane -eq 'desktop') { 901 } else { 661 }
         $started = [DateTimeOffset]::UtcNow.AddSeconds(-$expiredSeconds)
         $rejected = $false
@@ -195,47 +216,81 @@ try {
         Copy-Item -LiteralPath (Join-Path $root "tests\$name") -Destination (Join-Path $fixture "tests\$name")
     }
     git -C $fixture init --quiet -b main
-    git -C $fixture add .
-    git -C $fixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Source-bound native timing fixture'
+    git -C $fixture -c core.autocrlf=false add .
+    git -C $fixture -c core.autocrlf=false -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Source-bound native timing fixture'
     if ($LASTEXITCODE -ne 0) { throw 'Native timing fixture source could not be committed.' }
-    $previousDirectory = Get-Location
-    $previousStarted = $env:LANE_STARTED_AT
-    $previousRevision = $env:GITHUB_SHA
-    $previousDesktopResults = $env:DESKTOP_RESULTS_DIRECTORY
-    $previousTiming = $env:SCALE_TIMING_FILE
+    $fixtureSha = (git -C $fixture rev-parse HEAD).Trim()
+    $pwshExe = (Get-Process -Id $PID).Path
+    $partProcs = [Collections.Generic.List[object]]::new()
     try {
-        $env:GITHUB_SHA = (git -C $fixture rev-parse HEAD).Trim()
         foreach ($partition in @('reading', 'context')) {
             $expectedCeiling = if ($partition -ceq 'reading') { 2000 } else { 1800 }
-            $env:LANE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-($expectedCeiling + 1)).ToString('O')
-            $rejected = $false
-            try { & (Join-Path $fixture 'eng\Run-CiLane.ps1') high-resolution -HighResolutionPartition $partition }
-            catch {
-                if ($_.Exception.Message -ne 'The lane budget (including setup) is exhausted.') { throw }
-                $rejected = $true
+            $pStart = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+            $pStart.UseShellExecute = $false
+            $pStart.CreateNoWindow = $true
+            $pStart.RedirectStandardOutput = $true
+            $pStart.RedirectStandardError = $true
+            $pStart.WorkingDirectory = $fixture
+            foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', (Join-Path $fixture 'eng\Run-CiLane.ps1'),
+                'high-resolution', '-HighResolutionPartition', $partition)) {
+                $pStart.ArgumentList.Add($arg)
             }
-            $metadata = Get-Content -LiteralPath (Join-Path $fixture ".ci-results\high-resolution-$partition\execution.json") -Raw |
+            $pStart.Environment['GITHUB_SHA'] = $fixtureSha
+            $pStart.Environment['LANE_STARTED_AT'] = [DateTimeOffset]::UtcNow.AddSeconds(-($expectedCeiling + 1)).ToString('O')
+            foreach ($key in @('DESKTOP_RESULTS_DIRECTORY', 'SCALE_TIMING_FILE', 'GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
+                $null = $pStart.Environment.Remove($key)
+            }
+            $proc = [Diagnostics.Process]::Start($pStart)
+            $partProcs.Add(@{
+                partition = $partition
+                expectedCeiling = $expectedCeiling
+                process = $proc
+                stdout = $proc.StandardOutput.ReadToEndAsync()
+                stderr = $proc.StandardError.ReadToEndAsync()
+            })
+        }
+        foreach ($item in $partProcs) {
+            if (!$item.process.WaitForExit(60000)) {
+                $item.process.Kill($true)
+                $item.process.WaitForExit()
+                throw "High-resolution $($item.partition) expired-deadline check timed out."
+            }
+            $errText = $item.stderr.GetAwaiter().GetResult()
+            $null = $item.stdout.GetAwaiter().GetResult()
+            $rejected = $item.process.ExitCode -ne 0 -and $errText.Contains('The lane budget (including setup) is exhausted.')
+            $metadata = Get-Content -LiteralPath (Join-Path $fixture ".ci-results\high-resolution-$($item.partition)\execution.json") -Raw |
                 ConvertFrom-Json
-            if (!$rejected -or $metadata.lane -cne 'high-resolution' -or $metadata.partition -cne $partition -or
-                $metadata.complete -or $metadata.ceilingSeconds -ne $expectedCeiling -or $metadata.executionSeconds -le $expectedCeiling -or
+            if (!$rejected -or $metadata.lane -cne 'high-resolution' -or $metadata.partition -cne $item.partition -or
+                $metadata.complete -or $metadata.ceilingSeconds -ne $item.expectedCeiling -or $metadata.executionSeconds -le $item.expectedCeiling -or
                 @($metadata.steps).Count -ne 0) {
                 throw 'A high-resolution partition did not retain its isolated results and expired-deadline failure.'
             }
         }
     } finally {
-        Set-Location -LiteralPath $previousDirectory
-        $env:LANE_STARTED_AT = $previousStarted
-        $env:GITHUB_SHA = $previousRevision
-        $env:DESKTOP_RESULTS_DIRECTORY = $previousDesktopResults
-        $env:SCALE_TIMING_FILE = $previousTiming
+        foreach ($item in $partProcs) {
+            if (!$item.process.HasExited) { $item.process.Kill($true); $item.process.WaitForExit() }
+            $item.process.Dispose()
+        }
     }
     Write-Host 'PASS: failed command metadata stays failed and desktop partitioning cannot alter another lane.'
     # CoreContracts.Tests.ps1 proves real Run-CiLane.ps1 core execution under ci-two-tier-v2 / core-goal-safety-v2
     # (including Category!=HigherTierGraph selection and exclusion of the throwing moved higher-tier graph test).
     & "$PSScriptRoot\CoreContracts.Tests.ps1"
-    $graphArgs = @{}
-    if ($Assembly) { $graphArgs.Assembly = $Assembly }
-    & "$PSScriptRoot\HigherTierGraph.Tests.ps1" @graphArgs
+    if (!$graphProc.WaitForExit(180000)) {
+        $graphProc.Kill($true)
+        $graphProc.WaitForExit()
+        throw 'HigherTierGraph.Tests.ps1 timed out.'
+    }
+    $graphStdout = $graphOut.GetAwaiter().GetResult()
+    $graphStderr = $graphErr.GetAwaiter().GetResult()
+    if ($graphStdout) { Write-Host $graphStdout.TrimEnd("`r", "`n") }
+    if ($graphProc.ExitCode -ne 0) {
+        throw "HigherTierGraph.Tests.ps1 failed (exit $($graphProc.ExitCode)):`n$graphStderr"
+    }
 } finally {
+    if ($null -ne $graphProc) {
+        if (!$graphProc.HasExited) { $graphProc.Kill($true); $graphProc.WaitForExit() }
+        $graphProc.Dispose()
+    }
     Remove-Item -LiteralPath $results -Recurse -Force
 }

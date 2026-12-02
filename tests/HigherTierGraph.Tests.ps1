@@ -120,7 +120,74 @@ function Invoke-GraphRunnerProbe([string]$ScriptPath, [string[]]$Arguments, [str
 $movedTest = 'OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap'
 $work = Join-Path $root ('.ci-results\htg-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $work -Force | Out-Null
+$revHandle = $null
+$expHandle = $null
+$v1Handle = $null
+$v2Handle = $null
 try {
+    # Kick off independent isolated runner probes early so they overlap with assembly discovery and TRX validation.
+    $probe = Join-Path $work 'revision-probe'
+    New-Item -ItemType Directory -Path $probe | Out-Null
+    '{"outcome":"success","revision":"stale"}' | Set-Content -LiteralPath (Join-Path $probe 'result.json')
+    $expired = Join-Path $work 'expired-probe'
+    $revHandle = Start-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ExpectedRevision', ('0' * 40), '-ResultsDirectory', $probe) (Join-Path $work 'rev-probe.log')
+    $expHandle = Start-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ResultsDirectory', $expired) (Join-Path $work 'exp-probe.log') `
+        @{ SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddMinutes(-12).ToString('O') }
+
+    # Prepare isolated v1 and v2 git fixtures and launch both probes in parallel.
+    $fixtureV1 = Join-Path $work 'fixture-v1'
+    $fixtureV2 = Join-Path $work 'fixture-v2'
+    New-Item -ItemType Directory -Path (Join-Path $fixtureV1 'eng'), (Join-Path $fixtureV1 'tests\OrgExplorer.Core.Tests') -Force | Out-Null
+    foreach ($name in @('Run-HigherTierGraph.ps1', 'HigherTierGraphSuite.ps1', 'ScaleRunner.ps1', 'ScaleCleanupPolicy.ps1', 'FilesystemHealth.ps1', 'TimingPolicy.ps1')) {
+        Copy-Item -LiteralPath (Join-Path $root "eng\$name") -Destination (Join-Path $fixtureV1 "eng\$name")
+    }
+    @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath (Join-Path $fixtureV1 'tests\OrgExplorer.Core.Tests\OrgExplorer.Core.Tests.csproj')
+    @'
+using Xunit;
+namespace OrgExplorer.Core.Tests;
+public class ReportingImportTests {
+    [Fact]
+    public void Lower_tier_case_must_not_run_in_higher_tier() => throw new System.InvalidOperationException("Lower-tier test ran in higher-tier graph runner.");
+
+    [Fact]
+    [Trait("Category", "HigherTierGraph")]
+    public void Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap() => Assert.True(true);
+}
+'@ | Set-Content -LiteralPath (Join-Path $fixtureV1 'tests\OrgExplorer.Core.Tests\ReportingImportTests.cs')
+    ".ci-results/`ntests/OrgExplorer.Core.Tests/packages.lock.json`n" | Set-Content -LiteralPath (Join-Path $fixtureV1 '.gitignore') -NoNewline
+    '{"version":"ci-retry-v1"}' | Set-Content -LiteralPath (Join-Path $fixtureV1 'eng\ci-acceptance-policy.json')
+    git -C $fixtureV1 init --quiet -b main
+    git -C $fixtureV1 -c core.autocrlf=false add .
+    git -C $fixtureV1 -c core.autocrlf=false -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'v1 source without two-tier split'
+    if ($LASTEXITCODE -ne 0) { throw 'Higher-tier graph v1 fixture commit failed.' }
+    $v1Sha = (git -C $fixtureV1 rev-parse HEAD).Trim()
+
+    Copy-Item -LiteralPath $fixtureV1 -Destination $fixtureV2 -Recurse
+    '{"version":"ci-two-tier-v2"}' | Set-Content -LiteralPath (Join-Path $fixtureV2 'eng\ci-acceptance-policy.json')
+    git -C $fixtureV2 -c core.autocrlf=false add eng/ci-acceptance-policy.json
+    git -C $fixtureV2 -c core.autocrlf=false -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'v2 two-tier split source'
+    if ($LASTEXITCODE -ne 0) { throw 'Higher-tier graph v2 fixture commit failed.' }
+    $v2Sha = (git -C $fixtureV2 rev-parse HEAD).Trim()
+
+    $v1Results = Join-Path $fixtureV1 '.ci-results\v1-refused'
+    $v2Results = Join-Path $fixtureV2 '.ci-results\higher-tier-graph'
+    $v1Handle = Start-GraphRunnerProbe (Join-Path $fixtureV1 'eng\Run-HigherTierGraph.ps1') `
+        @('-ExpectedRevision', $v1Sha, '-RunId', '77', '-RunAttempt', '1', '-ResultsDirectory', '.ci-results\v1-refused') (Join-Path $work 'v1-fixture.log')
+    $v2Handle = Start-GraphRunnerProbe (Join-Path $fixtureV2 'eng\Run-HigherTierGraph.ps1') `
+        @('-ExpectedRevision', $v2Sha, '-RunId', '77', '-RunAttempt', '1', '-ResultsDirectory', '.ci-results\higher-tier-graph') (Join-Path $work 'v2-fixture.log')
+
     # 1. Prove disjointness and completeness on the real compiled OrgExplorer.Core.Tests assembly (discovery only, no 10,001-Person execution).
     $assemblyPath = $null
     if ($Assembly) {
@@ -228,16 +295,9 @@ try {
     Assert-LowerTierCoreTrxResults -Directory $lowerTrxDir -ExpectedSelector 'all'
     Write-Host 'PASS: higher-tier graph TRX validator and lower-tier core exclusion guard enforce exact disjoint coverage.'
 
-    # 3. Prove candidate mismatch and budget expiry on the real Run-HigherTierGraph.ps1 entry point.
-    $probe = Join-Path $work 'revision-probe'
-    New-Item -ItemType Directory -Path $probe | Out-Null
-    '{"outcome":"success","revision":"stale"}' | Set-Content -LiteralPath (Join-Path $probe 'result.json')
-    $expired = Join-Path $work 'expired-probe'
-    $revHandle = Start-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ExpectedRevision', ('0' * 40), '-ResultsDirectory', $probe) (Join-Path $work 'rev-probe.log')
-    $expHandle = Start-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ResultsDirectory', $expired) (Join-Path $work 'exp-probe.log') `
-        @{ SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddMinutes(-12).ToString('O') }
-    $exitCode = Wait-GraphRunnerProbe $revHandle
-    $expExitCode = Wait-GraphRunnerProbe $expHandle
+    # 3. Verify candidate mismatch and budget expiry probes launched at start.
+    $exitCode = Wait-GraphRunnerProbe $revHandle; $revHandle = $null
+    $expExitCode = Wait-GraphRunnerProbe $expHandle; $expHandle = $null
     $status = Get-Content -LiteralPath (Join-Path $probe 'result.json') -Raw | ConvertFrom-Json
     Assert ($exitCode -ne 0 -and $status.outcome -ceq 'failure' -and $status.revision -cmatch '^[0-9a-f]{40}$' -and
         $status.expectedRevision -ceq ('0' * 40) -and $status.steps.Count -eq 0) `
@@ -247,154 +307,174 @@ try {
         'Higher-tier graph runner did not enforce the shared setup-through-cleanup execution budget.'
     Write-Host 'PASS: Run-HigherTierGraph.ps1 refuses candidate mismatch and expired budget before execution.'
 
-    # 4. End-to-end isolated git fixture proving source-authenticated execution and suite result validator.
-    $fixture = Join-Path $work 'fixture'
-    New-Item -ItemType Directory -Path (Join-Path $fixture 'eng'), (Join-Path $fixture 'tests\OrgExplorer.Core.Tests') -Force | Out-Null
-    foreach ($name in @('Run-HigherTierGraph.ps1', 'HigherTierGraphSuite.ps1', 'ScaleRunner.ps1', 'ScaleCleanupPolicy.ps1', 'FilesystemHealth.ps1', 'TimingPolicy.ps1')) {
-        Copy-Item -LiteralPath (Join-Path $root "eng\$name") -Destination (Join-Path $fixture "eng\$name")
-    }
-    @'
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject>
-    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-  </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
-  </ItemGroup>
-</Project>
-'@ | Set-Content -LiteralPath (Join-Path $fixture 'tests\OrgExplorer.Core.Tests\OrgExplorer.Core.Tests.csproj')
-    @'
-using Xunit;
-namespace OrgExplorer.Core.Tests;
-public class ReportingImportTests {
-    [Fact]
-    public void Lower_tier_case_must_not_run_in_higher_tier() => throw new System.InvalidOperationException("Lower-tier test ran in higher-tier graph runner.");
-
-    [Fact]
-    [Trait("Category", "HigherTierGraph")]
-    public void Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap() => Assert.True(true);
-}
-'@ | Set-Content -LiteralPath (Join-Path $fixture 'tests\OrgExplorer.Core.Tests\ReportingImportTests.cs')
-    ".ci-results/`ntests/OrgExplorer.Core.Tests/packages.lock.json`n" | Set-Content -LiteralPath (Join-Path $fixture '.gitignore') -NoNewline
-    '{"version":"ci-retry-v1"}' | Set-Content -LiteralPath (Join-Path $fixture 'eng\ci-acceptance-policy.json')
-    git -C $fixture init --quiet -b main
-    git -C $fixture add .
-    git -C $fixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'v1 source without two-tier split'
-    $v1Sha = (git -C $fixture rev-parse HEAD).Trim()
-
-    # v1 source must be refused by Run-HigherTierGraph.ps1 before running tests.
-    $v1Results = Join-Path $fixture '.ci-results\v1-refused'
-    $exitCode = Invoke-GraphRunnerProbe (Join-Path $fixture 'eng\Run-HigherTierGraph.ps1') `
-        @('-ExpectedRevision', $v1Sha, '-RunId', '77', '-RunAttempt', '1', '-ResultsDirectory', '.ci-results\v1-refused') (Join-Path $work 'v1-fixture.log')
+    # 4. Verify v1 refusal and v2 end-to-end execution + suite result validator.
+    $v1ExitCode = Wait-GraphRunnerProbe $v1Handle; $v1Handle = $null
     $v1Report = Get-Content -LiteralPath (Join-Path $v1Results 'result.json') -Raw | ConvertFrom-Json
-    Assert ($exitCode -ne 0 -and $v1Report.outcome -ceq 'failure' -and $v1Report.steps.Count -eq 0) `
+    Assert ($v1ExitCode -ne 0 -and $v1Report.outcome -ceq 'failure' -and $v1Report.steps.Count -eq 0) `
         'Higher-tier graph runner accepted a historical ci-retry-v1 source.'
-    Remove-Item -LiteralPath (Join-Path $fixture '.ci-results') -Recurse -Force
 
-    # v2 source succeeds and passes Assert-HigherTierGraphSuiteResult.
-    '{"version":"ci-two-tier-v2"}' | Set-Content -LiteralPath (Join-Path $fixture 'eng\ci-acceptance-policy.json')
-    git -C $fixture add eng/ci-acceptance-policy.json
-    git -C $fixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'v2 two-tier split source'
-    $v2Sha = (git -C $fixture rev-parse HEAD).Trim()
+    # Overlap Step 5 cleanup contract while v2-fixture finishes if still running.
+    $runnerSource = Get-Content -LiteralPath (Join-Path $root 'eng\Run-HigherTierGraph.ps1') -Raw
+    Assert ($runnerSource.Contains('-ShortBuildPath') -and !$runnerSource.Contains('Remove-Item')) `
+        'Run-HigherTierGraph.ps1 must use Invoke-ScaleSuite -ShortBuildPath instead of raw Remove-Item cleanup inside -Verify.'
 
-    $v2Results = Join-Path $fixture '.ci-results\higher-tier-graph'
-    $exitCode = Invoke-GraphRunnerProbe (Join-Path $fixture 'eng\Run-HigherTierGraph.ps1') `
-        @('-ExpectedRevision', $v2Sha, '-RunId', '77', '-RunAttempt', '1', '-ResultsDirectory', '.ci-results\higher-tier-graph') (Join-Path $work 'v2-fixture.log')
-    Assert ($exitCode -eq 0) "Fixture Run-HigherTierGraph.ps1 failed (exit $exitCode): $(Get-Content (Join-Path $work 'v2-fixture.log') -Raw)`n$(Get-Content (Join-Path $work 'v2-fixture.log-errors') -Raw)"
+    $cleanupPassed = $false
+    if ($IsWindows) {
+        $cleanupDir = Join-Path $work 'short-build-cleanup'
+        $held = @{ file = $null; path = $null; build = $null }
+        try {
+            $caught = $null
+            try {
+                Invoke-ScaleSuite -Suite 'higher-tier-graph' -Label 'Higher-tier graph cleanup contract' `
+                    -ResultsDirectory $cleanupDir -Selection @{} -ShortBuildPath -Verify {
+                        param($run, $build)
+                        $held.build = $build
+                        Assert ($build -cmatch '\\\.ci-results\\b-[0-9a-f]{8}\z') `
+                            "Expected short build path under .ci-results\b-<8hex>, got: $build"
+                        New-Item -ItemType Directory -Path $build -Force | Out-Null
+                        $held.path = Join-Path $build 'locked-artifact.bin'
+                        [IO.File]::WriteAllText($held.path, 'Held owned build file for cleanup contract regression.')
+                        $held.file = [IO.FileStream]::new($held.path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                        throw 'Simulated higher-tier graph test failure'
+                    }
+            } catch { $caught = $_.Exception.Message }
+            Assert ($null -ne $caught -and $caught.Contains('Simulated higher-tier graph test failure') -and
+                $caught.Contains('locked-artifact.bin')) `
+                "Short-build cleanup failure masked the original test failure or lost cleanup refusal: $caught"
+            $cleanupStatus = Get-Content -LiteralPath (Join-Path $cleanupDir 'result.json') -Raw | ConvertFrom-Json
+            $cleanupRunDir = Join-Path $cleanupDir $cleanupStatus.runDirectory
+            $cleanupObsPath = Join-Path $cleanupRunDir 'cleanup-failure.json'
+            Assert (Test-Path -LiteralPath $cleanupObsPath -PathType Leaf) `
+                'Short-build cleanup failure bypassed Write-ScaleCleanupFailure and did not write cleanup-failure.json.'
+            $cleanupObs = Get-Content -LiteralPath $cleanupObsPath -Raw | ConvertFrom-Json
+            Assert ($cleanupStatus.outcome -ceq 'failure' -and
+                $cleanupStatus.failure.Contains('Simulated higher-tier graph test failure') -and
+                $cleanupStatus.failure.Contains('locked-artifact.bin') -and
+                $cleanupObs.outcome -ceq 'failure' -and
+                $cleanupObs.path -ceq $held.path -and
+                $cleanupObs.ownerQuery.operation -ceq 'inventory' -and
+                $cleanupObs.ownerQuery.error -eq 0) `
+                'Short-build cleanup failure observation lost path, owner query, or non-masking test failure details.'
+            $cleanupPassed = $true
+        } finally {
+            if ($null -ne $held.file) { $held.file.Dispose() }
+            if ($held.build -and (Test-Path -LiteralPath $held.build)) {
+                Remove-Item -LiteralPath $held.build -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
 
-    $validated = Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v2Sha -RunId '77' -RunAttempt '1' -SourceDirectory $fixture
+    $v2ExitCode = Wait-GraphRunnerProbe $v2Handle; $v2Handle = $null
+    Assert ($v2ExitCode -eq 0) "Fixture Run-HigherTierGraph.ps1 failed (exit $v2ExitCode): $(Get-Content (Join-Path $work 'v2-fixture.log') -Raw)`n$(Get-Content (Join-Path $work 'v2-fixture.log-errors') -Raw)"
+
+    $validated = Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v2Sha -RunId '77' -RunAttempt '1' -SourceDirectory $fixtureV2
     Assert ($validated.contractVersion -ceq 'ci-two-tier-v2' -and $validated.selectionId -ceq 'higher-tier-graph-v1' -and
         $validated.filter -ceq 'Category=HigherTierGraph' -and $validated.tests.passed -eq 1 -and
         $validated.report.tier -ceq 'higher-tier-validation' -and
         $validated.report.excludedFromLowerTierFilter -ceq 'Category!=HigherTierGraph') `
         'Validated higher-tier graph result lost its source-authenticated tier/selection bindings.'
 
-    # Verify Assert-HigherTierGraphSuiteResult rejects tampered/mismatched provenance.
-    Assert-Rejected { Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v1Sha -RunId '77' -RunAttempt '1' -SourceDirectory $fixture } 'historical v1 source'
-    Assert-Rejected { Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v2Sha -RunId '78' -RunAttempt '1' -SourceDirectory $fixture } 'mismatched runId'
-    Assert-Rejected { Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v2Sha -RunId '77' -RunAttempt '2' -SourceDirectory $fixture } 'mismatched runAttempt'
-
-    $tamperCases = @(
-        @{ field = 'tier'; value = 'lower-tier-ci' },
-        @{ field = 'contractVersion'; value = 'ci-retry-v1' },
-        @{ field = 'selectionId'; value = 'lower-tier-core-v1' },
-        @{ field = 'filter'; value = 'Category!=HigherTierGraph' },
-        @{ field = 'excludedFromLowerTierFilter'; value = 'all' },
-        @{ field = 'diagnosticOnly'; value = $true },
-        @{ field = 'trackedChanges'; value = $true },
-        @{ field = 'outcome'; value = 'failure' }
+    # Verify Assert-HigherTierGraphSuiteResult rejects tampered/mismatched provenance across bounded parallel workers.
+    $originalReportText = Get-Content -LiteralPath (Join-Path $v2Results 'result.json') -Raw
+    $runRel = [IO.Path]::GetRelativePath($v2Results, $validated.run)
+    $refusalBatches = @(
+        @(
+            @{ kind = 'mismatch'; rev = $v1Sha; runId = '77'; attempt = '1'; reason = 'historical v1 source' },
+            @{ kind = 'mismatch'; rev = $v2Sha; runId = '78'; attempt = '1'; reason = 'mismatched runId' },
+            @{ kind = 'mismatch'; rev = $v2Sha; runId = '77'; attempt = '2'; reason = 'mismatched runAttempt' }
+        ),
+        @(
+            @{ kind = 'tamper'; field = 'tier'; value = 'lower-tier-ci' },
+            @{ kind = 'tamper'; field = 'contractVersion'; value = 'ci-retry-v1' },
+            @{ kind = 'tamper'; field = 'selectionId'; value = 'lower-tier-core-v1' }
+        ),
+        @(
+            @{ kind = 'tamper'; field = 'filter'; value = 'Category!=HigherTierGraph' },
+            @{ kind = 'tamper'; field = 'excludedFromLowerTierFilter'; value = 'all' },
+            @{ kind = 'tamper'; field = 'diagnosticOnly'; value = $true }
+        ),
+        @(
+            @{ kind = 'tamper'; field = 'trackedChanges'; value = $true },
+            @{ kind = 'tamper'; field = 'outcome'; value = 'failure' }
+        )
     )
-    $rootReportPath = Join-Path $v2Results 'result.json'
-    $runReportPath = Join-Path $validated.run 'result.json'
-    $originalReportText = Get-Content -LiteralPath $rootReportPath -Raw
+    $prevNoSys = $env:GIT_CONFIG_NOSYSTEM
+    $prevGlobal = $env:GIT_CONFIG_GLOBAL
+    $env:GIT_CONFIG_NOSYSTEM = '1'
+    $env:GIT_CONFIG_GLOBAL = 'NUL'
+    $pool = [RunspaceFactory]::CreateRunspacePool(1, 4)
+    $pool.Open()
+    $jobs = [Collections.Generic.List[object]]::new()
     try {
-        foreach ($case in $tamperCases) {
-            $tampered = $originalReportText | ConvertFrom-Json -AsHashtable -Depth 20
-            $tampered[$case.field] = $case.value
-            $json = $tampered | ConvertTo-Json -Depth 20
-            $json | Set-Content -LiteralPath $rootReportPath
-            $json | Set-Content -LiteralPath $runReportPath
-            Assert-Rejected { Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v2Sha -RunId '77' -RunAttempt '1' -SourceDirectory $fixture } "tampered $($case.field)"
+        $batchIndex = 0
+        foreach ($batch in $refusalBatches) {
+            $batchIndex++
+            $ps = [PowerShell]::Create()
+            $ps.RunspacePool = $pool
+            $null = $ps.AddScript(@'
+param($rootPath, $workPath, $v2ResultsPath, $runRelPath, $origText, $fixturePath, $v2ShaVal, $items, $idx)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. "$rootPath\eng\HigherTierGraphSuite.ps1"
+$checked = 0
+$copyDir = $null
+foreach ($item in $items) {
+    if ($item.kind -ceq 'mismatch') {
+        $rejected = $false
+        try { $null = Assert-HigherTierGraphSuiteResult -Directory $v2ResultsPath -ExpectedRevision $item.rev -RunId $item.runId -RunAttempt $item.attempt -SourceDirectory $fixturePath }
+        catch { $rejected = $true }
+        if (!$rejected) { throw "Higher-tier graph contract accepted $($item.reason)." }
+    } else {
+        if (!$copyDir) {
+            $copyDir = Join-Path $workPath "tamper-$idx"
+            Copy-Item -LiteralPath $v2ResultsPath -Destination $copyDir -Recurse
         }
+        $tampered = $origText | ConvertFrom-Json -AsHashtable -Depth 20
+        $tampered[$item.field] = $item.value
+        $json = $tampered | ConvertTo-Json -Depth 20
+        $json | Set-Content -LiteralPath (Join-Path $copyDir 'result.json')
+        $json | Set-Content -LiteralPath (Join-Path (Join-Path $copyDir $runRelPath) 'result.json')
+        $rejected = $false
+        try { $null = Assert-HigherTierGraphSuiteResult -Directory $copyDir -ExpectedRevision $v2ShaVal -RunId '77' -RunAttempt '1' -SourceDirectory $fixturePath }
+        catch { $rejected = $true }
+        if (!$rejected) { throw "Higher-tier graph contract accepted tampered $($item.field)." }
+    }
+    $checked++
+}
+return $checked
+'@).AddArgument($root).AddArgument($work).AddArgument($v2Results).AddArgument($runRel).AddArgument($originalReportText).AddArgument($fixtureV2).AddArgument($v2Sha).AddArgument($batch).AddArgument($batchIndex)
+            $jobs.Add(@{ ps = $ps; ar = $ps.BeginInvoke() })
+        }
+        $refusalCount = 0
+        foreach ($job in $jobs) {
+            try {
+                $out = $job.ps.EndInvoke($job.ar)
+                if ($job.ps.InvocationStateInfo.State -eq [Management.Automation.PSInvocationState]::Failed) {
+                    throw $job.ps.InvocationStateInfo.Reason
+                }
+                if ($job.ps.Streams.Error.Count -gt 0) {
+                    throw $job.ps.Streams.Error[0].Exception
+                }
+                foreach ($v in $out) { $refusalCount += [int]$v }
+            } finally { $job.ps.Dispose() }
+        }
+        Assert ($refusalCount -eq 11) "Expected 11 higher-tier graph provenance refusal checks, got $refusalCount."
     } finally {
-        $originalReportText | Set-Content -LiteralPath $rootReportPath
-        $originalReportText | Set-Content -LiteralPath $runReportPath
+        $pool.Close()
+        $pool.Dispose()
+        $env:GIT_CONFIG_NOSYSTEM = $prevNoSys
+        $env:GIT_CONFIG_GLOBAL = $prevGlobal
     }
     Write-Host 'PASS: source-authenticated higher-tier graph runner and suite validator enforce exact tier/selection bindings.'
-
-        # 5. Regression check: Run-HigherTierGraph.ps1 must delegate isolated short build paths to ScaleRunner.ps1
-        #    (no raw Remove-Item inside -Verify that bypasses Write-ScaleCleanupFailure or masks test failures).
-        $runnerSource = Get-Content -LiteralPath (Join-Path $root 'eng\Run-HigherTierGraph.ps1') -Raw
-        Assert ($runnerSource.Contains('-ShortBuildPath') -and !$runnerSource.Contains('Remove-Item')) `
-            'Run-HigherTierGraph.ps1 must use Invoke-ScaleSuite -ShortBuildPath instead of raw Remove-Item cleanup inside -Verify.'
-
-        if ($IsWindows) {
-            $cleanupDir = Join-Path $work 'short-build-cleanup'
-            $held = @{ file = $null; path = $null; build = $null }
-            try {
-                $caught = $null
-                try {
-                    Invoke-ScaleSuite -Suite 'higher-tier-graph' -Label 'Higher-tier graph cleanup contract' `
-                        -ResultsDirectory $cleanupDir -Selection @{} -ShortBuildPath -Verify {
-                            param($run, $build)
-                            $held.build = $build
-                            Assert ($build -cmatch '\\\.ci-results\\b-[0-9a-f]{8}\z') `
-                                "Expected short build path under .ci-results\b-<8hex>, got: $build"
-                            New-Item -ItemType Directory -Path $build -Force | Out-Null
-                            $held.path = Join-Path $build 'locked-artifact.bin'
-                            [IO.File]::WriteAllText($held.path, 'Held owned build file for cleanup contract regression.')
-                            $held.file = [IO.FileStream]::new($held.path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-                            throw 'Simulated higher-tier graph test failure'
-                        }
-                } catch { $caught = $_.Exception.Message }
-                Assert ($null -ne $caught -and $caught.Contains('Simulated higher-tier graph test failure') -and
-                    $caught.Contains('locked-artifact.bin')) `
-                    "Short-build cleanup failure masked the original test failure or lost cleanup refusal: $caught"
-                $cleanupStatus = Get-Content -LiteralPath (Join-Path $cleanupDir 'result.json') -Raw | ConvertFrom-Json
-                $cleanupRunDir = Join-Path $cleanupDir $cleanupStatus.runDirectory
-                $cleanupObsPath = Join-Path $cleanupRunDir 'cleanup-failure.json'
-                Assert (Test-Path -LiteralPath $cleanupObsPath -PathType Leaf) `
-                    'Short-build cleanup failure bypassed Write-ScaleCleanupFailure and did not write cleanup-failure.json.'
-                $cleanupObs = Get-Content -LiteralPath $cleanupObsPath -Raw | ConvertFrom-Json
-                Assert ($cleanupStatus.outcome -ceq 'failure' -and
-                    $cleanupStatus.failure.Contains('Simulated higher-tier graph test failure') -and
-                    $cleanupStatus.failure.Contains('locked-artifact.bin') -and
-                    $cleanupObs.outcome -ceq 'failure' -and
-                    $cleanupObs.path -ceq $held.path -and
-                    $cleanupObs.ownerQuery.operation -ceq 'inventory' -and
-                    $cleanupObs.ownerQuery.error -eq 0) `
-                    'Short-build cleanup failure observation lost path, owner query, or non-masking test failure details.'
-            } finally {
-                if ($null -ne $held.file) { $held.file.Dispose() }
-                if ($held.build -and (Test-Path -LiteralPath $held.build)) {
-                    Remove-Item -LiteralPath $held.build -Recurse -Force -ErrorAction SilentlyContinue
-                }
-            }
-            Write-Host 'PASS: Run-HigherTierGraph.ps1 uses ScaleRunner.ps1 -ShortBuildPath cleanup-failure contract without masking failures.'
-        }
+    if ($cleanupPassed) {
+        Write-Host 'PASS: Run-HigherTierGraph.ps1 uses ScaleRunner.ps1 -ShortBuildPath cleanup-failure contract without masking failures.'
+    }
 } finally {
+    foreach ($handle in @($revHandle, $expHandle, $v1Handle, $v2Handle)) {
+        if ($null -ne $handle) {
+            if (!$handle.process.HasExited) { $handle.process.Kill($true); $handle.process.WaitForExit() }
+            $handle.process.Dispose()
+        }
+    }
     Remove-Item -LiteralPath $work -Recurse -Force
 }
