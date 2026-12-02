@@ -302,6 +302,39 @@ try {
     }
     $checks++
 
+    # 5. Valid queued main-push candidate completed via queue-drain (workflow_dispatch on main backed by durable trusted-main-push claim + workflow_run enqueue)!
+    $upRemoteQueued = Join-Path $upRoot 'q.git'
+    & git init --bare --quiet -b main $upRemoteQueued
+    $qualQueuedB = Add-ReleaseQualificationToHistory -WorkRoot $upRoot -HistoryRemote $upRemoteQueued -Revision $revB `
+        -BootstrapRevision $revA -MainRevision $revC -ControllerHeadSha $revC `
+        -CiRunId 424 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
+        -ValidationRunId 904 -ValidationRunAttempt 1 -QueuedMainDispatch -ClaimSeq 1 -EnqueueRunId 884 -EnqueueRunAttempt 1
+    $resolvedQueuedB = Assert-ReleaseUpstreamQualification -Candidate $revB -ValidationRunId 904 -ValidationRunAttempt 1 `
+        -HistoryRemote $upRemoteQueued -AllowLocalFixture -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualQueuedB)
+    if ($resolvedQueuedB.candidate -cne $revB -or $resolvedQueuedB.ciRunId -ne 424 -or
+        $resolvedQueuedB.validationRunId -ne 904 -or $resolvedQueuedB.validationRunAttempt -ne 1 -or
+        $resolvedQueuedB.qualification.higherTierValidation.event -cne 'workflow_dispatch' -or
+        $resolvedQueuedB.qualification.queue.entryKind -cne 'main-push' -or
+        $resolvedQueuedB.qualification.queue.enqueueTriggerEvent -cne 'workflow_run') {
+        throw 'Queued main-push queue-drain qualification failed Assert-ReleaseUpstreamQualification or lost queue provenance.'
+    }
+    $checks++
+
+    # Fail closed: workflow_dispatch without matching durable main-push queue claim (or with tampered non-main branch / legacy workflow paths)!
+    foreach ($legacyPath in @('.github/workflows/non-ui-cohorts.yml', '.github/workflows/scale-verification.yml')) {
+        $legacyMut = @{
+            ciRunId = $qualA.ciRunId; ciConsumingAttempt = $qualA.ciConsumingAttempt
+            validationRunId = $qualA.validationRunId; validationRunAttempt = $qualA.validationRunAttempt
+            ciLatest = $qualA.ciLatest.Clone(); ciExact = $qualA.ciExact.Clone(); ciJobs = $qualA.ciJobs
+            mvLatest = $qualA.mvLatest.Clone(); mvExact = $qualA.mvExact.Clone(); mvJobs = $qualA.mvJobs
+        }
+        $legacyMut.mvLatest.path = $legacyPath; $legacyMut.mvExact.path = $legacyPath
+        Rejects {
+            $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+                -History $openedUpHistory -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $legacyMut)
+        } "in-flight legacy workflow $legacyPath bypassing upstream qualification"
+    }
+
     # Fail closed: workflow-green-only without durable qualification record on ci-health-data!
     Rejects {
         $null = Assert-ReleaseUpstreamQualification -ValidationRunId 902 -ValidationRunAttempt 1 `

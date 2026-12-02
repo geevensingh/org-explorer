@@ -1,5 +1,7 @@
 name: Scale verification
 
+# Strictly manual/diagnostic single-trial scale, cleanup-signing probe, and extended-observation workflow.
+# Authoritative main-push cohorts and the 10:23 UTC nightly schedule live solely in main-validation.yml.
 on:
   workflow_call:
     inputs:
@@ -12,8 +14,6 @@ on:
         required: false
         default: false
         type: boolean
-  schedule:
-    - cron: '23 10 * * *'
   workflow_dispatch:
     inputs:
       cleanup_signing_probe:

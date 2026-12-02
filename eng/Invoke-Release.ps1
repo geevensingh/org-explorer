@@ -7,7 +7,8 @@ param(
     [string]$ExpectedVersion,
     [string]$RepositoryRoot,
     [string]$HistoryRemote = 'https://github.com/geevensingh/org-explorer.git',
-    [switch]$AllowLocalFixture
+    [switch]$AllowLocalFixture,
+    [scriptblock]$DownloadArtifact = { param($Repo, $ArtifactId, $Directory) Receive-CiArtifact $Repo $ArtifactId $Directory }
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -36,7 +37,7 @@ try {
     if (!$event.workflow_run -or
         $event.workflow_run.id -ne $ValidationRunId -or
         $event.workflow_run.run_attempt -ne $ValidationRunAttempt -or
-        $event.workflow_run.event -cne 'workflow_run' -or
+        $event.workflow_run.event -cnotin @('workflow_run', 'workflow_dispatch') -or
         $event.workflow_run.conclusion -cne 'success' -or
         $event.workflow_run.head_branch -cne 'main' -or
         $event.workflow_run.head_repository.full_name -cne $ReleaseRepository -or
@@ -48,9 +49,54 @@ try {
     if (@(Invoke-ReleaseGit $root @('status', '--porcelain')).Count -ne 0) {
         throw 'Release requires a clean checkout.'
     }
+    $planHistory = $null
+    $planHistoryDir = $null
+    try {
     if ($Mode -eq 'Plan') {
         if ($env:GITHUB_WORKFLOW_SHA -and $revision -cne $env:GITHUB_WORKFLOW_SHA) {
             throw 'Release planning requires a clean checkout of the trusted main controller.'
+        }
+        $planHistoryDir = Join-Path $root ('.artifacts\rph-' + [guid]::NewGuid().ToString('N').Substring(0, 10))
+        $planHistory = Open-HealthHistory $planHistoryDir $HistoryRemote -AllowLocalFixture:$AllowLocalFixture -RecordTypes (Get-LaneHealthRecordTypes)
+        $nonPub = Resolve-ReleaseNonPublishingMainValidation -ValidationRunId $ValidationRunId `
+            -ValidationRunAttempt $ValidationRunAttempt -TriggerEvent $event.workflow_run.event `
+            -History $planHistory -DownloadArtifact $DownloadArtifact
+        if ($null -ne $nonPub) {
+            $releasePrivateValue = $null
+            New-Item (Join-Path $root '.artifacts') -ItemType Directory -Force | Out-Null
+            $nonPubRecord = [ordered]@{
+                schemaVersion = 1
+                publish = $false
+                authorized = $false
+                nonPublishingSource = $true
+                nonPublishingKind = $nonPub.kind
+                authority = $nonPub.authority
+                queueState = $nonPub.queueState
+                validationRunId = $ValidationRunId
+                validationRunAttempt = $ValidationRunAttempt
+                reason = $nonPub.reason
+            }
+            $nonPubRecord | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $root '.artifacts\release-plan.json') -Encoding utf8NoBOM
+            if ($env:GITHUB_OUTPUT) {
+                'publish=false' >> $env:GITHUB_OUTPUT
+                'version=' >> $env:GITHUB_OUTPUT
+                'candidate=' >> $env:GITHUB_OUTPUT
+                'ci-run-id=' >> $env:GITHUB_OUTPUT
+                'ci-run-attempt=' >> $env:GITHUB_OUTPUT
+            }
+            Write-Host $nonPub.reason
+            if ($env:GITHUB_STEP_SUMMARY) {
+                @(
+                    '## Product release planning'
+                    ''
+                    '**No release published - non-publishing Main validation run.**'
+                    ''
+                    $nonPub.reason
+                    ''
+                    'Diagnostic, queue-status, and queued non-collecting Main validation runs never acquire production release authority.'
+                ) -join "`n" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            }
+            return
         }
     } else {
         if (!$Candidate -or $revision -cne $Candidate) {
@@ -68,8 +114,14 @@ try {
         HistoryRemote = $HistoryRemote
         AllowLocalFixture = [bool]$AllowLocalFixture
     }
+    if ($null -ne $planHistory) { $qualArgs.History = $planHistory }
     if ($Candidate) { $qualArgs.Candidate = $Candidate }
     $upstream = Assert-ReleaseUpstreamQualification @qualArgs
+    } finally {
+        if ($planHistoryDir -and (Test-Path -LiteralPath $planHistoryDir)) {
+            Remove-Item -LiteralPath $planHistoryDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
     $resolvedCandidate = $upstream.candidate
     $ciRunId = $upstream.ciRunId
 

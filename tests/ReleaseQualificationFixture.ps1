@@ -30,7 +30,11 @@ function Add-ReleaseQualificationToHistory {
         [int]$ValidationRunAttempt = 1,
         [switch]$Extended,
         [switch]$Inconclusive,
-        [switch]$OmitQualification
+        [switch]$OmitQualification,
+        [switch]$QueuedMainDispatch,
+        [int]$ClaimSeq = 1,
+        [long]$EnqueueRunId = 880,
+        [int]$EnqueueRunAttempt = 1
     )
     if (!$BootstrapRevision) { $BootstrapRevision = $Revision }
     if (!$MainRevision) { $MainRevision = $Revision }
@@ -294,19 +298,62 @@ function Add-ReleaseQualificationToHistory {
     }
 
     $finalCohort = Build-CohortRec -SampleSlice $samples
-    $cohortCommit = Publish-HealthRecords $history ($planBatch + @($decisionRec, $finalCohort))
+    $queueEnqueue = $null
+    $queueClaim = $null
+    $queueRecords = @()
+    if ($QueuedMainDispatch) {
+        $entryId = "$Revision-$CiRunId-$CiConsumingAttempt"
+        $enqueuePath = "validation-queue/enqueues/main-push/$entryId.json"
+        $queueEnqueue = [ordered]@{
+            schemaVersion = 1; recordType = 'main-validation-queue-enqueue'; queueVersion = $MainValidationQueueVersion
+            repository = 'geevensingh/org-explorer'; authority = 'trusted-main-push'
+            entryKind = 'main-push'; entryId = $entryId; revision = $Revision; sourceBranch = 'main'
+            triggerEvent = 'workflow_run'; triggerRunId = [string]$EnqueueRunId; triggerRunAttempt = [string]$EnqueueRunAttempt
+            ciRunId = [string]$CiRunId; ciRunAttempt = [string]$CiConsumingAttempt
+            controllerRevision = $ControllerHeadSha; mainRevision = $MainRevision
+            enqueuedAt = '2026-12-01T09:58:00Z'; capacityLimit = 32; backlogDepthAtEnqueue = 1
+        }
+        $queueClaim = [ordered]@{
+            schemaVersion = 1; recordType = 'main-validation-queue-claim'; queueVersion = $MainValidationQueueVersion
+            repository = 'geevensingh/org-explorer'; authority = 'trusted-main-push'
+            claimSeq = $ClaimSeq; entryKind = 'main-push'; entryId = $entryId; enqueuePath = $enqueuePath
+            revision = $Revision; sourceBranch = 'main'
+            ciRunId = [string]$CiRunId; ciRunAttempt = [string]$CiConsumingAttempt
+            validationRunId = [string]$ValidationRunId; validationRunAttempt = [string]$ValidationRunAttempt
+            validationEvent = 'workflow_dispatch'; controllerRevision = $ControllerHeadSha
+            claimedAt = '2026-12-01T09:59:10Z'; staleAfterAt = '2026-12-01T13:59:10Z'
+        }
+        $queueRelease = [ordered]@{
+            schemaVersion = 1; recordType = 'main-validation-queue-release'; queueVersion = $MainValidationQueueVersion
+            repository = 'geevensingh/org-explorer'; authority = 'trusted-main-push'
+            claimSeq = $ClaimSeq; entryKind = 'main-push'; entryId = $entryId
+            revision = $Revision; validationRunId = [string]$ValidationRunId; validationRunAttempt = [string]$ValidationRunAttempt
+            disposition = 'qualified'; reason = 'Queued main-push candidate qualified via queue-drain.'
+            releasedByRunId = [string]$ValidationRunId; releasedByRunAttempt = [string]$ValidationRunAttempt
+            controllerRevision = $ControllerHeadSha; releasedAt = '2026-12-01T10:25:00Z'
+        }
+        $queueRecords = @($queueEnqueue, $queueClaim, $queueRelease)
+    }
+    $cohortCommit = Publish-HealthRecords $history ($planBatch + $queueRecords + @($decisionRec, $finalCohort))
 
     $collection = @{
         id = $ValidationRunId; run_attempt = $ValidationRunAttempt; head_sha = $ControllerHeadSha
-        head_branch = 'main'; event = 'workflow_run'
+        head_branch = 'main'; event = $(if ($QueuedMainDispatch) { 'workflow_dispatch' } else { 'workflow_run' })
         path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'success'
         repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
         head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
     }
-    $qualRecord = New-MainQualificationRecord -LowerTierCi $lowerTierCi -HigherTierGraph $higherTierGraph `
-        -CohortRecord $finalCohort -CohortDecisionRecord $decisionRec -CohortCommit $cohortCommit `
-        -Collection $collection -ControllerRevision $ControllerHeadSha -Authority 'trusted-main-push' `
-        -MainRevision $MainRevision -BootstrapRevision $BootstrapRevision -HistorySnapshot $cohortCommit
+    $qualNewArgs = @{
+        LowerTierCi = $lowerTierCi; HigherTierGraph = $higherTierGraph
+        CohortRecord = $finalCohort; CohortDecisionRecord = $decisionRec; CohortCommit = $cohortCommit
+        Collection = $collection; ControllerRevision = $ControllerHeadSha; Authority = 'trusted-main-push'
+        MainRevision = $MainRevision; BootstrapRevision = $BootstrapRevision; HistorySnapshot = $cohortCommit
+    }
+    if ($QueuedMainDispatch) {
+        $qualNewArgs.QueueClaim = $queueClaim
+        $qualNewArgs.QueueEnqueue = $queueEnqueue
+    }
+    $qualRecord = New-MainQualificationRecord @qualNewArgs
     $qualCommit = $null
     if (!$OmitQualification) {
         $qualCommit = Publish-HealthRecord $history $qualRecord

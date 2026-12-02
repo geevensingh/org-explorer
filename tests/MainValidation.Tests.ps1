@@ -337,30 +337,52 @@ try {
         $cohortId = "$Revision-$ValidationRunId-$ValidationRunAttempt"
         $samples = @()
         $baseJobId = [int]($ValidationRunId * 100)
+        $url = "https://github.com/geevensingh/org-explorer/actions/runs/$ValidationRunId/attempts/$ValidationRunAttempt"
+        $phasesMs = @{}
+        foreach ($p in $NonUiCohortPhases) { $phasesMs[$p] = @{ value = 10.0; outcome = 'Passed' } }
+        $cfg = @{
+            workload = 'OrgExplorer.Persistence.Tests'; testTree = 'b' * 40; fixtureTree = 'c' * 40
+            sdk = '10.0.100'; runtimes = @('Microsoft.NETCore.App 10.0.0'); os = 'Windows'; architecture = 'X64'
+            processors = 4; image = 'win25'; imageVersion = '20261116'; powershell = '7.6'
+            setup = 'locked-restore;isolated-build;setup-and-cleanup-included'
+        }
+        $nonUiSeries = Get-HealthSeriesKey @{ policyVersion = 'non-ui-original-v1'; selector = $PerformanceFilter; configuration = $cfg }
+        $tmplRich = New-RichCohortSampleFixture (Join-Path $fixture "s3-rich-$ValidationRunId-tmpl-$([guid]::NewGuid().ToString('N').Substring(0, 5))") `
+            $Revision 1 ([string]$ValidationRunId) ([string]$ValidationRunAttempt) $PolicyVersion
+        $tmplPrefixJson = Get-Content (Join-Path $tmplRich.prefix 'result.json') -Raw
+        $tmplTailJson = Get-Content (Join-Path $tmplRich.tail 'result.json') -Raw
+        $tmplUnionJson = Get-Content (Join-Path $tmplRich.union 'result.json') -Raw
+        $tmplPrefixRun = ($tmplPrefixJson | ConvertFrom-Json).runDirectory
+        $tmplTailRun = ($tmplTailJson | ConvertFrom-Json).runDirectory
+        $tmplHandoffJson = Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\handoff\handoff.json") -Raw
+        $tmplReceiptJson = Get-Content (Join-Path $tmplRich.tail "$tmplTailRun\handoff-received.json") -Raw
+        $tmplNoteNormalJson = Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-normal-executable.json") -Raw
+        $tmplNoteBgJson = Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-background-export.json") -Raw
+        $tmplPrefixProfJson = Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-rich-profile-latency-background-export.json") -Raw
+        $tmplTailProfJson = Get-Content (Join-Path $tmplRich.tail "$tmplTailRun\scale-mutation-delivery-tail-ui-sqlite-rich-profile-latency-normal-executable.json") -Raw
+        $tmplLifecycleJson = Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-rich-export-lifecycle.json") -Raw
+        $tmplPrefixPhases = Read-RichCohortPhases @(Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\ui-scale.log"))
+        $tmplTailPhases = Read-RichCohortPhases @(Get-Content (Join-Path $tmplRich.tail "$tmplTailRun\ui-scale.log"))
         for ($n = 1; $n -le $SampleCount; $n++) {
             $nonUiInv = [guid]::NewGuid().ToString('N')
-            $rich = New-RichCohortSampleFixture (Join-Path $fixture "s3-rich-$ValidationRunId-$n-$([guid]::NewGuid().ToString('N').Substring(0, 5))") `
-                $Revision $n ([string]$ValidationRunId) ([string]$ValidationRunAttempt) $PolicyVersion
-            $prefixReport = Get-Content (Join-Path $rich.prefix 'result.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
-            $tailReport = Get-Content (Join-Path $rich.tail 'result.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
-            $unionReport = Get-Content (Join-Path $rich.union 'result.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
-            $handoff = Get-Content (Join-Path $rich.prefix "$($prefixReport.runDirectory)\handoff\handoff.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $receipt = Get-Content (Join-Path $rich.tail "$($tailReport.runDirectory)\handoff-received.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $noteNormal = Get-Content (Join-Path $rich.prefix "$($prefixReport.runDirectory)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-normal-executable.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $noteBg = Get-Content (Join-Path $rich.prefix "$($prefixReport.runDirectory)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-background-export.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $prefixProf = Get-Content (Join-Path $rich.prefix "$($prefixReport.runDirectory)\scale-mutation-save-prefix-ui-sqlite-rich-profile-latency-background-export.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $tailProf = Get-Content (Join-Path $rich.tail "$($tailReport.runDirectory)\scale-mutation-delivery-tail-ui-sqlite-rich-profile-latency-normal-executable.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $lifecycle = Get-Content (Join-Path $rich.prefix "$($prefixReport.runDirectory)\scale-mutation-save-prefix-ui-sqlite-rich-export-lifecycle.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $url = "https://github.com/geevensingh/org-explorer/actions/runs/$ValidationRunId/attempts/$ValidationRunAttempt"
-            $phasesMs = @{}
-            foreach ($p in $NonUiCohortPhases) { $phasesMs[$p] = @{ value = 10.0; outcome = 'Passed' } }
-            $cfg = @{
-                workload = 'OrgExplorer.Persistence.Tests'; testTree = 'b' * 40; fixtureTree = 'c' * 40
-                sdk = '10.0.100'; runtimes = @('Microsoft.NETCore.App 10.0.0'); os = 'Windows'; architecture = 'X64'
-                processors = 4; image = 'win25'; imageVersion = '20261116'; powershell = '7.6'
-                setup = 'locked-restore;isolated-build;setup-and-cleanup-included'
-            }
-            $nonUiSeries = Get-HealthSeriesKey @{ policyVersion = 'non-ui-original-v1'; selector = $PerformanceFilter; configuration = $cfg }
+            $prefixInv = [guid]::NewGuid().ToString('N')
+            $tailInv = [guid]::NewGuid().ToString('N')
+            $unionInv = [guid]::NewGuid().ToString('N')
+            $prefixReport = $tmplPrefixJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+            $tailReport = $tmplTailJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+            $unionReport = $tmplUnionJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+            $prefixReport.sample = $n; $prefixReport.runDirectory = "run-$prefixInv"
+            $tailReport.sample = $n; $tailReport.runDirectory = "run-$tailInv"
+            $unionReport.sample = $n; $unionReport.runDirectory = "run-$unionInv"
+            $handoff = $tmplHandoffJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+            $receipt = $tmplReceiptJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+            $handoff.sourceRunDirectory = "run-$prefixInv"
+            $receipt.sourceRunDirectory = "run-$prefixInv"
+            $noteNormal = $tmplNoteNormalJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+            $noteBg = $tmplNoteBgJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+            $prefixProf = $tmplPrefixProfJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+            $tailProf = $tmplTailProfJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+            $lifecycle = $tmplLifecycleJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
             $runnerRep = @{
                 schemaVersion = 1; suite = 'non-ui-performance'; revision = $Revision; expectedRevision = $Revision
                 cohortId = $cohortId; sample = $n; invocationId = $nonUiInv; runId = [string]$ValidationRunId; runAttempt = [string]$ValidationRunAttempt
@@ -369,8 +391,8 @@ try {
                 cleanup = @{ outcome = 'success'; warning = $false; phase = 'build-housekeeping' }
                 executionSeconds = 150.0; ceilingSeconds = 660; observationSeconds = 660
             }
-            $prefixPhases = Read-RichCohortPhases @(Get-Content (Join-Path $rich.prefix "$($prefixReport.runDirectory)\ui-scale.log"))
-            $tailPhases = Read-RichCohortPhases @(Get-Content (Join-Path $rich.tail "$($tailReport.runDirectory)\ui-scale.log"))
+            $prefixPhases = $tmplPrefixPhases
+            $tailPhases = $tmplTailPhases
             $s = [ordered]@{
                 number = $n; jobId = $baseJobId + ($n * 10); runnerId = $baseJobId + ($n * 10) + 5000; invocationId = $nonUiInv
                 jobOutcome = 'success'; runnerOutcome = 'success'; runnerFailure = $null; validation = 'success'
@@ -981,48 +1003,12 @@ try {
         return @{ revision = $Revision; valRunId = $ValRunId; valAttempt = $ValAttempt; entry = $mvEntry; nullRich = [bool]$NullRichIdentity }
     }
 
-    # Scenario A: Docs-only main commit A with retry-composed lower-tier CI (attempt 2), 3 samples -> qualifies & establishes canonical reference!
-    $e2eRevA = Add-E2eMainCommit 'Docs-only main commit A' 'docs-note.md'
-    $null = Register-E2eScenario -Revision $e2eRevA -CiRunId 701 -CiAttempt 2 -WorkerProducers @(1, 2, 1, 1, 1, 1) `
-        -ValRunId 801 -SampleSeconds @(148, 150, 152) -SampleLatencies @(495, 500, 505)
-    & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -Revision $e2eRevA -CiRunId 701 -CiRunAttempt 2 `
-        -ValidationRunId 801 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'e2e-A-plan') `
-        -ApprovedPolicyVersion ci-timing-v5 -PublishPlan -InitializeBootstrap -AllowLocalFixture -HistoryRemote $e2eRemote `
-        -DownloadArtifact $e2eDownloadById
-    $planA = Get-Content (Join-Path $fixture 'e2e-A-plan\plan.json') -Raw | ConvertFrom-Json -AsHashtable
-    Assert ($planA.collect -eq $true -and $planA.revision -ceq $e2eRevA) 'Scenario A plan did not schedule new docs-only main commit.'
-
-    & "$root\eng\Invoke-MainValidation.ps1" -Stage Decision -Revision $e2eRevA -CiRunId 701 -CiRunAttempt 2 `
-        -ValidationRunId 801 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'e2e-A-decision') `
-        -ApprovedPolicyVersion ci-timing-v5 -PublishDecision -AllowLocalFixture -HistoryRemote $e2eRemote `
-        -DownloadArtifact $e2eDownloadById
-    $decA = Get-Content (Join-Path $fixture 'e2e-A-decision\record.json') -Raw | ConvertFrom-Json -AsHashtable
-    Assert (@($decA.extraSamples).Count -eq 0 -and $decA.validation -ceq 'success') 'Scenario A 3-sample decision unexpectedly extended or failed.'
-
-    & "$root\eng\Invoke-MainValidation.ps1" -Stage Qualify -Revision $e2eRevA -CiRunId 701 -CiRunAttempt 2 `
-        -ValidationRunId 801 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'e2e-A-qualify') `
-        -ApprovedPolicyVersion ci-timing-v5 -Publish -AllowLocalFixture -HistoryRemote $e2eRemote `
-        -DownloadArtifact $e2eDownloadById
-    $qualA = Get-Content (Join-Path $fixture 'e2e-A-qualify\qualification.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
-    Assert ($qualA.productionQualified -eq $true -and $qualA.authoritative -eq $true -and
-        $qualA.lowerTierCi.hasReusedWorkers -eq $true -and $qualA.higherTierGraph.countedAsCohortSample -eq $false -and
-        $qualA.cohort.sampleCount -eq 3 -and !$qualA.cohort.extended -and
-        $qualA.cohort.timingHealth -ceq 'unbaselined' -and $qualA.cohort.comparisonState -ceq 'unbaselined' -and
-        $qualA.referenceEligible -eq $true) `
-        'Scenario A authoritative qualification lost retry/graph/unbaselined bindings.'
-    # Mark run 801 completed and verify Assert-MainQualificationProof live against ci-health-data!
-    $global:MvE2e.mvRuns['801-1'].run.status = 'completed'; $global:MvE2e.mvRuns['801-1'].run.conclusion = 'success'
-    $global:MvE2e.mvRuns['801-1'].latestRun = $global:MvE2e.mvRuns['801-1'].run.Clone()
-    $global:MvE2e.mvRuns['801-1'].jobs[3].status = 'completed'; $global:MvE2e.mvRuns['801-1'].jobs[3].conclusion = 'success'
-    $histAfterA = Open-HealthHistory (Join-Path $fixture 'e2e-hist-A.git') $e2eRemote -AllowLocalFixture -RecordTypes $allTypes
-    $proofA = Assert-MainQualificationProof -ExpectedRevision $e2eRevA -History $histAfterA -ValidationRunId 801 -ValidationRunAttempt 1 -GitDirectory $e2eRemote
-    Assert ($proofA.productionQualified -eq $true -and $proofA.cohort.recordPath -ceq "rich-scale-cohorts/$e2eRevA/801/1.json") `
-        'Scenario A durable qualification proof failed live verification.'
-
-    # Snapshot post-Scenario-A remote (containing A's canonical reference) so Scenarios B and C compare against A independently
-    # without compounding ci-health-data replay across unrelated failure/uncertainty fixtures.
-    $postARemote = Join-Path $fixture 'e2e-post-A.git'
-    Copy-Item -LiteralPath $e2eRemote -Destination $postARemote -Recurse
+    # Clean empty-history remote template (no prior cohorts) for Scenarios E, G, G2 (and D, F in full mode).
+    $cleanTemplateRemote = Join-Path $fixture 'e2e-clean.git'
+    & git init --bare --quiet $cleanTemplateRemote
+    $e2eRevBase = Add-E2eMainCommit 'Main commit base' 'base.md'
+    $null = Invoke-FixtureGit $e2eSource @('remote', 'set-url', 'origin', $cleanTemplateRemote)
+    $null = Invoke-FixtureGit $e2eSource @('push', '--quiet', 'origin', 'main')
 
     function New-ClonedE2eRemote([string]$TemplateRemote, [string]$Tag) {
         $r = Join-Path $fixture "e2e-r-$Tag.git"
@@ -1031,13 +1017,6 @@ try {
         $global:MvE2e.remote = $r
         return $r
     }
-
-    # Clean empty-history remote template (no prior cohorts) for independent Scenarios D, E, F, G.
-    $cleanTemplateRemote = Join-Path $fixture 'e2e-clean.git'
-    & git init --bare --quiet $cleanTemplateRemote
-    $null = Invoke-FixtureGit $e2eSource @('reset', '--hard', $e2eRevA)
-    $null = Invoke-FixtureGit $e2eSource @('remote', 'set-url', 'origin', $cleanTemplateRemote)
-    $null = Invoke-FixtureGit $e2eSource @('push', '--quiet', 'origin', 'main')
 
     # Scenario E: Moved 10,001-Person higher-tier graph test FAILS -> samples skipped in workflow, blocks qualification!
     $remoteE = New-ClonedE2eRemote $cleanTemplateRemote 'E'
@@ -1079,10 +1058,120 @@ try {
         $tipAfterSkip -ceq $tipBeforeSkip) `
         'Entirely skipped Main validation run wrote history or failed to report explicit nonexecution.'
 
+    # Scenario G2: Invoke-NonUiCohortObservation.ps1 (used by non-ui-cohort-history.yml) routes Main validation runs cleanly!
+    # (a) Skipped Main validation run -> explicit nonexecution, zero history writes!
+    $obsSkipWork = Join-Path $fixture 'e2e-G2-obs-skipped'
+    & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 807 -RunAttempt 1 `
+        -WorkingDirectory $obsSkipWork -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteE
+    $obsSkipSummary = Get-Content (Join-Path $obsSkipWork 'summary.md') -Raw
+    $tipAfterObsSkip = (& git "--git-dir=$remoteE" rev-parse refs/heads/ci-health-data).Trim()
+    Assert ($obsSkipSummary.Contains('No Main validation cohort was executed') -and
+        $obsSkipSummary.Contains('Candidate qualification remains unavailable') -and
+        $tipAfterObsSkip -ceq $tipBeforeSkip) `
+        'Invoke-NonUiCohortObservation did not route skipped Main validation run to explicit nonexecution.'
+
+    # (b) Queued Main validation workflow_run (collect=false, durable main-push enqueue, no claim) -> clean queued observation, zero spurious unavailable record!
+    $obsQueueRemote = $remoteE
+    $e2eRevQ1 = Add-E2eMainCommit 'Main commit Q1 (queued behind active)' 'q1.txt'
+    $e2eRevQ2 = Add-E2eMainCommit 'Main commit Q2 (next after interrupted drain)' 'q2.txt'
+    $qObsHist = Open-HealthHistory (Join-Path $fixture 'e2e-g2q-init.git') $obsQueueRemote -AllowLocalFixture -RecordTypes $allTypes
+    Set-TimingMainContext $qObsHist
+    $enqQ1 = Add-MainValidationQueueEntry -History $qObsHist -EntryKind 'main-push' -Revision $e2eRevQ1 `
+        -SourceBranch 'main' -TriggerEvent 'workflow_run' -TriggerRunId 808 -TriggerRunAttempt 1 `
+        -CiRunId 708 -CiRunAttempt 1 -ControllerRevision $e2eRevQ2 -Now ([DateTimeOffset]'2026-12-01T10:00:00Z')
+    $enqQ2 = Add-MainValidationQueueEntry -History $qObsHist -EntryKind 'main-push' -Revision $e2eRevQ2 `
+        -SourceBranch 'main' -TriggerEvent 'workflow_run' -TriggerRunId 809 -TriggerRunAttempt 1 `
+        -CiRunId 709 -CiRunAttempt 1 -ControllerRevision $e2eRevQ2 -Now ([DateTimeOffset]'2026-12-01T10:01:00Z')
+    $tipBeforeQueuedObs = (& git "--git-dir=$obsQueueRemote" rev-parse refs/heads/ci-health-data).Trim()
+    $global:MvE2e.mvRuns['808-1'] = @{
+        run = @{ id = 808; run_attempt = 1; head_sha = $e2eRevQ1; head_branch = 'main'; event = 'workflow_run'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'success'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
+        latestRun = @{ id = 808; run_attempt = 1; head_sha = $e2eRevQ1; head_branch = 'main'; event = 'workflow_run'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'success'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
+        jobs = @(@{ id = 80801; name = 'plan'; status = 'completed'; conclusion = 'success'; steps = @() })
+        artifacts = @()
+    }
+    $obsQueuedWork = Join-Path $fixture 'e2e-G2-obs-queued'
+    & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 808 -RunAttempt 1 `
+        -WorkingDirectory $obsQueuedWork -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $obsQueueRemote
+    $obsQueuedSummary = Get-Content (Join-Path $obsQueuedWork 'summary.md') -Raw
+    $tipAfterQueuedObs = (& git "--git-dir=$obsQueueRemote" rev-parse refs/heads/ci-health-data).Trim()
+    Assert ($obsQueuedSummary.Contains('durably queued') -and $tipAfterQueuedObs -ceq $tipBeforeQueuedObs) `
+        "Healthy queued Main validation workflow_run wrote spurious unavailable history or failed observation: $obsQueuedSummary"
+
+    # (c) Interrupted/cancelled queued workflow_dispatch drain holding a main-push claim -> reaps claim, dispatches next via -DispatchNext, and records unavailable cohort!
+    $claimQ1 = Request-MainValidationQueueClaim -History $qObsHist -ValidationRunId 810 -ValidationRunAttempt 1 `
+        -ValidationEvent 'workflow_dispatch' -ControllerRevision $e2eRevQ2 -ExpectedEntryId $enqQ1.record.entryId -Now ([DateTimeOffset]'2026-12-01T10:05:00Z')
+    Assert ($claimQ1.claimed) 'Failed to claim Q1 for interrupted drain observation test.'
+    $global:MvE2e.mvRuns['810-1'] = @{
+        run = @{ id = 810; run_attempt = 1; head_sha = $e2eRevQ2; head_branch = 'main'; event = 'workflow_dispatch'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'cancelled'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
+        latestRun = @{ id = 810; run_attempt = 1; head_sha = $e2eRevQ2; head_branch = 'main'; event = 'workflow_dispatch'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'cancelled'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
+        jobs = @(@{ id = 81001; name = 'plan'; status = 'completed'; conclusion = 'success'; steps = @() }, @{ id = 81002; name = 'Higher-tier graph correctness'; status = 'completed'; conclusion = 'cancelled'; steps = @() })
+        artifacts = @()
+    }
+    $obsDispatches = [Collections.Generic.List[object]]::new()
+    $obsCancelledWork = Join-Path $fixture 'e2e-G2-obs-cancelled-drain'
+    & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 810 -RunAttempt 1 `
+        -WorkingDirectory $obsCancelledWork -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $obsQueueRemote `
+        -DispatchNext -DispatchWorkflow { param($wf, $ref, $inp) $obsDispatches.Add(@{ workflow = $wf; ref = $ref; inputs = $inp }) }
+    $histAfterCancelDrain = Open-HealthHistory (Join-Path $fixture 'e2e-g2q-after.git') $obsQueueRemote -AllowLocalFixture -RecordTypes $allTypes
+    $qStateAfterCancel = Get-MainValidationQueueState -History $histAfterCancelDrain
+    $unavailObs = @($histAfterCancelDrain.records | Where-Object { $_.Contains('recordType') -and $_.recordType -ceq 'cohort-observation' -and $_.cohortRunId -ceq '810' -and $_.cohortRunAttempt -ceq '1' })
+    Assert ($null -eq $qStateAfterCancel.activeClaim -and $obsDispatches.Count -eq 1 -and
+        $obsDispatches[0].inputs.mode -ceq 'queue-drain' -and $unavailObs.Count -eq 1) `
+        'Interrupted queued main-push drain observation did not reap stalled claim, dispatch next candidate, and preserve unavailable cohort observation.'
+
     if ($CoreSmoke) {
         Write-Host "PASS: Main validation core smoke ($checks checks)."
         return
     }
+
+    # Full-mode end-to-end multi-sample cohort scenarios (A, B, C, D, F):
+    $null = Invoke-FixtureGit $e2eSource @('reset', '--hard', $e2eRevBase)
+    $null = Invoke-FixtureGit $e2eSource @('remote', 'set-url', 'origin', $e2eRemote)
+    $global:MvE2e.remote = $e2eRemote
+    $null = Invoke-FixtureGit $e2eSource @('push', '--quiet', 'origin', 'main')
+
+    # Scenario A: Docs-only main commit A with retry-composed lower-tier CI (attempt 2), 3 samples -> qualifies & establishes canonical reference!
+    $e2eRevA = Add-E2eMainCommit 'Docs-only main commit A' 'docs-note.md'
+    $null = Register-E2eScenario -Revision $e2eRevA -CiRunId 701 -CiAttempt 2 -WorkerProducers @(1, 2, 1, 1, 1, 1) `
+        -ValRunId 801 -SampleSeconds @(148, 150, 152) -SampleLatencies @(495, 500, 505)
+    & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -Revision $e2eRevA -CiRunId 701 -CiRunAttempt 2 `
+        -ValidationRunId 801 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'e2e-A-plan') `
+        -ApprovedPolicyVersion ci-timing-v5 -PublishPlan -InitializeBootstrap -AllowLocalFixture -HistoryRemote $e2eRemote `
+        -DownloadArtifact $e2eDownloadById
+    $planA = Get-Content (Join-Path $fixture 'e2e-A-plan\plan.json') -Raw | ConvertFrom-Json -AsHashtable
+    Assert ($planA.collect -eq $true -and $planA.revision -ceq $e2eRevA) 'Scenario A plan did not schedule new docs-only main commit.'
+
+    & "$root\eng\Invoke-MainValidation.ps1" -Stage Decision -Revision $e2eRevA -CiRunId 701 -CiRunAttempt 2 `
+        -ValidationRunId 801 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'e2e-A-decision') `
+        -ApprovedPolicyVersion ci-timing-v5 -PublishDecision -AllowLocalFixture -HistoryRemote $e2eRemote `
+        -DownloadArtifact $e2eDownloadById
+    $decA = Get-Content (Join-Path $fixture 'e2e-A-decision\record.json') -Raw | ConvertFrom-Json -AsHashtable
+    Assert (@($decA.extraSamples).Count -eq 0 -and $decA.validation -ceq 'success') 'Scenario A 3-sample decision unexpectedly extended or failed.'
+
+    & "$root\eng\Invoke-MainValidation.ps1" -Stage Qualify -Revision $e2eRevA -CiRunId 701 -CiRunAttempt 2 `
+        -ValidationRunId 801 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'e2e-A-qualify') `
+        -ApprovedPolicyVersion ci-timing-v5 -Publish -AllowLocalFixture -HistoryRemote $e2eRemote `
+        -DownloadArtifact $e2eDownloadById
+    $qualA = Get-Content (Join-Path $fixture 'e2e-A-qualify\qualification.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
+    Assert ($qualA.productionQualified -eq $true -and $qualA.authoritative -eq $true -and
+        $qualA.lowerTierCi.hasReusedWorkers -eq $true -and $qualA.higherTierGraph.countedAsCohortSample -eq $false -and
+        $qualA.cohort.sampleCount -eq 3 -and !$qualA.cohort.extended -and
+        $qualA.cohort.timingHealth -ceq 'unbaselined' -and $qualA.cohort.comparisonState -ceq 'unbaselined' -and
+        $qualA.referenceEligible -eq $true) `
+        'Scenario A authoritative qualification lost retry/graph/unbaselined bindings.'
+    # Mark run 801 completed and verify Assert-MainQualificationProof live against ci-health-data!
+    $global:MvE2e.mvRuns['801-1'].run.status = 'completed'; $global:MvE2e.mvRuns['801-1'].run.conclusion = 'success'
+    $global:MvE2e.mvRuns['801-1'].latestRun = $global:MvE2e.mvRuns['801-1'].run.Clone()
+    $global:MvE2e.mvRuns['801-1'].jobs[3].status = 'completed'; $global:MvE2e.mvRuns['801-1'].jobs[3].conclusion = 'success'
+    $histAfterA = Open-HealthHistory (Join-Path $fixture 'e2e-hist-A.git') $e2eRemote -AllowLocalFixture -RecordTypes $allTypes
+    $proofA = Assert-MainQualificationProof -ExpectedRevision $e2eRevA -History $histAfterA -ValidationRunId 801 -ValidationRunAttempt 1 -GitDirectory $e2eRemote
+    Assert ($proofA.productionQualified -eq $true -and $proofA.cohort.recordPath -ceq "rich-scale-cohorts/$e2eRevA/801/1.json") `
+        'Scenario A durable qualification proof failed live verification.'
+
+    $postARemote = Join-Path $fixture 'e2e-post-A.git'
+    Copy-Item -LiteralPath $e2eRemote -Destination $postARemote -Recurse
+    $null = Invoke-FixtureGit $e2eSource @('remote', 'set-url', 'origin', $cleanTemplateRemote)
+    $null = Invoke-FixtureGit $e2eSource @('push', '--quiet', 'origin', 'main')
 
     # Scenario B: Commit B triggers 4th/5th extension (yellow wider range vs commit A reference 148/150/152);
     # premature qualification before 4/5 fails closed; qualifying after 4/5 succeeds with nonblocking yellow health!

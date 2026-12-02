@@ -13,7 +13,7 @@ name. A desktop click alone does not establish a successful navigation or save.
 | Filesystem integration | The same interface backed by real isolated folders | Save/reopen, copied and decoded images, locks, atomic publication, invalid/incomplete delivery, concurrent clients, bounded watcher events, version refusal/recovery and retained context. A projection does not prove rendered pixels. |
 | Desktop smoke | Normal WPF executable and actual UI Automation | Representative import/edit/save/reopen journeys; selection/bindings, Manager/report navigation, draft rejection feedback, local photo pixels, Markdown reading, current/Historical attribution, archive/filter/reactivation, Settings and refresh reaching an open client. |
 | High-resolution smoke | Normal WPF executable on a separate disposable hosted 1920 x 1080 desktop | Required responsive geometry/type/width/divider/overlay/search/rejection and Team/history matrices; ordinary fixtures, not the 10,000-Person UI-scale suite. |
-| Non-UI performance | Complete real-file 10,000-Person operations | Load/reopen, search, durable mutations, reviewed imports, refresh and full rich semantic assertions. Targeted large-graph correctness remains in ordinary workflow coverage. |
+| Higher-tier graph & non-UI performance | Moved 10,001-Person reporting-chain import correctness test (run once per higher-tier validation) plus complete real-file 10,000-Person operations | Load/reopen, search, durable mutations, reviewed imports, refresh and full rich semantic assertions inside unified `Main validation`. Remaining graph/import cases and smaller timing checks stay in lower-tier CI. |
 | UI scale | Real WPF at the full rich population | Tree realization/scrolling, large-population search/navigation, actual photo/Markdown rendering and responsive Settings while real load/mutation is pending. Neither smaller fixtures nor view-model substitutes prove these risks. |
 | Runner / CI contract | Observable execution and saved result contracts | Named results, process isolation and bounded core overlap, failure diagnostics, required selection, deadlines, required-lane failure matrix and product-output isolation. |
 
@@ -86,12 +86,12 @@ Default local verification is non-UI:
 .\eng\Run-CiLane.ps1 filesystem
 ```
 
-Every PR/main candidate retains workflow/view-model, filesystem, ordinary desktop
-and high-resolution desktop lanes. Both complete native partition pairs remain
-required by `CI`. Source-qualified retry receipts can retain same-run successful
-workers at their original producer attempts; a local or focused pass is not
-the complete candidate. For all selections, source-bound goal/safety policies,
-deadlines and failure/skip gates, read
+Every PR/main candidate retains lower-tier workflow/view-model (`Category!=HigherTierGraph`),
+filesystem (`Category!=Performance`), ordinary desktop and high-resolution desktop lanes.
+Both complete native partition pairs remain required by `CI` under `ci-two-tier-v2`.
+Source-qualified retry receipts can retain same-run successful workers at their original
+producer attempts; a local or focused pass is not the complete candidate. For all selections,
+source-bound goal/safety policies, deadlines and failure/skip gates, read
 [required CI and artifacts](testing/ci-and-artifacts.md#required-prmain-execution).
 For a narrow non-UI change, choose the combined selectors or contract commands in
 [local contract checks](testing/ci-and-artifacts.md#local-contract-checks).
@@ -113,18 +113,20 @@ invisible checks do not establish native navigation, rendered pixels or acceptan
 
 ## Separate scale commands and results
 
-For explicitly selected full-rich workloads, clocks, acceptance qualifications and
-worker/union results, read [scale contracts](testing/scale-verification.md#separate-scale-commands-and-results).
-These are separate from required smoke, not a default local command.
+For unified `Main validation`, the moved 10,001-Person graph test, complete 3-5-sample
+cohorts, non-superseding queueing, clocks, acceptance qualifications and worker/union
+results, read [scale contracts](testing/scale-verification.md#separate-scale-commands-and-results).
+These are separate from required lower-tier smoke, not a default local command.
 
 ## Nightly and manual execution
 
-For hosted dispatch and workflow registration, read
-[nightly and manual execution](testing/release-and-manual.md#nightly-and-manual-execution).
+For unified `Main validation` nightly/manual diagnostic dispatch, queue status/drain and
+workflow registration, read [nightly and manual execution](testing/release-and-manual.md#nightly-and-manual-execution).
 
 ## Active pre-publication integration
 
-For exact-candidate scale/release gates and non-UI release contracts, read
+For upstream `Main validation` qualification, zero-scale Product Release/renewal gates and
+diagnostic rehearsal contracts, read
 [pre-publication integration](testing/release-and-manual.md#active-pre-publication-integration).
 
 ## Isolation and remaining blockers
