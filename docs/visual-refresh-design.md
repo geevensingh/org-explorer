@@ -98,18 +98,41 @@ or a separate visual language for every control.
 
 ## Everyday toolbar
 
-Use one compact row containing the quiet Workspace name, local search, and a
-small gear-labelled Settings action. The Workspace name is non-interactive,
-not a switcher or dropdown. Its full path belongs in Settings and remains
-accessible for orientation.
+Use one compact row containing the quiet Workspace name paired with a
+fixed-footprint local save-status icon, local search, and a small gear-labelled
+Settings action. The Workspace name and save-status icon are non-interactive,
+not a switcher, button, or dropdown. The Workspace's full path belongs in
+Settings and remains accessible for orientation.
 
 Search has a magnifier, an empty-state hint such as "Search here...", and a
 clear action when populated. Keep one search field, not a second one inside
 People. Compact mode adds the People trigger on the left.
 
-Remove permanent Ready/validated/saved rows and inactive Retry/Discard controls
-from ordinary reading. Genuine activity, pending writing, stale data, errors,
-available actions, and review warnings must still be understandable.
+### Fixed-footprint Workspace save-status icon (December 2, 2026 amendment)
+
+*Status: approved design; implementation and hosted verification pending.*
+
+Reserve a fixed-width slot directly beside the Workspace name so state changes
+never shift the search bar, Workspace label, or workspace content at wide or
+compact (700 px) sizes. Scope the icon to **local save and Workspace health**
+(not non-diverged external-folder synchronization errors):
+
+| State | Visual | Hover tooltip |
+|---|---|---|
+| Healthy & saved locally | Quiet muted checkmark | None |
+| Local save pending/committing (including note autosave from first keystroke through durable SQLite commit, favorites, archival, profile/Preferred-name saves) or Workspace open / validation / Import apply in progress | Subtle animated spinner | None |
+| No Workspace open, or explicit edit (`Edit profile` / `Preferred name`) has unsubmitted changes waiting for `Save` | Blank reserved slot (never claims unsubmitted edits are saved) | None |
+| Local saving stalled (>3 s), failed, indeterminate, or recovered with retained unsaved drafts; Workspace unavailable/incompatible; or synchronization diverged (edits paused) | Warning / error icon | Concise explanation of meaning/cause |
+
+Non-diverged synchronization failures keep this local icon healthy (`✓` or
+spinner) because local editing continues normally; those failures surface in
+the unified infobar and Settings. Retain a meaningful screen-reader accessible
+name on the indicator in every state even when no visual hover tooltip is shown.
+
+Remove permanent Ready/validated/saved rows, inactive Retry/Discard controls,
+and healthy-work notices from ordinary reading and editing. Stalled (>3 s) or
+failed saves, stale data, errors, available recovery actions, and Team-note
+review warnings must remain unmistakable.
 
 ## Person identity and facts
 
@@ -138,7 +161,7 @@ change the photo area's footprint. Preserve explicit profile Save/Cancel and
 stored photo bytes, references, decoding, and accepted formats.
 The accessible Image must share the 144-unit viewport, not expose oversized
 pre-crop source bounds. During profile editing, keep the existing Choose/Clear
-commands in the inline edit bar so a dirty draft and its pending notice still
+commands in the inline edit bar so a dirty draft and any failure notice still
 leave usable scrolling editors at the minimum window size.
 Declare photo commands before Cancel/Save to match visual, keyboard and
 automation order, and retain normal Cancel/Save button heights when commands wrap.
@@ -393,22 +416,101 @@ of the everyday reading path, not out of reach.
 
 ## Operational feedback and safety
 
-Use concise summaries and scoped actions, with Details for technical material.
-Global problems use an actionable notice beneath the toolbar; field-specific
-failures stay beside their editor. Avoid duplicating one error in several
-permanent panels, but never let a later unrelated success conceal an unresolved
-failure or independent retained writing.
+*December 2, 2026 amendment (approved design; implementation and hosted
+verification pending): supersedes the earlier requirement to show healthy
+pending saves, routine activity, or normal explicit-edit prompts in the global
+notice, and replaces separate Row-0 status strips with one unified infobar.*
 
-Keep pending saves, stale/unavailable data, unsafe close/restart, unavailable
-restoration targets, import failures, review-needed context, and preference-write
-errors conspicuous when relevant. Do not hide a blocking problem behind only a
-small dot or a closed Settings disclosure.
+Use concise summaries and scoped actions, with Details for technical material.
+Global operational notices use **one unified, in-flow infobar** directly
+beneath the toolbar (consolidating the former separate update, view-preference,
+pane-preference, and startup-Workspace strips so no extra status rows stack
+above the workspace). Field-specific failures stay beside their editor. Avoid
+duplicating one error verbatim in several permanent panels, and never let a
+later unrelated success conceal an unresolved failure or independent retained
+writing.
+
+### Infobar admission, tones, and dismissal
+
+The top infobar never opens for healthy background saves, routine Workspace or
+Import loading/validation, or healthy explicit editing (`Edit profile`,
+`Preferred name`, Import path changes)—existing inline controls own normal
+editing state without adding new dirty-state indicators, and healthy saves are
+reflected only by the fixed-footprint Workspace icon. Unreadable Import files
+report inline in the Import view's diagnostics area rather than the global
+infobar. Routine update checks (`Checking…`, `UpToDate`) and automatic-startup
+`Offline` / `RateLimited` check results remain explicit inside Settings →
+Updates without opening the main-window infobar.
+
+Use two restrained visual tones in the unified infobar:
+
+- **Warm amber (`#FFF4DC`)** whenever any warning, error, stall, divergence, or
+  blocked action is present:
+  - **Non-dismissible until resolved:** local save stalled (>3 s), failed,
+    indeterminate, or recovered with remaining retained unsaved drafts;
+    Workspace unavailable/stale, incompatible, or failed startup reopen;
+    retained failed Import; synchronization diverged (edits paused).
+  - **Dismissible (`×`) and auto-cleared on the next relevant successful
+    action:** non-diverged synchronization failure (clears on next successful
+    sync); blocked actions (navigation, cancel, discard, Import, or restart
+    blocked; Workspace validation/open waiting on update handoff); one-off
+    action failures (clipboard copy failed, external historical link failed,
+    People row could not be revealed, unavailable search match / Person /
+    inherited Team note / reporting tree row); preference read/write failures;
+    actionable update failures (invalid verification config, cryptographic /
+    signature verification failure, download / install / local-work-blocked
+    failure, failed restart recovery).
+- **Soft blue informational (`#EAF3FF`)** when only informational notices are
+  active:
+  - Active update install progress (`Downloading…`, `Verifying…`, `Waiting for
+    local saves…`, `Restarting…`), clearing automatically when finished or
+    replaced by an error.
+  - Remembered Person/note unavailable recovery (`Dismiss (×)` available, and
+    auto-cleared on deliberate navigation).
+
+### Contextual infobar actions
+
+Do not show a permanent generic `Settings` button in the infobar (the toolbar's
+`⚙ Settings` button sits directly above it). Render only direct contextual
+actions relevant to the active notice:
+
+- `Retry` — stalled/failed local save reconciliation, unavailable Workspace
+  validation, or failed startup reopen.
+- `Choose another folder…` — failed startup reopen or incompatible/unavailable
+  Workspace.
+- `Review versions` — deep-links into Settings → synchronization version review
+  when the Workspace is diverged.
+- `Retry unsaved profile / quick action` and `Discard profile / quick draft` —
+  only when a profile or quick-action save has actually failed (never during
+  healthy editing).
+- `Discard failed Import` — only when a failed Import is retained.
+- Collapsed `Details` expander — only when additional diagnostic/technical
+  material exists beyond the single-line summary (omitted for simple one-line
+  notices).
+- `Dismiss (×)` — only when every active notice in the infobar is dismissible.
+
+### Quiet note editors
+
+During healthy background note autosaving, keep note-local status (`NoteStatus`)
+and `Retry local save` / `Discard unsaved draft` controls collapsed inside both
+Person and Team note editors so typing causes zero layout shift or button churn.
+Show those controls only when that note actually has a failed, stalled (>3 s),
+or unrecovered retained draft. On a note-save stall or failure, the top infobar
+displays a concise single-line Workspace summary (with full technical text
+behind collapsed `Details`) while the affected note editor shows its concise
+failure state and per-note `Retry` / `Discard` controls rather than repeating
+identical multi-line errors in both places.
+
+Keep stalled/failed saves, stale/unavailable data, unsafe close/restart,
+unavailable restoration targets, import failures, review-needed Team context,
+and preference-write errors conspicuous when relevant. Do not hide a blocking
+problem behind only a small icon or a closed Settings disclosure.
 
 Preserve the distinction between rejected unsaved writing, published conflicts,
-indeterminate publication, and committed maintenance. Closing a visual panel,
-generic discard, validation/maintenance retry, or restyling a status row must
-not acknowledge external resolution, replay a committed operation, erase
-retained evidence, or advertise safe close/restart prematurely.
+indeterminate publication, and committed maintenance. Closing or dismissing a
+visual notice, generic discard, validation/maintenance retry, or restyling a
+status row must not acknowledge external resolution, replay a committed
+operation, erase retained evidence, or advertise safe close/restart prematurely.
 
 ## Application icon
 
