@@ -58,14 +58,27 @@ Real-folder cases reopen categories and default-category flags and accept
 delivered People while retaining private context and note writing. The existing
 invisible profile-refresh contract checks default-Employee badge omission
 (collapsed container, cleared text and accessible name, excluded from layout,
-keyboard focus and identity automation peers across active/archived profiles,
-inline editing, external refresh, Vendor-to-Employee navigation and cleared
-selection) alongside visible, accessible non-default `Vendor` badges, report
+keyboard focus, heading Tab stops and identity automation peers across
+active/archived profiles, inline editing, external refresh, Vendor-to-Employee
+navigation and cleared selection) alongside visible, accessible non-default
+`Vendor` badges, heading-to-badge-to-Preferred-name Tab stops, report
 destinations and anchored geometry across its size matrix. Existing hosted
-profile, archival, external-refresh and responsive journeys assert UI Automation
-absence and heading-to-Preferred-name Tab skipping for active and archived
-Employees alongside rendered, focusable `Vendor` badges; invisible checks do not
-establish hosted presentation or keyboard evidence.
+journeys cover the rendered and physical keyboard contract per scenario:
+`profile-journey` asserts UI Automation absence and heading-to-Preferred-name
+Tab skipping for active Employees alongside a rendered, focusable `Vendor` badge
+and heading-to-badge-to-Preferred-name Tab order for an active Vendor;
+`archival-navigation` asserts UI Automation absence and heading-to-Preferred-name
+Tab skipping for an archived Employee (on archival and reopen) plus UI
+Automation absence across retained-draft browsing and reactivation;
+`external-refresh` asserts UI Automation absence after external snapshot
+delivery for an active Employee; and `responsive-workspace` /
+`responsive-draft-navigation` assert UI Automation absence for active and
+archived Employees and rendered, focusable `Vendor` badges for active and
+archived Vendors across the reading, narrow-archived and inline-editing
+matrices, including narrow-archived heading Tab order (`ProfileHeading` directly
+to `EditPreferredName` on an archived Employee and via `PersonCategoryLabel` on
+an archived Vendor). Invisible checks do not establish hosted presentation or
+keyboard evidence.
 Reporting-summary cases use that same public profile query for independent
 12/9/3 mixed graphs with Employee and Vendor roots, explicit single-category
 zeros, accepted moves/imports, rejection, archival/reactivation and visible-subset

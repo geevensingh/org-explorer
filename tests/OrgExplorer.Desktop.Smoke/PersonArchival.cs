@@ -130,6 +130,7 @@ internal static partial class Program
             Click(window, "RetryProfileSave");
             Await(() => Find(window, "PersonArchivalStatus").Current.Name.StartsWith("Archived"));
             AssertPersonCategory(window, null);
+            AssertProfileHeadingTabOrder(window, expectCategoryBadge: false);
             AssertTeamNameReading(window, null);
             AssertReportingStructure(window, null);
             AssertPhotoVisible(window);
@@ -161,6 +162,8 @@ internal static partial class Program
             EnsurePeopleBrowsing(window);
             ((TogglePattern)Find(window, "ShowArchivedPeople").GetCurrentPattern(TogglePattern.Pattern)).Toggle();
             SelectArchivedPerson(window, "avery@example.com");
+            AssertPersonCategory(window, null);
+            AssertProfileHeadingTabOrder(window, expectCategoryBadge: false);
             AssertTeamNameReading(window, null);
             AssertPhotoVisible(window);
             AssertProfileValue(window, "Alias", "avery");

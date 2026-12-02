@@ -25,7 +25,7 @@ namespace OrgExplorer.Desktop.Smoke;
 internal static partial class Program
 {
     private static readonly Queue<string?> CompiledWorkspaceChoices = new();
-    private static readonly (string Email, string DirectoryName, string? PreferredName, bool Archived, bool ArchivedManager, string? Category)[] CompactIdentityStateCases =
+    private static readonly (string Email, string DirectoryName, string? PreferredName, bool Archived, bool ArchivedManager, string? ExpectedBadge)[] CompactIdentityStateCases =
     [
         ("header-directory@example.com", "Avery\r\nExample", null, false, false, null),
         ("header-preferred@example.com", "Preferred Directory", "Preferred\r\nPerson", false, false, null),
@@ -2399,7 +2399,7 @@ internal static partial class Program
                 (959d, 900d), (960d, 900d), (961d, 900d), (1920d, 1040d) })
             {
                 Layout(width, height);
-                VerifyCompiledCategoryBadge(window, state.Category, $"{state.Email} at {width}x{height}", failures, checkGeometry: true);
+                VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"{state.Email} at {width}x{height}", failures, checkGeometry: true);
             }
             Layout();
             if ((marker.Visibility == Visibility.Visible) != state.Archived ||
@@ -2417,7 +2417,7 @@ internal static partial class Program
                     marker.ActualWidth <= 0)
                     failures.Add($"Narrow archived reading exceeds its photo-height header for {state.Email}: " +
                         $"viewport={scroll.ActualWidth}, identity={identity.ActualHeight}, marker={marker.RenderSize}.");
-                VerifyCompiledCategoryBadge(window, state.Category, $"{state.Email} narrow archived", failures, checkGeometry: true);
+                VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"{state.Email} narrow archived", failures, checkGeometry: true);
                 DragPeople(originalPeople - people.ActualWidth);
                 Layout();
             }
@@ -2429,7 +2429,7 @@ internal static partial class Program
                 Layout();
                 if (identity.ActualHeight > Control<FrameworkElement>("Photo").ActualHeight + 1)
                     failures.Add($"Compact state grew beyond its photo-height header for {state.Email}: {identity.ActualHeight}.");
-                VerifyCompiledCategoryBadge(window, state.Category, $"{state.Email} inline edit", failures, checkGeometry: true);
+                VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"{state.Email} inline edit", failures, checkGeometry: true);
                 foreach (var name in new[] { "DirectoryNameEditor", "Alias", "JobTitle", "Department", "OfficeBuilding",
                     "OfficeNumber", "OfficeState", "OfficeCountry", "LinkedInProfileUrl", "ManagerChoices" })
                 {
@@ -2445,7 +2445,7 @@ internal static partial class Program
             finally { Invoke("CancelProfileButton"); }
             if (state.Email is "header-directory@example.com" or "V-header@example.com")
             {
-                var deliveredHeading = state.Category is null ? "Delivered Employee" : "Delivered Vendor";
+                var deliveredHeading = state.ExpectedBadge is null ? "Delivered Employee" : "Delivered Vendor";
                 using var provider = new SmokeSnapshotPeer(folder);
                 var workflow = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
                 if (!workflow.RefreshWorkspace()) throw new InvalidOperationException(workflow.Status);
@@ -2454,13 +2454,13 @@ internal static partial class Program
                 if (!workflow.SyncNow()) throw new InvalidOperationException(workflow.Synchronization.Error);
                 PumpUntil(() => heading.Text == deliveredHeading && marker.Visibility == Visibility.Visible);
                 Layout();
-                VerifyCompiledCategoryBadge(window, state.Category, $"external archival delivery for {state.Email}", failures, checkGeometry: true);
+                VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"external archival delivery for {state.Email}", failures, checkGeometry: true);
                 provider.Publish(source => source.EditPersonArchived(state.Email, false) &&
                     source.EditPreferredName(state.Email, null));
                 if (!workflow.SyncNow()) throw new InvalidOperationException(workflow.Synchronization.Error);
                 PumpUntil(() => heading.Text == fullName && marker.Visibility == Visibility.Collapsed);
                 Layout();
-                VerifyCompiledCategoryBadge(window, state.Category, $"external reactivation for {state.Email}", failures, checkGeometry: true);
+                VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"external reactivation for {state.Email}", failures, checkGeometry: true);
             }
         }
         Control<TextBox>("SearchQuery").Text = "";
@@ -2496,8 +2496,10 @@ internal static partial class Program
         }
         var root = (FrameworkElement)window.Content;
         var identity = (Grid)window.FindName("PersonIdentity");
+        var headingRow = (DockPanel)window.FindName("ProfileHeadingRow");
         var heading = (TextBlock)window.FindName("ProfileHeading");
         var preferredName = (FrameworkElement)window.FindName("PreferredNameContext");
+        var editPreferredName = (Button)window.FindName("EditPreferredNameButton");
         var badgeContainer = (Border)window.FindName("PersonCategoryBadge");
         var category = (TextBlock)window.FindName("PersonCategoryLabel");
         var scroll = (ScrollViewer)window.FindName("PersonScroll");
@@ -2508,6 +2510,24 @@ internal static partial class Program
                 candidate.GetName().Contains("Person category", StringComparison.Ordinal))
             .ToArray();
         Rect Bounds(FrameworkElement element) => element.TransformToAncestor(root).TransformBounds(new Rect(element.RenderSize));
+
+        if (!string.IsNullOrEmpty(((TextBlock)window.FindName("Email")).Text))
+        {
+            var headingTabStops = LogicalDescendants(headingRow).OfType<UIElement>()
+                .Where(element => element.Visibility == Visibility.Visible && element.IsEnabled &&
+                    element.Focusable && KeyboardNavigation.GetIsTabStop(element))
+                .OrderBy(KeyboardNavigation.GetTabIndex)
+                .ToArray();
+            UIElement[] expectedTabStops = expectedBadge is null
+                ? [heading, editPreferredName]
+                : [heading, category, editPreferredName];
+            if (KeyboardNavigation.GetTabNavigation(headingRow) != KeyboardNavigationMode.Local ||
+                !preferredName.IsEnabled || !editPreferredName.IsEnabled ||
+                !headingTabStops.SequenceEqual(expectedTabStops))
+                Fail($"Profile heading Tab stops did not match expected order ({context}): " +
+                    $"preferredEnabled={preferredName.IsEnabled}, editEnabled={editPreferredName.IsEnabled}, " +
+                    $"stops=[{string.Join(", ", headingTabStops.Select(element => (element as FrameworkElement)?.Name ?? element.GetType().Name))}].");
+        }
 
         if (expectedBadge is null)
         {
