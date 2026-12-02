@@ -104,7 +104,75 @@ function Get-ShippedResources([string]$Root, [string]$Revision) {
     }
 }
 
-function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null, [string[]]$ReservedVersions = @()) {
+function Test-ReleaseGitCommit([string]$Root, [string]$Revision) {
+    if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { return $false }
+    $null = & git -C $Root cat-file -e "${Revision}^{commit}" 2>$null
+    return $LASTEXITCODE -eq 0
+}
+
+function Get-MainlineRevisionOrder([string]$Root, [string]$MainRevision) {
+    if ($MainRevision -cnotmatch '^[0-9a-f]{40}\z') {
+        throw 'Mainline ancestry verification requires an exact 40-character trusted main SHA.'
+    }
+    if ((Invoke-ReleaseGit $Root @('rev-parse', '--is-shallow-repository')) -cne 'false') {
+        throw 'Mainline ancestry verification requires complete history, not a shallow checkout. Fetch full history before planning or publication.'
+    }
+    if (!(Test-ReleaseGitCommit $Root $MainRevision)) {
+        $originUrl = (& git -C $Root remote get-url origin 2>$null)
+        if ($LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($originUrl)) {
+            $fetchArgs = if ($originUrl.Trim().StartsWith('https://', [StringComparison]::OrdinalIgnoreCase)) {
+                @('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'fetch', '--quiet', 'origin', 'refs/heads/main:refs/remotes/origin/main')
+            } else {
+                @('fetch', '--quiet', 'origin', 'refs/heads/main:refs/remotes/origin/main')
+            }
+            $null = & git -C $Root @fetchArgs 2>$null
+        }
+        if (!(Test-ReleaseGitCommit $Root $MainRevision)) {
+            throw "Trusted main tip $MainRevision is unavailable in repository history; cannot establish first-parent mainline ancestry."
+        }
+    }
+    $commits = @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', '--reverse', $MainRevision, '--'))
+    if ($commits.Count -eq 0) {
+        throw "Trusted main tip $MainRevision produced an empty first-parent mainline."
+    }
+    $order = @{}
+    for ($i = 0; $i -lt $commits.Count; $i++) {
+        $order[$commits[$i]] = $i
+    }
+    return [ordered]@{ mainRevision = $MainRevision; commits = $commits; order = $order }
+}
+
+function Assert-ReleaseMainlineOrder([string]$Root, [string]$Candidate, [string]$MainRevision, $LastRelease = $null) {
+    if ($Candidate -cnotmatch '^[0-9a-f]{40}\z') {
+        throw 'Mainline ancestry ordering requires an exact 40-character candidate revision.'
+    }
+    $mainline = Get-MainlineRevisionOrder -Root $Root -MainRevision $MainRevision
+    if (!$mainline.order.ContainsKey($Candidate)) {
+        throw "Candidate $Candidate is not on the first-parent mainline of trusted main ($MainRevision). Off-mainline, side-parent, or force-pushed candidates cannot publish."
+    }
+    $candidateIndex = $mainline.order[$Candidate]
+    $lastIndex = -1
+    if ($null -ne $LastRelease) {
+        $lastSource = [string]$LastRelease.sourceSha
+        $lastTag = [string]$LastRelease.tag
+        if ($lastSource -cnotmatch '^[0-9a-f]{40}\z') {
+            throw 'Last publication has invalid source provenance.'
+        }
+        if (!$mainline.order.ContainsKey($lastSource)) {
+            throw "Last published app release $lastTag ($lastSource) is not on the first-parent mainline of trusted main ($MainRevision). Owner must reconcile release history."
+        }
+        $lastIndex = $mainline.order[$lastSource]
+        if ($candidateIndex -lt $lastIndex) {
+            throw "Refusing to roll back already-published newer product release $lastTag ($lastSource) with older candidate $Candidate."
+        }
+        if ($candidateIndex -eq $lastIndex) {
+            throw "Refusing to replace already-published product release $lastTag ($lastSource) with the same candidate $Candidate; candidate must be strictly ahead on first-parent mainline."
+        }
+    }
+    return [ordered]@{ mainRevision = $MainRevision; candidateIndex = $candidateIndex; lastIndex = $lastIndex }
+}
+
+function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null, [string[]]$ReservedVersions = @(), [string]$MainRevision = '') {
     if ($Candidate -cnotmatch '^[0-9a-f]{40}$') { throw 'A release candidate must be an exact full source SHA.' }
     [xml]$project = (Invoke-ReleaseGit $Root @('show', "${Candidate}:src/OrgExplorer.Desktop/OrgExplorer.Desktop.csproj")) -join "`n"
     $initial = [string]$project.Project.PropertyGroup.Version
@@ -112,12 +180,26 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
     $lastTag = ''
     $lastVersion = ''
     $resources = @(Get-ShippedResources $Root $Candidate)
+    if ($MainRevision) {
+        $null = Assert-ReleaseMainlineOrder -Root $Root -Candidate $Candidate -MainRevision $MainRevision -LastRelease $LastRelease
+    }
     if ($null -ne $LastRelease) {
         $lastSource = [string]$LastRelease.sourceSha
         $lastTag = [string]$LastRelease.tag
         $lastVersion = [string]$LastRelease.version
         if ($lastSource -cnotmatch '^[0-9a-f]{40}$' -or $lastTag -cne "v$lastVersion") { throw 'Last publication has invalid source/version provenance.' }
-        $null = Invoke-ReleaseGit $Root @('merge-base', '--is-ancestor', $lastSource, $Candidate)
+        if (!$MainRevision) {
+            if ($Candidate -ceq $lastSource) {
+                throw "Refusing to replace already-published product release $lastTag ($lastSource) with the same candidate $Candidate; candidate must be strictly ahead on first-parent mainline."
+            }
+            $candidateMainline = @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', $Candidate, '--'))
+            if ($lastSource -cnotin $candidateMainline) {
+                if ((Test-ReleaseGitCommit $Root $lastSource) -and ($Candidate -cin @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', $lastSource, '--')))) {
+                    throw "Refusing to roll back already-published newer product release $lastTag ($lastSource) with older candidate $Candidate."
+                }
+                throw "Last published app release $lastTag ($lastSource) is not a first-parent mainline ancestor of candidate $Candidate."
+            }
+        }
         $paths = @(Invoke-ReleaseGit $Root @('diff', '--name-only', '--no-renames', $lastSource, $Candidate))
         $resources += @(Get-ShippedResources $Root $lastSource)
     } else {
@@ -135,13 +217,13 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
     }
 }
 
-function Write-ReleasePlanSummary([System.Collections.IDictionary]$Plan, [string]$Path) {
+function Write-ReleasePlanSummary([System.Collections.IDictionary]$Plan, [string]$Path, [System.Collections.IDictionary]$UpstreamQualification = $null) {
     $repositoryUrl = "https://github.com/$ReleaseRepository"
     $summary = @(
         if ($Plan.publish) {
             '## Release planned - publication pending'
             ''
-            "Release **$($Plan.tag)** still requires successful scale verification and publication. This plan is not confirmation of a published release."
+            "Upstream Main validation qualification is authenticated for this candidate. Release **$($Plan.tag)** still requires packaging, signing, verification and publication. This plan is not confirmation of a published release."
         } else {
             '## No release published - expected no-op'
             ''
@@ -149,7 +231,7 @@ function Write-ReleasePlanSummary([System.Collections.IDictionary]$Plan, [string
             ''
             "**$($Plan.lastTag) remains the current app release.** No shipped product inputs changed since that release."
             ''
-            '**Scale verification and publication were intentionally skipped.**'
+            '**Upstream Main validation qualification succeeded for this candidate; product packaging and publication were intentionally skipped.**'
         }
         ''
         [System.Net.WebUtility]::HtmlEncode($Plan.reason)
@@ -162,6 +244,9 @@ function Write-ReleasePlanSummary([System.Collections.IDictionary]$Plan, [string
             '| Last published app | None (first product release) |'
         }
         "| Candidate | [$($Plan.sourceSha)]($repositoryUrl/commit/$($Plan.sourceSha)) |"
+        if ($null -ne $UpstreamQualification) {
+            "| Authoritative Main validation | [run $($UpstreamQualification.validationRunId) attempt $($UpstreamQualification.validationRunAttempt)]($repositoryUrl/actions/runs/$($UpstreamQualification.validationRunId)/attempts/$($UpstreamQualification.validationRunAttempt)) (CI run $($UpstreamQualification.ciRunId) attempt $($UpstreamQualification.ciRunAttempt)) |"
+        }
         ''
         '<details>'
         '<summary>Changed files since the last published app (all files for a first release)</summary>'

@@ -95,6 +95,7 @@ function Get-PublishedReleaseProvenance($Release) {
     if ($provenance.schemaVersion -ne 1 -or $provenance.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or
         $provenance.tag -cne "v$($provenance.version)" -or
         $provenance.ciRunId -le 0 -or $provenance.verificationRunId -le 0) { throw 'Last publication provenance is invalid.' }
+    Assert-ReleaseUpstreamQualificationProvenance $provenance
     Assert-ReleaseVersion $provenance.version
     $tag = Invoke-ReleaseApi "repos/$ReleaseRepository/git/ref/tags/$($Release.tag_name)"
     if ($tag.object.type -cne 'commit' -or $tag.object.sha -cne $provenance.sourceSha) { throw 'Published tag and recorded exact source disagree.' }
@@ -142,12 +143,32 @@ function Format-ReleaseSubject([string]$Subject, [string]$SourceSha) {
     return "$delimiter $Subject $delimiter"
 }
 
-function Publish-Release($Plan, [string]$ReleaseDirectory, [long]$CiRunId, [Security.Cryptography.ECDsa]$Key, [string]$KeyId,
-    [string]$Root = (Split-Path $PSScriptRoot -Parent)) {
+function Publish-Release(
+    $Plan,
+    [string]$ReleaseDirectory,
+    [long]$CiRunId,
+    [Security.Cryptography.ECDsa]$Key,
+    [string]$KeyId,
+    [string]$Root = (Split-Path $PSScriptRoot -Parent),
+    [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ValidationRunId,
+    [Parameter(Mandatory)][ValidateRange(1, [int]::MaxValue)][int]$ValidationRunAttempt,
+    [string]$HistoryRemote = "https://github.com/$ReleaseRepository.git",
+    [switch]$AllowLocalFixture,
+    [scriptblock]$ReadApi
+) {
     if (!$Plan.publish -or $Plan.tag -cne "v$($Plan.version)") { throw 'This plan does not authorize an app publication.' }
     Assert-ReleaseInventory -ReleaseDirectory $ReleaseDirectory -Version $Plan.version -Key $Key -KeyId $KeyId
     $provenance = Get-Content (Join-Path $ReleaseDirectory 'release-provenance.json') -Raw | ConvertFrom-Json
-    if ($provenance.sourceSha -cne $Plan.sourceSha -or $provenance.ciRunId -ne $CiRunId) { throw 'Packaged source/CI provenance does not match the authorized candidate.' }
+    if ($provenance.sourceSha -cne $Plan.sourceSha -or $provenance.ciRunId -ne $CiRunId -or
+        $provenance.verificationRunId -ne $ValidationRunId -or
+        !($provenance.PSObject.Properties.Name -contains 'upstreamQualification')) {
+        throw 'Packaged source, CI, or upstream Main validation qualification provenance does not match the authorized candidate.'
+    }
+    $uq = $provenance.upstreamQualification
+    if ($uq.validationRunId -ne $ValidationRunId -or $uq.validationRunAttempt -ne $ValidationRunAttempt -or
+        $uq.ciRunId -ne $CiRunId) {
+        throw 'Packaged upstream Main validation provenance differs from the triggering validation execution.'
+    }
     try {
         $subject = (Invoke-ReleaseGit $Root @('show', '-s', '--encoding=UTF-8', '--format=%s', $Plan.sourceSha, '--')) -join "`n"
     } catch { throw "Cannot resolve source commit subject for $($Plan.sourceSha). Publication stopped before tag or draft creation: $_" }
@@ -193,11 +214,32 @@ function Publish-Release($Plan, [string]$ReleaseDirectory, [long]$CiRunId, [Secu
         "Source commit: $subject"
     ) -join "`n"
     Publish-VerifiedReleaseDraft -PublicationTag $Plan.tag -SourceSha $Plan.sourceSha -Name "Org explorer $($Plan.version)" `
-        -Body "$description`n`nExact source: $($Plan.sourceSha). Trusted CI: $CiRunId. Fresh complete scale verification: $($provenance.verificationRunId). See release-provenance.json for immutable asset hashes. Project-key authenticated updates; not Windows publisher signing." `
+        -Body "$description`n`nExact source: $($Plan.sourceSha). Trusted CI: $CiRunId (attempt $($uq.ciRunAttempt)). Authoritative Main validation qualification: $($uq.validationRunId) (attempt $($uq.validationRunAttempt); cohort $($uq.cohortId)). See release-provenance.json for durable qualification and immutable asset hashes. Project-key authenticated updates; not Windows publisher signing." `
         -ReleaseDirectory $ReleaseDirectory -BeforePromotion {
             Assert-ReleaseInventory -ReleaseDirectory $ReleaseDirectory -Version $Plan.version -Key $Key -KeyId $KeyId
-            Assert-UnchangedReleaseBaseline $Plan
-            Assert-TrustedMainCi -Candidate $Plan.sourceSha -CiRunId $CiRunId
+            $currentLast = Get-LastSuccessfulRelease
+            $currentSource = if ($null -eq $currentLast) { '' } else { $currentLast.sourceSha }
+            $currentTag = if ($null -eq $currentLast) { '' } else { $currentLast.tag }
+            $mainHead = (Invoke-ReleaseApi "repos/$ReleaseRepository/git/ref/heads/main").object.sha
+            $null = Assert-ReleaseMainlineOrder -Root $Root -Candidate $Plan.sourceSha -MainRevision $mainHead -LastRelease $currentLast
+            if ($currentSource -cne $Plan.lastSourceSha -or $currentTag -cne $Plan.lastTag) {
+                throw 'Another publication changed the comparison baseline. Replan from authoritative Main validation; never replace it with an older build.'
+            }
+            $qualArgs = @{
+                Candidate = $Plan.sourceSha
+                ValidationRunId = $ValidationRunId
+                ValidationRunAttempt = $ValidationRunAttempt
+                SourceDirectory = $Root
+                HistoryRemote = $HistoryRemote
+                AllowLocalFixture = [bool]$AllowLocalFixture
+            }
+            if ($ReadApi) { $qualArgs.ReadApi = $ReadApi }
+            $liveQualification = Assert-ReleaseUpstreamQualification @qualArgs
+            if ($liveQualification.ciRunId -ne $CiRunId -or
+                $liveQualification.qualificationPayloadSha256 -cne $uq.qualificationPayloadSha256 -or
+                $liveQualification.qualificationCommit -cne $uq.qualificationCommit) {
+                throw 'Authenticated durable upstream qualification changed or disagrees with packaged release-provenance.json.'
+            }
         }
 }
 
