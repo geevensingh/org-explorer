@@ -163,13 +163,19 @@ internal static partial class Program
             ReturnToPeople(window);
             AssertSelectedPeopleRow(window, "morgan@example.com", "z-context@example.com");
             OpenPerson(window, "morgan@example.com");
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertReportingStructure(window, null);
             SelectTreePerson(window, "V-reference@example.com");
             AssertPersonCategory(window, "Vendor");
+            Find(window, "ProfileHeading").SetFocus();
+            Await(() => Find(window, "ProfileHeading").Current.HasKeyboardFocus);
+            PressCopyKey(0x09);
+            Await(() => Find(window, "PersonCategoryLabel").Current.HasKeyboardFocus);
+            PressCopyKey(0x09);
+            Await(() => Find(window, "EditPreferredName").Current.HasKeyboardFocus);
             AssertReportingStructure(window, "1 vendor");
             NavigateToManager(window, "morgan@example.com");
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertReportingStructure(window, "3 total, 1 employee, 2 vendors");
             SelectTreePerson(window, "avery@example.com");
             AssertPhotoVisible(window);
@@ -179,6 +185,10 @@ internal static partial class Program
             AssertProfileValue(window, "OfficeNumber", "007B");
             if (Find(window, "OfficeNumberValue").Current.ControlType != ControlType.Text)
                 throw new InvalidOperationException("View mode did not expose a readable profile value.");
+            Find(window, "ProfileHeading").SetFocus();
+            Await(() => Find(window, "ProfileHeading").Current.HasKeyboardFocus);
+            PressCopyKey(0x09);
+            Await(() => Find(window, "EditPreferredName").Current.HasKeyboardFocus);
             Find(window, "JobTitleValue").SetFocus();
             PressCopyKey(0x09);
             Await(() => Find(window, "Email").Current.HasKeyboardFocus);
@@ -283,7 +293,7 @@ internal static partial class Program
             PressCopyKey(0x0D);
             Await(() => Status(window) == "Saved locally.");
             Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertPreferredNameReading(window, "Ave", "Edit");
             Click(window, "EditPreferredName");
             entry = PreferredNameEntry(window);
@@ -470,8 +480,31 @@ internal static partial class Program
         }
     }
 
-    private static void AssertPersonCategory(AutomationElement window, string expected)
+    private static void AssertPersonCategory(AutomationElement window, string? expected)
     {
+        if (expected is null)
+        {
+            var observed = ControlReadiness.AwaitControl(
+                () => ControlObservation.Capture(window, "PersonCategoryLabel", "ProfileHeading", "EditPreferredName", "Photo", "ProfileScroll"),
+                current => current.IsVisible("ProfileHeading") && current.IsVisible("Photo"), Await);
+            if (observed.Contains("PersonCategoryLabel"))
+            {
+                var stale = observed["PersonCategoryLabel"].Cached;
+                throw new InvalidOperationException(
+                    $"Default Employee profiles must omit the Person category badge from UI Automation: " +
+                    $"name='{stale.Name}', offscreen={stale.IsOffscreen}, focusable={stale.IsKeyboardFocusable}, bounds={stale.BoundingRectangle}.");
+            }
+            var absentScale = DpiScale(window);
+            var absentHeading = observed.Bounds("ProfileHeading");
+            var absentPhoto = observed.Bounds("Photo");
+            if (absentHeading.Bottom > absentPhoto.Bottom + absentScale ||
+                observed.IsVisible("EditPreferredName") &&
+                    observed.Bounds("EditPreferredName").Left - absentHeading.Right > 4 * absentScale)
+                throw new InvalidOperationException(
+                    $"Omitted Employee badge must not reserve horizontal space or expand anchored identity: " +
+                    $"heading={absentHeading}, photo={absentPhoto}.");
+            return;
+        }
         var controls = ControlReadiness.AwaitControl(
             () => ControlObservation.Capture(window, "PersonCategoryLabel", "ProfileHeading", "Photo", "ProfileScroll"),
             observed => observed.IsVisible("PersonCategoryLabel") &&

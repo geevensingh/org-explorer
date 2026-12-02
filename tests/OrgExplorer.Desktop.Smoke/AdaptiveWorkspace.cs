@@ -156,7 +156,7 @@ internal static partial class Program
             AssertPhotoVisible(window);
             var photo = AssertPhotoCircle(window);
             NavigateToManager(window, "morgan@example.com");
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertTeamNameReading(window, null);
             AssertReportingStructure(window, "1 employee");
             AssertInitialsCircle(window, "M", photo);
@@ -217,7 +217,7 @@ internal static partial class Program
             if (controls.Bounds("DepartmentValue").Top < viewport.Top)
                 throw new InvalidOperationException("Department must be a labelled fact, not unlabelled identity text.");
             AssertTeamNameReading(window, null);
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertReportingStructure(window, null);
             if (wide)
             {
@@ -270,7 +270,7 @@ internal static partial class Program
             AssertTeamNameReading(window, null);
             AssertReportingStructure(window, null);
             QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertReportingTreeMenu(window, "morgan@example.com", "avery@example.com", stateName);
         }
         Resize(700, 500);
@@ -1057,7 +1057,7 @@ internal static partial class Program
                 }, observed => observed["ProfileScroll"].TryGetCurrentPattern(ScrollPattern.Pattern, out var pattern)
                     ? (ScrollPattern)pattern : null, Await);
             AssertPersonCategory(window, CompactIdentityStateCases.FirstOrDefault(identity =>
-                identity.Email == email).Category ?? "Employee");
+                identity.Email == email).Category);
             if (scroll.Current.HorizontallyScrollable)
                 throw new InvalidOperationException("Inline profile editing requires horizontal page scrolling.");
             if (scroll.Current.VerticallyScrollable) scroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
