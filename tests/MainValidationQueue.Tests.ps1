@@ -208,6 +208,27 @@ try {
         $badDiag = $sN.record | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 10
         $badDiag.authority = 'trusted-main-push'
         Assert-Rejected { Assert-MainValidationQueueEnqueue -Record $badDiag -Path (Get-MainValidationQueuePath $badDiag) } 'diagnostic trusted-main-push'
+        # Live diagnostic detection uses repo-wide /actions/runs (works pre-merge before main-validation.yml is on main
+        # and catches ci.yml manual scale bridges while ignoring unrelated workflows).
+        $seenEndpoints = [Collections.Generic.List[string]]::new()
+        $liveProbe = Get-LiveDiagnosticMainValidationRun -CurrentRunId 9001 -ReadApi {
+            param($ep, $pag)
+            $seenEndpoints.Add($ep)
+            if ($ep -ceq 'repos/geevensingh/org-explorer/actions/runs?status=in_progress&per_page=100') {
+                return @{ workflow_runs = @(
+                    @{ id = 9001; run_attempt = 1; status = 'in_progress'; event = 'workflow_dispatch'; head_branch = 'feature/self'; head_sha = $revF; path = '.github/workflows/ci.yml' },
+                    @{ id = 9002; run_attempt = 1; status = 'in_progress'; event = 'workflow_dispatch'; head_branch = 'feature/other'; head_sha = $revF; path = '.github/workflows/lane-health.yml' },
+                    @{ id = 9003; run_attempt = 1; status = 'in_progress'; event = 'workflow_dispatch'; head_branch = 'feature/bridge'; head_sha = $revF; path = '.github/workflows/ci.yml' }
+                ) }
+            }
+            if ($ep -ceq 'repos/geevensingh/org-explorer/actions/runs/9003/attempts/1/jobs?per_page=100') {
+                return @(@{ jobs = @(@{ id = 90031; name = 'Optional manual scale verification / Higher-tier graph correctness'; status = 'in_progress'; conclusion = $null }) })
+            }
+            throw "Unexpected live-diagnostic probe endpoint: $ep"
+        }
+        Assert ($seenEndpoints[0] -ceq 'repos/geevensingh/org-explorer/actions/runs?status=in_progress&per_page=100' -and
+            $null -ne $liveProbe -and $liveProbe.runId -ceq '9003' -and $liveProbe.headBranch -ceq 'feature/bridge') `
+            'Get-LiveDiagnosticMainValidationRun did not query repo-wide in_progress runs or detect ci.yml diagnostic bridges.'
         Write-Host "PASS: Main validation queue core smoke ($checks checks)."
         return
     }
@@ -606,7 +627,7 @@ try {
             $text = (& git "--git-dir=$($global:MvQueueE2e.remote)" cat-file blob $Matches.sha) -join "`n"
             @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) } | ConvertTo-Json; return
         }
-        if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/workflows/main-validation\.yml/runs\?status=in_progress(&per_page=100)?$') {
+        if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs\?status=in_progress(&per_page=100)?$') {
             @{ total_count = @($global:MvQueueE2e.liveRuns).Count; workflow_runs = @($global:MvQueueE2e.liveRuns) } | ConvertTo-Json -Depth 15; return
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs/(?<id>[0-9]+)/attempts/(?<att>[0-9]+)/jobs\?per_page=100$') {

@@ -467,6 +467,7 @@ if ($Stage -ceq 'Plan') {
         if ($Revision) { $resolveArgs.Revision = $Revision }
         if ($SourceGitDirectory) { $resolveArgs.GitDirectory = $SourceGitDirectory } else { $resolveArgs.ReadApi = $readApi }
         $target = Resolve-MainValidationTarget @resolveArgs
+        $SourceBranch = $target.sourceBranch
 
         $policyArgs = @{ Revision = $target.revision }
         if ($SourceGitDirectory) { $policyArgs.GitDirectory = $SourceGitDirectory } else { $policyArgs.ReadApi = $readApi }

@@ -744,17 +744,20 @@ function Get-LiveDiagnosticMainValidationRun {
         [string]$Repository = $FilesystemHealthRepository,
         [scriptblock]$ReadApi
     )
-    $runsEndpoint = "repos/$Repository/actions/workflows/main-validation.yml/runs?status=in_progress&per_page=100"
+    # Query repository-wide in-progress runs (not /workflows/main-validation.yml/runs, which 404s before
+    # main-validation.yml reaches main and misses ci.yml manual diagnostic bridges).
+    $runsEndpoint = "repos/$Repository/actions/runs?status=in_progress&per_page=100"
     $response = if ($ReadApi) {
         & $ReadApi $runsEndpoint $false
     } else {
-        Invoke-HealthApi 'actions/workflows/main-validation.yml/runs?status=in_progress&per_page=100'
+        Invoke-HealthApi 'actions/runs?status=in_progress&per_page=100'
     }
     $runs = if ($response -and $response.Contains('workflow_runs')) { @($response.workflow_runs) } else { @() }
     $cohortJobPattern = '(^| / )(Higher-tier graph correctness|Non-UI cohort sample \([1-9][0-9]*\)|Rich cohort (prefix|tail|union) \([1-9][0-9]*\)|decision-diagnostic|qualify-diagnostic|Main validation diagnostic qualification)$'
     foreach ($run in $runs) {
         if (!$run -or !$run.Contains('id') -or ($CurrentRunId -gt 0 -and [long]$run.id -eq $CurrentRunId)) { continue }
         if ($run.status -cne 'in_progress' -or $run.event -cne 'workflow_dispatch') { continue }
+        if ($run.Contains('path') -and $run.path -cnotin @('.github/workflows/main-validation.yml', '.github/workflows/ci.yml')) { continue }
         if ($run.Contains('head_branch') -and $run.head_branch -ceq 'main') { continue }
         $runId = [long]$run.id
         $runAttempt = if ($run.Contains('run_attempt') -and [int]$run.run_attempt -gt 0) { [int]$run.run_attempt } else { 1 }
