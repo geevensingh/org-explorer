@@ -104,10 +104,14 @@ function Get-TimingBootstrap($History, [string]$ExplicitRevision,
     return $ExplicitRevision
 }
 
-function Assert-TimingAutomation($Collection, [long]$RunId, [int]$RunAttempt, [switch]$AllowLocalFixture) {
+function Assert-TimingAutomation($Collection, [long]$RunId, [int]$RunAttempt, [switch]$AllowLocalFixture, [switch]$AllowQueuedMainDispatch) {
+    $collectionEventOk = $Collection.event -ceq 'workflow_run' -or
+        ($AllowQueuedMainDispatch -and $Collection.path -ceq '.github/workflows/main-validation.yml' -and
+            $Collection.event -ceq 'workflow_dispatch' -and
+            (!$Collection.Contains('head_branch') -or $Collection.head_branch -ceq 'main'))
     if ($Collection.id -ne $RunId -or $Collection.run_attempt -ne $RunAttempt -or
         $Collection.head_repository.full_name -cne $FilesystemHealthRepository -or
-        $Collection.event -cne 'workflow_run' -or
+        !$collectionEventOk -or
         $Collection.path -cnotin @('.github/workflows/non-ui-cohorts.yml', '.github/workflows/main-validation.yml')) {
         throw 'Only authenticated automatic collection can maintain timing references.'
     }
@@ -119,8 +123,12 @@ function Assert-TimingAutomation($Collection, [long]$RunId, [int]$RunAttempt, [s
             throw 'Timing publication requires the committed authenticated hosted controller, not candidate artifact authority.'
         }
         $writer = Invoke-HealthApi "actions/runs/$($env:GITHUB_RUN_ID)/attempts/$($env:GITHUB_RUN_ATTEMPT)"
+        $writerEventOk = $writer.event -ceq 'workflow_run' -or
+            ($AllowQueuedMainDispatch -and $writer.path -ceq '.github/workflows/main-validation.yml' -and
+                $writer.event -ceq 'workflow_dispatch' -and
+                (!$writer.Contains('head_branch') -or $writer.head_branch -ceq 'main'))
         if ($writer.id -ne [long]$env:GITHUB_RUN_ID -or $writer.run_attempt -ne [int]$env:GITHUB_RUN_ATTEMPT -or
-            $writer.head_sha -cne $head -or $writer.event -cne 'workflow_run' -or
+            $writer.head_sha -cne $head -or !$writerEventOk -or
             $writer.head_repository.full_name -cne $FilesystemHealthRepository -or
             $writer.path -cnotin @('.github/workflows/non-ui-cohorts.yml', '.github/workflows/non-ui-cohort-history.yml', '.github/workflows/main-validation.yml') -or
             (Get-SourceTimingPolicyVersion $head) -cnotin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) {
@@ -204,7 +212,7 @@ function Get-TimingSavedCohort($History, [string]$Path) {
     return $found[0]
 }
 
-function Get-TimingCanonicalReference($History, [string]$SeriesKey, [string]$CandidateRevision) {
+function Get-TimingCanonicalReference($History, [string]$SeriesKey, [string]$CandidateRevision, [switch]$AllowNonMainCandidate) {
     if (!$SeriesKey) { return $null }
     $events = @($History.records | Where-Object {
             $_.Contains('recordType') -and $_.recordType -ceq 'timing-reference' -and $_.seriesKey -ceq $SeriesKey
@@ -212,7 +220,8 @@ function Get-TimingCanonicalReference($History, [string]$SeriesKey, [string]$Can
     if (!$events.Count) { return $null }
     if (!$History.Contains('mainOrder') -or !$History.Contains('mainContextDirectory') -or
         $History.mainContextDirectory -cne $History.directory) { Set-TimingMainContext $History }
-    if ($CandidateRevision) { Assert-TimingMainRevision $History $CandidateRevision }
+    $candidateInMain = $CandidateRevision -and $History.mainOrder.ContainsKey($CandidateRevision)
+    if ($CandidateRevision -and !$AllowNonMainCandidate) { Assert-TimingMainRevision $History $CandidateRevision }
     foreach ($event in $events) {
         Assert-TimingMainRevision $History $event.revision
         if ((Get-SourceTimingPolicyVersion $event.revision -GitDirectory $History.directory) -cne $event.policyVersion) {
@@ -226,7 +235,7 @@ function Get-TimingCanonicalReference($History, [string]$SeriesKey, [string]$Can
         if (!$selected.predecessorPath) { return $null }
         return Get-TimingSavedCohort $History $selected.predecessorPath
     }
-    if ($CandidateRevision -and $History.mainOrder[$selected.revision] -gt $History.mainOrder[$CandidateRevision]) {
+    if ($candidateInMain -and $History.mainOrder[$selected.revision] -gt $History.mainOrder[$CandidateRevision]) {
         $previous = @($events | Where-Object { $History.mainOrder[$_.revision] -lt $History.mainOrder[$CandidateRevision] })
         if (!$previous.Count) { return $null }
         $selected = $previous[0]

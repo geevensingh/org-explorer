@@ -682,6 +682,8 @@ try {
         'workflows: [Continuous integration]',
         'types: [completed]',
         'branches: [main]',
+        'schedule:',
+        'workflow_dispatch:',
         'github.event.workflow_run.event == ''push''',
         'github.event.workflow_run.head_branch == ''main''',
         'github.event.workflow_run.head_repository.full_name == github.repository',
@@ -689,17 +691,19 @@ try {
         'github.event.workflow_run.conclusion == ''success''',
         'Higher-tier graph correctness',
         'Run-HigherTierGraph.ps1',
-        'higher-tier-graph-${{ github.event.workflow_run.head_sha }}-${{ github.run_id }}-${{ github.run_attempt }}',
+        'higher-tier-graph-${{ needs.plan.outputs.candidate_revision }}-${{ github.run_id }}-${{ github.run_attempt }}',
         'uses: ./.github/workflows/rich-cohort-sample.yml',
-        'Invoke-MainValidation.ps1 -Stage Plan',
-        'Invoke-MainValidation.ps1 -Stage Decision',
-        'Invoke-MainValidation.ps1 -Stage Qualify',
+        'Invoke-MainValidation.ps1 @planArgs',
+        'Invoke-MainValidation.ps1 @decArgs',
+        'Invoke-MainValidation.ps1 @qualArgs',
+        'Invoke-MainValidation.ps1 -Stage Release',
         'Main validation qualification',
-        '-ApprovedPolicyVersion ci-timing-v5',
-        'cancel-in-progress: false'
+        "ApprovedPolicyVersion = 'ci-timing-v5'"
     )) {
         Assert ($workflowText.Contains($required)) "Unified Main validation workflow missing required contract: $required"
     }
+    Assert ($workflowText -notmatch '(?m)^concurrency:') `
+        'Main validation workflow must rely on explicit durable queueing rather than a workflow-level concurrency group.'
     if ($workflowText -match '(?m)^  (pull_request|push):' -or
         $workflowText -match '(?m)^\s+paths(?:-ignore)?:' -or
         $workflowText -match '(?i)cancel-in-progress:\s*true|--force|--clobber|secrets:\s*inherit') {

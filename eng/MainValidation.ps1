@@ -2,6 +2,7 @@
 . "$PSScriptRoot\TimingPolicy.ps1"
 . "$PSScriptRoot\CiGate.ps1"
 . "$PSScriptRoot\HigherTierGraphSuite.ps1"
+. "$PSScriptRoot\MainValidationQueue.ps1"
 
 $MainValidationWorkflowPath = '.github/workflows/main-validation.yml'
 $MainValidationWorkflowName = 'Main validation'
@@ -570,7 +571,7 @@ function Get-MainQualificationPayloadDigest([Collections.IDictionary]$Record) {
 }
 
 function Get-MainQualificationRecordTypes {
-    return @{
+    $types = @{
         'main-qualification' = @{
             PathPattern = '^qualifications/[0-9a-f]{40}/[1-9][0-9]*/[1-9][0-9]*\.json$'
             GetPath = { param($record) Get-MainQualificationPath $record }
@@ -578,6 +579,174 @@ function Get-MainQualificationRecordTypes {
             ValidateHistory = { param($history) Assert-MainQualificationHistory -History $history }
         }
     }
+    foreach ($entry in (Get-MainValidationQueueRecordTypes).GetEnumerator()) { $types[$entry.Key] = $entry.Value }
+    return $types
+}
+
+function Resolve-MainValidationTarget {
+    param(
+        [Parameter(Mandatory)][ValidateSet('diagnostic-nightly', 'diagnostic-manual')][string]$Authority,
+        [string]$TargetRef,
+        [string]$Revision,
+        [string]$DefaultBranch = 'main',
+        [string]$DefaultRevision,
+        [string]$Repository = $FilesystemHealthRepository,
+        [string]$GitDirectory,
+        [string]$SourceDirectory,
+        [scriptblock]$ReadApi
+    )
+    function Resolve-BranchSha([string]$BranchName) {
+        $normalized = $BranchName -creplace '^refs/heads/', ''
+        if ([string]::IsNullOrWhiteSpace($normalized) -or $normalized -cmatch '\s|\.\.|[\x00-\x1f\x7f~^:?*\[\\]') {
+            throw "Invalid pushed branch name: $BranchName."
+        }
+        if ($GitDirectory -or (!$ReadApi -and $SourceDirectory)) {
+            [string[]]$gitArgs = if ($GitDirectory) { @("--git-dir=$GitDirectory") } else { @('-C', $SourceDirectory) }
+            $sha = (& git @gitArgs rev-parse --verify "refs/heads/$normalized^{commit}" 2>$null)
+            if ($LASTEXITCODE -ne 0 -or !$sha -or $sha.Trim() -cnotmatch '^[0-9a-f]{40}\z') {
+                throw "Pushed branch '$normalized' could not be resolved to an exact commit."
+            }
+            return [ordered]@{ revision = $sha.Trim(); sourceBranch = $normalized }
+        }
+        $encoded = [Uri]::EscapeDataString($normalized).Replace('%2F', '/')
+        $ref = Invoke-MainValidationApi "repos/$Repository/git/ref/heads/$encoded" $false $ReadApi
+        if (!$ref -or !$ref.Contains('object') -or $ref.object.sha -cnotmatch '^[0-9a-f]{40}\z') {
+            throw "Pushed branch '$normalized' could not be resolved on GitHub."
+        }
+        return [ordered]@{ revision = $ref.object.sha; sourceBranch = $normalized }
+    }
+
+    function Assert-CommitExists([string]$Sha) {
+        if ($Sha -cnotmatch '^[0-9a-f]{40}\z') {
+            throw "Diagnostic target revision must be an exact 40-character commit SHA: $Sha."
+        }
+        if ($GitDirectory -or (!$ReadApi -and $SourceDirectory)) {
+            [string[]]$gitArgs = if ($GitDirectory) { @("--git-dir=$GitDirectory") } else { @('-C', $SourceDirectory) }
+            $null = & git @gitArgs cat-file -e "$Sha^{commit}" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Target commit '$Sha' does not exist in the repository."
+            }
+            return
+        }
+        $commit = Invoke-MainValidationApi "repos/$Repository/git/commits/$Sha" $false $ReadApi
+        if (!$commit -or $commit.sha -cne $Sha) {
+            throw "Target commit '$Sha' could not be authenticated in $Repository."
+        }
+    }
+
+    if ($Authority -ceq 'diagnostic-nightly') {
+        $resolved = Resolve-BranchSha 'main'
+        if ($Revision -and $Revision -cne $resolved.revision) {
+            throw 'Diagnostic nightly must target current main tip.'
+        }
+        return [ordered]@{ revision = $resolved.revision; sourceBranch = 'main'; authority = 'diagnostic-nightly' }
+    }
+
+    $trimmedRef = if ($TargetRef) { $TargetRef.Trim() } else { '' }
+    $trimmedRev = if ($Revision) { $Revision.Trim().ToLowerInvariant() } else { '' }
+
+    if ($trimmedRef -and $trimmedRev) {
+        $resolved = Resolve-BranchSha $trimmedRef
+        Assert-CommitExists $trimmedRev
+        if ($resolved.revision -cne $trimmedRev) {
+            throw "Manual diagnostic target_ref '$trimmedRef' ($($resolved.revision)) disagrees with explicit revision '$trimmedRev'."
+        }
+        return [ordered]@{ revision = $trimmedRev; sourceBranch = $resolved.sourceBranch; authority = 'diagnostic-manual' }
+    }
+    if ($trimmedRef) {
+        $resolved = Resolve-BranchSha $trimmedRef
+        return [ordered]@{ revision = $resolved.revision; sourceBranch = $resolved.sourceBranch; authority = 'diagnostic-manual' }
+    }
+    if ($trimmedRev) {
+        Assert-CommitExists $trimmedRev
+        $branch = if (![string]::IsNullOrWhiteSpace($DefaultBranch)) { $DefaultBranch -creplace '^refs/heads/', '' } else { 'detached' }
+        return [ordered]@{ revision = $trimmedRev; sourceBranch = $branch; authority = 'diagnostic-manual' }
+    }
+    if ($DefaultRevision) {
+        $normDefault = $DefaultRevision.Trim().ToLowerInvariant()
+        Assert-CommitExists $normDefault
+        $branch = if (![string]::IsNullOrWhiteSpace($DefaultBranch)) { $DefaultBranch -creplace '^refs/heads/', '' } else { 'main' }
+        return [ordered]@{ revision = $normDefault; sourceBranch = $branch; authority = 'diagnostic-manual' }
+    }
+    $fallback = Resolve-BranchSha $(if (![string]::IsNullOrWhiteSpace($DefaultBranch)) { $DefaultBranch } else { 'main' })
+    return [ordered]@{ revision = $fallback.revision; sourceBranch = $fallback.sourceBranch; authority = 'diagnostic-manual' }
+}
+
+function Read-DiagnosticValidationProof {
+    param(
+        [Parameter(Mandatory)][string]$ExpectedRevision,
+        [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ValidationRunId,
+        [Parameter(Mandatory)][ValidateRange(1, [int]::MaxValue)][int]$ValidationRunAttempt,
+        [Parameter(Mandatory)][string]$WorkingDirectory,
+        [string]$Repository = $FilesystemHealthRepository,
+        [string]$GitDirectory,
+        [string]$SourceDirectory,
+        [scriptblock]$ReadApi,
+        [scriptblock]$DownloadArtifact = { param($Repo, $ArtifactId, $Directory) Receive-CiArtifact $Repo $ArtifactId $Directory }
+    )
+    if ($ExpectedRevision -cnotmatch '^[0-9a-f]{40}\z') {
+        throw 'Diagnostic validation verification requires an exact 40-character candidate revision.'
+    }
+    $run = Invoke-MainValidationApi "repos/$Repository/actions/runs/$ValidationRunId/attempts/$ValidationRunAttempt" $false $ReadApi
+    if (!$run -or $run.id -ne $ValidationRunId -or $run.run_attempt -ne $ValidationRunAttempt -or
+        $run.path -cne $MainValidationWorkflowPath -or $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
+        !$run.Contains('head_repository') -or $run.head_repository.full_name -cne $Repository) {
+        throw 'Diagnostic validation proof requires a completed passing Main validation run.'
+    }
+
+    $artifactName = "main-validation-qualification-$ValidationRunId-$ValidationRunAttempt"
+    $artifactPages = Invoke-MainValidationApi "repos/$Repository/actions/runs/$ValidationRunId/artifacts?per_page=100" $true $ReadApi
+    $matched = @($artifactPages | ForEach-Object { $_.artifacts } | Where-Object { $_.name -ceq $artifactName })
+    if ($matched.Count -ne 1) {
+        throw "Missing or duplicate diagnostic validation artifact: $artifactName."
+    }
+    $art = $matched[0]
+    if ([string]$art.id -cnotmatch '^[1-9][0-9]*\z' -or
+        $art.expired -isnot [bool] -or $art.expired -or
+        $art.size_in_bytes -le 0 -or
+        $art.workflow_run.id -ne $ValidationRunId -or
+        $art.workflow_run.head_sha -cne $run.head_sha) {
+        throw "Diagnostic validation artifact $artifactName is expired, unavailable or mismatched."
+    }
+
+    New-Item -ItemType Directory -Path $WorkingDirectory -Force | Out-Null
+    $dest = Join-Path $WorkingDirectory "diag-proof-$ValidationRunId-$ValidationRunAttempt"
+    if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+    & $DownloadArtifact $Repository ([string]$art.id) $dest
+    foreach ($entry in @(Get-ChildItem -LiteralPath $dest -Recurse -Force)) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Diagnostic validation artifact must not contain filesystem links.'
+        }
+    }
+    $qualPath = Join-Path $dest 'qualification.json'
+    if (!(Test-Path -LiteralPath $qualPath -PathType Leaf)) {
+        throw 'Diagnostic validation artifact lacks qualification.json.'
+    }
+    $diagCopyPath = Join-Path $dest 'diagnostic-validation.json'
+    if (Test-Path -LiteralPath $diagCopyPath -PathType Leaf) {
+        if ((Get-FileSha256Lower $qualPath) -cne (Get-FileSha256Lower $diagCopyPath)) {
+            throw 'Diagnostic validation artifact qualification.json and diagnostic-validation.json disagree.'
+        }
+    }
+    $candidateRecord = Get-Content -LiteralPath $qualPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
+    if ($candidateRecord.recordType -cne 'diagnostic-validation' -or
+        $candidateRecord.authority -cnotin @('diagnostic-nightly', 'diagnostic-manual') -or
+        $candidateRecord.authoritative -or $candidateRecord.productionQualified -or $candidateRecord.referenceEligible) {
+        throw 'Artifact does not contain a strictly non-publishing diagnostic-validation record.'
+    }
+
+    $proofArgs = @{
+        ExpectedRevision = $ExpectedRevision
+        CandidateRecord = $candidateRecord
+        ValidationRunId = $ValidationRunId
+        ValidationRunAttempt = $ValidationRunAttempt
+        Repository = $Repository
+        AllowDiagnostic = $true
+    }
+    if ($GitDirectory) { $proofArgs.GitDirectory = $GitDirectory }
+    elseif ($SourceDirectory) { $proofArgs.SourceDirectory = $SourceDirectory }
+    if ($ReadApi) { $proofArgs.ReadApi = $ReadApi }
+    return Assert-MainQualificationProof @proofArgs
 }
 
 function New-MainQualificationRecord {
@@ -595,6 +764,8 @@ function New-MainQualificationRecord {
         [string]$BootstrapRevision,
         [string]$HistorySnapshot,
         [string]$SourceBranch = 'main',
+        [Collections.IDictionary]$QueueClaim,
+        [Collections.IDictionary]$QueueEnqueue,
         [string]$Repository = $FilesystemHealthRepository
     )
     $authoritative = $Authority -ceq 'trusted-main-push'
@@ -612,7 +783,10 @@ function New-MainQualificationRecord {
     }
     $sampleCount = @($CohortRecord.samples).Count
     $extended = $sampleCount -eq 5
-    $extraRequested = @(if ($CohortDecisionRecord) { @($CohortDecisionRecord.cohort.extraSamples) }
+    $decisionCohort = if ($CohortDecisionRecord) {
+        if ($CohortDecisionRecord.Contains('cohort')) { $CohortDecisionRecord.cohort } else { $CohortDecisionRecord }
+    } else { $null }
+    $extraRequested = @(if ($decisionCohort) { @($decisionCohort.extraSamples) }
         elseif ($extended) { @(4, 5) } else { @() })
     if (($extended -and ($extraRequested -join ',') -cne '4,5') -or
         (!$extended -and ($sampleCount -ne 3 -or @($extraRequested).Count -ne 0))) {
@@ -794,6 +968,21 @@ function New-MainQualificationRecord {
             qualificationPayloadSha256 = ''
         }
     }
+    if ($QueueClaim -or $QueueEnqueue) {
+        if (!$QueueClaim -or !$QueueEnqueue) {
+            throw 'Queue provenance on qualification record requires both QueueClaim and QueueEnqueue.'
+        }
+        $record.queue = [ordered]@{
+            queueVersion = $MainValidationQueueVersion
+            claimSeq = [int]$QueueClaim.claimSeq
+            entryKind = $QueueClaim.entryKind
+            entryId = $QueueClaim.entryId
+            enqueuePath = $QueueClaim.enqueuePath
+            enqueueTriggerEvent = $QueueEnqueue.triggerEvent
+            enqueueRunId = $QueueEnqueue.triggerRunId
+            enqueueRunAttempt = $QueueEnqueue.triggerRunAttempt
+        }
+    }
     $record.evidenceDigests.qualificationPayloadSha256 = Get-MainQualificationPayloadDigest $record
     Assert-MainQualificationRecord -Record $record -AllowDiagnostic:(!$authoritative)
     return $record
@@ -892,14 +1081,37 @@ function Assert-MainQualificationRecord {
     }
 
     $htv = $Record.higherTierValidation
-    $expectedHtvEvent = if ($isAuthoritative) { 'workflow_run' } elseif ($Record.authority -ceq 'diagnostic-nightly') { 'schedule' } else { 'workflow_dispatch' }
+    $hasQueue = $Record.Contains('queue') -and $null -ne $Record.queue
+    if ($hasQueue) {
+        $qMeta = $Record.queue
+        $expectedEntryKind = if ($isAuthoritative) { 'main-push' } else { $Record.authority }
+        $expectedEnqueueEvent = if ($isAuthoritative) { 'workflow_run' } elseif ($Record.authority -ceq 'diagnostic-nightly') { 'schedule' } else { 'workflow_dispatch' }
+        if ($qMeta -isnot [Collections.IDictionary] -or
+            $qMeta.queueVersion -cne $MainValidationQueueVersion -or
+            ($qMeta.claimSeq -isnot [int] -and $qMeta.claimSeq -isnot [long]) -or $qMeta.claimSeq -le 0 -or
+            $qMeta.entryKind -cne $expectedEntryKind -or
+            $qMeta.entryId -isnot [string] -or $qMeta.entryId -cnotmatch '^[a-z0-9][a-z0-9-]*\z' -or
+            $qMeta.enqueuePath -cne "validation-queue/enqueues/$expectedEntryKind/$($qMeta.entryId).json" -or
+            $qMeta.enqueueTriggerEvent -cne $expectedEnqueueEvent -or
+            $qMeta.enqueueRunId -isnot [string] -or $qMeta.enqueueRunId -cnotmatch '^[1-9][0-9]*\z' -or
+            $qMeta.enqueueRunAttempt -isnot [string] -or $qMeta.enqueueRunAttempt -cnotmatch '^[1-9][0-9]*\z') {
+            throw 'Qualification queue provenance is malformed or mismatched to its authority.'
+        }
+    }
+    $allowedHtvEvents = if ($isAuthoritative) {
+        if ($hasQueue) { @('workflow_run', 'workflow_dispatch') } else { @('workflow_run') }
+    } elseif ($Record.authority -ceq 'diagnostic-nightly') {
+        if ($hasQueue) { @('schedule', 'workflow_dispatch') } else { @('schedule') }
+    } else {
+        @('workflow_dispatch')
+    }
     if ($htv -isnot [Collections.IDictionary] -or
         $htv.workflowPath -cne $MainValidationWorkflowPath -or
         $htv.repository -cne $FilesystemHealthRepository -or
         $htv.revision -cne $Record.revision -or
         $htv.runId -isnot [string] -or $htv.runId -cnotmatch '^[1-9][0-9]*\z' -or
         $htv.runAttempt -isnot [string] -or $htv.runAttempt -cnotmatch '^[1-9][0-9]*\z' -or
-        $htv.event -cne $expectedHtvEvent -or
+        $htv.event -cnotin $allowedHtvEvents -or
         $htv.url -cne "https://github.com/$FilesystemHealthRepository/actions/runs/$($htv.runId)/attempts/$($htv.runAttempt)") {
         throw 'Higher-tier validation run provenance is missing or mismatched.'
     }
@@ -1173,6 +1385,37 @@ function Assert-SingleMainQualificationInHistory {
     if ($bootstraps.Count -ne 1 -or $bootstraps[0].revision -cne $q.controller.bootstrapRevision) {
         throw "Durable qualification for $rev ($runId/$runAttempt) lacks its pinned timing-bootstrap."
     }
+
+    $needsQueueVerification = ($q.higherTierValidation.event -ceq 'workflow_dispatch') -or ($q.Contains('queue') -and $null -ne $q.queue)
+    if ($needsQueueVerification) {
+        if (!$q.Contains('queue') -or $null -eq $q.queue) {
+            throw 'Queued workflow_dispatch authoritative qualification requires durable main-push queue provenance.'
+        }
+        $qMeta = $q.queue
+        $matchedClaims = @($History.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-claim' -and
+            [int]$_.claimSeq -eq [int]$qMeta.claimSeq
+        })
+        $matchedEnqueues = @($History.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-enqueue' -and
+            (Get-MainValidationQueuePath $_) -ceq $qMeta.enqueuePath
+        })
+        if ($matchedClaims.Count -ne 1 -or $matchedEnqueues.Count -ne 1) {
+            throw "Durable qualification for $rev ($runId/$runAttempt) lacks its durable main-push queue claim or enqueue on ci-health-data."
+        }
+        $qc = $matchedClaims[0]; $qe = $matchedEnqueues[0]
+        if ($qc.entryKind -cne 'main-push' -or $qc.authority -cne 'trusted-main-push' -or
+            $qc.entryId -cne $qMeta.entryId -or $qc.enqueuePath -cne $qMeta.enqueuePath -or
+            $qc.revision -cne $rev -or $qc.ciRunId -cne $q.lowerTierCi.runId -or
+            $qc.ciRunAttempt -cne $q.lowerTierCi.consumingAttempt -or
+            $qc.validationRunId -cne $runId -or $qc.validationRunAttempt -cne $runAttempt -or
+            $qc.validationEvent -cne $q.higherTierValidation.event -or
+            $qe.entryKind -cne 'main-push' -or $qe.authority -cne 'trusted-main-push' -or
+            $qe.triggerEvent -cne 'workflow_run' -or $qe.revision -cne $rev -or
+            $qe.ciRunId -cne $q.lowerTierCi.runId -or $qe.ciRunAttempt -cne $q.lowerTierCi.consumingAttempt) {
+            throw "Durable qualification for $rev ($runId/$runAttempt) disagrees with its durable main-push queue claim/enqueue."
+        }
+    }
 }
 
 function Assert-MainQualificationHistory {
@@ -1331,12 +1574,10 @@ function Assert-MainQualificationProof {
         if ($graphJobs.Count -ne 1 -or $graphJobs[0].conclusion -cne 'success' -or $graphJobs[0].id -ne $record.higherTierGraph.jobId) {
             throw 'Qualification is contradicted by the higher-tier graph job.'
         }
-        if ($record.authoritative) {
-            foreach ($ctrlJob in @('plan', 'decision', $MainValidationQualifyJobName)) {
-                $matched = @($mvJobs | Where-Object { $_.name -ceq $ctrlJob })
-                if ($matched.Count -ne 1 -or $matched[0].conclusion -cne 'success') {
-                    throw "Qualification is contradicted by Main validation controller job '$ctrlJob'."
-                }
+        foreach ($ctrlJob in @('plan', 'decision', $MainValidationQualifyJobName)) {
+            $matched = @($mvJobs | Where-Object { $_.name -ceq $ctrlJob })
+            if ($matched.Count -ne 1 -or $matched[0].conclusion -cne 'success') {
+                throw "Qualification is contradicted by Main validation controller job '$ctrlJob'."
             }
         }
         foreach ($s in $record.cohort.samples) {
