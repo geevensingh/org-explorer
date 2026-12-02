@@ -1,11 +1,15 @@
 # Product releases
 
 `release.yml` publishes only after an **authoritative passing `Main validation` run on `main`**
-in `geevensingh/org-explorer` (either a direct `workflow_run` triggered by passing `main`-push
-`Continuous integration`, or a queued `main-push` `queue-drain` `workflow_dispatch` on `main`
-backed by a durable `trusted-main-push` queue claim and original `workflow_run` enqueue on
-`ci-health-data`). **Product release never triggers from lower-tier `ci.yml` alone and runs
-zero scale or performance suites itself.**
+in `geevensingh/org-explorer`: either directly via `workflow_run` strictly filtered to
+`github.event.workflow_run.event == 'workflow_run'` on `main` (so human `diagnostic-manual`
+and `queue-status` dispatches on `main` never invoke `Product release`), or via the
+trusted `main` periodic `schedule` pending-qualification sweep (`*/30 * * * *`) that
+discovers durable `ci-health-data` `main-qualification` records strictly ahead of the
+last published product release (including queued `main-push` `queue-drain` completions
+where `GITHUB_TOKEN`-initiated dispatches do not fire `workflow_run`). **Product release
+never triggers from lower-tier `ci.yml` alone and runs zero scale or performance suites
+itself.**
 
 Before planning or publication, `eng\ReleaseGates.ps1` (`Assert-ReleaseUpstreamQualification`)
 authenticates:
@@ -25,11 +29,10 @@ authenticates:
 Workflow-level green status alone, candidate-supplied unauthenticated JSON, PRs, forks,
 nightly `schedule` runs, diagnostic manual runs, legacy `non-ui-cohorts.yml` /
 `scale-verification.yml` runs, and stale/mismatched/currently failing upstream runs cannot
-authorize production publication. Non-publishing `Main validation` runs on `main`
-(`diagnostic-manual`, `queue-status`, idle/busy `queue-drain`, and deferred queued
-`workflow_run` waiters with `collect=false`) cleanly emit `publish=false` (`authorized=false`)
-in `plan` without falsely authorizing release, while `publish` and
-`Assert-ReleaseUpstreamQualification` fail closed on every non-authoritative run.
+authorize production publication. Deferred queued `workflow_run` waiters on `main`
+(`collect=false`) cleanly emit `publish=false` (`authorized=false`) in `plan` without
+falsely authorizing release, while `publish` and `Assert-ReleaseUpstreamQualification`
+fail closed on every non-authoritative run.
 Ordinary lower-tier CI still runs for every PR/`main` commit, and `Main validation` keeps
 every `main` commit in scope, including repository documentation and tests.
 
@@ -117,7 +120,8 @@ disposition, and serious-relative regression blocking.
 
 The independent `lane-health.yml` observer reports release/renewal controller phases
 after the source run completes, and `non-ui-cohort-history.yml` observes `Main validation`
-runs for nonexecution, incomplete attempts, and stalled-claim recovery. Neither observer
+runs (plus a periodic `main` schedule sweep) for nonexecution, incomplete attempts, and
+stalled-claim/queue recovery. Neither observer
 delays publication or rewrites an authoritative release or qualification verdict.
 
 Qualification and publication ordering follow **actual first-parent mainline ancestry**,

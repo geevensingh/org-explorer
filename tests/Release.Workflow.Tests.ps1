@@ -5,14 +5,22 @@ $release = Get-Content "$root\.github\workflows\release.yml" -Raw
 foreach ($required in @(
     'workflows: [Main validation]', 'types: [completed]', 'branches: [main]',
     'group: org-explorer-production-release', 'cancel-in-progress: false',
-    "contains(fromJSON('[""workflow_run"",""workflow_dispatch""]'), github.event.workflow_run.event)", 'github.event.workflow_run.head_repository.full_name == github.repository',
+    "github.event_name == 'workflow_run'",
+    "github.event.workflow_run.event == 'workflow_run'", 'github.event.workflow_run.head_repository.full_name == github.repository',
+    'github.repository == ''geevensingh/org-explorer''',
     'github.event.workflow_run.conclusion == ''success''', 'github.event.workflow_run.head_branch == ''main''',
+    "github.event_name == 'schedule'", "cron: '*/30 * * * *'", "cron: '17 9 * * *'",
+    "github.event.schedule == '17 9 * * *'",
     'ref: ${{ github.workflow_sha }}', 'ref: ${{ needs.plan.outputs.candidate }}', 'fetch-depth: 0', 'persist-credentials: false',
     'needs: [plan]', 'needs.plan.result == ''success''', 'needs.plan.outputs.publish == ''true''',
+    'needs.plan.outputs.validation-run-id', 'needs.plan.outputs.validation-run-attempt',
     'secrets.ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', 'vars.ORG_EXPLORER_UPDATE_KEY_ID',
     'Invoke-Release.ps1 -Mode Plan', 'Invoke-Release.ps1 -Mode Publish', 'actions: read', 'contents: write'
 )) {
     if (!$release.Contains($required)) { throw "Production release contract missing: $required" }
+}
+if ($release.Contains('workflow_dispatch')) {
+    throw 'release.yml must NEVER admit workflow_dispatch triggers (human diagnostic-manual/queue-status runs on main must not invoke Product release; queued main-push qualifications are swept on schedule).'
 }
 if ($release.Contains('workflows: [Continuous integration]')) {
     throw 'Product release must trigger from authoritative Main validation, never from Continuous integration alone.'
@@ -106,17 +114,21 @@ $workflowDir = Join-Path $root '.github\workflows'
 if (Test-Path -LiteralPath (Join-Path $workflowDir 'non-ui-cohorts.yml')) {
     throw 'Legacy automatic post-CI cohort workflow (.github/workflows/non-ui-cohorts.yml) must be retired at cutover.'
 }
+if (Test-Path -LiteralPath (Join-Path $workflowDir 'non-ui-cohort-execution.yml')) {
+    throw 'Duplicate manual cohort workflow (.github/workflows/non-ui-cohort-execution.yml) must be deleted.'
+}
 $allWorkflows = @{}
 foreach ($wfFile in @(Get-ChildItem -LiteralPath $workflowDir -Filter '*.yml' -File)) {
     $allWorkflows[$wfFile.Name] = Get-Content -LiteralPath $wfFile.FullName -Raw
 }
-# 1. Exactly two schedules across the entire repository: Main validation nightly (23 10 * * *) and Product release renewal (17 9 * * *).
+# 1. Exactly three workflows declare schedule triggers: Main validation (nightly), non-ui-cohort-history (queue recovery sweep), and Product release (pending-qualification sweep + metadata renewal).
 $scheduledWorkflows = @($allWorkflows.Keys | Where-Object { $allWorkflows[$_] -match '(?m)^  schedule:' } | Sort-Object)
-if (($scheduledWorkflows -join ',') -cne 'main-validation.yml,release.yml') {
-    throw "Only main-validation.yml (nightly) and release.yml (metadata renewal) may declare schedule triggers; found: $($scheduledWorkflows -join ', ')"
+if (($scheduledWorkflows -join ',') -cne 'main-validation.yml,non-ui-cohort-history.yml,release.yml') {
+    throw "Only main-validation.yml, non-ui-cohort-history.yml, and release.yml may declare schedule triggers; found: $($scheduledWorkflows -join ', ')"
 }
-if ($allWorkflows['scale-verification.yml'] -match '(?m)^  (schedule|push|pull_request|workflow_run):') {
-    throw 'scale-verification.yml must have zero automatic triggers (no schedule, push, pull_request, or workflow_run); nightly scale belongs solely to main-validation.yml.'
+if ($allWorkflows['scale-verification.yml'] -match '(?m)^  (schedule|push|pull_request|workflow_run|workflow_call):' -or
+    $allWorkflows['scale-verification.yml'] -match 'non-ui-cohort-pilot|non_ui_cohort_pilot|rich_cohort_pilot') {
+    throw 'scale-verification.yml must have zero automatic triggers, zero workflow_call, and zero duplicated cohort pilots.'
 }
 # 2. Only main-validation.yml (higher-tier) and lane-health.yml (read-only lane observer) trigger on Continuous integration completion.
 $ciTriggered = @($allWorkflows.Keys | Where-Object { $allWorkflows[$_] -match 'workflows:\s*\[[^\]]*Continuous integration' } | Sort-Object)
@@ -130,22 +142,24 @@ foreach ($wfName in $allWorkflows.Keys) {
     if (!$hasAutoTrigger) { continue }
     if ($wfName -cne 'main-validation.yml') {
         foreach ($higherTierRef in @('rich-cohort-sample.yml', 'non-ui-cohort-execution.yml', 'scale-verification.yml', 'Run-HigherTierGraph.ps1', 'Run-Performance.ps1', 'Run-UiScale.ps1', 'Assert-UiScaleUnion.ps1')) {
-            if ($wfName -ceq 'ci.yml' -and $higherTierRef -ceq 'scale-verification.yml') { continue }
             if ($text.Contains($higherTierRef)) {
                 throw "Workflow $wfName has an automatic trigger and must not invoke higher-tier/scale path '$higherTierRef'."
             }
         }
     }
 }
-# 4. non-ui-cohort-history.yml observes ONLY Main validation (never retired duplicate cohort workflows) and enables queue recovery.
+# 4. non-ui-cohort-history.yml observes ONLY Main validation AND runs a periodic schedule sweep on main for queue recovery.
 $cohortHistoryWf = $allWorkflows['non-ui-cohort-history.yml']
 if (!$cohortHistoryWf -or
     !$cohortHistoryWf.Contains('workflows: [Main validation]') -or
+    !$cohortHistoryWf.Contains('schedule:') -or
+    !$cohortHistoryWf.Contains("github.event_name == 'schedule' && github.ref == 'refs/heads/main'") -or
+    !$cohortHistoryWf.Contains('Invoke-MainValidation.ps1 -Stage Observe -TriggerEvent schedule') -or
     $cohortHistoryWf.Contains('Non-UI performance cohorts') -or
     $cohortHistoryWf.Contains('Performance scale cohorts') -or
     !$cohortHistoryWf.Contains('Invoke-NonUiCohortObservation.ps1') -or
     !$cohortHistoryWf.Contains('-DispatchNext')) {
-    throw 'non-ui-cohort-history.yml must observe only Main validation (with -DispatchNext queue recovery) and drop retired duplicate cohort workflow names.'
+    throw 'non-ui-cohort-history.yml must observe only Main validation AND run a periodic main schedule sweep calling Invoke-MainValidation.ps1 -Stage Observe -DispatchNext.'
 }
 # 5. main-validation.yml has NO workflow-level concurrency group and owns authoritative main-push, nightly schedule, and manual diagnostic/drain modes.
 $mainValWf = $allWorkflows['main-validation.yml']
@@ -321,6 +335,11 @@ try {
             repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
             head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
         }
+        scheduleSweepRun = @{
+            id = 776; event = 'schedule'; path = '.github/workflows/release.yml'; head_sha = $revB
+            head_branch = 'main'; status = 'in_progress'; conclusion = $null
+            head_repository = @{ full_name = 'geevensingh/org-explorer' }
+        }
     }
     $downloadStub = {
         param($Repo, $ArtifactId, $Dir)
@@ -368,6 +387,7 @@ try {
             }
         }
         switch -Regex ($ep) {
+            '/actions/runs/776$' { $fx.scheduleSweepRun | ConvertTo-Json -Depth 10 -Compress; return }
             '/actions/runs/777$' { $fx.scheduleRun | ConvertTo-Json -Depth 10 -Compress; return }
             '/actions/runs/778$' { $fx.controllerCiRun | ConvertTo-Json -Depth 10 -Compress; return }
             '/actions/runs/778/jobs\?per_page=100$' { ConvertTo-Json -InputObject @(@{ jobs = $fx.controllerCiJobs }) -Depth 10 -Compress; return }
@@ -409,43 +429,92 @@ try {
     $sumAText = Get-Content -LiteralPath $sumA -Raw
     if (!$outAText.Contains('publish=true') -or !$outAText.Contains('version=0.1.1') -or
         !$outAText.Contains("candidate=$revA") -or !$outAText.Contains('ci-run-id=420') -or !$outAText.Contains('ci-run-attempt=2') -or
+        !$outAText.Contains('validation-run-id=900') -or !$outAText.Contains('validation-run-attempt=1') -or
         !$sumAText.Contains('Upstream Main validation qualification is authenticated') -or
         !$sumAText.Contains('run 900 attempt 1')) {
         throw "Invoke-Release Plan failed to resolve earlier qualified commit A while main is at pending B.`nOutputs:`n$outAText`nSummary:`n$sumAText"
     }
 
-    # 1b. Queued main-push candidate completed via queue-drain (workflow_dispatch on main backed by durable trusted-main-push claim + main-qualification) triggers Product Release cleanly!
+    # 1b. Direct workflow_run trigger strictly REJECTS workflow_dispatch events (so human diagnostic-manual/queue-status on main NEVER trigger Product release),
+    #     while trusted scheduled pending-qualification sweep on main discovers queued main-push candidate A completed via queue-drain (run 905) and authorizes publish=true!
+    $wfDispatchRejected = $false
+    try {
+        $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId 905 -Attempt 1 -Event 'workflow_dispatch'
+        & "$root\eng\Invoke-Release.ps1" -Mode Plan -ValidationRunId 905 -ValidationRunAttempt 1 -RepositoryRoot $repo -HistoryRemote $remQ -AllowLocalFixture -DownloadArtifact $downloadStub
+    } catch { $wfDispatchRejected = $true }
+    if (!$wfDispatchRejected) {
+        throw 'Invoke-Release Plan under workflow_run must strictly reject event.workflow_run.event == workflow_dispatch.'
+    }
+
     $outQ = Join-Path $work 'out-q.txt'; $sumQ = Join-Path $work 'sum-q.md'
-    $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId 905 -Attempt 1 -Event 'workflow_dispatch'
+    $env:GITHUB_EVENT_NAME = 'schedule'
+    $env:GITHUB_RUN_ID = '776'
+    $env:GITHUB_RUN_ATTEMPT = '1'
     $env:GITHUB_OUTPUT = $outQ; $env:GITHUB_STEP_SUMMARY = $sumQ
-    & "$root\eng\Invoke-Release.ps1" -Mode Plan -ValidationRunId 905 -ValidationRunAttempt 1 -RepositoryRoot $repo -HistoryRemote $remQ -AllowLocalFixture -DownloadArtifact $downloadStub
+    & "$root\eng\Invoke-Release.ps1" -Mode Plan -RepositoryRoot $repo -HistoryRemote $remQ -AllowLocalFixture -DownloadArtifact $downloadStub
     $outQText = Get-Content -LiteralPath $outQ -Raw
     $sumQText = Get-Content -LiteralPath $sumQ -Raw
     if (!$outQText.Contains('publish=true') -or !$outQText.Contains('version=0.1.1') -or
         !$outQText.Contains("candidate=$revA") -or !$outQText.Contains('ci-run-id=425') -or !$outQText.Contains('ci-run-attempt=1') -or
+        !$outQText.Contains('validation-run-id=905') -or !$outQText.Contains('validation-run-attempt=1') -or
         !$sumQText.Contains('Upstream Main validation qualification is authenticated')) {
-        throw "Invoke-Release Plan failed to authorize queued main-push queue-drain run 905.`nOutputs:`n$outQText`nSummary:`n$sumQText"
+        throw "Scheduled pending-qualification sweep failed to discover and authorize queued main-push queue-drain run 905.`nOutputs:`n$outQText`nSummary:`n$sumQText"
     }
 
-    # 1c. Diagnostic-manual (910), queue-status (911), and queued workflow_run (885) on main emit clean publish=false in Plan (zero production authority), while Publish FAILS CLOSED on all three!
+    # Scheduled sweep when no newer qualified candidate exists ahead of last published release (or only empty/diagnostic history) -> clean publish=false!
+    $outNoPend = Join-Path $work 'out-nopend.txt'; $sumNoPend = Join-Path $work 'sum-nopend.md'
+    $env:GITHUB_OUTPUT = $outNoPend; $env:GITHUB_STEP_SUMMARY = $sumNoPend
+    & "$root\eng\Invoke-Release.ps1" -Mode Plan -RepositoryRoot $repo -HistoryRemote $remEmpty -AllowLocalFixture -DownloadArtifact $downloadStub
+    $outNoPendText = Get-Content -LiteralPath $outNoPend -Raw
+    if (!$outNoPendText.Contains('publish=false') -or $outNoPendText.Contains('publish=true')) {
+        throw "Scheduled pending-qualification sweep did not emit clean publish=false when no pending qualified candidate exists.`nOutputs:`n$outNoPendText"
+    }
+
+    # Scheduled sweep with newer B already published as v0.1.1 MUST NOT roll back to older qualified A (clean publish=false, zero rollback)!
+    $global:ReleaseWorkflowFixture.publishedReleases = @(
+        @{ id = 1; draft = $false; prerelease = $false; published_at = '2026-11-20T00:00:00Z'; tag_name = 'v0.1.0'; assets = @(@{ id = 7; name = 'release-provenance.json' }) },
+        @{ id = 2; draft = $false; prerelease = $false; published_at = '2026-12-01T12:00:00Z'; tag_name = 'v0.1.1'; assets = @(@{ id = 8; name = 'release-provenance.json' }) }
+    )
+    $outNoRollback = Join-Path $work 'out-norollback.txt'; $sumNoRollback = Join-Path $work 'sum-norollback.md'
+    $env:GITHUB_OUTPUT = $outNoRollback; $env:GITHUB_STEP_SUMMARY = $sumNoRollback
+    & "$root\eng\Invoke-Release.ps1" -Mode Plan -RepositoryRoot $repo -HistoryRemote $remQ -AllowLocalFixture -DownloadArtifact $downloadStub
+    $outNoRollbackText = Get-Content -LiteralPath $outNoRollback -Raw
+    if (!$outNoRollbackText.Contains('publish=false') -or $outNoRollbackText.Contains('publish=true')) {
+        throw "Scheduled sweep attempted to roll back already-published newer B to older qualified A.`nOutputs:`n$outNoRollbackText"
+    }
+    $global:ReleaseWorkflowFixture.publishedReleases = @($global:ReleaseWorkflowFixture.publishedReleases[0])
+
+    # Scheduled Publish mode also rejects candidate HEAD mismatch (checkout is $revB, candidate is $revA)!
+    $schedPubRejected = $false
+    try {
+        & "$root\eng\Invoke-Release.ps1" -Mode Publish -Candidate $revA -ValidationRunId 905 -ValidationRunAttempt 1 -ExpectedVersion '0.1.1' -RepositoryRoot $repo -HistoryRemote $remQ -AllowLocalFixture
+    } catch { $schedPubRejected = $true }
+    if (!$schedPubRejected) { throw 'Scheduled Publish mode accepted checkout HEAD differing from exact qualified candidate.' }
+
+    # Restore workflow_run event for remaining direct workflow_run tests.
+    $env:GITHUB_EVENT_NAME = 'workflow_run'
+
+    # 1c. Queued workflow_run waiter (885) on main emits clean publish=false in Plan (zero production authority),
+    #     while Publish FAILS CLOSED on queued waiter and diagnostic runs!
+    $outNp = Join-Path $work 'out-np-queued-main-waiter.txt'
+    $sumNp = Join-Path $work 'sum-np-queued-main-waiter.md'
+    $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId 885 -Attempt 1 -Event 'workflow_run'
+    $env:GITHUB_OUTPUT = $outNp; $env:GITHUB_STEP_SUMMARY = $sumNp
+    & "$root\eng\Invoke-Release.ps1" -Mode Plan -ValidationRunId 885 -ValidationRunAttempt 1 -RepositoryRoot $repo -HistoryRemote $remQ -AllowLocalFixture -DownloadArtifact $downloadStub
+    $outNpText = Get-Content -LiteralPath $outNp -Raw
+    $sumNpText = Get-Content -LiteralPath $sumNp -Raw
+    $planNp = Get-Content (Join-Path $repo '.artifacts\release-plan.json') -Raw | ConvertFrom-Json
+    if (!$outNpText.Contains('publish=false') -or $outNpText.Contains('publish=true') -or
+        $planNp.publish -ne $false -or $planNp.authorized -ne $false -or !$planNp.nonPublishingSource -or
+        !$sumNpText.Contains('non-publishing')) {
+        throw "Invoke-Release Plan did not cleanly refuse production authority for queued-main-waiter.`nOutputs:`n$outNpText`nSummary:`n$sumNpText"
+    }
     foreach ($npCase in @(
         @{ name = 'diagnostic-manual'; runId = 910; ev = 'workflow_dispatch'; rem = $remEmpty },
         @{ name = 'queue-status'; runId = 911; ev = 'workflow_dispatch'; rem = $remEmpty },
         @{ name = 'queued-main-waiter'; runId = 885; ev = 'workflow_run'; rem = $remQ }
     )) {
-        $outNp = Join-Path $work "out-np-$($npCase.name).txt"
-        $sumNp = Join-Path $work "sum-np-$($npCase.name).md"
         $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId $npCase.runId -Attempt 1 -Event $npCase.ev
-        $env:GITHUB_OUTPUT = $outNp; $env:GITHUB_STEP_SUMMARY = $sumNp
-        & "$root\eng\Invoke-Release.ps1" -Mode Plan -ValidationRunId $npCase.runId -ValidationRunAttempt 1 -RepositoryRoot $repo -HistoryRemote $npCase.rem -AllowLocalFixture -DownloadArtifact $downloadStub
-        $outNpText = Get-Content -LiteralPath $outNp -Raw
-        $sumNpText = Get-Content -LiteralPath $sumNp -Raw
-        $planNp = Get-Content (Join-Path $repo '.artifacts\release-plan.json') -Raw | ConvertFrom-Json
-        if (!$outNpText.Contains('publish=false') -or $outNpText.Contains('publish=true') -or
-            $planNp.publish -ne $false -or $planNp.authorized -ne $false -or !$planNp.nonPublishingSource -or
-            !$sumNpText.Contains('non-publishing')) {
-            throw "Invoke-Release Plan did not cleanly refuse production authority for $($npCase.name).`nOutputs:`n$outNpText`nSummary:`n$sumNpText"
-        }
         $pubRejected = $false
         try {
             & "$root\eng\Invoke-Release.ps1" -Mode Publish -Candidate $revB -ValidationRunId $npCase.runId -ValidationRunAttempt 1 -ExpectedVersion '0.1.1' -RepositoryRoot $repo -HistoryRemote $npCase.rem -AllowLocalFixture -DownloadArtifact $downloadStub

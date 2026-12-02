@@ -34,13 +34,16 @@ gh workflow run main-validation.yml --repo geevensingh/org-explorer --ref main -
 gh workflow run main-validation.yml --repo geevensingh/org-explorer --ref main -f mode=queue-drain
 ```
 
-`.github\workflows\scale-verification.yml` has **no nightly schedule or automatic
-trigger**; it remains strictly manual/diagnostic (`workflow_dispatch` and
-`workflow_call` only) for single-trial diagnostic scale probes,
-`cleanup_signing_probe`, `prefix_only_diagnostic`, and `extended_observation`.
-Before `main-validation.yml` reaches the default branch (or for an explicit
-single-trial diagnostic probe), the registered `ci.yml` **manual-only opt-in bridge**
-can dispatch a diagnostic single-trial scale probe at `github.sha`:
+`.github\workflows\scale-verification.yml` has **no nightly schedule, `workflow_call`,
+or automatic trigger**; it remains strictly manual `workflow_dispatch`-only for
+specialized single-job diagnostic probes (`cleanup_signing_probe`,
+`prefix_only_diagnostic`, and `extended_observation`), with duplicated cohort pilots
+and `non-ui-cohort-execution.yml` removed.
+Before `main-validation.yml` reaches the default branch (or for read-only manual
+branch validation), the registered `ci.yml` **manual-only opt-in bridge** delegates
+directly to `.github\workflows\main-validation-diagnostic.yml` (`mode=diagnostic-manual`,
+`revision=${{ github.sha }}`, strictly read-only with zero `contents: write` or
+`actions: write` permissions):
 
 ```powershell
 gh workflow run ci.yml --repo geevensingh/org-explorer --ref YOUR_PUSHED_BRANCH -f run_scale_verification=true
@@ -50,20 +53,33 @@ gh run watch YOUR_RUN_ID --repo geevensingh/org-explorer --exit-status
 ```
 
 The Boolean defaults to false, requires `workflow_dispatch`, duplicates no suite
-commands, and never authorizes production release or rehearsal qualification.
+commands, emits a verifiable non-publishing `main-validation-qualification-<runId>-<runAttempt>`
+artifact consumable by `run_release_verification=true` rehearsal, and never authorizes
+production release or canonical `ci-health-data` writes.
 The ordinary four lower-tier lanes still run on a bridge dispatch, and their
 independent `CI` aggregate attests only to lower-tier CI, never higher-tier cohorts.
 Omit the flag for ordinary focused lower-tier CI only.
 
 ## Active pre-publication integration
 
-`release.yml` (**Product release**) triggers on completed `Main validation` runs on
-`main` (both direct `workflow_run` completions and queued `main-push` `queue-drain`
-`workflow_dispatch` completions backed by a durable `trusted-main-push` queue claim
-and original `workflow_run` enqueue) — never from lower-tier `ci.yml` alone, never
-from retired `non-ui-cohorts.yml` or `scale-verification.yml`, and never from PRs,
-forks, or `schedule`. **Product release, scheduled metadata-only renewal, and
-diagnostic release rehearsal run zero scale or performance suites themselves.**
+`release.yml` (**Product release**) runs only on `main` via two trusted paths inside
+one `org-explorer-production-release` concurrency group — never from lower-tier
+`ci.yml` alone, never from retired `non-ui-cohorts.yml` or `scale-verification.yml`,
+and never from PRs, forks, or human `workflow_dispatch` runs:
+
+1. Direct `workflow_run` completions of `Main validation` on `main` strictly restricted
+   to `github.event.workflow_run.event == 'workflow_run'` (so human `diagnostic-manual`
+   or `queue-status` dispatches on `main` never trigger `Product release`).
+2. A periodic `schedule` pending-qualification sweep (`*/30 * * * *`) on `main` that
+   inspects durable `ci-health-data` `main-qualification` records (`authority=trusted-main-push`),
+   selects the newest first-parent `main` commit strictly ahead of the last published
+   product release (covering queued `main-push` `queue-drain` completions where
+   `GITHUB_TOKEN` does not fire `workflow_run`), re-authenticates its live `Main validation`
+   and lower-tier CI runs via `Assert-ReleaseUpstreamQualification`, and publishes
+   through the exact same `publish` job/gates when product inputs changed.
+
+**Product release, scheduled metadata-only renewal, and diagnostic release rehearsal
+run zero scale or performance suites themselves.**
 
 Instead of executing scale inside release, `eng\Invoke-Release.ps1` and
 `eng\ReleaseGates.ps1` (`Assert-ReleaseUpstreamQualification`) authenticate:
@@ -78,15 +94,15 @@ Instead of executing scale inside release, `eng\Invoke-Release.ps1` and
 - First-parent mainline ancestry and anti-rollback ordering against the last
   successfully published product release.
 
-Diagnostic `workflow_dispatch` (`diagnostic-manual`, `queue-status`, idle/busy
-`queue-drain`) and deferred non-collecting queued `workflow_run` runs on `main` emit
+Deferred non-collecting queued `workflow_run` waiters (`collect=false`) emit
 `publish=false` (`authorized=false`) cleanly during `plan` with zero production
 authority, while `publish` and `Assert-ReleaseUpstreamQualification` fail closed on
 every non-authoritative, missing, forged, stale, mismatched, diagnostic, or currently
 failing source.
 
 Scheduled metadata-only renewal (`renewal-plan -> renew-metadata` in `release.yml`,
-daily at 09:17 UTC) runs zero scale suites: `Assert-RenewalOriginalQualification`
+daily on `17 9 * * *` when no newer product publication is pending) runs zero scale
+suites: `Assert-RenewalOriginalQualification`
 validates unchanged product binaries' durable original `main-qualification` offline
 from `ci-health-data` (surviving 30-day Actions artifact expiry), recognizes
 pre-cutover historical releases' actual original `release.yml` proof without

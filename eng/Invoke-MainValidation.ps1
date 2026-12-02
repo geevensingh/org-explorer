@@ -87,7 +87,122 @@ function Get-LowerTierCheckArgs([string]$CandidateRev, [long]$RunId, [int]$RunAt
     return $argsMap
 }
 
-if ($Stage -ceq 'Observe') {
+function Invoke-MainValidationDispatchIfRequested {
+    param(
+        [Parameter(Mandatory)][Collections.IDictionary]$History,
+        [Parameter(Mandatory)][string]$ControllerSha,
+        [switch]$CheckLiveDiagnostic
+    )
+    if (!$DispatchNext) { return $null }
+    $state = Get-MainValidationQueueState -History $History -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
+    if ($null -ne $state.activeClaim -or $null -eq $state.nextEntry) { return $null }
+    if ($CheckLiveDiagnostic) {
+        $liveDiag = Get-LiveDiagnosticMainValidationRun -CurrentRunId $ValidationRunId -ReadApi $readApi
+        if ($null -ne $liveDiag) { return $null }
+    }
+    $dispArgs = @{
+        History = $History; RunId = $ValidationRunId; RunAttempt = $ValidationRunAttempt
+        ControllerRevision = $ControllerSha; MainCapacity = $MainCapacity; DiagnosticCapacity = $DiagnosticCapacity; Now = $Now
+    }
+    if ($DispatchWorkflow) { $dispArgs.DispatchWorkflow = $DispatchWorkflow }
+    return Invoke-MainValidationQueueDispatch @dispArgs
+}
+
+function Complete-AndDispatchMainValidationClaim {
+    param(
+        [Parameter(Mandatory)][Collections.IDictionary]$History,
+        [Parameter(Mandatory)][ValidateRange(1, [int]::MaxValue)][int]$ClaimSeq,
+        [Parameter(Mandatory)][string]$Disposition,
+        [Parameter(Mandatory)][string]$Reason,
+        [Parameter(Mandatory)][string]$ControllerSha,
+        [switch]$PreserveCallerError
+    )
+    $rel = Complete-MainValidationQueueClaim -History $History -ClaimSeq $ClaimSeq -Disposition $Disposition `
+        -Reason $Reason -ReleasedByRunId $ValidationRunId -ReleasedByRunAttempt $ValidationRunAttempt `
+        -ControllerRevision $ControllerSha -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
+    $dispatchResult = $null
+    $dispatchError = $null
+    if ($DispatchNext -and $null -ne $rel.nextEntry) {
+        try {
+            $dispatchResult = Invoke-MainValidationDispatchIfRequested -History $History -ControllerSha $ControllerSha -CheckLiveDiagnostic
+        } catch {
+            if ($PreserveCallerError) { $dispatchError = $_.Exception.Message } else { throw }
+        }
+    }
+    return [ordered]@{ release = $rel; dispatch = $dispatchResult; dispatchError = $dispatchError }
+}
+
+function Invoke-MainValidationPlanClaimedMainPush {
+    param(
+        [Parameter(Mandatory)][Collections.IDictionary]$History,
+        [Parameter(Mandatory)][Collections.IDictionary]$ClaimResult,
+        [Parameter(Mandatory)][string]$CandidateRevision,
+        [Parameter(Mandatory)][long]$TargetCiRunId,
+        [Parameter(Mandatory)][int]$TargetCiRunAttempt,
+        [Parameter(Mandatory)][Collections.IDictionary]$LowerTierCi,
+        [Parameter(Mandatory)][string]$ControllerSha,
+        [switch]$AllowQueuedMainDispatch
+    )
+    try {
+        & "$PSScriptRoot\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $CandidateRevision `
+            -CiRunId $TargetCiRunId -CiRunAttempt $TargetCiRunAttempt `
+            -CohortRunId $ValidationRunId -CohortRunAttempt $ValidationRunAttempt `
+            -WorkingDirectory $WorkingDirectory -RichScale -ApprovedPolicyVersion $ApprovedPolicyVersion `
+            -PublishPlan:$PublishPlan -InitializeBootstrap:$InitializeBootstrap `
+            -AllowQueuedMainDispatch:$AllowQueuedMainDispatch `
+            -HistoryRemote $HistoryRemote -AllowLocalFixture:$AllowLocalFixture
+    } catch {
+        $planErr = $_
+        $relRes = Complete-AndDispatchMainValidationClaim -History $History -ClaimSeq $ClaimResult.claim.claimSeq `
+            -Disposition 'failed' -Reason "Plan failed after claiming slot: $($planErr.Exception.Message)" `
+            -ControllerSha $ControllerSha -PreserveCallerError
+        if ($relRes.dispatchError) {
+            throw "$($planErr.Exception.Message) (Queue dispatch after claim release also failed: $($relRes.dispatchError))"
+        }
+        throw
+    }
+
+    $plan = Get-Content -LiteralPath (Join-Path $WorkingDirectory 'plan.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+    $queueStateForOutput = $ClaimResult.state
+    if (!$plan.collect) {
+        $relRes = Complete-AndDispatchMainValidationClaim -History $History -ClaimSeq $ClaimResult.claim.claimSeq `
+            -Disposition 'skipped-already-observed' -Reason $plan.reason -ControllerSha $ControllerSha
+        $plan.claimSeq = $null
+        $plan.queueState = 'already-observed'
+        $queueStateForOutput = $relRes.release.state
+    } else {
+        $plan.claimSeq = [int]$ClaimResult.claim.claimSeq
+        $plan.queueState = 'claimed'
+    }
+    $plan.authority = 'trusted-main-push'
+    $plan.candidateRevision = $CandidateRevision
+    $plan.sourceBranch = 'main'
+    $LowerTierCi | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'lower-tier-ci.json') -Encoding utf8NoBOM
+    Write-MainValidationQueueOutputs $plan $queueStateForOutput
+}
+
+function Invoke-MainValidationObserve {
+    if ($TriggerEvent -ceq 'schedule') {
+        $history = Open-MainValidationHistory 'observe-history.git'
+        $ctrlSha = Resolve-ControllerSha $history $null
+        $reap = Resolve-MainValidationQueueStaleClaim -History $history -ObserverRunId $ValidationRunId -ObserverRunAttempt $ValidationRunAttempt `
+            -ControllerRevision $ctrlSha -ReadApi $readApi `
+            -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
+        $dispResult = Invoke-MainValidationDispatchIfRequested -History $history -ControllerSha $ctrlSha -CheckLiveDiagnostic
+        $stateAfter = Get-MainValidationQueueState -History $history -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
+        $stateAfter | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'queue-status.json') -Encoding utf8NoBOM
+        $notes = [Collections.Generic.List[string]]::new()
+        if ($reap.reaped) { $notes.Add("Stalled claim #$($reap.release.claimSeq) was reaped visibly.") }
+        if ($dispResult -and $dispResult.dispatched) {
+            $notes.Add("Dispatched queue-drain for next candidate $($dispResult.targetEntry.revision).")
+        }
+        $summary = Format-MainValidationQueueSummary $stateAfter
+        if ($notes.Count -gt 0) { $summary += "`n`n" + ($notes -join ' ') }
+        $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
+        if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+        return
+    }
+
     $run = Invoke-HealthApi "actions/runs/$ValidationRunId/attempts/$ValidationRunAttempt"
     if ($run.id -ne $ValidationRunId -or $run.run_attempt -ne $ValidationRunAttempt -or
         $run.status -cne 'completed' -or $run.path -cne $MainValidationWorkflowPath -or
@@ -108,16 +223,9 @@ if ($Stage -ceq 'Observe') {
         -ControllerRevision $ctrlSha -ReadApi $readApi `
         -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
     $dispatchNote = ''
-    if ($reap.reaped -and $DispatchNext -and $null -ne $reap.state.nextEntry) {
-        $dispArgs = @{
-            History = $history; RunId = $ValidationRunId; RunAttempt = $ValidationRunAttempt
-            ControllerRevision = $ctrlSha; MainCapacity = $MainCapacity; DiagnosticCapacity = $DiagnosticCapacity; Now = $Now
-        }
-        if ($DispatchWorkflow) { $dispArgs.DispatchWorkflow = $DispatchWorkflow }
-        $dispResult = Invoke-MainValidationQueueDispatch @dispArgs
-        if ($dispResult -and $dispResult.dispatched) {
-            $dispatchNote = " Dispatched queue-drain for next candidate $($dispResult.targetEntry.revision)."
-        }
+    $dispResult = Invoke-MainValidationDispatchIfRequested -History $history -ControllerSha $ctrlSha -CheckLiveDiagnostic
+    if ($dispResult -and $dispResult.dispatched) {
+        $dispatchNote = " Dispatched queue-drain for next candidate $($dispResult.targetEntry.revision)."
     }
     $runMainClaims = @($history.records | Where-Object {
         $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-claim' -and
@@ -126,7 +234,7 @@ if ($Stage -ceq 'Observe') {
     })
     $isQueuedMainDrain = ($run.event -ceq 'workflow_dispatch' -and $runMainClaims.Count -gt 0)
     if ($run.event -cne 'workflow_run' -and !$isQueuedMainDrain) {
-        $note = if ($reap.reaped) { "Stalled claim #$($reap.release.claimSeq) was reaped visibly.$dispatchNote" } else { 'Diagnostic or non-workflow_run Main validation observed without writing canonical cohort history.' }
+        $note = if ($reap.reaped) { "Stalled claim #$($reap.release.claimSeq) was reaped visibly.$dispatchNote" } else { "Diagnostic or non-workflow_run Main validation observed without writing canonical cohort history.$dispatchNote" }
         $summary = "### Main validation observation`n`n$note"
         $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
         if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
@@ -149,7 +257,7 @@ if ($Stage -ceq 'Observe') {
             $_.triggerRunId -ceq [string]$ValidationRunId -and $_.triggerRunAttempt -ceq [string]$ValidationRunAttempt
         })
         if ($queuedEnq.Count -gt 0) {
-            $summary = "### Main validation candidate durably queued`n`nCandidate ``$($queuedEnq[0].revision)`` was durably queued behind an active cohort during run $ValidationRunId/$ValidationRunAttempt; its cohort will execute via queue-drain without rewriting history."
+            $summary = "### Main validation candidate durably queued`n`nCandidate ``$($queuedEnq[0].revision)`` was durably queued behind an active cohort during run $ValidationRunId/$ValidationRunAttempt; its cohort will execute via queue-drain without rewriting history.$dispatchNote"
             $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
             if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
             return
@@ -160,7 +268,7 @@ if ($Stage -ceq 'Observe') {
              ($_.recordType -ceq 'main-qualification' -and $_.revision -ceq $run.head_sha))
         })
         if ($priorObserved.Count -gt 0) {
-            $summary = "### Main validation already observed`n`nCandidate ``$($run.head_sha)`` already had durable cohort history; run $ValidationRunId/$ValidationRunAttempt intentionally skipped re-collection without rewriting prior verdicts."
+            $summary = "### Main validation already observed`n`nCandidate ``$($run.head_sha)`` already had durable cohort history; run $ValidationRunId/$ValidationRunAttempt intentionally skipped re-collection without rewriting prior verdicts.$dispatchNote"
             $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
             if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
             return
@@ -175,7 +283,7 @@ if ($Stage -ceq 'Observe') {
             }).Count -eq 1
         })
         if ($skippedRelease.Count -eq $runMainClaims.Count) {
-            $summary = "### Main validation already observed`n`nQueued main-push candidate was already durably observed; run $ValidationRunId/$ValidationRunAttempt released its claim without rewriting prior verdicts."
+            $summary = "### Main validation already observed`n`nQueued main-push candidate was already durably observed; run $ValidationRunId/$ValidationRunAttempt released its claim without rewriting prior verdicts.$dispatchNote"
             $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
             if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
             return
@@ -186,10 +294,9 @@ if ($Stage -ceq 'Observe') {
     $summary = "### Main validation incomplete`n`nBaseline-ineligible unavailable attempt retained: $commit. Candidate qualification remains unavailable.$dispatchNote"
     $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
     if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
-    return
 }
 
-if ($Stage -ceq 'Release') {
+function Invoke-MainValidationRelease {
     if ($ClaimSeq -le 0) { throw 'Stage Release requires a positive ClaimSeq.' }
     $history = Open-MainValidationHistory 'release-history.git'
     $claims = @($history.records | Where-Object {
@@ -208,18 +315,10 @@ if ($Stage -ceq 'Release') {
         'blocked'
     }
     $effReason = if ($Reason) { $Reason } else { "Main validation run $ValidationRunId/$ValidationRunAttempt finished ($effDisposition)." }
-    $rel = Complete-MainValidationQueueClaim -History $history -ClaimSeq $ClaimSeq -Disposition $effDisposition `
-        -Reason $effReason -ReleasedByRunId $ValidationRunId -ReleasedByRunAttempt $ValidationRunAttempt `
-        -ControllerRevision $ctrlSha -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
-    $dispatchResult = $null
-    if ($DispatchNext -and $null -ne $rel.nextEntry) {
-        $dispArgs = @{
-            History = $history; RunId = $ValidationRunId; RunAttempt = $ValidationRunAttempt
-            ControllerRevision = $ctrlSha; MainCapacity = $MainCapacity; DiagnosticCapacity = $DiagnosticCapacity; Now = $Now
-        }
-        if ($DispatchWorkflow) { $dispArgs.DispatchWorkflow = $DispatchWorkflow }
-        $dispatchResult = Invoke-MainValidationQueueDispatch @dispArgs
-    }
+    $relRes = Complete-AndDispatchMainValidationClaim -History $history -ClaimSeq $ClaimSeq -Disposition $effDisposition `
+        -Reason $effReason -ControllerSha $ctrlSha
+    $rel = $relRes.release
+    $dispatchResult = $relRes.dispatch
     $releaseOut = [ordered]@{
         claimSeq = $ClaimSeq; released = $rel.released; disposition = $effDisposition
         nextDispatched = [bool]($dispatchResult -and $dispatchResult.dispatched)
@@ -230,17 +329,27 @@ if ($Stage -ceq 'Release') {
     $summary = Format-MainValidationQueueSummary $rel.state
     $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
     if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+}
+
+if ($Stage -ceq 'Observe') {
+    Invoke-MainValidationObserve
+    return
+}
+
+if ($Stage -ceq 'Release') {
+    Invoke-MainValidationRelease
     return
 }
 
 if ($Stage -ceq 'Plan') {
     $planHistoryRef = $null
+    $planOutputsWritten = $false
     try {
     $isTrustedMainController = ($ControllerRef -ceq 'refs/heads/main')
 
     # Mode 1: Read-only queue-status inspection.
     if ($TriggerEvent -ceq 'workflow_dispatch' -and $DispatchMode -ceq 'queue-status') {
-        $history = Open-MainValidationHistory 'plan-status-history.git'
+        $history = Open-MainValidationHistory 'plan-status-history.git' -SkipMainContext:(!$isTrustedMainController)
         $planHistoryRef = $history
         $state = Get-MainValidationQueueState -History $history -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
         $planOut = [ordered]@{
@@ -249,6 +358,7 @@ if ($Stage -ceq 'Plan') {
             reason = 'Read-only Main validation queue status snapshot.'
         }
         Write-MainValidationQueueOutputs $planOut $state
+        $planOutputsWritten = $true
         return
     }
 
@@ -271,6 +381,18 @@ if ($Stage -ceq 'Plan') {
                 reason = if ($qState -ceq 'busy') { "Active claim #$($state.activeClaim.claimSeq) is already executing." } else { 'Queue is idle.' }
             }
             Write-MainValidationQueueOutputs $planOut $state
+            $planOutputsWritten = $true
+            return
+        }
+        $liveDiag = Get-LiveDiagnosticMainValidationRun -CurrentRunId $ValidationRunId -ReadApi $readApi
+        if ($null -ne $liveDiag) {
+            $planOut = [ordered]@{
+                collect = $false; authority = 'trusted-main-push'; candidateRevision = ''; sourceBranch = 'main'
+                ciRunId = ''; ciRunAttempt = ''; claimSeq = $null; queueState = 'busy'
+                reason = "Live read-only diagnostic Main validation run $($liveDiag.runId)/$($liveDiag.runAttempt) on branch '$($liveDiag.headBranch)' is currently executing cohort jobs ($($liveDiag.activeJob)); queued candidates remain retained until it finishes."
+            }
+            Write-MainValidationQueueOutputs $planOut $state $planOut.reason
+            $planOutputsWritten = $true
             return
         }
         $next = $state.nextEntry
@@ -288,14 +410,8 @@ if ($Stage -ceq 'Plan') {
                     -ValidationEvent 'workflow_dispatch' -ControllerRevision $ctrlSha -ExpectedEntryId $next.entryId `
                     -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -StaleMinutes $StaleMinutes -Now $Now
                 if ($blockedClaim.claimed) {
-                    $relBlocked = Complete-MainValidationQueueClaim -History $history -ClaimSeq $blockedClaim.claim.claimSeq -Disposition 'blocked' `
-                        -Reason $admitErr -ReleasedByRunId $ValidationRunId -ReleasedByRunAttempt $ValidationRunAttempt -ControllerRevision $ctrlSha `
-                        -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
-                    if ($DispatchNext -and $null -ne $relBlocked.nextEntry) {
-                        $dispArgs = @{ History = $history; RunId = $ValidationRunId; RunAttempt = $ValidationRunAttempt; ControllerRevision = $ctrlSha; MainCapacity = $MainCapacity; DiagnosticCapacity = $DiagnosticCapacity; Now = $Now }
-                        if ($DispatchWorkflow) { $dispArgs.DispatchWorkflow = $DispatchWorkflow }
-                        $null = Invoke-MainValidationQueueDispatch @dispArgs
-                    }
+                    $null = Complete-AndDispatchMainValidationClaim -History $history -ClaimSeq $blockedClaim.claim.claimSeq `
+                        -Disposition 'blocked' -Reason $admitErr -ControllerSha $ctrlSha -PreserveCallerError
                 }
                 throw $admitErr
             }
@@ -303,38 +419,18 @@ if ($Stage -ceq 'Plan') {
                 -ValidationEvent 'workflow_dispatch' -ControllerRevision $ctrlSha -ExpectedEntryId $next.entryId `
                 -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -StaleMinutes $StaleMinutes -Now $Now
             if (!$claim.claimed) {
+                $null = Invoke-MainValidationDispatchIfRequested -History $history -ControllerSha $ctrlSha -CheckLiveDiagnostic
                 $planOut = [ordered]@{
                     collect = $false; authority = 'trusted-main-push'; candidateRevision = $next.revision; sourceBranch = 'main'
                     ciRunId = $next.ciRunId; ciRunAttempt = $next.ciRunAttempt; claimSeq = $null; queueState = 'queued'; reason = $claim.reason
                 }
                 Write-MainValidationQueueOutputs $planOut $claim.state
+                $planOutputsWritten = $true
                 return
             }
-            try {
-                & "$PSScriptRoot\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $next.revision `
-                    -CiRunId $nextCiId -CiRunAttempt $nextCiAtt `
-                    -CohortRunId $ValidationRunId -CohortRunAttempt $ValidationRunAttempt `
-                    -WorkingDirectory $WorkingDirectory -RichScale -ApprovedPolicyVersion $ApprovedPolicyVersion `
-                    -PublishPlan:$PublishPlan -InitializeBootstrap:$InitializeBootstrap -AllowQueuedMainDispatch `
-                    -HistoryRemote $HistoryRemote -AllowLocalFixture:$AllowLocalFixture
-            } catch {
-                $null = Complete-MainValidationQueueClaim -History $history -ClaimSeq $claim.claim.claimSeq -Disposition 'failed' `
-                    -Reason "Plan failed after claiming slot: $($_.Exception.Message)" -ReleasedByRunId $ValidationRunId -ReleasedByRunAttempt $ValidationRunAttempt `
-                    -ControllerRevision $ctrlSha -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
-                throw
-            }
-            $plan = Get-Content -LiteralPath (Join-Path $WorkingDirectory 'plan.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            if (!$plan.collect) {
-                $null = Complete-MainValidationQueueClaim -History $history -ClaimSeq $claim.claim.claimSeq -Disposition 'skipped-already-observed' `
-                    -Reason $plan.reason -ReleasedByRunId $ValidationRunId -ReleasedByRunAttempt $ValidationRunAttempt `
-                    -ControllerRevision $ctrlSha -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
-                $plan.claimSeq = $null; $plan.queueState = 'already-observed'
-            } else {
-                $plan.claimSeq = [int]$claim.claim.claimSeq; $plan.queueState = 'claimed'
-            }
-            $plan.authority = 'trusted-main-push'; $plan.candidateRevision = $next.revision; $plan.sourceBranch = 'main'
-            $lowerTierCi | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'lower-tier-ci.json') -Encoding utf8NoBOM
-            Write-MainValidationQueueOutputs $plan $claim.state
+            Invoke-MainValidationPlanClaimedMainPush -History $history -ClaimResult $claim -CandidateRevision $next.revision `
+                -TargetCiRunId $nextCiId -TargetCiRunAttempt $nextCiAtt -LowerTierCi $lowerTierCi -ControllerSha $ctrlSha -AllowQueuedMainDispatch
+            $planOutputsWritten = $true
             return
         }
 
@@ -343,11 +439,13 @@ if ($Stage -ceq 'Plan') {
             -ValidationEvent 'workflow_dispatch' -ControllerRevision $ctrlSha -ExpectedEntryId $next.entryId `
             -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -StaleMinutes $StaleMinutes -Now $Now
         if (!$diagClaim.claimed) {
+            $null = Invoke-MainValidationDispatchIfRequested -History $history -ControllerSha $ctrlSha -CheckLiveDiagnostic
             $planOut = [ordered]@{
                 collect = $false; authority = $next.entryKind; candidateRevision = $next.revision; sourceBranch = $next.sourceBranch
                 ciRunId = ''; ciRunAttempt = ''; claimSeq = $null; queueState = 'deferred-behind-main'; reason = $diagClaim.reason
             }
             Write-MainValidationQueueOutputs $planOut $diagClaim.state
+            $planOutputsWritten = $true
             return
         }
         $planOut = [ordered]@{
@@ -356,6 +454,7 @@ if ($Stage -ceq 'Plan') {
             reason = "Draining deferred $($next.entryKind) diagnostic validation after main queue emptied."
         }
         Write-MainValidationQueueOutputs $planOut $diagClaim.state
+        $planOutputsWritten = $true
         return
     }
 
@@ -385,15 +484,22 @@ if ($Stage -ceq 'Plan') {
             $enq = Add-MainValidationQueueEntry -History $history -EntryKind $effAuthority -Revision $target.revision `
                 -SourceBranch $target.sourceBranch -TriggerEvent $TriggerEvent -TriggerRunId $ValidationRunId -TriggerRunAttempt $ValidationRunAttempt `
                 -ControllerRevision $ctrlSha -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
+            $liveDiag = Get-LiveDiagnosticMainValidationRun -CurrentRunId $ValidationRunId -ReadApi $readApi
+            if ($null -ne $liveDiag) {
+                $planOut = [ordered]@{
+                    collect = $false; authority = $effAuthority; candidateRevision = $target.revision; sourceBranch = $target.sourceBranch
+                    ciRunId = ''; ciRunAttempt = ''; claimSeq = $null; queueState = 'queued'
+                    reason = "Live read-only diagnostic Main validation run $($liveDiag.runId)/$($liveDiag.runAttempt) on branch '$($liveDiag.headBranch)' is currently executing cohort jobs; diagnostic run remains durably queued."
+                }
+                Write-MainValidationQueueOutputs $planOut $enq.state $planOut.reason
+                $planOutputsWritten = $true
+                return
+            }
             $claim = Request-MainValidationQueueClaim -History $history -ValidationRunId $ValidationRunId -ValidationRunAttempt $ValidationRunAttempt `
                 -ValidationEvent $TriggerEvent -ControllerRevision $ctrlSha -ExpectedEntryId $enq.record.entryId `
                 -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -StaleMinutes $StaleMinutes -Now $Now
             if (!$claim.claimed) {
-                if ($null -eq $claim.activeClaim -and $null -ne $claim.nextEntry -and $DispatchNext) {
-                    $dispArgs = @{ History = $history; RunId = $ValidationRunId; RunAttempt = $ValidationRunAttempt; ControllerRevision = $ctrlSha; MainCapacity = $MainCapacity; DiagnosticCapacity = $DiagnosticCapacity; Now = $Now }
-                    if ($DispatchWorkflow) { $dispArgs.DispatchWorkflow = $DispatchWorkflow }
-                    $null = Invoke-MainValidationQueueDispatch @dispArgs
-                }
+                $null = Invoke-MainValidationDispatchIfRequested -History $history -ControllerSha $ctrlSha -CheckLiveDiagnostic
                 $planOut = [ordered]@{
                     collect = $false; authority = $effAuthority; candidateRevision = $target.revision; sourceBranch = $target.sourceBranch
                     ciRunId = ''; ciRunAttempt = ''; claimSeq = $null
@@ -401,6 +507,7 @@ if ($Stage -ceq 'Plan') {
                     reason = $claim.reason
                 }
                 Write-MainValidationQueueOutputs $planOut $claim.state 'Diagnostic run deferred without cancelling, preempting, or displacing main-push candidates.'
+                $planOutputsWritten = $true
                 return
             }
             $planOut = [ordered]@{
@@ -409,20 +516,38 @@ if ($Stage -ceq 'Plan') {
                 reason = "Claimed single active cohort slot for strictly diagnostic $effAuthority validation (non-publishing, no reference authority)."
             }
             Write-MainValidationQueueOutputs $planOut $claim.state
+            $planOutputsWritten = $true
             return
         }
 
-        # Non-main branch read-only diagnostic: NEVER writes to ci-health-data, NEVER overlaps/preempts main queue!
+        # Non-main branch / workflow_call read-only diagnostic: NEVER writes to ci-health-data, NEVER overlaps/preempts main queue!
         $roHistory = Open-MainValidationHistory 'plan-diag-ro-history.git' -SkipMainContext
         $roState = Get-MainValidationQueueState -History $roHistory -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
         if ($null -ne $roState.activeClaim -or $roState.mainBacklogDepth -gt 0) {
+            $activeDesc = if ($null -ne $roState.activeClaim) {
+                "active claim #$($roState.activeClaim.claimSeq) ($($roState.activeClaim.entryKind) for $($roState.activeClaim.revision), run $($roState.activeClaim.validationRunId)/$($roState.activeClaim.validationRunAttempt))"
+            } else { 'no active claim' }
+            $busyReason = "Main validation queue is busy ($activeDesc; $($roState.mainBacklogDepth) pending main-push candidate(s)); read-only diagnostic runs never overlap or preempt main. Retry once main validation drains or dispatch diagnostic-manual from refs/heads/main to queue durably."
             $planOut = [ordered]@{
                 collect = $false; authority = $effAuthority; candidateRevision = $target.revision; sourceBranch = $target.sourceBranch
                 ciRunId = ''; ciRunAttempt = ''; claimSeq = $null; queueState = 'deferred-behind-main'
-                reason = 'Main validation queue is active or has pending main-push candidates; read-only branch diagnostic will not overlap or preempt main.'
+                reason = $busyReason
             }
-            Write-MainValidationQueueOutputs $planOut $roState
-            return
+            Write-MainValidationQueueOutputs $planOut $roState "### Diagnostic Main validation refused — main queue busy`n`n$([Net.WebUtility]::HtmlEncode($busyReason))"
+            $planOutputsWritten = $true
+            throw $busyReason
+        }
+        $liveDiag = Get-LiveDiagnosticMainValidationRun -CurrentRunId $ValidationRunId -ReadApi $readApi
+        if ($null -ne $liveDiag) {
+            $busyDiagReason = "Another read-only diagnostic Main validation run ($($liveDiag.runId)/$($liveDiag.runAttempt) on branch '$($liveDiag.headBranch)', job '$($liveDiag.activeJob)') is currently executing cohort jobs; single-active-cohort policy refuses overlapping diagnostic cohorts."
+            $planOut = [ordered]@{
+                collect = $false; authority = $effAuthority; candidateRevision = $target.revision; sourceBranch = $target.sourceBranch
+                ciRunId = ''; ciRunAttempt = ''; claimSeq = $null; queueState = 'busy-diagnostic'
+                reason = $busyDiagReason
+            }
+            Write-MainValidationQueueOutputs $planOut $roState "### Diagnostic Main validation refused — active diagnostic cohort running`n`n$([Net.WebUtility]::HtmlEncode($busyDiagReason))"
+            $planOutputsWritten = $true
+            throw $busyDiagReason
         }
         $planOut = [ordered]@{
             collect = $true; authority = $effAuthority; candidateRevision = $target.revision; sourceBranch = $target.sourceBranch
@@ -430,6 +555,7 @@ if ($Stage -ceq 'Plan') {
             reason = "Read-only diagnostic $effAuthority validation (zero ci-health-data writes, non-publishing)."
         }
         Write-MainValidationQueueOutputs $planOut $roState
+        $planOutputsWritten = $true
         return
     }
 
@@ -448,6 +574,7 @@ if ($Stage -ceq 'Plan') {
             -PublishPlan:$PublishPlan -InitializeBootstrap:$InitializeBootstrap `
             -HistoryRemote $HistoryRemote -AllowLocalFixture:$AllowLocalFixture
         $lowerTierCi | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'lower-tier-ci.json') -Encoding utf8NoBOM
+        $planOutputsWritten = $true
         return
     }
 
@@ -471,6 +598,7 @@ if ($Stage -ceq 'Plan') {
         }
         $lowerTierCi | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'lower-tier-ci.json') -Encoding utf8NoBOM
         Write-MainValidationQueueOutputs $planObs $stateObs
+        $planOutputsWritten = $true
         return
     }
 
@@ -478,56 +606,55 @@ if ($Stage -ceq 'Plan') {
         -SourceBranch 'main' -TriggerEvent 'workflow_run' -TriggerRunId $ValidationRunId -TriggerRunAttempt $ValidationRunAttempt `
         -CiRunId $CiRunId -CiRunAttempt $CiRunAttempt -ControllerRevision $ctrlSha `
         -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
+
+    $liveDiag = Get-LiveDiagnosticMainValidationRun -CurrentRunId $ValidationRunId -ReadApi $readApi
+    if ($null -ne $liveDiag) {
+        $lowerTierCi | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'lower-tier-ci.json') -Encoding utf8NoBOM
+        $planWaitDiag = [ordered]@{
+            collect = $false; authority = 'trusted-main-push'; candidateRevision = $Revision; sourceBranch = 'main'
+            ciRunId = [string]$CiRunId; ciRunAttempt = [string]$CiRunAttempt; claimSeq = $null; queueState = 'queued'
+            reason = "Live read-only diagnostic Main validation run $($liveDiag.runId)/$($liveDiag.runAttempt) on branch '$($liveDiag.headBranch)' is currently executing cohort jobs ($($liveDiag.activeJob)); main-push candidate $Revision remains durably queued on ci-health-data and will drain automatically once the active cohort finishes."
+        }
+        Write-MainValidationQueueOutputs $planWaitDiag $enq.state $planWaitDiag.reason
+        $planOutputsWritten = $true
+        return
+    }
+
     $claim = Request-MainValidationQueueClaim -History $history -ValidationRunId $ValidationRunId -ValidationRunAttempt $ValidationRunAttempt `
         -ValidationEvent 'workflow_run' -ControllerRevision $ctrlSha -ExpectedEntryId $enq.record.entryId `
         -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -StaleMinutes $StaleMinutes -Now $Now
 
-    $lowerTierCi | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'lower-tier-ci.json') -Encoding utf8NoBOM
     if (!$claim.claimed) {
-        if ($null -eq $claim.activeClaim -and $null -ne $claim.nextEntry -and $DispatchNext) {
-            $dispArgs = @{ History = $history; RunId = $ValidationRunId; RunAttempt = $ValidationRunAttempt; ControllerRevision = $ctrlSha; MainCapacity = $MainCapacity; DiagnosticCapacity = $DiagnosticCapacity; Now = $Now }
-            if ($DispatchWorkflow) { $dispArgs.DispatchWorkflow = $DispatchWorkflow }
-            $null = Invoke-MainValidationQueueDispatch @dispArgs
-        }
+        $lowerTierCi | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'lower-tier-ci.json') -Encoding utf8NoBOM
+        $null = Invoke-MainValidationDispatchIfRequested -History $history -ControllerSha $ctrlSha -CheckLiveDiagnostic
         $planQueued = [ordered]@{
             collect = $false; authority = 'trusted-main-push'; candidateRevision = $Revision; sourceBranch = 'main'
             ciRunId = [string]$CiRunId; ciRunAttempt = [string]$CiRunAttempt; claimSeq = $null; queueState = 'queued'
             reason = $claim.reason
         }
         Write-MainValidationQueueOutputs $planQueued $claim.state
+        $planOutputsWritten = $true
         return
     }
 
-    try {
-        & "$PSScriptRoot\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $Revision `
-            -CiRunId $CiRunId -CiRunAttempt $CiRunAttempt `
-            -CohortRunId $ValidationRunId -CohortRunAttempt $ValidationRunAttempt `
-            -WorkingDirectory $WorkingDirectory -RichScale -ApprovedPolicyVersion $ApprovedPolicyVersion `
-            -PublishPlan:$PublishPlan -InitializeBootstrap:$InitializeBootstrap `
-            -HistoryRemote $HistoryRemote -AllowLocalFixture:$AllowLocalFixture
-    } catch {
-        $null = Complete-MainValidationQueueClaim -History $history -ClaimSeq $claim.claim.claimSeq -Disposition 'failed' `
-            -Reason "Plan failed after claiming slot: $($_.Exception.Message)" -ReleasedByRunId $ValidationRunId -ReleasedByRunAttempt $ValidationRunAttempt `
-            -ControllerRevision $ctrlSha -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
-        throw
-    }
-    $plan = Get-Content -LiteralPath (Join-Path $WorkingDirectory 'plan.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-    $plan.authority = 'trusted-main-push'; $plan.candidateRevision = $Revision; $plan.sourceBranch = 'main'
-    $plan.claimSeq = [int]$claim.claim.claimSeq; $plan.queueState = 'claimed'
-    Write-MainValidationQueueOutputs $plan $claim.state
+    Invoke-MainValidationPlanClaimedMainPush -History $history -ClaimResult $claim -CandidateRevision $Revision `
+        -TargetCiRunId $CiRunId -TargetCiRunAttempt $CiRunAttempt -LowerTierCi $lowerTierCi -ControllerSha $ctrlSha
+    $planOutputsWritten = $true
     return
     } catch {
-        $errMsg = $_.Exception.Message
-        $errState = if ($null -ne $planHistoryRef) {
-            try { Get-MainValidationQueueState -History $planHistoryRef -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now } catch { $null }
-        } else { $null }
-        $errPlan = [ordered]@{
-            collect = $false; authority = $Authority; candidateRevision = if ($Revision) { $Revision } else { '' }
-            sourceBranch = $SourceBranch; ciRunId = if ($CiRunId -gt 0) { [string]$CiRunId } else { '' }
-            ciRunAttempt = if ($CiRunAttempt -gt 0) { [string]$CiRunAttempt } else { '' }
-            claimSeq = $null; queueState = 'admission-failed'; error = $errMsg
+        if (!$planOutputsWritten) {
+            $errMsg = $_.Exception.Message
+            $errState = if ($null -ne $planHistoryRef) {
+                try { Get-MainValidationQueueState -History $planHistoryRef -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now } catch { $null }
+            } else { $null }
+            $errPlan = [ordered]@{
+                collect = $false; authority = $Authority; candidateRevision = if ($Revision) { $Revision } else { '' }
+                sourceBranch = $SourceBranch; ciRunId = if ($CiRunId -gt 0) { [string]$CiRunId } else { '' }
+                ciRunAttempt = if ($CiRunAttempt -gt 0) { [string]$CiRunAttempt } else { '' }
+                claimSeq = $null; queueState = 'admission-failed'; error = $errMsg
+            }
+            Write-MainValidationQueueOutputs $errPlan $errState "### Main validation admission / planning FAILED`n`n$([Net.WebUtility]::HtmlEncode($errMsg))"
         }
-        Write-MainValidationQueueOutputs $errPlan $errState "### Main validation admission / planning FAILED`n`n$([Net.WebUtility]::HtmlEncode($errMsg))"
         throw
     }
 }
@@ -575,10 +702,8 @@ $queueEnqueue = $null
 $isQueuedDispatch = $false
 
 if ($isDiagQualify) {
-    $allowedDiagEvents = if ($Authority -ceq 'diagnostic-nightly') { @('schedule', 'workflow_dispatch') } else { @('workflow_dispatch') }
     if ($collection.id -ne $ValidationRunId -or $collection.run_attempt -ne $ValidationRunAttempt -or
-        $collection.path -cne $MainValidationWorkflowPath -or $collection.event -cnotin $allowedDiagEvents -or
-        $collection.head_repository.full_name -cne $FilesystemHealthRepository) {
+        !(Test-MainValidationDiagnosticRun -Run $collection -Authority $Authority)) {
         throw "Diagnostic $Authority validation requires an authenticated Main validation run."
     }
     $policyArgs = @{ Revision = $Revision }
@@ -656,6 +781,7 @@ try {
         Jobs = $jobs; Artifacts = $artifacts; Collection = $collection
         WorkingDirectory = (Join-Path $WorkingDirectory 'higher-tier-graph')
         ReadApi = $readApi; DownloadArtifact = $DownloadArtifact
+        AllowPrefixedJobName = $isDiagQualify
     }
     if ($SourceGitDirectory) { $htgArgs.GitDirectory = $SourceGitDirectory }
     $higherTierGraph = Read-HigherTierGraphEvidence @htgArgs
@@ -695,7 +821,28 @@ if ($isDiagQualify) {
     }
 }
 
-# 3. Evaluate complete cohort (immutable publish for trusted-main-push; strictly read-only for diagnostic).
+# 3. Verify controller jobs and absence of unexpected non-terminal failures BEFORE cohort publication
+#    so any pre-cohort graph or controller failure suppresses canonical reference promotion while preserving raw history.
+$ctrlSpec = Get-MainValidationControllerJobSpec -Run $collection -Jobs $jobs -IsDiagnostic $isDiagQualify
+$checkedJobs = @(if ($ctrlSpec.scopePrefix) {
+    $jobs | Where-Object { $_.name.StartsWith($ctrlSpec.scopePrefix, [StringComparison]::Ordinal) }
+} else {
+    $jobs
+})
+foreach ($requiredController in @($ctrlSpec.planJob, $ctrlSpec.decisionJob)) {
+    $matched = @($checkedJobs | Where-Object { $_.name -ceq $requiredController })
+    if ($matched.Count -ne 1 -or $matched[0].status -cne 'completed' -or $matched[0].conclusion -cne 'success') {
+        $blockingErrors.Add("Required Main validation controller job '$requiredController' did not complete successfully.")
+    }
+}
+foreach ($job in $checkedJobs) {
+    if ($job.name -ceq $ctrlSpec.qualifyJob) { continue }
+    if ($job.status -cne 'completed' -or $job.conclusion -cnotin @('success', 'skipped')) {
+        $blockingErrors.Add("Main validation job '$($job.name)' did not succeed ($($job.status)/$($job.conclusion)).")
+    }
+}
+
+# 4. Evaluate complete cohort (immutable publish for trusted-main-push; strictly read-only for diagnostic).
 $sampleJobs = @($jobs | Where-Object {
     $_.name -cmatch '(^| / )(Non-UI cohort sample|Rich cohort (prefix|tail|union)) \([1-9][0-9]*\)$'
 })
@@ -719,7 +866,8 @@ if ($executedSampleJobs.Count -gt 0) {
                 -CiRunId $CiRunId -CiRunAttempt $CiRunAttempt `
                 -CohortRunId $ValidationRunId -CohortRunAttempt $ValidationRunAttempt `
                 -WorkingDirectory $cohortWorkDir -RichScale -ApprovedPolicyVersion $ApprovedPolicyVersion `
-                -Publish:$Publish -TerminalControllerJob $MainValidationQualifyJobName `
+                -Publish:$Publish -SuppressReferencePromotion:($blockingErrors.Count -gt 0) `
+                -TerminalControllerJob $MainValidationQualifyJobName `
                 -AllowQueuedMainDispatch:$isQueuedDispatch `
                 -HistoryRemote $HistoryRemote -AllowLocalFixture:$AllowLocalFixture
         }
@@ -732,20 +880,6 @@ if ($executedSampleJobs.Count -gt 0) {
     }
 } else {
     $blockingErrors.Add('No higher-tier cohort samples executed; validation requires three complete samples (or five after extension).')
-}
-
-# 4. Verify controller jobs (plan, decision) and absence of unexpected non-terminal failures.
-foreach ($requiredController in @('plan', 'decision')) {
-    $matched = @($jobs | Where-Object { $_.name -ceq $requiredController })
-    if ($matched.Count -ne 1 -or $matched[0].status -cne 'completed' -or $matched[0].conclusion -cne 'success') {
-        $blockingErrors.Add("Required Main validation controller job '$requiredController' did not complete successfully.")
-    }
-}
-foreach ($job in $jobs) {
-    if ($job.name -ceq $MainValidationQualifyJobName) { continue }
-    if ($job.status -cne 'completed' -or $job.conclusion -cnotin @('success', 'skipped')) {
-        $blockingErrors.Add("Main validation job '$($job.name)' did not succeed ($($job.status)/$($job.conclusion)).")
-    }
 }
 
 if ($cohortRecord) {

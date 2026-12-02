@@ -5,10 +5,76 @@
 . "$PSScriptRoot\MainValidationQueue.ps1"
 
 $MainValidationWorkflowPath = '.github/workflows/main-validation.yml'
+$MainValidationDiagnosticWorkflowPath = '.github/workflows/main-validation-diagnostic.yml'
 $MainValidationWorkflowName = 'Main validation'
 $MainQualificationVersion = 'main-qualification-v1'
 $HigherTierGraphJobName = 'Higher-tier graph correctness'
 $MainValidationQualifyJobName = 'Main validation qualification'
+$MainValidationDiagnosticQualifyJobName = 'Main validation diagnostic qualification'
+
+function Test-MainValidationDiagnosticRun {
+    param(
+        [Parameter(Mandatory)][Collections.IDictionary]$Run,
+        [string]$Authority = '',
+        [string]$Repository = $FilesystemHealthRepository
+    )
+    if (!$Run -or !$Run.Contains('head_repository') -or $Run.head_repository.full_name -cne $Repository -or
+        ($Run.Contains('repository') -and $Run.repository.full_name -cne $Repository)) {
+        return $false
+    }
+    $allowedEvents = if ($Authority -ceq 'diagnostic-nightly') { @('schedule', 'workflow_dispatch') }
+        elseif ($Authority -ceq 'diagnostic-manual') { @('workflow_dispatch') }
+        else { @('schedule', 'workflow_dispatch') }
+    if ($Run.event -cnotin $allowedEvents) { return $false }
+    if ($Run.path -ceq $MainValidationWorkflowPath) { return $true }
+    if ($Authority -cne 'diagnostic-nightly' -and $Run.path -ceq '.github/workflows/ci.yml' -and
+        $Run.event -ceq 'workflow_dispatch' -and $Run.Contains('referenced_workflows')) {
+        $diagPrefix = "$Repository/$MainValidationDiagnosticWorkflowPath@"
+        $refs = @($Run.referenced_workflows | Where-Object {
+            $_.Contains('path') -and $_.path -is [string] -and $_.path.StartsWith($diagPrefix, [StringComparison]::Ordinal)
+        })
+        if ($refs.Count -ge 1) { return $true }
+    }
+    return $false
+}
+
+function Get-MainValidationControllerJobSpec {
+    param(
+        [Parameter(Mandatory)][Collections.IDictionary]$Run,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Jobs,
+        [bool]$IsDiagnostic
+    )
+    if (!$IsDiagnostic) {
+        return [ordered]@{
+            isDiagnosticController = $false
+            planJob = 'plan'
+            decisionJob = 'decision'
+            qualifyJob = $MainValidationQualifyJobName
+            graphJob = $HigherTierGraphJobName
+            scopePrefix = $null
+        }
+    }
+    $diagPlans = @($Jobs | Where-Object { $_.name -cmatch '(^| / )plan-diagnostic$' })
+    if ($diagPlans.Count -eq 1) {
+        $prefix = if ($diagPlans[0].name -cmatch '^(?<pfx>.+ / )plan-diagnostic$') { $Matches.pfx } else { '' }
+        return [ordered]@{
+            isDiagnosticController = $true
+            planJob = "${prefix}plan-diagnostic"
+            decisionJob = "${prefix}decision-diagnostic"
+            qualifyJob = "${prefix}$MainValidationDiagnosticQualifyJobName"
+            graphJob = "${prefix}$HigherTierGraphJobName"
+            scopePrefix = if ($Run.path -ceq '.github/workflows/ci.yml' -and $prefix) { $prefix } else { $null }
+        }
+    }
+    return [ordered]@{
+        isDiagnosticController = $false
+        planJob = 'plan'
+        decisionJob = 'decision'
+        qualifyJob = $MainValidationQualifyJobName
+        graphJob = $HigherTierGraphJobName
+        scopePrefix = $null
+    }
+}
 
 $MainValidationLowerTierWorkers = @(
     @{ worker = 'core'; lane = 'core'; partition = ''; job = 'Core and view models' },
@@ -61,27 +127,7 @@ function Get-MainValidationSourcePolicies {
             $blobShas = @($orderedPaths | ForEach-Object { $blobMap[$_] })
             $joined = (& git @gitArgs --no-pager show @blobShas 2>$null) -join "`n"
             if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy blobs cannot be read.' }
-            if (!('HealthHistoryJson' -as [type])) {
-                Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Generic;
-using System.Text;
-using System.Text.Json;
-public static class HealthHistoryJson {
-    public static string[] Split(string text) {
-        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text),
-            new JsonReaderOptions { AllowMultipleValues = true, MaxDepth = 30 });
-        var values = new List<string>();
-        while (reader.Read()) {
-            using var document = JsonDocument.ParseValue(ref reader);
-            values.Add(document.RootElement.GetRawText());
-        }
-        return values.ToArray();
-    }
-}
-'@
-            }
-            $splitTexts = @([HealthHistoryJson]::Split($joined))
+            $splitTexts = @(Split-HealthHistoryJson $joined)
             if ($splitTexts.Count -ne $orderedPaths.Count) { throw 'Authenticated source policy blob cardinality disagrees.' }
             for ($i = 0; $i -lt $orderedPaths.Count; $i++) {
                 $texts[$orderedPaths[$i]] = $splitTexts[$i]
@@ -417,12 +463,17 @@ function Read-HigherTierGraphEvidence {
         [string]$GitDirectory,
         [string]$SourceDirectory,
         [scriptblock]$ReadApi,
-        [scriptblock]$DownloadArtifact = { param($Repo, $ArtifactId, $Directory) Receive-CiArtifact $Repo $ArtifactId $Directory }
+        [scriptblock]$DownloadArtifact = { param($Repo, $ArtifactId, $Directory) Receive-CiArtifact $Repo $ArtifactId $Directory },
+        [switch]$AllowPrefixedJobName
     )
     if ($Revision -cnotmatch '^[0-9a-f]{40}\z') {
         throw 'Higher-tier graph verification requires an exact 40-character candidate revision.'
     }
-    $matchedJobs = @($Jobs | Where-Object { $_.name -ceq $HigherTierGraphJobName })
+    $matchedJobs = @(if ($AllowPrefixedJobName) {
+        $Jobs | Where-Object { $_.name -cmatch ('(^| / )' + [regex]::Escape($HigherTierGraphJobName) + '$') }
+    } else {
+        $Jobs | Where-Object { $_.name -ceq $HigherTierGraphJobName }
+    })
     if ($matchedJobs.Count -ne 1) {
         throw 'Missing or duplicate higher-tier graph job; the moved 10,001-Person graph test must execute exactly once.'
     }
@@ -689,9 +740,9 @@ function Read-DiagnosticValidationProof {
     }
     $run = Invoke-MainValidationApi "repos/$Repository/actions/runs/$ValidationRunId/attempts/$ValidationRunAttempt" $false $ReadApi
     if (!$run -or $run.id -ne $ValidationRunId -or $run.run_attempt -ne $ValidationRunAttempt -or
-        $run.path -cne $MainValidationWorkflowPath -or $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
-        !$run.Contains('head_repository') -or $run.head_repository.full_name -cne $Repository) {
-        throw 'Diagnostic validation proof requires a completed passing Main validation run.'
+        !(Test-MainValidationDiagnosticRun -Run $run -Repository $Repository) -or
+        $run.status -cne 'completed' -or $run.conclusion -cne 'success') {
+        throw 'Diagnostic validation proof requires a completed passing diagnostic Main validation run.'
     }
 
     $artifactName = "main-validation-qualification-$ValidationRunId-$ValidationRunAttempt"
@@ -923,7 +974,7 @@ function New-MainQualificationRecord {
         }
         lowerTierCi = $lowerTierSummary
         higherTierValidation = [ordered]@{
-            workflowPath = $MainValidationWorkflowPath
+            workflowPath = if (!$authoritative -and $Authority -ceq 'diagnostic-manual' -and $Collection.Contains('path') -and $Collection.path -ceq '.github/workflows/ci.yml') { '.github/workflows/ci.yml' } else { $MainValidationWorkflowPath }
             repository = $Repository
             revision = $revision
             runId = $valRunId
@@ -1105,8 +1156,13 @@ function Assert-MainQualificationRecord {
     } else {
         @('workflow_dispatch')
     }
+    $allowedHtvPaths = if ($Record.authority -ceq 'diagnostic-manual') {
+        @($MainValidationWorkflowPath, '.github/workflows/ci.yml')
+    } else {
+        @($MainValidationWorkflowPath)
+    }
     if ($htv -isnot [Collections.IDictionary] -or
-        $htv.workflowPath -cne $MainValidationWorkflowPath -or
+        $htv.workflowPath -cnotin $allowedHtvPaths -or
         $htv.repository -cne $FilesystemHealthRepository -or
         $htv.revision -cne $Record.revision -or
         $htv.runId -isnot [string] -or $htv.runId -cnotmatch '^[1-9][0-9]*\z' -or
@@ -1550,14 +1606,21 @@ function Assert-MainQualificationProof {
             }
         }
 
+        $isDiagRecord = $record.authority -cin @('diagnostic-nightly', 'diagnostic-manual')
         $mvRunId = [long]$record.higherTierValidation.runId
         $mvAttempt = [int]$record.higherTierValidation.runAttempt
         $mvLatest = Invoke-MainValidationApi "repos/$Repository/actions/runs/$mvRunId" $false $ReadApi
         $mvExact = Invoke-MainValidationApi "repos/$Repository/actions/runs/$mvRunId/attempts/$mvAttempt" $false $ReadApi
         foreach ($check in @(@('latest', $mvLatest, $null), @('exact attempt', $mvExact, $mvAttempt))) {
             $lbl = $check[0]; $r = $check[1]; $expAtt = $check[2]
+            $pathOk = if ($isDiagRecord) {
+                $r.path -ceq $record.higherTierValidation.workflowPath -and
+                (Test-MainValidationDiagnosticRun -Run $r -Authority $record.authority -Repository $Repository)
+            } else {
+                $r.path -ceq $MainValidationWorkflowPath
+            }
             if (!$r -or $r.id -ne $mvRunId -or ($null -ne $expAtt -and $r.run_attempt -ne $expAtt) -or
-                $r.path -cne $MainValidationWorkflowPath -or $r.event -cne $record.higherTierValidation.event -or
+                !$pathOk -or $r.event -cne $record.higherTierValidation.event -or
                 $r.status -cne 'completed' -or $r.conclusion -cne 'success' -or
                 $r.head_repository.full_name -cne $Repository) {
                 throw "Qualification is contradicted by its higher-tier Main validation $lbl execution."
@@ -1565,17 +1628,23 @@ function Assert-MainQualificationProof {
         }
         $mvJobPages = Invoke-MainValidationApi "repos/$Repository/actions/runs/$mvRunId/attempts/$mvAttempt/jobs?per_page=100" $true $ReadApi
         $mvJobs = @($mvJobPages | ForEach-Object { $_.jobs })
-        foreach ($job in $mvJobs) {
+        $ctrlSpec = Get-MainValidationControllerJobSpec -Run $mvExact -Jobs $mvJobs -IsDiagnostic $isDiagRecord
+        $checkedJobs = @(if ($ctrlSpec.scopePrefix) {
+            $mvJobs | Where-Object { $_.name.StartsWith($ctrlSpec.scopePrefix, [StringComparison]::Ordinal) }
+        } else {
+            $mvJobs
+        })
+        foreach ($job in $checkedJobs) {
             if ($job.status -cne 'completed' -or $job.conclusion -cnotin @('success', 'skipped')) {
                 throw "Qualification is contradicted by non-passing Main validation job '$($job.name)' ($($job.status)/$($job.conclusion))."
             }
         }
-        $graphJobs = @($mvJobs | Where-Object { $_.name -ceq $HigherTierGraphJobName })
+        $graphJobs = @($checkedJobs | Where-Object { $_.name -ceq $ctrlSpec.graphJob })
         if ($graphJobs.Count -ne 1 -or $graphJobs[0].conclusion -cne 'success' -or $graphJobs[0].id -ne $record.higherTierGraph.jobId) {
             throw 'Qualification is contradicted by the higher-tier graph job.'
         }
-        foreach ($ctrlJob in @('plan', 'decision', $MainValidationQualifyJobName)) {
-            $matched = @($mvJobs | Where-Object { $_.name -ceq $ctrlJob })
+        foreach ($ctrlJob in @($ctrlSpec.planJob, $ctrlSpec.decisionJob, $ctrlSpec.qualifyJob)) {
+            $matched = @($checkedJobs | Where-Object { $_.name -ceq $ctrlJob })
             if ($matched.Count -ne 1 -or $matched[0].conclusion -cne 'success') {
                 throw "Qualification is contradicted by Main validation controller job '$ctrlJob'."
             }
@@ -1589,14 +1658,14 @@ function Assert-MainQualificationProof {
                 @{ pattern = "(^| / )Rich cohort union \($n\)$"; id = $s.union.jobId; label = "sample $n union" }
             )
             foreach ($exp in $expectedJobs) {
-                $matched = @($mvJobs | Where-Object { $_.name -cmatch $exp.pattern })
+                $matched = @($checkedJobs | Where-Object { $_.name -cmatch $exp.pattern })
                 if ($matched.Count -ne 1 -or $matched[0].conclusion -cne 'success' -or $matched[0].id -ne $exp.id) {
                     throw "Qualification is contradicted by $($exp.label) job outcome or identity."
                 }
             }
         }
         if (!$record.cohort.extended) {
-            $unexpected = @($mvJobs | Where-Object {
+            $unexpected = @($checkedJobs | Where-Object {
                 $_.conclusion -cne 'skipped' -and
                 $_.name -cmatch '(^| / )(Non-UI cohort sample|Rich cohort (prefix|tail|union)) \([45]\)$'
             })

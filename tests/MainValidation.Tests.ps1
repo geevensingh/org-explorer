@@ -586,6 +586,52 @@ try {
             "Diagnostic $diagAuthority rehearsal verification lost non-publishing isolation."
     }
 
+    # Read-only diagnostic controller job names (non-main main-validation.yml & ci.yml bridge) accepted ONLY in diagnostic mode;
+    # authoritative trusted-main-push STILL requires plan + decision + Main validation qualification on main-validation.yml!
+    $diagRoJobs = @(
+        @{ id = 9101; name = 'Diagnostic validation / plan-diagnostic'; status = 'completed'; conclusion = 'success' },
+        @{ id = $verifiedGraph.jobId; name = 'Diagnostic validation / Higher-tier graph correctness'; status = 'completed'; conclusion = 'success' },
+        @{ id = 9103; name = 'Diagnostic validation / decision-diagnostic'; status = 'completed'; conclusion = 'success' },
+        @{ id = 9104; name = 'Diagnostic validation / Main validation diagnostic qualification'; status = 'completed'; conclusion = 'success' }
+    )
+    foreach ($s in $qualRecord.cohort.samples) {
+        $diagRoJobs += @(
+            @{ id = $s.nonUi.jobId; name = "Diagnostic validation / rich-sample-$($s.number) / Non-UI cohort sample ($($s.number))"; status = 'completed'; conclusion = 'success' },
+            @{ id = $s.prefix.jobId; name = "Diagnostic validation / rich-sample-$($s.number) / Rich cohort prefix ($($s.number))"; status = 'completed'; conclusion = 'success' },
+            @{ id = $s.tail.jobId; name = "Diagnostic validation / rich-sample-$($s.number) / Rich cohort tail ($($s.number))"; status = 'completed'; conclusion = 'success' },
+            @{ id = $s.union.jobId; name = "Diagnostic validation / rich-sample-$($s.number) / Rich cohort union ($($s.number))"; status = 'completed'; conclusion = 'success' }
+        )
+    }
+    $diagRoColl = $collection.Clone(); $diagRoColl.event = 'workflow_dispatch'
+    $diagRoRec = New-MainQualificationRecord -LowerTierCi $null -HigherTierGraph $verifiedGraph `
+        -CohortRecord $cohortRec -CohortDecisionRecord $decisionRec -CohortCommit $null `
+        -Collection $diagRoColl -ControllerRevision $revA -Authority 'diagnostic-manual' -SourcePolicies $accepted.sourcePolicies -SourceBranch 'feature/diag'
+    $diagRoLive = $liveMvLatest.Clone(); $diagRoLive.event = 'workflow_dispatch'
+    $diagRoVerified = Invoke-LiveProof -MvLatestOverride $diagRoLive -MvAttemptOverride $diagRoLive -MvJobsOverride $diagRoJobs -CandidateRec $diagRoRec -AllowDiag
+    Assert (!$diagRoVerified.productionQualified -and $diagRoVerified.authority -ceq 'diagnostic-manual') `
+        'Read-only diagnostic controller jobs (plan-diagnostic/decision-diagnostic/Main validation diagnostic qualification) were not recognized in diagnostic mode.'
+    # Same read-only diagnostic jobs MUST be rejected for authoritative trusted-main-push!
+    Assert-Rejected { $null = Invoke-LiveProof -MvJobsOverride $diagRoJobs } 'diagnostic controller job names for authoritative trusted-main-push'
+
+    # Read-only ci.yml bridge diagnostic run (with authenticated referenced_workflows -> main-validation-diagnostic.yml) passes diagnostic mode,
+    # while ci.yml WITHOUT referenced_workflows is rejected!
+    $ciBridgeColl = $collection.Clone(); $ciBridgeColl.event = 'workflow_dispatch'; $ciBridgeColl.path = '.github/workflows/ci.yml'
+    $ciBridgeColl.referenced_workflows = @(@{ path = "geevensingh/org-explorer/.github/workflows/main-validation-diagnostic.yml@$revA"; sha = $revA })
+    $ciBridgeRec = New-MainQualificationRecord -LowerTierCi $null -HigherTierGraph $verifiedGraph `
+        -CohortRecord $cohortRec -CohortDecisionRecord $decisionRec -CohortCommit $null `
+        -Collection $ciBridgeColl -ControllerRevision $revA -Authority 'diagnostic-manual' -SourcePolicies $accepted.sourcePolicies -SourceBranch 'feature/diag'
+    $ciBridgeJobs = @($diagRoJobs | ForEach-Object {
+        $c = $_.Clone(); $c.name = $c.name -replace '^Diagnostic validation / ', 'Optional manual scale verification / '; $c
+    }) + @(@{ id = 9199; name = 'Core and view models'; status = 'completed'; conclusion = 'success' })
+    $ciBridgeLive = $liveMvLatest.Clone(); $ciBridgeLive.event = 'workflow_dispatch'; $ciBridgeLive.path = '.github/workflows/ci.yml'
+    $ciBridgeLive.referenced_workflows = $ciBridgeColl.referenced_workflows
+    $ciBridgeVerified = Invoke-LiveProof -MvLatestOverride $ciBridgeLive -MvAttemptOverride $ciBridgeLive -MvJobsOverride $ciBridgeJobs -CandidateRec $ciBridgeRec -AllowDiag
+    Assert (!$ciBridgeVerified.productionQualified -and $ciBridgeVerified.higherTierValidation.workflowPath -ceq '.github/workflows/ci.yml') `
+        'ci.yml read-only bridge diagnostic run with main-validation-diagnostic.yml reference was not verified.'
+    $spoofedCiLive = $ciBridgeLive.Clone(); $spoofedCiLive.referenced_workflows = @()
+    Assert-Rejected { $null = Invoke-LiveProof -MvLatestOverride $spoofedCiLive -MvAttemptOverride $spoofedCiLive -MvJobsOverride $ciBridgeJobs -CandidateRec $ciBridgeRec -AllowDiag } `
+        'ci.yml run lacking main-validation-diagnostic.yml referenced_workflows'
+
     # Reject forged / candidate-supplied JSON not matching durable ci-health-data.
     $forged = $qualRecord | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     $forged.issuedAt = '2026-12-01T11:59:59Z'
@@ -809,6 +855,9 @@ try {
                 $global:MvE2e.blobCache[$shaKey] = (@{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) } | ConvertTo-Json)
             }
             $global:MvE2e.blobCache[$shaKey]; return
+        }
+        if ($ep -cmatch '/actions/workflows/main-validation\.yml/runs\?status=in_progress(&per_page=100)?$') {
+            @{ total_count = 0; workflow_runs = @() } | ConvertTo-Json -Depth 10; return
         }
         if ($ep -cmatch '/actions/runs/(?<id>[0-9]+)/attempts/(?<att>[0-9]+)/jobs\?per_page=100$') {
             $key = "$($Matches.id)-$($Matches.att)"
@@ -1288,6 +1337,34 @@ try {
     Assert ($qualF.productionQualified -eq $true -and $qualF.cohort.timingHealth -ceq 'inconclusive' -and
         $qualF.cohort.comparisonState -ceq 'inconclusive' -and !$qualF.referenceEligible) `
         'Scenario F nonblocking comparison uncertainty did not qualify or misrepresented inconclusive as healthy.'
+
+    # Scenario E2 (Spec #c4): Failed higher-tier graph check with passing 3-sample cohort MUST preserve immutable
+    # cohort history while NEVER promoting the failed candidate as a canonical timing reference!
+    $null = Invoke-FixtureGit $e2eSource @('reset', '--hard', $e2eRevA)
+    $remoteE2 = New-ClonedE2eRemote $cleanTemplateRemote 'E2'
+    $e2eRevE2 = Add-E2eMainCommit 'Main commit E2 (graph failure must not promote timing reference)' 'product.txt'
+    $null = Register-E2eScenario -Revision $e2eRevE2 -CiRunId 711 -CiAttempt 1 -WorkerProducers @(1, 1, 1, 1, 1, 1) `
+        -ValRunId 811 -SampleSeconds @(148, 150, 152) -SampleLatencies @(495, 500, 505) -FailGraph
+    & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -Revision $e2eRevE2 -CiRunId 711 -CiRunAttempt 1 `
+        -ValidationRunId 811 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'e2e-E2-plan') `
+        -ApprovedPolicyVersion ci-timing-v5 -PublishPlan -InitializeBootstrap -AllowLocalFixture -HistoryRemote $remoteE2 `
+        -DownloadArtifact $e2eDownloadById
+    & "$root\eng\Invoke-MainValidation.ps1" -Stage Decision -Revision $e2eRevE2 -CiRunId 711 -CiRunAttempt 1 `
+        -ValidationRunId 811 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'e2e-E2-decision') `
+        -ApprovedPolicyVersion ci-timing-v5 -PublishDecision -AllowLocalFixture -HistoryRemote $remoteE2 `
+        -DownloadArtifact $e2eDownloadById
+    Assert-Rejected {
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Qualify -Revision $e2eRevE2 -CiRunId 711 -CiRunAttempt 1 `
+            -ValidationRunId 811 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'e2e-E2-qualify') `
+            -ApprovedPolicyVersion ci-timing-v5 -Publish -AllowLocalFixture -HistoryRemote $remoteE2 `
+            -DownloadArtifact $e2eDownloadById
+    } 'failed higher-tier graph check with passing cohort samples'
+    $histAfterE2 = Open-HealthHistory (Join-Path $fixture 'e2e-hist-E2.git') $remoteE2 -AllowLocalFixture -RecordTypes $allTypes
+    $e2Cohorts = @($histAfterE2.records | Where-Object { $_.Contains('recordType') -and $_.recordType -ceq 'performance-cohort' -and $_.revision -ceq $e2eRevE2 })
+    $e2Refs = @($histAfterE2.records | Where-Object { $_.Contains('recordType') -and $_.recordType -ceq 'timing-reference' -and $_.revision -ceq $e2eRevE2 })
+    Assert ($null -eq (Get-MainQualificationRecord -History $histAfterE2 -Revision $e2eRevE2) -and
+        $e2Cohorts.Count -eq 1 -and $e2Refs.Count -eq 0) `
+        "Failed higher-tier graph candidate must preserve raw cohort ($($e2Cohorts.Count)) without promoting a canonical timing reference (refs=$($e2Refs.Count))."
 
     Write-Host "PASS: Main validation Slice 4 ($checks checks)."
 } finally {

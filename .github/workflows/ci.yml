@@ -12,7 +12,7 @@ on:
         default: false
         type: boolean
       run_scale_verification:
-        description: Diagnostic-only single-trial scale probe at this dispatch commit; use Main validation for unified cohorts
+        description: Diagnostic-only unified Main validation (read-only) at this dispatch commit; never publishes
         required: false
         default: false
         type: boolean
@@ -246,8 +246,9 @@ jobs:
       actions: read
       id-token: write
       attestations: write
-    uses: ./.github/workflows/scale-verification.yml
+    uses: ./.github/workflows/main-validation-diagnostic.yml
     with:
+      mode: diagnostic-manual
       revision: ${{ github.sha }}
 
   release-verification:

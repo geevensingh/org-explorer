@@ -270,7 +270,7 @@ function Read-VerifiedScaleSignature(
             '--repo', 'geevensingh/org-explorer', '--deny-self-hosted-runners',
             '--cert-oidc-issuer', 'https://token.actions.githubusercontent.com',
             '--source-digest', $context.head_sha, '--cert-identity-regex',
-            '^https://github\.com/geevensingh/org-explorer/\.github/workflows/(scale-verification|rich-cohort-sample|non-ui-cohort-execution)\.yml@',
+            '^https://github\.com/geevensingh/org-explorer/\.github/workflows/(scale-verification|rich-cohort-sample)\.yml@',
             '--format', 'json')
         $seconds = ($VerificationDeadline - [DateTimeOffset]::UtcNow).TotalSeconds
         if ($seconds -le 0) { throw 'Cleanup authentication exhausted the original execution budget.' }

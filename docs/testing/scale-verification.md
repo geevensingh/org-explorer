@@ -107,14 +107,28 @@ source/run/attempt/namespace validators reject malformed data before replay or
 publication. Bounded nonforce writes preserve immutable duplicates, pinned
 comparisons and concurrent attempts; read/write/provenance failures stay visible.
 
-Only `Main validation` controller jobs (`plan`, `decision`, `qualify`) and the
-history observer receive write credentials; `higher-tier-graph`, `rich-cohort-sample.yml`,
-and non-main read-only diagnostic dispatches remain read-only on repository contents.
+Only trusted `main` `Main validation` controller jobs (`plan`, `decision`, `qualify`
+in `main-validation.yml`, restricted to `workflow_run`, `schedule`, and `refs/heads/main`
+`workflow_dispatch`) and `non-ui-cohort-history.yml` receive write credentials. Non-main
+`workflow_dispatch` runs and the `ci.yml` manual scale bridge execute the strictly
+read-only reusable workflow `.github\workflows\main-validation-diagnostic.yml`
+(`plan-diagnostic`, `decision-diagnostic`, `qualify-diagnostic` with only `contents: read`
+and `actions: read`). Read-only non-main diagnostic runs fail explicitly with a visible
+queue summary whenever `main` has an active claim or pending candidates, and `main`
+controllers inspect live in-progress `Main validation` diagnostic runs so a `main`
+candidate stays durably enqueued without overlapping an active diagnostic cohort.
+If `Higher-tier graph correctness` (or another pre-cohort gate) fails while cohort
+measurements are recorded, raw cohort history is preserved immutably without promoting
+the failed candidate as a canonical timing reference (`-SuppressReferencePromotion`).
 Original failed attempts and raw 30-day evidence remain; no retry, diagnostic
 observation or canonical event rewrites those verdicts.
 
 `non-ui-cohort-history.yml` observes completed `Main validation` runs via
-`Invoke-NonUiCohortObservation.ps1` / `Invoke-MainValidation.ps1 -Stage Observe -DispatchNext`.
+`Invoke-NonUiCohortObservation.ps1` / `Invoke-MainValidation.ps1 -Stage Observe -DispatchNext`
+and also runs a periodic `schedule` sweep (`*/30 * * * *`) on `main` calling
+`Invoke-MainValidation.ps1 -Stage Observe -TriggerEvent schedule ... -DispatchNext` so
+stalled or abandoned `queue-drain` claims are reaped and remaining queued entries drain
+even when `GITHUB_TOKEN`-initiated `workflow_dispatch` does not trigger `workflow_run`.
 It distinguishes an entirely skipped `Main validation` workflow (for example after a
 lower-tier CI failure) from an attempted collection: the plan and every job must be
 completed/skipped with zero executed steps, consistent paginated `total_count`, and
@@ -125,11 +139,11 @@ are recognized cleanly without writing spurious unavailable records, while cance
 or interrupted attempts reap abandoned active queue claims, dispatch `queue-drain`
 for the next queued candidate, and retain baseline-ineligible unavailable history.
 
-`scale-verification.yml` remains strictly manual/diagnostic (`workflow_dispatch` and
-`workflow_call` only; no nightly schedule, push, PR or `workflow_run` trigger) for
-explicit single-trial probes, `cleanup_signing_probe`, `prefix_only_diagnostic`,
-`extended_observation`, and legacy read-only pilots (`rich_cohort_pilot`,
-`non_ui_cohort_pilot`). It has zero `ci-health-data` or production release authority.
+`scale-verification.yml` remains strictly manual `workflow_dispatch`-only (no
+`workflow_call`, no nightly schedule, push, PR or `workflow_run` trigger, and no
+duplicated cohort pilots — `non-ui-cohort-execution.yml` is retired) for specialized
+single-job diagnostic probes (`cleanup_signing_probe`, `prefix_only_diagnostic`,
+`extended_observation`). It has zero `ci-health-data` or production release authority.
 
 Both rich worker commands require `-ExpectedRevision`, `-RunId` and
 `-RunAttempt` (the last two default to the current GitHub Actions environment).

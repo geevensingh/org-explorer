@@ -6,7 +6,8 @@ function Invoke-ScaleSuite(
     [ValidateSet(660, 900)][int] $ObservationSeconds = 660,
     [string] $ExpectedPolicyVersion = 'rich-scale-original-v1',
     [switch] $DiagnosticOnly,
-    [switch] $PrepareCleanupAuthentication
+    [switch] $PrepareCleanupAuthentication,
+    [switch] $ShortBuildPath
 ) {
     $ErrorActionPreference = 'Stop'
     $root = Split-Path $PSScriptRoot -Parent
@@ -17,7 +18,12 @@ function Invoke-ScaleSuite(
     }
     $run = Join-Path $results ("run-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory $run -Force | Out-Null
-    $build = Join-Path $run 'build'
+    $build = if ($ShortBuildPath) {
+        # Keep the isolated build tree path short enough for Windows MAX_PATH in deep worktrees.
+        Join-Path $root ('.ci-results\b-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    } else {
+        Join-Path $run 'build'
+    }
     $ceilingSeconds = 660
     if ($Suite -ceq 'ui-scale') {
         $policy = Get-ApprovedTimingPolicy $ExpectedPolicyVersion

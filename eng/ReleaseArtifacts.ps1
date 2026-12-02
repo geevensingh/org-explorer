@@ -20,40 +20,80 @@ function Get-ReleaseInventory([string]$Directory) {
     })
 }
 
+function Assert-ReleaseMainQualificationProvenanceFields {
+    param(
+        [Parameter(Mandatory)]$Record,
+        [string]$ExpectedSourceSha = '',
+        [long]$ExpectedValidationRunId = 0,
+        [long]$ExpectedCiRunId = 0,
+        [string]$ErrorMessage = 'Main validation qualification provenance is invalid or tampered.'
+    )
+    $hasProp = {
+        param([string]$Name)
+        if ($Record -is [Collections.IDictionary]) { return $Record.Contains($Name) }
+        return ($Record.PSObject.Properties.Name -ccontains $Name)
+    }
+    $requiredProps = @(
+        'source', 'qualificationVersion', 'recordType', 'authority', 'workflowPath',
+        'validationRunId', 'validationRunAttempt', 'ciRunId', 'ciRunAttempt',
+        'ciContractVersion', 'ciHasReusedWorkers', 'higherTierGraphSelectionId', 'higherTierGraphJobId',
+        'cohortId', 'cohortSampleCount', 'cohortExtended', 'cohortTimingHealth', 'cohortComparisonState',
+        'cohortRecordPath', 'cohortRecordCommit', 'cohortRecordSha256',
+        'durableHistoryBranch', 'qualificationPath', 'qualificationCommit', 'qualificationPayloadSha256'
+    )
+    foreach ($prop in $requiredProps) {
+        if (!(& $hasProp $prop)) { throw $ErrorMessage }
+    }
+    if ($Record.source -cne 'main-validation' -or
+        $Record.qualificationVersion -cne 'main-qualification-v1' -or
+        $Record.recordType -cne 'main-qualification' -or
+        $Record.authority -cne 'trusted-main-push' -or
+        $Record.workflowPath -cne '.github/workflows/main-validation.yml' -or
+        [long]$Record.validationRunId -le 0 -or
+        ($ExpectedValidationRunId -gt 0 -and [long]$Record.validationRunId -ne $ExpectedValidationRunId) -or
+        [int]$Record.validationRunAttempt -lt 1 -or
+        [long]$Record.ciRunId -le 0 -or
+        ($ExpectedCiRunId -gt 0 -and [long]$Record.ciRunId -ne $ExpectedCiRunId) -or
+        [int]$Record.ciRunAttempt -lt 1 -or
+        $Record.ciContractVersion -cne 'ci-two-tier-v2' -or
+        $Record.ciHasReusedWorkers -isnot [bool] -or
+        $Record.higherTierGraphSelectionId -cne 'higher-tier-graph-v1' -or
+        [long]$Record.higherTierGraphJobId -le 0 -or
+        [string]::IsNullOrWhiteSpace([string]$Record.cohortId) -or
+        ([int]$Record.cohortSampleCount -notin @(3, 5)) -or
+        $Record.cohortExtended -isnot [bool] -or ([bool]$Record.cohortExtended -ne ([int]$Record.cohortSampleCount -eq 5)) -or
+        $Record.cohortTimingHealth -cnotin @('green', 'yellow', 'unbaselined', 'inconclusive') -or
+        $Record.cohortComparisonState -cnotin @('compared-green', 'compared-yellow', 'unbaselined', 'inconclusive') -or
+        [string]::IsNullOrWhiteSpace([string]$Record.cohortRecordPath) -or
+        $Record.cohortRecordCommit -cnotmatch '^[0-9a-f]{40}\z' -or
+        $Record.cohortRecordSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
+        $Record.durableHistoryBranch -cne 'ci-health-data' -or
+        [string]::IsNullOrWhiteSpace([string]$Record.qualificationPath) -or
+        $Record.qualificationCommit -cnotmatch '^[0-9a-f]{40}\z' -or
+        $Record.qualificationPayloadSha256 -cnotmatch '^[0-9a-f]{64}\z') {
+        throw $ErrorMessage
+    }
+    if ($ExpectedSourceSha) {
+        $expectedCohortId = "$ExpectedSourceSha-$($Record.validationRunId)-$($Record.validationRunAttempt)"
+        if ($Record.cohortId -cne $expectedCohortId -or
+            $Record.cohortRecordPath -cne "rich-scale-cohorts/$ExpectedSourceSha/$($Record.validationRunId)/$($Record.validationRunAttempt).json" -or
+            $Record.qualificationPath -cne "qualifications/$ExpectedSourceSha/$($Record.validationRunId)/$($Record.validationRunAttempt).json") {
+            throw $ErrorMessage
+        }
+    }
+}
+
 function Assert-ReleaseUpstreamQualificationProvenance($Provenance) {
     $hasUpstream = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('upstreamQualification') }
         else { $Provenance.PSObject.Properties.Name -ccontains 'upstreamQualification' }
     if (!$hasUpstream) { return }
     $uq = $Provenance.upstreamQualification
     if ($null -eq $uq) { throw 'Upstream qualification provenance cannot be null.' }
-    $expectedCohortId = "$($Provenance.sourceSha)-$($uq.validationRunId)-$($uq.validationRunAttempt)"
-    if ($uq.source -cne 'main-validation' -or
-        $uq.qualificationVersion -cne 'main-qualification-v1' -or
-        $uq.recordType -cne 'main-qualification' -or
-        $uq.authority -cne 'trusted-main-push' -or
-        $uq.workflowPath -cne '.github/workflows/main-validation.yml' -or
-        $uq.validationRunId -ne $Provenance.verificationRunId -or $uq.validationRunId -le 0 -or
-        $uq.validationRunAttempt -lt 1 -or
-        $uq.ciRunId -ne $Provenance.ciRunId -or $uq.ciRunId -le 0 -or
-        $uq.ciRunAttempt -lt 1 -or
-        $uq.ciContractVersion -cne 'ci-two-tier-v2' -or
-        $uq.ciHasReusedWorkers -isnot [bool] -or
-        $uq.higherTierGraphSelectionId -cne 'higher-tier-graph-v1' -or
-        $uq.higherTierGraphJobId -le 0 -or
-        $uq.cohortId -cne $expectedCohortId -or
-        $uq.cohortSampleCount -notin @(3, 5) -or
-        $uq.cohortExtended -isnot [bool] -or $uq.cohortExtended -ne ($uq.cohortSampleCount -eq 5) -or
-        $uq.cohortTimingHealth -cnotin @('green', 'yellow', 'unbaselined', 'inconclusive') -or
-        $uq.cohortComparisonState -cnotin @('compared-green', 'compared-yellow', 'unbaselined', 'inconclusive') -or
-        $uq.cohortRecordPath -cne "rich-scale-cohorts/$($Provenance.sourceSha)/$($uq.validationRunId)/$($uq.validationRunAttempt).json" -or
-        $uq.cohortRecordCommit -cnotmatch '^[0-9a-f]{40}\z' -or
-        $uq.cohortRecordSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
-        $uq.durableHistoryBranch -cne 'ci-health-data' -or
-        $uq.qualificationPath -cne "qualifications/$($Provenance.sourceSha)/$($uq.validationRunId)/$($uq.validationRunAttempt).json" -or
-        $uq.qualificationCommit -cnotmatch '^[0-9a-f]{40}\z' -or
-        $uq.qualificationPayloadSha256 -cnotmatch '^[0-9a-f]{64}\z') {
-        throw 'Upstream Main validation qualification provenance in release-provenance.json is invalid or tampered.'
-    }
+    Assert-ReleaseMainQualificationProvenanceFields -Record $uq `
+        -ExpectedSourceSha ([string]$Provenance.sourceSha) `
+        -ExpectedValidationRunId ([long]$Provenance.verificationRunId) `
+        -ExpectedCiRunId ([long]$Provenance.ciRunId) `
+        -ErrorMessage 'Upstream Main validation qualification provenance in release-provenance.json is invalid or tampered.'
 }
 
 function New-ReleaseProvenance($Plan, [string]$ReleaseDirectory, [long]$CiRunId, [long]$VerificationRunId, [Collections.IDictionary]$Qualification = $null) {
