@@ -1,3 +1,171 @@
+if (!(Get-Command Get-LaneHealthRecordTypes -ErrorAction SilentlyContinue) -or
+    !(Get-Variable -Name RichTypingVersions -Scope Script -ErrorAction SilentlyContinue)) {
+    . "$PSScriptRoot\LaneHealth.ps1"
+}
+if (!(Get-Command Assert-MainQualificationProof -ErrorAction SilentlyContinue)) {
+    . "$PSScriptRoot\MainValidation.ps1"
+}
+
+function Assert-ReleaseUpstreamQualification {
+    param(
+        [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ValidationRunId,
+        [Parameter(Mandatory)][ValidateRange(1, [int]::MaxValue)][int]$ValidationRunAttempt,
+        [string]$Candidate,
+        [Collections.IDictionary]$History,
+        [Collections.IDictionary]$CandidateRecord,
+        [string]$Repository = $ReleaseRepository,
+        [string]$GitDirectory,
+        [string]$SourceDirectory,
+        [string]$HistoryRemote = "https://github.com/$ReleaseRepository.git",
+        [string]$HistoryDirectory,
+        [switch]$AllowLocalFixture,
+        [scriptblock]$ReadApi
+    )
+    if ($Repository -cne $ReleaseRepository) {
+        throw "Product Release upstream qualification requires repository $ReleaseRepository, not $Repository."
+    }
+    if ($Candidate -and $Candidate -cnotmatch '^[0-9a-f]{40}\z') {
+        throw 'Product Release upstream qualification requires an exact 40-character candidate revision.'
+    }
+    if ($null -ne $CandidateRecord) {
+        if ($CandidateRecord.authority -cne 'trusted-main-push' -or
+            $CandidateRecord.recordType -cne 'main-qualification' -or
+            $CandidateRecord.authoritative -isnot [bool] -or !$CandidateRecord.authoritative -or
+            $CandidateRecord.productionQualified -isnot [bool] -or !$CandidateRecord.productionQualified) {
+            throw 'Diagnostic or non-authoritative validation records cannot satisfy Product Release qualification.'
+        }
+    }
+
+    $mvLatest = Invoke-MainValidationApi "repos/$Repository/actions/runs/$ValidationRunId" $false $ReadApi
+    $mvExact = Invoke-MainValidationApi "repos/$Repository/actions/runs/$ValidationRunId/attempts/$ValidationRunAttempt" $false $ReadApi
+    foreach ($check in @(@('latest', $mvLatest, $null), @('exact attempt', $mvExact, $ValidationRunAttempt))) {
+        $label = $check[0]; $run = $check[1]; $expectedAttempt = $check[2]
+        if (!$run -or $run.id -ne $ValidationRunId -or
+            ($null -ne $expectedAttempt -and $run.run_attempt -ne $expectedAttempt) -or
+            $run.path -cne $MainValidationWorkflowPath -or
+            $run.event -cne 'workflow_run' -or
+            !$run.Contains('head_branch') -or $run.head_branch -cne 'main' -or
+            $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
+            !$run.Contains('head_repository') -or $run.head_repository.full_name -cne $Repository -or
+            ($run.Contains('repository') -and $run.repository.full_name -cne $Repository)) {
+            throw "Product Release requires a completed, successful authoritative Main validation workflow_run on main ($label failed verification); lower-tier CI alone, PR, fork, nightly or manual runs cannot authorize publication."
+        }
+    }
+    if ($mvLatest.run_attempt -lt $ValidationRunAttempt) {
+        throw 'Main validation latest attempt metadata is inconsistent with the triggering attempt.'
+    }
+
+    $ownedHistoryDir = $null
+    try {
+        if ($null -eq $History) {
+            $targetDir = if ($HistoryDirectory) {
+                $HistoryDirectory
+            } else {
+                $ownedHistoryDir = Join-Path (Split-Path $PSScriptRoot -Parent) ('.artifacts\rq-' + [guid]::NewGuid().ToString('N').Substring(0, 10))
+                $ownedHistoryDir
+            }
+            $History = Open-HealthHistory $targetDir $HistoryRemote -AllowLocalFixture:$AllowLocalFixture -RecordTypes (Get-LaneHealthRecordTypes)
+        }
+
+        $matches = @($History.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'main-qualification' -and
+            $_.higherTierValidation -is [Collections.IDictionary] -and
+            $_.higherTierValidation.runId -ceq [string]$ValidationRunId -and
+            $_.higherTierValidation.runAttempt -ceq [string]$ValidationRunAttempt
+        })
+        if ($matches.Count -eq 0) {
+            throw "No durable authenticated Main validation qualification record exists on ci-health-data for run $ValidationRunId attempt $ValidationRunAttempt; workflow-green status alone cannot authorize Product Release."
+        }
+        if ($matches.Count -gt 1) {
+            throw "Multiple durable qualification records exist for Main validation run $ValidationRunId attempt $ValidationRunAttempt; ambiguous qualification cannot authorize Product Release."
+        }
+        $durable = $matches[0]
+        $resolvedCandidate = [string]$durable.revision
+        if ($Candidate -and $resolvedCandidate -cne $Candidate) {
+            throw "Durable Main validation qualification for run $ValidationRunId attempt $ValidationRunAttempt belongs to revision $resolvedCandidate, not requested candidate $Candidate."
+        }
+
+        $proofArgs = @{
+            ExpectedRevision = $resolvedCandidate
+            History = $History
+            ValidationRunId = $ValidationRunId
+            ValidationRunAttempt = $ValidationRunAttempt
+            Repository = $Repository
+        }
+        if ($null -ne $CandidateRecord) { $proofArgs.CandidateRecord = $CandidateRecord }
+        if ($GitDirectory) {
+            $proofArgs.GitDirectory = $GitDirectory
+        } elseif ($SourceDirectory) {
+            $dotGit = Join-Path $SourceDirectory '.git'
+            if (Test-Path -LiteralPath $dotGit -PathType Container) {
+                $proofArgs.GitDirectory = $dotGit
+            } else {
+                $resolvedGitDir = (& git -C $SourceDirectory rev-parse --absolute-git-dir 2>$null)
+                if ($LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($resolvedGitDir)) {
+                    $proofArgs.GitDirectory = $resolvedGitDir.Trim()
+                } else {
+                    $proofArgs.SourceDirectory = $SourceDirectory
+                }
+            }
+        }
+        if ($ReadApi) { $proofArgs.ReadApi = $ReadApi }
+        $proof = Assert-MainQualificationProof @proofArgs
+
+        if (!$proof -or $proof.recordType -cne 'main-qualification' -or
+            $proof.authority -cne 'trusted-main-push' -or
+            $proof.authoritative -isnot [bool] -or !$proof.authoritative -or
+            $proof.productionQualified -isnot [bool] -or !$proof.productionQualified -or
+            $proof.verdict -cne 'qualified' -or
+            $null -eq $proof.lowerTierCi -or
+            $proof.lowerTierCi.contractVersion -cne 'ci-two-tier-v2' -or
+            !$proof.lowerTierCi.accepted -or
+            $proof.higherTierGraph.outcome -cne 'success' -or
+            $proof.higherTierGraph.countedAsCohortSample -or
+            $proof.cohort.validation -cne 'success' -or
+            $proof.cohort.richScaleAcceptance -cne 'complete' -or
+            $proof.cohort.blocking) {
+            throw 'Upstream Main validation proof did not satisfy authoritative Product Release qualification requirements.'
+        }
+
+        $ciLatest = Invoke-MainValidationApi "repos/$Repository/actions/runs/$($proof.lowerTierCi.runId)" $false $ReadApi
+        if (!$ciLatest -or $ciLatest.run_attempt -lt [int]$proof.lowerTierCi.consumingAttempt) {
+            throw 'Lower-tier CI latest attempt metadata is inconsistent with the qualified consuming attempt.'
+        }
+
+        $qualPath = Get-MainQualificationPath $proof
+        $qualCommit = (Invoke-HealthGit $History.directory @('log', '-n', '1', '--format=%H', $History.tip, '--', $qualPath)).Trim()
+        if ($qualCommit -cnotmatch '^[0-9a-f]{40}\z') {
+            throw "Cannot resolve durable ci-health-data commit for qualification record $qualPath."
+        }
+
+        return [ordered]@{
+            qualification = $proof
+            candidate = $resolvedCandidate
+            ciRunId = [long]$proof.lowerTierCi.runId
+            ciRunAttempt = [int]$proof.lowerTierCi.consumingAttempt
+            validationRunId = [long]$proof.higherTierValidation.runId
+            validationRunAttempt = [int]$proof.higherTierValidation.runAttempt
+            qualificationVersion = $proof.qualificationVersion
+            qualificationPath = $qualPath
+            qualificationCommit = $qualCommit
+            qualificationPayloadSha256 = $proof.evidenceDigests.qualificationPayloadSha256
+            cohortId = $proof.cohort.cohortId
+            cohortSampleCount = [int]$proof.cohort.sampleCount
+            cohortExtended = [bool]$proof.cohort.extended
+            cohortTimingHealth = $proof.cohort.timingHealth
+            cohortComparisonState = $proof.cohort.comparisonState
+            cohortRecordPath = $proof.cohort.recordPath
+            cohortRecordCommit = $proof.cohort.recordCommit
+            cohortRecordSha256 = $proof.cohort.recordSha256
+            historyTip = $History.tip
+        }
+    } finally {
+        if ($ownedHistoryDir -and (Test-Path -LiteralPath $ownedHistoryDir)) {
+            Remove-Item -LiteralPath $ownedHistoryDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Assert-ReleaseVerification(
     [string]$PerformanceDirectory, [string]$UiScaleDirectory, [string]$Candidate, [DateTimeOffset]$StartedAt,
     [string]$ExpectedPolicyVersion,

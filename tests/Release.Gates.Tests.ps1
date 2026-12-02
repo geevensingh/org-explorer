@@ -5,6 +5,7 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot\..\eng\PerformanceSuite.ps1"
 . "$PSScriptRoot\..\eng\TimingPolicy.ps1"
 . "$PSScriptRoot\UiScaleUnionFixture.ps1"
+. "$PSScriptRoot\ReleaseQualificationFixture.ps1"
 $checks = 0
 function Rejects([scriptblock]$Action, [string]$Reason) {
     $rejected = $false
@@ -12,7 +13,7 @@ function Rejects([scriptblock]$Action, [string]$Reason) {
     if (!$rejected) { throw "Release accepted $Reason." }
     $script:checks++
 }
-$root = Join-Path $PSScriptRoot ("..\.ci-results\release-gates-" + [guid]::NewGuid().ToString('N'))
+$root = Join-Path $PSScriptRoot ("..\.ci-results\rg-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $candidate = 'a' * 40
 $month = [DateTimeOffset]::UtcNow.AddMonths(-1)
 $started = [DateTimeOffset]::new($month.Year, $month.Month, 23, 17, 0, 0, [TimeSpan]::Zero)
@@ -171,7 +172,227 @@ try {
             throw 'A later collection finding rewrote an earlier completed release gate.'
         }
     }
-    Write-Host "PASS: $checks fail-closed fresh exact-candidate release gate checks."
+
+    # --- Authoritative upstream Main validation qualification gate (Product Release) ---
+    $upRoot = Join-Path $root 'up'
+    $upSource = Join-Path $upRoot 's'
+    $upRemote = Join-Path $upRoot 'a.git'
+    New-Item -ItemType Directory -Path $upSource -Force | Out-Null
+    & git init --bare --quiet -b main $upRemote
+    & git clone --quiet -b main $upRemote $upSource 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        & git -C $upSource init --quiet -b main
+        & git -C $upSource remote add origin $upRemote
+    }
+    Write-TwoTierSourcePolicies $upSource
+    'initial product A' | Set-Content (Join-Path $upSource 'product-a.txt')
+    & git -C $upSource add --all
+    & git -C $upSource -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Candidate A'
+    $revA = (& git -C $upSource rev-parse HEAD).Trim()
+    'newer pending B' | Set-Content (Join-Path $upSource 'product-b.txt')
+    & git -C $upSource add --all
+    & git -C $upSource -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Candidate B'
+    $revB = (& git -C $upSource rev-parse HEAD).Trim()
+    'extended candidate C' | Set-Content (Join-Path $upSource 'product-c.txt')
+    & git -C $upSource add --all
+    & git -C $upSource -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Candidate C'
+    $revC = (& git -C $upSource rev-parse HEAD).Trim()
+    & git -C $upSource push --quiet origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Upstream fixture push failed.' }
+
+    # 1. Valid authoritative qualification for earlier commit A (retry-composed ci-two-tier-v2) while controller head_sha is newer commit B!
+    $qualA = Add-ReleaseQualificationToHistory -WorkRoot $upRoot -HistoryRemote $upRemote -Revision $revA `
+        -BootstrapRevision $revA -MainRevision $revB -ControllerHeadSha $revB `
+        -CiRunId 420 -CiConsumingAttempt 2 -WorkerProducerAttempts @(1, 2, 1, 1, 1, 1) `
+        -ValidationRunId 900 -ValidationRunAttempt 1
+
+    # 2. Valid 5-sample policy-extended yellow (nonblocking) qualification for candidate C (isolated remote)!
+    $upRemoteC = Join-Path $upRoot 'c.git'
+    & git init --bare --quiet -b main $upRemoteC
+    $qualC = Add-ReleaseQualificationToHistory -WorkRoot $upRoot -HistoryRemote $upRemoteC -Revision $revC `
+        -BootstrapRevision $revA -MainRevision $revC -ControllerHeadSha $revC `
+        -CiRunId 421 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
+        -ValidationRunId 901 -ValidationRunAttempt 1 -Extended
+
+    # 3. Workflow-green-only Main validation run (902/1) for B with NO durable qualification record on ci-health-data!
+    $greenOnlyB = @{
+        revision = $revB; ciRunId = 422; ciConsumingAttempt = 1; validationRunId = 902; validationRunAttempt = 1
+        ciLatest = $qualA.ciLatest.Clone(); ciExact = $qualA.ciExact.Clone(); ciJobs = $qualA.ciJobs
+        mvLatest = @{
+            id = 902; run_attempt = 1; head_sha = $revC; head_branch = 'main'; event = 'workflow_run'
+            path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'success'
+            repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+            head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+        }
+        mvExact = @{
+            id = 902; run_attempt = 1; head_sha = $revC; head_branch = 'main'; event = 'workflow_run'
+            path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'success'
+            repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+            head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+        }
+        mvJobs = $qualA.mvJobs
+        qualificationRecord = $qualA.qualificationRecord
+    }
+
+    # 4. Valid 3-sample nonblocking inconclusive comparison qualification for candidate B (isolated remote, run 903/1)!
+    $upRemoteInconclusive = Join-Path $upRoot 'i.git'
+    & git init --bare --quiet -b main $upRemoteInconclusive
+    $qualInconclusiveB = Add-ReleaseQualificationToHistory -WorkRoot $upRoot -HistoryRemote $upRemoteInconclusive -Revision $revB `
+        -BootstrapRevision $revA -MainRevision $revC -ControllerHeadSha $revC `
+        -CiRunId 423 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
+        -ValidationRunId 903 -ValidationRunAttempt 1 -Inconclusive
+
+    function New-UpstreamReadApi($State) {
+        return {
+            param($Endpoint, $Paginate)
+            if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$($State.ciRunId)") { return $State.ciLatest }
+            if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$($State.ciRunId)/attempts/$($State.ciConsumingAttempt)") { return $State.ciExact }
+            if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$($State.ciRunId)/attempts/$($State.ciConsumingAttempt)/jobs?per_page=100") {
+                return @(@{ total_count = $State.ciJobs.Count; jobs = $State.ciJobs })
+            }
+            if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$($State.validationRunId)") { return $State.mvLatest }
+            if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$($State.validationRunId)/attempts/$($State.validationRunAttempt)") { return $State.mvExact }
+            if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$($State.validationRunId)/attempts/$($State.validationRunAttempt)/jobs?per_page=100") {
+                return @(@{ total_count = $State.mvJobs.Count; jobs = $State.mvJobs })
+            }
+            throw "Unexpected upstream gate API call: $Endpoint"
+        }.GetNewClosure()
+    }
+
+    # Auto-resolve candidate A from run 900/1 via real bare ci-health-data remote even though controller head_sha is newer commit B!
+    $resolvedA = Assert-ReleaseUpstreamQualification -ValidationRunId 900 -ValidationRunAttempt 1 `
+        -SourceDirectory $upSource -HistoryRemote $upRemote -AllowLocalFixture -ReadApi (New-UpstreamReadApi $qualA)
+    if ($resolvedA.candidate -cne $revA -or $resolvedA.ciRunId -ne 420 -or $resolvedA.ciRunAttempt -ne 2 -or
+        $resolvedA.validationRunId -ne 900 -or $resolvedA.validationRunAttempt -ne 1 -or
+        !$resolvedA.qualification.lowerTierCi.hasReusedWorkers -or
+        $resolvedA.qualification.higherTierGraph.countedAsCohortSample -or
+        $resolvedA.cohortSampleCount -ne 3 -or $resolvedA.cohortExtended -or
+        $resolvedA.qualificationPayloadSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
+        $resolvedA.qualificationCommit -cnotmatch '^[0-9a-f]{40}\z') {
+        throw 'Upstream qualification gate lost retry-composed CI or durable provenance on valid candidate A.'
+    }
+    $checks++
+
+    $openedUpHistory = Open-HealthHistory (Join-Path $upRoot 'opened.git') $upRemote -AllowLocalFixture -RecordTypes (Get-LaneHealthRecordTypes)
+
+    # Explicit -Candidate matching durable qualification succeeds.
+    $explicitA = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+        -History $openedUpHistory -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualA)
+    if ($explicitA.qualificationPayloadSha256 -cne $resolvedA.qualificationPayloadSha256) {
+        throw 'Explicit candidate verification disagreed with auto-resolved qualification.'
+    }
+    $checks++
+
+    # Extended 5-sample nonblocking yellow qualification succeeds visibly.
+    $resolvedC = Assert-ReleaseUpstreamQualification -Candidate $revC -ValidationRunId 901 -ValidationRunAttempt 1 `
+        -HistoryRemote $upRemoteC -AllowLocalFixture -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualC)
+    if ($resolvedC.cohortSampleCount -ne 5 -or !$resolvedC.cohortExtended -or
+        $resolvedC.cohortTimingHealth -cne 'yellow' -or $resolvedC.cohortComparisonState -cne 'compared-yellow') {
+        throw 'Extended 5-sample nonblocking yellow qualification lost sample count or honest comparison state.'
+    }
+    $checks++
+
+    # Nonblocking inconclusive 3-sample qualification succeeds visibly without claiming reference eligibility.
+    $resolvedInconclusiveB = Assert-ReleaseUpstreamQualification -Candidate $revB -ValidationRunId 903 -ValidationRunAttempt 1 `
+        -HistoryRemote $upRemoteInconclusive -AllowLocalFixture -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualInconclusiveB)
+    if ($resolvedInconclusiveB.cohortSampleCount -ne 3 -or $resolvedInconclusiveB.cohortExtended -or
+        $resolvedInconclusiveB.cohortTimingHealth -cne 'inconclusive' -or $resolvedInconclusiveB.cohortComparisonState -cne 'inconclusive' -or
+        $resolvedInconclusiveB.qualification.referenceEligible) {
+        throw 'Nonblocking inconclusive qualification lost honest comparison state or falsely claimed reference eligibility.'
+    }
+    $checks++
+
+    # Fail closed: workflow-green-only without durable qualification record on ci-health-data!
+    Rejects {
+        $null = Assert-ReleaseUpstreamQualification -ValidationRunId 902 -ValidationRunAttempt 1 `
+            -History $openedUpHistory -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $greenOnlyB)
+    } 'workflow-green-only Main validation without durable ci-health-data qualification'
+
+    # Fail closed: candidate-supplied unauthenticated JSON (forged JSON differing from ci-health-data, or supplied for green-only B)!
+    $forgedA = $qualA.qualificationRecord | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+    $forgedA.issuedAt = '2026-12-01T11:59:59Z'
+    $forgedA.evidenceDigests.qualificationPayloadSha256 = Get-MainQualificationPayloadDigest $forgedA
+    Rejects {
+        $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+            -History $openedUpHistory -CandidateRecord $forgedA -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualA)
+    } 'forged candidate-supplied JSON differing from durable ci-health-data'
+    Rejects {
+        $null = Assert-ReleaseUpstreamQualification -Candidate $revB -ValidationRunId 902 -ValidationRunAttempt 1 `
+            -History $openedUpHistory -CandidateRecord $greenOnlyB.qualificationRecord -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $greenOnlyB)
+    } 'candidate-supplied unauthenticated JSON without durable ci-health-data backing'
+
+    # Fail closed: diagnostic nightly and manual proofs!
+    foreach ($diag in @(@('diagnostic-nightly', 'schedule'), @('diagnostic-manual', 'workflow_dispatch'))) {
+        $diagCol = $qualA.mvLatest.Clone(); $diagCol.event = $diag[1]
+        $diagRec = New-MainQualificationRecord -LowerTierCi $qualA.lowerTierCi -HigherTierGraph $qualA.higherTierGraph `
+            -CohortRecord $qualA.cohortRecord -CohortDecisionRecord $qualA.decisionRecord -CohortCommit $null `
+            -Collection $diagCol -ControllerRevision $revB -Authority $diag[0]
+        $diagState = $qualA.Clone(); $diagState.mvLatest = $diagCol; $diagState.mvExact = $diagCol.Clone()
+        Rejects {
+            $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+                -History $openedUpHistory -CandidateRecord $diagRec -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $diagState)
+        } "diagnostic $($diag[0]) record"
+        Rejects {
+            $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+                -History $openedUpHistory -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $diagState)
+        } "live $($diag[1]) Main validation event"
+    }
+
+    # Fail closed: mismatched/stale candidate revision!
+    Rejects {
+        $null = Assert-ReleaseUpstreamQualification -Candidate $revB -ValidationRunId 900 -ValidationRunAttempt 1 `
+            -History $openedUpHistory -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualA)
+    } 'stale/mismatched candidate revision for upstream validation run'
+
+    # Fail closed: CI alone, PR, fork, non-main branch, currently failing upstream CI/Main validation, failed graph job, unexpected sample 4!
+    foreach ($case in @(
+        @{ name = 'ci-workflow-alone'; mutate = { param($s) $s.mvLatest.path = '.github/workflows/ci.yml'; $s.mvExact.path = '.github/workflows/ci.yml'; $s.mvLatest.event = 'push'; $s.mvExact.event = 'push' } },
+        @{ name = 'pull-request-event'; mutate = { param($s) $s.mvLatest.event = 'pull_request'; $s.mvExact.event = 'pull_request' } },
+        @{ name = 'non-main-branch'; mutate = { param($s) $s.mvLatest.head_branch = 'feature'; $s.mvExact.head_branch = 'feature' } },
+        @{ name = 'fork-head-repository'; mutate = { param($s) $s.mvLatest.head_repository = @{ id = 99; full_name = 'attacker/org-explorer' }; $s.mvExact.head_repository = @{ id = 99; full_name = 'attacker/org-explorer' } } },
+        @{ name = 'main-validation-latest-failing'; mutate = { param($s) $s.mvLatest.run_attempt = 2; $s.mvLatest.conclusion = 'failure' } },
+        @{ name = 'main-validation-latest-running'; mutate = { param($s) $s.mvLatest.run_attempt = 2; $s.mvLatest.status = 'in_progress'; $s.mvLatest.conclusion = $null } },
+        @{ name = 'main-validation-graph-job-failed'; mutate = { param($s) $s.mvJobs[1].conclusion = 'failure' } },
+        @{ name = 'main-validation-unexpected-sample-4'; mutate = { param($s) $s.mvJobs += @{ id = 99401; name = 'rich-sample-4 / Non-UI cohort sample (4)'; status = 'completed'; conclusion = 'success' } } },
+        @{ name = 'lower-tier-ci-latest-failing'; mutate = { param($s) $s.ciLatest.run_attempt = 3; $s.ciLatest.conclusion = 'failure' } },
+        @{ name = 'lower-tier-ci-gate-job-failed'; mutate = { param($s) $s.ciJobs[6].conclusion = 'failure' } }
+    )) {
+        $mut = @{
+            ciRunId = $qualA.ciRunId; ciConsumingAttempt = $qualA.ciConsumingAttempt
+            validationRunId = $qualA.validationRunId; validationRunAttempt = $qualA.validationRunAttempt
+            ciLatest = $qualA.ciLatest.Clone(); ciExact = $qualA.ciExact.Clone()
+            ciJobs = @($qualA.ciJobs | ForEach-Object { $_.Clone() })
+            mvLatest = $qualA.mvLatest.Clone(); mvExact = $qualA.mvExact.Clone()
+            mvJobs = @($qualA.mvJobs | ForEach-Object { $_.Clone() })
+        }
+        & $case.mutate $mut
+        Rejects {
+            $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+                -History $openedUpHistory -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $mut)
+        } $case.name
+    }
+
+    # Fail closed: tampered cohort in ci-health-data behind qualification!
+    $tamperedRemote = Join-Path $upRoot 't.git'
+    Copy-Item -LiteralPath $upRemote -Destination $tamperedRemote -Recurse
+    $tTip = (& git "--git-dir=$tamperedRemote" rev-parse refs/heads/ci-health-data).Trim()
+    $cohortRel = "rich-scale-cohorts/$revA/900/1.json"
+    $tamperedCohort = ((& git "--git-dir=$tamperedRemote" show "${tTip}:$cohortRel") -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
+    $tamperedCohort.observedAt = '2026-12-01T10:20:09Z'
+    $tmpFile = Join-Path $upRoot 'tampered-cohort.json'
+    $tamperedCohort | ConvertTo-Json -Depth 40 | Set-Content -LiteralPath $tmpFile -Encoding utf8NoBOM
+    $null = & git "--git-dir=$tamperedRemote" read-tree $tTip
+    $tBlob = (& git "--git-dir=$tamperedRemote" hash-object -w $tmpFile).Trim()
+    $null = & git "--git-dir=$tamperedRemote" update-index --add --cacheinfo "100644,$tBlob,$cohortRel"
+    $tTree = (& git "--git-dir=$tamperedRemote" write-tree).Trim()
+    $tCommit = (& git "--git-dir=$tamperedRemote" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $tTree -p $tTip -m 'Tamper cohort').Trim()
+    $null = & git "--git-dir=$tamperedRemote" update-ref refs/heads/ci-health-data $tCommit $tTip
+    Rejects {
+        $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+            -SourceDirectory $upSource -HistoryRemote $tamperedRemote -AllowLocalFixture -ReadApi (New-UpstreamReadApi $qualA)
+    } 'tampered durable performance-cohort on ci-health-data'
+
+    Write-Host "PASS: $checks fail-closed release and upstream qualification gate checks."
 } finally {
     if (Test-Path $root) { Remove-Item $root -Recurse -Force }
 }

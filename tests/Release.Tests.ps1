@@ -48,8 +48,10 @@ try {
     Write-ReleasePlanSummary -Plan $plan -Path $summaryPath
     $summary = Get-Content -LiteralPath $summaryPath -Raw
     Assert ($summary.Contains('Release planned - publication pending') -and
+        $summary.Contains('Upstream Main validation qualification is authenticated') -and
+        !$summary.Contains('still requires successful scale verification') -and
         $summary.Contains('v0.1.0') -and $summary.Contains('None (first product release)') -and
-        $summary.Contains('not confirmation of a published release')) 'A first-release summary must distinguish planning from successful publication.'
+        $summary.Contains('not confirmation of a published release')) 'A first-release summary must reflect authenticated upstream qualification and distinguish planning from successful publication.'
     Remove-Item -LiteralPath $summaryPath
     $retryPlan = Get-ReleasePlan -Root $fixture -Candidate $first -ReservedVersions @('0.1.0', '0.1.1')
     Assert ($retryPlan.publish -and $retryPlan.version -ceq '0.1.2' -and !$retryPlan.lastSourceSha) 'Failed reserved tags must be skipped without becoming the successful comparison baseline or being overwritten.'
@@ -66,10 +68,21 @@ try {
         $summary.Contains('This is a successful no-op, not a publication failure.') -and
         $summary.Contains('No unpublished product effect.') -and
         $summary.Contains('**v0.1.0 remains the current app release.**') -and
-        $summary.Contains('Scale verification and publication were intentionally skipped.') -and
+        $summary.Contains('Upstream Main validation qualification succeeded for this candidate; product packaging and publication were intentionally skipped.') -and
+        !$summary.Contains('Scale verification and publication were intentionally skipped') -and
         $summary.Contains("/releases/tag/v0.1.0") -and $summary.Contains($first) -and
         $summary.Contains($docs) -and $summary.Contains('<code>README.md</code>') -and
-        !$summary.Contains('0.1.1')) 'A no-op summary must explain intentional skips and the actual baseline/candidate, without implying a new version was published.'
+        !$summary.Contains('0.1.1')) 'A no-op summary must confirm upstream qualification succeeded and explain intentional packaging/publication skip without implying qualification or scale verification was skipped.'
+    Remove-Item -LiteralPath $summaryPath
+    New-Item "$fixture\tests" -ItemType Directory -Force | Out-Null
+    'test only' | Set-Content "$fixture\tests\OnlyTest.Tests.ps1"
+    $testsOnly = Commit-Fixture 'Tests alone'
+    $testsOnlyPlan = Get-ReleasePlan -Root $fixture -Candidate $testsOnly -LastRelease $last
+    Assert (!$testsOnlyPlan.publish -and $testsOnlyPlan.changedPaths -ccontains 'tests/OnlyTest.Tests.ps1') 'Test-only qualified commits must remain explicit release no-ops.'
+    Write-ReleasePlanSummary -Plan $testsOnlyPlan -Path $summaryPath
+    $summary = Get-Content -LiteralPath $summaryPath -Raw
+    Assert ($summary.Contains('Upstream Main validation qualification succeeded for this candidate; product packaging and publication were intentionally skipped.') -and
+        !$summary.Contains('Scale verification and publication were intentionally skipped')) 'Test-only no-op summaries must not imply qualification was skipped.'
     Remove-Item -LiteralPath $summaryPath
     $docsPlan.changedPaths = @('docs/<img src=x onerror=alert(1)>`[help].md', 'docs/[guide](help).md', 'docs/`guide`.md')
     Write-ReleasePlanSummary -Plan $docsPlan -Path $summaryPath
@@ -115,6 +128,89 @@ try {
     'changed output help' | Set-Content "$fixture\docs\output-help.md"
     $candidate = Commit-Fixture 'Only output-linked shipped Markdown changes'
     Assert ((Get-ReleasePlan -Root $fixture -Candidate $candidate -LastRelease $last).publish) 'Output-copy items inherited by publish must count as shipped resources.'
+
+    # First-parent mainline ancestry ordering and strict anti-rollback.
+    $baselineL = $candidate
+    $lastL = @{ sourceSha = $baselineL; version = '0.1.5'; tag = 'v0.1.5' }
+    'qualified feature A' | Set-Content "$fixture\src\feature-a.txt"
+    $commitA = Commit-Fixture 'Qualified product commit A'
+    'pending or failed commit B' | Set-Content "$fixture\README.md"
+    $commitB = Commit-Fixture 'Pending or failed descendant B'
+
+    # Earlier qualified commit A remains eligible while descendant B is pending or failed on main.
+    $planAWhileBOnMain = Get-ReleasePlan -Root $fixture -Candidate $commitA -LastRelease $lastL -MainRevision $commitB
+    Assert ($planAWhileBOnMain.publish -and $planAWhileBOnMain.sourceSha -ceq $commitA -and
+        $planAWhileBOnMain.lastSourceSha -ceq $baselineL -and $planAWhileBOnMain.version -ceq '0.1.6' -and
+        ($planAWhileBOnMain.changedPaths -ccontains 'src/feature-a.txt') -and
+        !($planAWhileBOnMain.changedPaths -ccontains 'README.md')) 'Earlier qualified commit A must remain eligible while descendant B is pending or failed on main.'
+
+    # First release of earlier qualified commit A while main has moved to descendant B.
+    $firstPlanAWhileBOnMain = Get-ReleasePlan -Root $fixture -Candidate $commitA -MainRevision $commitB
+    Assert ($firstPlanAWhileBOnMain.publish -and $firstPlanAWhileBOnMain.sourceSha -ceq $commitA -and
+        !$firstPlanAWhileBOnMain.lastSourceSha) 'First release of an earlier qualified commit A must remain eligible while main moved to B.'
+
+    # Passing descendant B can publish after failed ancestor A without forcing A to rerun/pass (and carries A's product changes).
+    $planBAfterFailedA = Get-ReleasePlan -Root $fixture -Candidate $commitB -LastRelease $lastL -MainRevision $commitB
+    Assert ($planBAfterFailedA.publish -and $planBAfterFailedA.sourceSha -ceq $commitB -and
+        $planBAfterFailedA.lastSourceSha -ceq $baselineL -and
+        ($planBAfterFailedA.changedPaths -ccontains 'src/feature-a.txt') -and
+        ($planBAfterFailedA.changedPaths -ccontains 'README.md')) 'Passing descendant B must be eligible to publish after failed ancestor A without forcing A to pass first.'
+
+    # Anti-rollback: once newer descendant B is published, late-finishing older commit A MUST be refused.
+    $lastB = @{ sourceSha = $commitB; version = '0.1.6'; tag = 'v0.1.6' }
+    $rollbackErr = $null
+    try { $null = Get-ReleasePlan -Root $fixture -Candidate $commitA -LastRelease $lastB -MainRevision $commitB } catch { $rollbackErr = $_.Exception.Message }
+    Assert ($rollbackErr -match 'roll back') "Older commit A after already-published newer release B must be refused as anti-rollback; got: $rollbackErr"
+
+    # Replacing the exact already-published revision B MUST be refused.
+    Rejects { Get-ReleasePlan -Root $fixture -Candidate $commitB -LastRelease $lastB -MainRevision $commitB } 'Replacing an already-published product release with the same revision must fail closed.'
+    Rejects { Get-ReleasePlan -Root $fixture -Candidate $commitB -LastRelease $lastB } 'Re-planning the exact already-published revision without MainRevision must fail closed.'
+
+    # Side-parent (non-first-parent) commit merged into main must be refused as both candidate and baseline.
+    $treeB = (git -C $fixture rev-parse "$commitB^{tree}").Trim()
+    $sideCommit = (git -C $fixture -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $treeB -p $baselineL -m 'Side parent commit').Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Side commit creation failed.' }
+    $mergeM = (git -C $fixture -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $treeB -p $commitB -p $sideCommit -m 'Merge side branch').Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Merge commit creation failed.' }
+    $sideErr = $null
+    try { $null = Assert-ReleaseMainlineOrder -Root $fixture -Candidate $sideCommit -MainRevision $mergeM -LastRelease $lastL } catch { $sideErr = $_.Exception.Message }
+    Assert ($sideErr -match 'first-parent') "Side-parent commit must be refused off first-parent mainline; got: $sideErr"
+    $lastSide = @{ sourceSha = $sideCommit; version = '0.1.5'; tag = 'v0.1.5' }
+    $sideBaseErr = $null
+    try { $null = Assert-ReleaseMainlineOrder -Root $fixture -Candidate $mergeM -MainRevision $mergeM -LastRelease $lastSide } catch { $sideBaseErr = $_.Exception.Message }
+    Assert ($sideBaseErr -match 'first-parent') "Side-parent last release baseline must be refused; got: $sideBaseErr"
+
+    # Shallow checkout must fail closed on mainline ancestry check.
+    $shallowFixture = "$fixture-shallow"
+    try {
+        git clone --quiet --no-local --depth 1 $fixture $shallowFixture
+        if ($LASTEXITCODE -ne 0) { throw 'Shallow clone fixture failed.' }
+        $shallowErr = $null
+        try { $null = Assert-ReleaseMainlineOrder -Root $shallowFixture -Candidate $commitB -MainRevision $commitB } catch { $shallowErr = $_.Exception.Message }
+        Assert ($shallowErr -match 'shallow') "Shallow checkout must fail closed on mainline ancestry verification; got: $shallowErr"
+    } finally {
+        if (Test-Path $shallowFixture) { Remove-Item $shallowFixture -Recurse -Force }
+    }
+
+    # Main advancing on origin after checkout must fetch main cleanly without mutating HEAD or working tree.
+    $bareOrigin = "$fixture-origin.git"
+    $cloneAtA = "$fixture-clone-a"
+    try {
+        git init --bare --quiet -b main $bareOrigin
+        git -C $fixture push --quiet $bareOrigin "${commitA}:refs/heads/main"
+        if ($LASTEXITCODE -ne 0) { throw 'Push A to bare origin failed.' }
+        git clone --quiet -b main $bareOrigin $cloneAtA
+        if ($LASTEXITCODE -ne 0) { throw 'Clone A from bare origin failed.' }
+        git -C $fixture push --quiet $bareOrigin "${commitB}:refs/heads/main"
+        if ($LASTEXITCODE -ne 0) { throw 'Push B to bare origin failed.' }
+        $fetchedPlan = Get-ReleasePlan -Root $cloneAtA -Candidate $commitA -LastRelease $lastL -MainRevision $commitB
+        Assert ($fetchedPlan.publish -and $fetchedPlan.sourceSha -ceq $commitA -and
+            ((git -C $cloneAtA rev-parse HEAD).Trim() -ceq $commitA) -and
+            @(git -C $cloneAtA status --porcelain).Count -eq 0) 'Fetching newer origin/main for ancestry verification must keep checkout HEAD and working tree untouched.'
+    } finally {
+        if (Test-Path $cloneAtA) { Remove-Item $cloneAtA -Recurse -Force }
+        if (Test-Path $bareOrigin) { Remove-Item $bareOrigin -Recurse -Force }
+    }
     $key = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
     $wrongKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
     try {
