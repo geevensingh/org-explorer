@@ -495,9 +495,18 @@ internal static partial class Program
 
     private static void ExpandSection(AutomationElement window, string id)
     {
-        var expansion = (ExpandCollapsePattern)Find(window, id).GetCurrentPattern(ExpandCollapsePattern.Pattern);
-        if (expansion.Current.ExpandCollapseState != ExpandCollapseState.Expanded) expansion.Expand();
-        Await(() => expansion.Current.ExpandCollapseState == ExpandCollapseState.Expanded);
+        ControlReadiness.AwaitSectionExpansion(
+            () => (ExpandCollapsePattern)Find(window, id).GetCurrentPattern(ExpandCollapsePattern.Pattern),
+            expansion => expansion.Current.ExpandCollapseState == ExpandCollapseState.Expanded,
+            expansion =>
+            {
+                try { expansion.Expand(); }
+                catch (ElementNotAvailableException error)
+                {
+                    // Await may retry unavailable observations, never a refused action.
+                    throw new InvalidOperationException($"Actual UI section refused expansion: {id}", error);
+                }
+            }, Await);
     }
 
     private static void ExpandHistory(AutomationElement window) => ExpandSection(window, "HistoryAccess");

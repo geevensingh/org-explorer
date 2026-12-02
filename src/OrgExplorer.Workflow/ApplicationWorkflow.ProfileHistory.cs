@@ -117,11 +117,12 @@ public sealed partial class ApplicationWorkflow
         return history;
     }
 
-    private static Dictionary<string, FieldEvidence> CurrentEvidence(PersonHistory history)
+    private static Dictionary<string, FieldEvidence> CurrentEvidence(PersonHistory history, CancellationToken cancellationToken = default)
     {
         var current = new Dictionary<string, FieldEvidence>();
         foreach (var observation in history.Observations)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (current.TryGetValue(observation.Field, out var prior) &&
                 SameProfileValue(observation.Field, prior.Value, observation.Value) &&
                 observation.ObservedAt is { } observed && observed < (prior.ObservedAt ?? prior.RecordedAt))
@@ -142,13 +143,18 @@ public sealed partial class ApplicationWorkflow
                     "Review before Apply; this does not establish an exact effective date.");
     }
 
-    private static void ValidateProfileHistory(PersonHistory history, PersonProfile person)
+    private static void ValidateProfileHistory(PersonHistory history, PersonProfile person, CancellationToken cancellationToken = default)
     {
         if (history.Changes is null || history.Observations is null)
             throw new FormatException("Profile history requires changes and observations arrays.");
-        foreach (var evidence in history.Observations) ValidateEvidence(evidence);
+        foreach (var evidence in history.Observations)
+        {
+            ValidateEvidence(evidence);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
         foreach (var change in history.Changes)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (change is null) throw new FormatException("Profile history contains an invalid change.");
             ValidateEvidence(change.Evidence);
             if (change.PreviousEvidence is { } prior) ValidateEvidence(prior);
@@ -160,7 +166,7 @@ public sealed partial class ApplicationWorkflow
                     !SameProfileValue(change.Field, previous.Value, change.OldValue)))
                 throw new FormatException("Profile history change values do not match their evidence.");
         }
-        foreach (var evidence in CurrentEvidence(history).Values)
+        foreach (var evidence in CurrentEvidence(history, cancellationToken).Values)
             if (!SameProfileValue(evidence.Field, evidence.Value, ProfileValue(person, evidence.Field)))
                 throw new FormatException($"Profile history {person.Email}.{evidence.Field} does not match the current Profile.");
     }

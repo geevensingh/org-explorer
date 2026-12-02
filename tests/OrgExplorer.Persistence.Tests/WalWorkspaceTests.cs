@@ -227,6 +227,9 @@ public sealed class WalWorkspaceTests(ITestOutputHelper output) : IDisposable
             Assert.False(cold.Compatibility.SupportsNoteEdits);
             Assert.Contains("WAL", cold.Compatibility.Guidance);
             Assert.Contains("read-only", cold.Compatibility.Guidance);
+            Assert.Equal(WorkspaceOpeningOutcome.Ready, cold.Opening!.Outcome);
+            Assert.Equal(new[] { WorkspaceOpeningStep.Checking, WorkspaceOpeningStep.Reading,
+                WorkspaceOpeningStep.Preparing }, cold.Opening.CompletedSteps);
             if (independentRecoveryFault) Assert.True(cold.LocalSave.HasUnresolvedOutcome);
             else Assert.Contains("WAL", cold.LocalSave.Error);
             Assert.False(cold.ReconcileLocalSaves());

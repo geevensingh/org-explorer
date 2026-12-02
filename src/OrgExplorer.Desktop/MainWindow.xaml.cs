@@ -32,10 +32,16 @@ public partial class MainWindow : Window
 
     internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
         Action<string> writeClipboard, TimeProvider synchronizationClock)
+        : this(application, chooseWorkspaceFolder, writeClipboard, synchronizationClock, TimeProvider.System) { }
+
+    internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
+        Action<string> writeClipboard, TimeProvider synchronizationClock, TimeProvider openingClock)
     {
         this.chooseWorkspaceFolder = chooseWorkspaceFolder;
         this.writeClipboard = writeClipboard;
-        workflow = new(application, workspaceSettings, synchronizationTimeProvider: synchronizationClock);
+        this.openingClock = openingClock;
+        workflow = new(application, workspaceSettings, synchronizationTimeProvider: synchronizationClock,
+            openingTimeProvider: openingClock);
         InitializeComponent();
         InitializeProfileCopyFeedback();
         InitializeOperationalNotices();
@@ -69,6 +75,7 @@ public partial class MainWindow : Window
             else RefreshExternalWorkspace();
         });
         InitializeExit();
+        InitializeOpeningPresentation();
     }
     private static string? ChooseWorkspaceFolder(Window owner)
     {
@@ -133,9 +140,8 @@ public partial class MainWindow : Window
     }
     private async void OpenWorkspace(object sender, RoutedEventArgs e)
     {
+        if (workPending) return;
         if (chooseWorkspaceFolder(this) is not { } path) return;
-        SettingsPanel.Visibility = Visibility.Collapsed;
-        UpdateMainViews();
         await OpenWorkspaceAtPathAsync(path);
     }
 
@@ -323,6 +329,8 @@ public partial class MainWindow : Window
             if (OpenPerson(preparedContext.Person, navigation: false))
             {
                 pendingPeopleRevealEmail = prepared;
+                // Opening owns focus even when the restored row is realized later.
+                pendingPeopleRevealFocus = !openingViewPending;
                 presentContext = true;
             }
         }
@@ -554,7 +562,7 @@ public partial class MainWindow : Window
         System.Windows.Automation.AutomationProperties.SetItemStatus(OperationalNotice,
             $"Local save: {workflow.LocalSave.Phase}; outcome: {workflow.LocalSave.Outcome}");
         if (workflow.LocalSave.EditsPaused) WorkflowActivity.Text = workflow.LocalSave.Message;
-        else if (!workPending)
+        else if (!workPending && !openingViewPending)
             WorkflowActivity.Text = HasPreferredNameDraft || HasUnsavedRelationship || !workflow.CanSafelyClose
                 ? "Pending local edits — not yet saved" : "Ready";
         ShowSynchronizationStatus();
@@ -594,6 +602,7 @@ public partial class MainWindow : Window
 
     private void UpdateMainViews()
     {
+        ExplorerChrome.Visibility = openingViewPending ? Visibility.Collapsed : Visibility.Visible;
         var settingsOpen = SettingsPanel.Visibility == Visibility.Visible;
         ImportPanel.Visibility = !settingsOpen && workflow.IsImportOpen ? Visibility.Visible : Visibility.Collapsed;
         ExplorerPanel.Visibility = !settingsOpen && !workflow.IsImportOpen ? Visibility.Visible : Visibility.Collapsed;

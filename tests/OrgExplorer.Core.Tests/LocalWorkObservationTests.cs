@@ -105,6 +105,76 @@ public sealed class LocalWorkObservationTests
             id == "Email" ? new(id) : throw new InvalidOperationException("Must not query notes or startup.")));
     }
 
+    [Fact]
+    public void Settled_failed_manual_selection_with_actual_unavailable_notice_and_recovery_actions_can_close()
+    {
+        var snapshots = 0;
+        Assert.True(LocalWorkObservation.Observe(() => "Ready",
+            () => "Workspace could not be opened: Readable-file Workspaces are no longer supported.",
+            () => { snapshots++; return RecoveryControls(); }));
+        Assert.Equal(1, snapshots);
+    }
+
+    [Theory]
+    [InlineData("SettingsTitle", "missing")]
+    [InlineData("SettingsTitle", "offscreen")]
+    [InlineData("NoticeRecovery", "missing")]
+    [InlineData("NoticeRecovery", "offscreen")]
+    [InlineData("NoticeRecovery", "disabled")]
+    [InlineData("NoticeRetry", "missing")]
+    [InlineData("NoticeRetry", "offscreen")]
+    [InlineData("NoticeRetry", "disabled")]
+    public void Empty_recovery_requires_its_visible_Settings_and_usable_actual_actions(string id, string fault)
+    {
+        var controls = RecoveryControls().Where(control => control.Id != id || fault != "missing")
+            .Select(control => control.Id == id
+                ? control with { Offscreen = fault == "offscreen", Enabled = fault != "disabled" }
+                : control).ToArray();
+        if (fault == "missing")
+            Assert.Equal("Missing actual UI control: " + id, Assert.Throws<InvalidOperationException>(() =>
+                LocalWorkObservation.Observe(() => "Ready", () => "", () => controls)).Message);
+        else
+            Assert.False(LocalWorkObservation.Observe(() => "Ready", () => "", () => controls));
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("A previous Workspace could not be reopened.", false)]
+    [InlineData("Pending workspace operation", false)]
+    [InlineData("Workspace unavailable. Showing last validated information, if any.", true)]
+    public void Settings_and_old_startup_feedback_alone_are_not_a_purposeful_idle_recovery(string summary, bool offscreen)
+    {
+        var controls = RecoveryControls().Select(control => control.Id == "NoticeSummary"
+            ? control with { Name = summary, Offscreen = offscreen } : control).ToArray();
+        Assert.Throws<InvalidOperationException>(() =>
+            LocalWorkObservation.Observe(() => "Ready", () => "", () => controls));
+    }
+
+    [Fact]
+    public void Recovery_is_reobserved_and_cannot_bypass_a_current_Persons_pending_or_missing_note_surfaces()
+    {
+        IReadOnlyList<LocalWorkObservation.Control> controls = RecoveryControls();
+        var snapshots = 0;
+        bool Poll() => LocalWorkObservation.Observe(() => "Ready", () => "",
+            () => { snapshots++; return controls; });
+        Assert.True(Poll());
+        controls = [.. RecoveryControls(), new("Email", "owner@example.com"),
+            new("PersonNotesSurface", Feedback: "Pending private writing"), new("TeamNotesSurface")];
+        Assert.False(Poll());
+        controls = [.. RecoveryControls(), new("Email", "owner@example.com"), new("PersonNotesSurface")];
+        Assert.Throws<InvalidOperationException>(() => Poll());
+        Assert.Equal(3, snapshots);
+    }
+
+    private static IReadOnlyList<LocalWorkObservation.Control> RecoveryControls() =>
+    [
+        new("SettingsTitle", "Settings"),
+        new("NoticeSummary", "Workspace unavailable. Showing last validated information, if any.\n" +
+            "Workspace could not be opened: Readable-file Workspaces are no longer supported."),
+        new("NoticeRecovery", "Settings", Enabled: true),
+        new("NoticeRetry", "Retry", Enabled: true)
+    ];
+
     [Theory]
     [InlineData("Person", "PersonNotesSurface")]
     [InlineData("Team", "PersonNotesSurface,TeamNotesSurface")]

@@ -2,6 +2,9 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static class ControlReadiness
 {
+    internal static bool IsApplicationWindow(Func<string, bool> containsControl, bool allowOpening = false) =>
+        containsControl("OpenSettings") || allowOpening && containsControl("WorkspaceOpening");
+
     internal sealed record ImportApplication(bool ApplyEnabled, bool PreviewEnabled);
 
     internal static void AwaitAppliedImport(Func<ImportApplication> observe, Func<bool> durableChange,
@@ -21,11 +24,29 @@ internal static class ControlReadiness
         return identity.Email ?? "";
     }
 
+    internal static bool HasObservedPersonIdentity(Func<PersonIdentity> observe, Action<Func<bool>> awaitState) =>
+        !string.IsNullOrEmpty(AwaitControl(observe, _ => true, awaitState).Email);
+
     internal static TPattern AwaitExpandedPattern<TPattern>(Action expand, Func<TPattern> find,
         Action<Func<bool>> awaitState) where TPattern : class
     {
         expand();
         return AwaitControl(find, pattern => pattern is not null, awaitState);
+    }
+
+    internal static void AwaitSectionExpansion<TPattern>(Func<TPattern> find, Func<TPattern, bool> isExpanded,
+        Action<TPattern> expand, Action<Func<bool>> awaitState)
+    {
+        var requested = false;
+        awaitState(() =>
+        {
+            var pattern = find();
+            var expanded = isExpanded(pattern);
+            if (requested || expanded) return expanded;
+            requested = true;
+            expand(pattern);
+            return false;
+        });
     }
 
     internal static TControl AwaitControl<TControl>(Func<TControl> find, Func<TControl, bool> isReady,

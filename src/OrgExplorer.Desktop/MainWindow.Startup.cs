@@ -12,6 +12,7 @@ public partial class MainWindow
     private string? startupRestorePath;
     private string? startupRestoreError;
     private (string Path, WorkspaceOpenMode Mode)? failedWorkspaceOpen;
+    private bool workspaceOpenCancelled;
 
     private async Task RestoreStartupWorkspaceAsync()
     {
@@ -20,6 +21,7 @@ public partial class MainWindow
         {
             var opened = false;
             string? failure = null;
+            if (updateWorkspace is not null) BeginOpeningView(updateWorkspace, WorkspaceOpenMode.ExistingOnly);
             try
             {
                 await RunWorkflowAsync(() =>
@@ -42,6 +44,7 @@ public partial class MainWindow
             {
                 ShowWorkspaceOpenOutcome(updateWorkspace, WorkspaceOpenMode.ExistingOnly, opened, failure);
                 PresentWorkspaceOpen();
+                EndOpeningView();
                 return;
             }
         }
@@ -56,6 +59,7 @@ public partial class MainWindow
 
     private async Task OpenWorkspaceAtPathAsync(string path, WorkspaceOpenMode mode = WorkspaceOpenMode.OpenOrCreate)
     {
+        if (workPending) return;
         if (updateHandoffPending)
         {
             ShowNavigationBlocked("Workspace opening waits while the safe update handoff is in progress.");
@@ -66,37 +70,79 @@ public partial class MainWindow
         {
             StatusText.Text = error.Message;
             ShowWorkspaceOpenOutcome(path, mode, false, error.Message);
+            if (openingViewPending) EndOpeningView();
+            else UpdateMainViews();
             return;
         }
+        SettingsPanel.Visibility = Visibility.Collapsed;
+        UpdateMainViews();
         if (!TryLeaveLocalEdits()) return;
-        var opened = await RunWorkflowAsync(() => mode == WorkspaceOpenMode.ExistingOnly
-            ? workspaceSettings.RestoreWorkspace(workflow, path)
-            : workspaceSettings.OpenWorkspace(workflow, path, mode), "Opening Workspace...");
-        if (!opened && (workflow.LastWorkspaceOpenWasRejected || workflow.ProfileEdit is not null))
+        var previousSettings = SettingsPanel.Visibility;
+        BeginOpeningView(path, mode);
+        try
         {
-            ShowStatus();
-            return;
+            var opened = await RunWorkflowAsync(() => mode == WorkspaceOpenMode.ExistingOnly
+                ? workspaceSettings.RestoreWorkspace(workflow, path)
+                : workspaceSettings.OpenWorkspace(workflow, path, mode), "Opening Workspace...");
+            if (!opened && (workflow.LastWorkspaceOpenWasRejected || workflow.ProfileEdit is not null))
+            {
+                SettingsPanel.Visibility = previousSettings;
+                ShowStatus();
+                return;
+            }
+            ShowWorkspaceOpenOutcome(path, mode, opened);
+            PresentWorkspaceOpen();
         }
-        ShowWorkspaceOpenOutcome(path, mode, opened);
-        PresentWorkspaceOpen();
+        finally { EndOpeningView(); }
     }
 
     private void ShowWorkspaceOpenOutcome(string path, WorkspaceOpenMode mode, bool opened, string? failure = null)
     {
         failedWorkspaceOpen = opened ? null : (path, mode);
+        workspaceOpenCancelled = !opened && failure is null &&
+            workflow.Opening is { Outcome: WorkspaceOpeningOutcome.Cancelled } cancelled &&
+            cancelled.Path == path && cancelled.Mode == mode;
         if (opened)
         {
             startupRestorePath = null;
             startupRestoreError = null;
+            WorkspaceOpeningFailureEvidence.Text = "";
         }
-        else if (mode == WorkspaceOpenMode.ExistingOnly)
+        else if (workspaceOpenCancelled)
+        {
+            var created = workflow.Opening!.CreatedWorkspace;
+            if (created) failedWorkspaceOpen = (path, WorkspaceOpenMode.ExistingOnly);
+            startupRestorePath = path;
+            startupRestoreError = $"Opening cancelled: {Path.GetFileName(Path.TrimEndingDirectorySeparator(path))}\n" +
+                $"Location: {path}\n" + (created
+                    ? "A new Workspace was created and saved at this location before cancellation stopped opening. " +
+                        "It has been kept, not deleted or rolled back. "
+                    : "") + "Open this Workspace again when ready. " +
+                "The remembered Workspace is unchanged. No previous Workspace was automatically reopened.";
+            WorkspaceOpeningFailureEvidence.Text = "";
+            SettingsPanel.Visibility = Visibility.Visible;
+            SettingsScroll.ScrollToTop();
+        }
+        else
         {
             startupRestorePath = path;
-            startupRestoreError = $"The previous Workspace could not be reopened: {path}\n" +
-                (failure ?? workflow.Status) + "\nRetry when it is available, or choose another folder. No replacement Workspace was created.";
+            var attempt = failure is null && workflow.Opening is { Outcome: WorkspaceOpeningOutcome.Failed } failed &&
+                failed.Path == path && failed.Mode == mode ? failed : null;
+            var heading = mode == WorkspaceOpenMode.ExistingOnly
+                ? "The previous Workspace could not be reopened" : "Workspace could not be opened";
+            startupRestoreError = $"{heading}: {System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(path))}\n" +
+                $"Location: {path}\n" + (failure ?? attempt?.FailureReason ?? workflow.Status) +
+                "\nFailed step: " + (attempt is null ? "Before Workspace opening" : WorkspaceOpening.Describe(attempt.Step)) +
+                "\nRetry this location, or choose another Workspace. No previous Workspace was automatically reopened.";
+            WorkspaceOpeningFailureEvidence.Text = attempt is null ? failure ?? workflow.Status
+                : workflow.OpeningPresentation!.Diagnostics + "\n\n" + attempt.TechnicalDetails;
+            WorkspaceOpeningFailureDetails.IsExpanded = false;
+            SettingsPanel.Visibility = Visibility.Visible;
+            SettingsScroll.ScrollToTop();
         }
         ShowWorkspaceStartup();
         ShowOperationalNotice();
+        if (!opened && !openingViewPending) FocusSettingsOpen();
     }
 
     private void ShowWorkspaceStartup()
@@ -107,27 +153,30 @@ public partial class MainWindow
             .Where(text => !string.IsNullOrEmpty(text)));
         WorkspaceStartupPanel.Visibility = WorkspaceStartupStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         RetryStartupWorkspaceButton.Visibility = startupRestorePath is null ? Visibility.Collapsed : Visibility.Visible;
+        RetryStartupWorkspaceButton.Content = workspaceOpenCancelled ? "Open again" : "Retry";
+        WorkspaceOpeningFailureDetails.Visibility = failedWorkspaceOpen is null || workspaceOpenCancelled
+            ? Visibility.Collapsed : Visibility.Visible;
+        RetryStartupWorkspaceButton.IsEnabled = ChooseAnotherWorkspaceButton.IsEnabled =
+            !workPending && !openingViewPending && !updateHandoffPending && workflow.LocalSave.OutstandingRequests == 0;
     }
 
     private async void RetryStartupWorkspace(object sender, RoutedEventArgs e)
     {
-        if (startupRestorePath is { } path) await OpenWorkspaceAtPathAsync(path, WorkspaceOpenMode.ExistingOnly);
+        if (!RetryStartupWorkspaceButton.IsEnabled) return;
+        if (failedWorkspaceOpen is { } failed) await OpenWorkspaceAtPathAsync(failed.Path, failed.Mode);
     }
 
     private async void CreateLocalSqliteWorkspace(object sender, RoutedEventArgs e)
     {
-        if (CreateLocalSqliteWorkspaceButton.Visibility != Visibility.Visible || workPending) return;
+        if (CreateLocalSqliteWorkspaceButton.Visibility != Visibility.Visible || workPending || openingViewPending) return;
         var path = Path.Combine(SettingsDirectory, "LocalWorkspaces", Guid.NewGuid().ToString("D"));
-        SettingsPanel.Visibility = Visibility.Collapsed;
-        UpdateMainViews();
         await OpenWorkspaceAtPathAsync(path);
     }
 
     private async void ChooseAnotherWorkspace(object sender, RoutedEventArgs e)
     {
+        if (workPending || openingViewPending || updateHandoffPending) return;
         if (chooseWorkspaceFolder(this) is not { } path) return;
-        SettingsPanel.Visibility = Visibility.Collapsed;
-        UpdateMainViews();
         await OpenWorkspaceAtPathAsync(path);
     }
 }

@@ -6,7 +6,7 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static class LocalWorkObservation
 {
-    internal sealed record Control(string Id, string Name = "", string Feedback = "", bool Offscreen = false);
+    internal sealed record Control(string Id, string Name = "", string Feedback = "", bool Offscreen = false, bool Enabled = false);
     internal sealed record ProfileSaveHold(string OwnerEmail, string Activity, bool WriterHeld, string Status = "");
     internal sealed record OwnedProcessIdentity(int ProcessId, string ExecutableSha256);
 
@@ -70,9 +70,16 @@ internal static class LocalWorkObservation
         var email = find("Email");
         if (email is null)
         {
-            if (Required("WorkspaceStart").Offscreen)
-                throw new InvalidOperationException("Startup has neither a Person identity nor a purposeful starting view.");
-            return true;
+            var start = find("WorkspaceStart");
+            if (start is { Offscreen: false }) return true;
+            var notice = find("NoticeSummary");
+            if (notice is { Offscreen: false } &&
+                notice.Name.StartsWith("Workspace unavailable.", StringComparison.Ordinal))
+                return !Required("SettingsTitle").Offscreen &&
+                    Required("NoticeRecovery") is { Offscreen: false, Enabled: true } &&
+                    Required("NoticeRetry") is { Offscreen: false, Enabled: true };
+            if (start is null) throw new InvalidOperationException("Missing actual UI control: WorkspaceStart");
+            throw new InvalidOperationException("Startup has neither a Person identity nor a purposeful starting view.");
         }
         return email.Name.Length == 0 ||
             !Required("PersonNotesSurface").Feedback.StartsWith("Pending", StringComparison.Ordinal) &&
