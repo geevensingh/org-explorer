@@ -2,6 +2,7 @@
 . "$PSScriptRoot\FilesystemHealth.ps1"
 . "$PSScriptRoot\RichScaleCohort.ps1"
 . "$PSScriptRoot\TimingReferences.ps1"
+. "$PSScriptRoot\MainValidation.ps1"
 
 $NonUiCohortPhases = @('fixture', 'fixture-export', 'load', 'navigation-100', 'profile-100', 'search-current',
     'search-history', 'favorite-save', 'note-save', 'profile-save', 'validated-preview', 'validated-apply',
@@ -374,6 +375,7 @@ function Get-NonUiCohortRecordTypes {
         }
     }
     foreach ($entry in (Get-TimingReferenceRecordTypes).GetEnumerator()) { $types[$entry.Key] = $entry.Value }
+    foreach ($entry in (Get-MainQualificationRecordTypes).GetEnumerator()) { $types[$entry.Key] = $entry.Value }
     return $types
 }
 

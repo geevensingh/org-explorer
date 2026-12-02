@@ -21,6 +21,7 @@ param(
     [switch]$PublishPlan,
     [switch]$PublishDecision,
     [switch]$Publish,
+    [string]$TerminalControllerJob,
     [string]$HistoryRemote = 'https://github.com/geevensingh/org-explorer.git',
     [string]$SourceGitDirectory
 )
@@ -154,12 +155,13 @@ if ($Stage -ceq 'Plan') {
 $collection = Invoke-HealthApi "actions/runs/$CohortRunId/attempts/$CohortRunAttempt"
 if ($collection.id -ne $CohortRunId -or $collection.run_attempt -ne $CohortRunAttempt -or
     $collection.head_repository.full_name -cne $FilesystemHealthRepository -or
-    (!$Pilot -and ($collection.event -cne 'workflow_run' -or $collection.path -cne '.github/workflows/non-ui-cohorts.yml')) -or
+    (!$Pilot -and ($collection.event -cne 'workflow_run' -or $collection.path -cnotin @('.github/workflows/non-ui-cohorts.yml', '.github/workflows/main-validation.yml'))) -or
     ($Pilot -and ($collection.event -cne 'workflow_dispatch' -or $collection.path -cne '.github/workflows/scale-verification.yml'))) {
     throw 'Only the authenticated trusted collection workflow or explicit read-only pilot can collect samples.'
 }
 if ($Pilot -and $collection.head_sha -cne $Revision) { throw 'A pilot must execute its explicitly selected trusted controller revision, never arbitrary candidate code.' }
-if ($Publish -and $collection.status -cne 'completed') { throw 'An in-progress cohort cannot seal immutable authoritative history.' }
+$terminalControllerSealing = $Publish -and $TerminalControllerJob -and $collection.path -ceq '.github/workflows/main-validation.yml' -and $collection.status -ceq 'in_progress'
+if ($Publish -and $collection.status -cne 'completed' -and !$terminalControllerSealing) { throw 'An in-progress cohort cannot seal immutable authoritative history.' }
 $cohortId = "$Revision-$CohortRunId-$CohortRunAttempt"
 $sourcePolicyVersion = $null
 if ($ApprovedPolicyVersion) {
@@ -187,6 +189,13 @@ if ($ApprovedPolicyVersion) {
 }
 $pages = Invoke-HealthApi "actions/runs/$CohortRunId/attempts/$CohortRunAttempt/jobs?per_page=100" @('--paginate', '--slurp')
 $jobs = @($pages | ForEach-Object { $_.jobs })
+if ($terminalControllerSealing) {
+    $terminalMatches = @($jobs | Where-Object { $_.name -ceq $TerminalControllerJob })
+    $unfinishedOthers = @($jobs | Where-Object { $_.name -cne $TerminalControllerJob -and $_.status -cne 'completed' })
+    if ($terminalMatches.Count -ne 1 -or $unfinishedOthers.Count -ne 0) {
+        throw 'An in-progress cohort cannot seal immutable authoritative history while measurement jobs remain unfinished.'
+    }
+}
 $pages = Invoke-HealthApi "actions/runs/$CohortRunId/artifacts?per_page=100" @('--paginate', '--slurp')
 $artifacts = @($pages | ForEach-Object { $_.artifacts })
 $requestedSamples = $ExpectedSamples
