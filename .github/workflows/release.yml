@@ -6,6 +6,10 @@ on:
     types: [completed]
     branches: [main]
   schedule:
+    # Periodic pending-qualification sweep on main so queued main-push drains publish reliably
+    # even when GITHUB_TOKEN-initiated queue-drain runs do not trigger downstream workflow_run.
+    - cron: '*/30 * * * *'
+    # Daily metadata-only renewal check on main.
     - cron: '17 9 * * *'
 
 permissions:
@@ -19,11 +23,15 @@ concurrency:
 jobs:
   plan:
     if: >-
-      contains(fromJSON('["workflow_run","workflow_dispatch"]'), github.event.workflow_run.event) &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.repository == 'geevensingh/org-explorer' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_branch == 'main'
+      github.repository == 'geevensingh/org-explorer' && (
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.event == 'workflow_run' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_branch == 'main') ||
+        (github.event_name == 'schedule' &&
+         github.ref == 'refs/heads/main')
+      )
     runs-on: windows-latest
     timeout-minutes: 5
     outputs:
@@ -32,6 +40,8 @@ jobs:
       candidate: ${{ steps.plan.outputs.candidate }}
       ci-run-id: ${{ steps.plan.outputs.ci-run-id }}
       ci-run-attempt: ${{ steps.plan.outputs.ci-run-attempt }}
+      validation-run-id: ${{ steps.plan.outputs.validation-run-id }}
+      validation-run-attempt: ${{ steps.plan.outputs.validation-run-attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,9 +52,15 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
           VALIDATION_RUN_ID: ${{ github.event.workflow_run.id }}
           VALIDATION_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-        run: .\eng\Invoke-Release.ps1 -Mode Plan -ValidationRunId ([long]$env:VALIDATION_RUN_ID) -ValidationRunAttempt ([int]$env:VALIDATION_RUN_ATTEMPT)
+        run: |
+          if ($env:EVENT_NAME -ceq 'workflow_run') {
+            .\eng\Invoke-Release.ps1 -Mode Plan -ValidationRunId ([long]$env:VALIDATION_RUN_ID) -ValidationRunAttempt ([int]$env:VALIDATION_RUN_ATTEMPT)
+          } else {
+            .\eng\Invoke-Release.ps1 -Mode Plan
+          }
 
   publish:
     needs: [plan]
@@ -69,15 +85,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE: ${{ needs.plan.outputs.candidate }}
-          VALIDATION_RUN_ID: ${{ github.event.workflow_run.id }}
-          VALIDATION_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          VALIDATION_RUN_ID: ${{ needs.plan.outputs.validation-run-id }}
+          VALIDATION_RUN_ATTEMPT: ${{ needs.plan.outputs.validation-run-attempt }}
           EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
           ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8: ${{ secrets.ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 }}
           ORG_EXPLORER_UPDATE_KEY_ID: ${{ vars.ORG_EXPLORER_UPDATE_KEY_ID }}
         run: .\eng\Invoke-Release.ps1 -Mode Publish -Candidate $env:CANDIDATE -ValidationRunId ([long]$env:VALIDATION_RUN_ID) -ValidationRunAttempt ([int]$env:VALIDATION_RUN_ATTEMPT) -ExpectedVersion $env:EXPECTED_VERSION
 
   renewal-plan:
-    if: ${{ github.event_name == 'schedule' && github.repository == 'geevensingh/org-explorer' && github.ref == 'refs/heads/main' }}
+    needs: [plan, publish]
+    if: >-
+      always() &&
+      github.event_name == 'schedule' &&
+      github.event.schedule == '17 9 * * *' &&
+      github.repository == 'geevensingh/org-explorer' &&
+      github.ref == 'refs/heads/main' &&
+      (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.publish != 'true'))
     runs-on: windows-latest
     timeout-minutes: 5
     outputs:

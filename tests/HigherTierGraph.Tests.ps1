@@ -275,6 +275,57 @@ public class ReportingImportTests {
         $originalReportText | Set-Content -LiteralPath $runReportPath
     }
     Write-Host 'PASS: source-authenticated higher-tier graph runner and suite validator enforce exact tier/selection bindings.'
+
+        # 5. Regression check: Run-HigherTierGraph.ps1 must delegate isolated short build paths to ScaleRunner.ps1
+        #    (no raw Remove-Item inside -Verify that bypasses Write-ScaleCleanupFailure or masks test failures).
+        $runnerSource = Get-Content -LiteralPath (Join-Path $root 'eng\Run-HigherTierGraph.ps1') -Raw
+        Assert ($runnerSource.Contains('-ShortBuildPath') -and !$runnerSource.Contains('Remove-Item')) `
+            'Run-HigherTierGraph.ps1 must use Invoke-ScaleSuite -ShortBuildPath instead of raw Remove-Item cleanup inside -Verify.'
+
+        if ($IsWindows) {
+            $cleanupDir = Join-Path $work 'short-build-cleanup'
+            $held = @{ file = $null; path = $null; build = $null }
+            try {
+                $caught = $null
+                try {
+                    Invoke-ScaleSuite -Suite 'higher-tier-graph' -Label 'Higher-tier graph cleanup contract' `
+                        -ResultsDirectory $cleanupDir -Selection @{} -ShortBuildPath -Verify {
+                            param($run, $build)
+                            $held.build = $build
+                            Assert ($build -cmatch '\\\.ci-results\\b-[0-9a-f]{8}\z') `
+                                "Expected short build path under .ci-results\b-<8hex>, got: $build"
+                            New-Item -ItemType Directory -Path $build -Force | Out-Null
+                            $held.path = Join-Path $build 'locked-artifact.bin'
+                            [IO.File]::WriteAllText($held.path, 'Held owned build file for cleanup contract regression.')
+                            $held.file = [IO.FileStream]::new($held.path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                            throw 'Simulated higher-tier graph test failure'
+                        }
+                } catch { $caught = $_.Exception.Message }
+                Assert ($null -ne $caught -and $caught.Contains('Simulated higher-tier graph test failure') -and
+                    $caught.Contains('locked-artifact.bin')) `
+                    "Short-build cleanup failure masked the original test failure or lost cleanup refusal: $caught"
+                $cleanupStatus = Get-Content -LiteralPath (Join-Path $cleanupDir 'result.json') -Raw | ConvertFrom-Json
+                $cleanupRunDir = Join-Path $cleanupDir $cleanupStatus.runDirectory
+                $cleanupObsPath = Join-Path $cleanupRunDir 'cleanup-failure.json'
+                Assert (Test-Path -LiteralPath $cleanupObsPath -PathType Leaf) `
+                    'Short-build cleanup failure bypassed Write-ScaleCleanupFailure and did not write cleanup-failure.json.'
+                $cleanupObs = Get-Content -LiteralPath $cleanupObsPath -Raw | ConvertFrom-Json
+                Assert ($cleanupStatus.outcome -ceq 'failure' -and
+                    $cleanupStatus.failure.Contains('Simulated higher-tier graph test failure') -and
+                    $cleanupStatus.failure.Contains('locked-artifact.bin') -and
+                    $cleanupObs.outcome -ceq 'failure' -and
+                    $cleanupObs.path -ceq $held.path -and
+                    $cleanupObs.ownerQuery.operation -ceq 'inventory' -and
+                    $cleanupObs.ownerQuery.error -eq 0) `
+                    'Short-build cleanup failure observation lost path, owner query, or non-masking test failure details.'
+            } finally {
+                if ($null -ne $held.file) { $held.file.Dispose() }
+                if ($held.build -and (Test-Path -LiteralPath $held.build)) {
+                    Remove-Item -LiteralPath $held.build -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            Write-Host 'PASS: Run-HigherTierGraph.ps1 uses ScaleRunner.ps1 -ShortBuildPath cleanup-failure contract without masking failures.'
+        }
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force
 }

@@ -26,7 +26,7 @@ $selection = @{
 
 Invoke-ScaleSuite -Suite 'higher-tier-graph' -Label 'Higher-tier graph correctness' `
     -ResultsDirectory $ResultsDirectory -ExpectedRevision $ExpectedRevision `
-    -Selection $selection -Verify {
+    -ShortBuildPath -Selection $selection -Verify {
         param($run, $build)
         $acceptanceVersion = Get-SourceCiAcceptanceVersion -Revision $state.revision -SourceDirectory $root
         if (!$acceptanceVersion) {
@@ -43,16 +43,8 @@ Invoke-ScaleSuite -Suite 'higher-tier-graph' -Label 'Higher-tier graph correctne
         $selection.requiredTests = @($policy.higherTierGraphTests)
         try { $selection.configuration = Get-HigherTierGraphConfiguration }
         catch { $selection.configurationErrors += "Higher-tier graph configuration unavailable: $($_.Exception.Message)" }
-        # Keep the isolated build tree path short enough for Windows MAX_PATH in deep worktrees.
-        $graphBuild = Join-Path $root ('.ci-results\b-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-        try {
-            Invoke-ScaleProcess restore dotnet @('restore', '--artifacts-path', $graphBuild,
-                'tests\OrgExplorer.Core.Tests', '--locked-mode')
-            Invoke-ScaleProcess test dotnet @('test', '--artifacts-path', $graphBuild,
-                'tests\OrgExplorer.Core.Tests', '-c', 'Release', '--no-restore',
-                '--filter', $policy.higherTierGraphSelector, '--logger', 'trx', '--results-directory', $run)
-            $null = Assert-HigherTierGraphResults -Directory $run
-        } finally {
-            if (Test-Path -LiteralPath $graphBuild) { Remove-Item -LiteralPath $graphBuild -Recurse -Force }
-        }
+        Invoke-ScaleDotnet restore @('restore', 'tests\OrgExplorer.Core.Tests', '--locked-mode')
+        Invoke-ScaleDotnet test @('test', 'tests\OrgExplorer.Core.Tests', '-c', 'Release', '--no-restore',
+            '--filter', $policy.higherTierGraphSelector, '--logger', 'trx', '--results-directory', $run)
+        $null = Assert-HigherTierGraphResults -Directory $run
     }

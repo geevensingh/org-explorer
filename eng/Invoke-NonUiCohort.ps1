@@ -21,6 +21,7 @@ param(
     [switch]$PublishPlan,
     [switch]$PublishDecision,
     [switch]$Publish,
+    [switch]$SuppressReferencePromotion,
     [switch]$AllowQueuedMainDispatch,
     [ValidateSet('', 'diagnostic-nightly', 'diagnostic-manual')][string]$DiagnosticMode = '',
     [string]$DiagnosticDecisionPath,
@@ -191,9 +192,17 @@ if ($Stage -ceq 'Plan') {
 $collection = Invoke-HealthApi "actions/runs/$CohortRunId/attempts/$CohortRunAttempt"
 if ($isDiagnostic) {
     $diagAllowedEvents = if ($DiagnosticMode -ceq 'diagnostic-nightly') { @('schedule', 'workflow_dispatch') } else { @('workflow_dispatch') }
+    $diagPathOk = $collection.path -ceq '.github/workflows/main-validation.yml'
+    if (!$diagPathOk -and $DiagnosticMode -ceq 'diagnostic-manual' -and $collection.path -ceq '.github/workflows/ci.yml' -and
+        $collection.event -ceq 'workflow_dispatch' -and $collection.Contains('referenced_workflows')) {
+        $diagPrefix = "$FilesystemHealthRepository/.github/workflows/main-validation-diagnostic.yml@"
+        $diagPathOk = @($collection.referenced_workflows | Where-Object {
+            $_.Contains('path') -and $_.path -is [string] -and $_.path.StartsWith($diagPrefix, [StringComparison]::Ordinal)
+        }).Count -ge 1
+    }
     if ($collection.id -ne $CohortRunId -or $collection.run_attempt -ne $CohortRunAttempt -or
         $collection.head_repository.full_name -cne $FilesystemHealthRepository -or
-        $collection.path -cne '.github/workflows/main-validation.yml' -or
+        !$diagPathOk -or
         $collection.event -cnotin $diagAllowedEvents) {
         throw 'Diagnostic cohort evaluation requires an authenticated Main validation schedule or workflow_dispatch attempt.'
     }
@@ -477,7 +486,13 @@ if ($null -ne $historyError) { $publication = 'blocked: history read failed' }
 elseif ($Publish) {
     try {
         $publication = Publish-HealthRecord $history $record
-        if ($ApprovedPolicyVersion) { $publication += "; " + (Publish-TimingReference $history $record $publication) }
+        if ($ApprovedPolicyVersion) {
+            if ($SuppressReferencePromotion) {
+                $publication += '; retained: canonical reference promotion suppressed by upstream validation failure'
+            } else {
+                $publication += '; ' + (Publish-TimingReference $history $record $publication)
+            }
+        }
     }
     catch { $publicationError = $_; $publication = "FAILED: $($_.Exception.Message)" }
 } elseif ($PublishDecision) {

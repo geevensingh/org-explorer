@@ -90,7 +90,7 @@ function Assert-RenewalOriginalQualificationProvenance {
             !(Test-ReleaseProperty $oq 'referenceEligible') -or $oq.referenceEligible -isnot [bool] -or $oq.referenceEligible -or
             !(Test-ReleaseProperty $oq 'recordType') -or $oq.recordType -cne 'diagnostic-validation' -or
             !(Test-ReleaseProperty $oq 'authority') -or $oq.authority -cnotin @('diagnostic-nightly', 'diagnostic-manual') -or
-            !(Test-ReleaseProperty $oq 'workflowPath') -or $oq.workflowPath -cne '.github/workflows/main-validation.yml' -or
+            !(Test-ReleaseProperty $oq 'workflowPath') -or $oq.workflowPath -cnotin @('.github/workflows/main-validation.yml', '.github/workflows/ci.yml') -or
             !(Test-ReleaseProperty $oq 'validationRunId') -or [long]$oq.validationRunId -le 0 -or
             !(Test-ReleaseProperty $oq 'validationRunAttempt') -or [int]$oq.validationRunAttempt -lt 1 -or
             !(Test-ReleaseProperty $oq 'cohortId') -or [string]::IsNullOrWhiteSpace([string]$oq.cohortId) -or
@@ -107,33 +107,11 @@ function Assert-RenewalOriginalQualificationProvenance {
     }
 
     if ($source -ceq 'main-validation') {
-        if (!$oq.durableHistoryUsed -or
-            !(Test-ReleaseProperty $oq 'qualificationVersion') -or $oq.qualificationVersion -cne 'main-qualification-v1' -or
-            !(Test-ReleaseProperty $oq 'recordType') -or $oq.recordType -cne 'main-qualification' -or
-            !(Test-ReleaseProperty $oq 'authority') -or $oq.authority -cne 'trusted-main-push' -or
-            !(Test-ReleaseProperty $oq 'workflowPath') -or $oq.workflowPath -cne '.github/workflows/main-validation.yml' -or
-            !(Test-ReleaseProperty $oq 'validationRunId') -or [long]$oq.validationRunId -le 0 -or
-            !(Test-ReleaseProperty $oq 'validationRunAttempt') -or [int]$oq.validationRunAttempt -lt 1 -or
-            !(Test-ReleaseProperty $oq 'ciRunId') -or [long]$oq.ciRunId -le 0 -or
-            !(Test-ReleaseProperty $oq 'ciRunAttempt') -or [int]$oq.ciRunAttempt -lt 1 -or
-            !(Test-ReleaseProperty $oq 'ciContractVersion') -or $oq.ciContractVersion -cne 'ci-two-tier-v2' -or
-            !(Test-ReleaseProperty $oq 'ciHasReusedWorkers') -or $oq.ciHasReusedWorkers -isnot [bool] -or
-            !(Test-ReleaseProperty $oq 'higherTierGraphSelectionId') -or $oq.higherTierGraphSelectionId -cne 'higher-tier-graph-v1' -or
-            !(Test-ReleaseProperty $oq 'higherTierGraphJobId') -or [long]$oq.higherTierGraphJobId -le 0 -or
-            !(Test-ReleaseProperty $oq 'cohortId') -or [string]::IsNullOrWhiteSpace([string]$oq.cohortId) -or
-            !(Test-ReleaseProperty $oq 'cohortSampleCount') -or ([int]$oq.cohortSampleCount -notin @(3, 5)) -or
-            !(Test-ReleaseProperty $oq 'cohortExtended') -or $oq.cohortExtended -isnot [bool] -or ([bool]$oq.cohortExtended -ne ([int]$oq.cohortSampleCount -eq 5)) -or
-            !(Test-ReleaseProperty $oq 'cohortTimingHealth') -or $oq.cohortTimingHealth -cnotin @('green', 'yellow', 'unbaselined', 'inconclusive') -or
-            !(Test-ReleaseProperty $oq 'cohortComparisonState') -or $oq.cohortComparisonState -cnotin @('compared-green', 'compared-yellow', 'unbaselined', 'inconclusive') -or
-            !(Test-ReleaseProperty $oq 'cohortRecordPath') -or [string]::IsNullOrWhiteSpace([string]$oq.cohortRecordPath) -or
-            !(Test-ReleaseProperty $oq 'cohortRecordCommit') -or $oq.cohortRecordCommit -cnotmatch '^[0-9a-f]{40}\z' -or
-            !(Test-ReleaseProperty $oq 'cohortRecordSha256') -or $oq.cohortRecordSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
-            !(Test-ReleaseProperty $oq 'durableHistoryBranch') -or $oq.durableHistoryBranch -cne 'ci-health-data' -or
-            !(Test-ReleaseProperty $oq 'qualificationPath') -or [string]::IsNullOrWhiteSpace([string]$oq.qualificationPath) -or
-            !(Test-ReleaseProperty $oq 'qualificationCommit') -or $oq.qualificationCommit -cnotmatch '^[0-9a-f]{40}\z' -or
-            !(Test-ReleaseProperty $oq 'qualificationPayloadSha256') -or $oq.qualificationPayloadSha256 -cnotmatch '^[0-9a-f]{64}\z') {
+        if (!$oq.durableHistoryUsed) {
             throw 'Post-cutover main-validation originalQualification provenance in renewal is incomplete or tampered.'
         }
+        Assert-ReleaseMainQualificationProvenanceFields -Record $oq `
+            -ErrorMessage 'Post-cutover main-validation originalQualification provenance in renewal is incomplete or tampered.'
         if ($null -ne $Product) {
             if (!(Test-ReleaseProperty $Product 'upstreamQualification')) {
                 throw 'Pre-cutover historical release cannot be relabelled as a Main validation qualification.'

@@ -47,7 +47,8 @@ jobs:
          github.event.workflow_run.conclusion == 'success') ||
         (github.event_name == 'schedule' &&
          github.ref == 'refs/heads/main') ||
-        github.event_name == 'workflow_dispatch'
+        (github.event_name == 'workflow_dispatch' &&
+         github.ref == 'refs/heads/main')
       )
     runs-on: windows-latest
     timeout-minutes: 5
@@ -354,3 +355,20 @@ jobs:
           CONTROLLER_SHA: ${{ github.workflow_sha }}
         run: |
           .\eng\Invoke-MainValidation.ps1 -Stage Release -ClaimSeq ([int]$env:CLAIM_SEQ) -QualifyStepOutcome $env:QUALIFY_OUTCOME -ControllerRevision $env:CONTROLLER_SHA -ValidationRunId ([long]$env:GITHUB_RUN_ID) -ValidationRunAttempt ([int]$env:GITHUB_RUN_ATTEMPT) -WorkingDirectory .ci-results\main-validation-release -DispatchNext
+
+  diagnostic:
+    name: Diagnostic validation
+    if: >-
+      github.repository == 'geevensingh/org-explorer' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref != 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/main-validation-diagnostic.yml
+    with:
+      mode: ${{ inputs.mode || 'diagnostic-manual' }}
+      target_ref: ${{ inputs.target_ref }}
+      revision: ${{ inputs.revision }}

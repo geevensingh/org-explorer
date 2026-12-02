@@ -738,6 +738,49 @@ function Resolve-MainValidationQueueStaleClaim {
     }
 }
 
+function Get-LiveDiagnosticMainValidationRun {
+    param(
+        [long]$CurrentRunId = 0,
+        [string]$Repository = $FilesystemHealthRepository,
+        [scriptblock]$ReadApi
+    )
+    $runsEndpoint = "repos/$Repository/actions/workflows/main-validation.yml/runs?status=in_progress&per_page=100"
+    $response = if ($ReadApi) {
+        & $ReadApi $runsEndpoint $false
+    } else {
+        Invoke-HealthApi 'actions/workflows/main-validation.yml/runs?status=in_progress&per_page=100'
+    }
+    $runs = if ($response -and $response.Contains('workflow_runs')) { @($response.workflow_runs) } else { @() }
+    $cohortJobPattern = '(^| / )(Higher-tier graph correctness|Non-UI cohort sample \([1-9][0-9]*\)|Rich cohort (prefix|tail|union) \([1-9][0-9]*\)|decision-diagnostic|qualify-diagnostic|Main validation diagnostic qualification)$'
+    foreach ($run in $runs) {
+        if (!$run -or !$run.Contains('id') -or ($CurrentRunId -gt 0 -and [long]$run.id -eq $CurrentRunId)) { continue }
+        if ($run.status -cne 'in_progress' -or $run.event -cne 'workflow_dispatch') { continue }
+        if ($run.Contains('head_branch') -and $run.head_branch -ceq 'main') { continue }
+        $runId = [long]$run.id
+        $runAttempt = if ($run.Contains('run_attempt') -and [int]$run.run_attempt -gt 0) { [int]$run.run_attempt } else { 1 }
+        $jobsEndpoint = "repos/$Repository/actions/runs/$runId/attempts/$runAttempt/jobs?per_page=100"
+        $jobPages = if ($ReadApi) {
+            & $ReadApi $jobsEndpoint $true
+        } else {
+            Invoke-HealthApi "actions/runs/$runId/attempts/$runAttempt/jobs?per_page=100" @('--paginate', '--slurp')
+        }
+        $jobs = @($jobPages | ForEach-Object { $_.jobs })
+        $activeCohortJobs = @($jobs | Where-Object {
+            $_.name -cmatch $cohortJobPattern -and $_.conclusion -cne 'skipped'
+        })
+        if ($activeCohortJobs.Count -gt 0) {
+            return [ordered]@{
+                runId = [string]$runId
+                runAttempt = [string]$runAttempt
+                headBranch = if ($run.Contains('head_branch')) { [string]$run.head_branch } else { '' }
+                headSha = if ($run.Contains('head_sha')) { [string]$run.head_sha } else { '' }
+                activeJob = [string]$activeCohortJobs[0].name
+            }
+        }
+    }
+    return $null
+}
+
 function Invoke-MainValidationQueueDispatch {
     param(
         [Parameter(Mandatory)][Collections.IDictionary]$History,

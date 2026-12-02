@@ -106,6 +106,10 @@ try {
             'queue-status',
             'target_ref:',
             'revision:',
+            "github.event_name == 'workflow_dispatch' &&",
+            "github.ref == 'refs/heads/main'",
+            "github.ref != 'refs/heads/main'",
+            'uses: ./.github/workflows/main-validation-diagnostic.yml',
             'candidate_revision:',
             'claim_seq:',
             'queue_state:',
@@ -117,7 +121,28 @@ try {
             '-DispatchNext',
             'actions: write'
         )) {
-            Assert ($wfText.Contains($required)) "main-validation.yml missing required #195 queue/diagnostic contract: $required"
+            Assert ($wfText.Contains($required)) "main-validation.yml missing required #195/#3 queue/trust-boundary contract: $required"
+        }
+        $planBlock = [regex]::Match($wfText, '(?ms)^  plan:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+        Assert ($planBlock -and $planBlock.Contains("github.ref == 'refs/heads/main'")) `
+            'main-validation.yml trusted plan job (contents: write / actions: write) must require refs/heads/main on workflow_dispatch.'
+        $diagCallerBlock = [regex]::Match($wfText, '(?ms)^  diagnostic:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+        Assert ($diagCallerBlock -and $diagCallerBlock.Contains("github.ref != 'refs/heads/main'") -and
+            !$diagCallerBlock.Contains('contents: write') -and !$diagCallerBlock.Contains('actions: write') -and
+            $diagCallerBlock.Contains('uses: ./.github/workflows/main-validation-diagnostic.yml')) `
+            'main-validation.yml non-main diagnostic job must delegate read-only to main-validation-diagnostic.yml without write credentials.'
+        $diagWfPath = Join-Path $root '.github\workflows\main-validation-diagnostic.yml'
+        Assert (Test-Path -LiteralPath $diagWfPath -PathType Leaf) 'Missing strictly read-only .github/workflows/main-validation-diagnostic.yml workflow.'
+        $diagWfText = Get-Content -LiteralPath $diagWfPath -Raw
+        Assert ($diagWfText -notmatch 'contents:\s*write' -and $diagWfText -notmatch 'actions:\s*write' -and
+            $diagWfText -notmatch '(?m)^  (push|pull_request|schedule|workflow_run|workflow_dispatch):') `
+            'main-validation-diagnostic.yml must be strictly workflow_call with ZERO contents: write or actions: write anywhere.'
+        foreach ($diagReq in @(
+            'workflow_call:', 'plan-diagnostic:', 'decision-diagnostic:', 'qualify-diagnostic:',
+            'Main validation diagnostic qualification', 'Run-HigherTierGraph.ps1',
+            'uses: ./.github/workflows/rich-cohort-sample.yml'
+        )) {
+            Assert ($diagWfText.Contains($diagReq)) "main-validation-diagnostic.yml missing required contract: $diagReq"
         }
         if ($wfText -match '(?m)^  (pull_request|push):' -or
             $wfText -match '(?m)^\s+paths(?:-ignore)?:' -or
@@ -532,6 +557,7 @@ try {
         remote = $remote3
         ciRuns = @{}
         mvRuns = @{}
+        liveRuns = @()
         evidenceById = @{}
         evidenceByName = @{}
         dispatches = [Collections.Generic.List[object]]::new()
@@ -582,6 +608,9 @@ try {
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/git/blobs/(?<sha>[0-9a-f]{40})$') {
             $text = (& git "--git-dir=$($global:MvQueueE2e.remote)" cat-file blob $Matches.sha) -join "`n"
             @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) } | ConvertTo-Json; return
+        }
+        if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/workflows/main-validation\.yml/runs\?status=in_progress(&per_page=100)?$') {
+            @{ total_count = @($global:MvQueueE2e.liveRuns).Count; workflow_runs = @($global:MvQueueE2e.liveRuns) } | ConvertTo-Json -Depth 15; return
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs/(?<id>[0-9]+)/attempts/(?<att>[0-9]+)/jobs\?per_page=100$') {
             $k = "$($Matches.id)-$($Matches.att)"
@@ -653,17 +682,24 @@ try {
         Assert ($pNightly.collect -eq $false -and $pNightly.queueState -ceq 'deferred-behind-main' -and $pNightly.authority -ceq 'diagnostic-nightly') `
             'Nightly diagnostic preempted or overlapped active main-push cohort.'
 
-        # Read-only manual diagnostic on feature branch arrives while main is active -> refuses to overlap AND writes ZERO commits to ci-health-data!
+        # Read-only manual diagnostic on feature branch arrives while main is active -> FAILS EXPLICITLY (non-zero exit),
+        # writes visible busy summary, AND writes ZERO commits to ci-health-data (Spec #c3)!
         $tipBeforeBranchDiag = (& git "--git-dir=$remote3" rev-parse refs/heads/ci-health-data).Trim()
-        & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_dispatch -DispatchMode diagnostic-manual `
-            -Authority diagnostic-manual -ControllerRef 'refs/heads/feature/diag' -TargetRef 'feature/diag' `
-            -ValidationRunId 3005 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's3-plan-branch-busy') `
-            -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remote3 -SourceGitDirectory $remote3
+        $branchBusyErr = $null
+        try {
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_dispatch -DispatchMode diagnostic-manual `
+                -Authority diagnostic-manual -ControllerRef 'refs/heads/feature/diag' -TargetRef 'feature/diag' `
+                -ValidationRunId 3005 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's3-plan-branch-busy') `
+                -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remote3 -SourceGitDirectory $remote3
+        } catch { $branchBusyErr = $_.Exception.Message }
         $tipAfterBranchDiag = (& git "--git-dir=$remote3" rev-parse refs/heads/ci-health-data).Trim()
         $pBranchBusy = Get-Content (Join-Path $fixture 's3-plan-branch-busy\plan.json') -Raw | ConvertFrom-Json -AsHashtable
-        Assert ($pBranchBusy.collect -eq $false -and $pBranchBusy.queueState -ceq 'deferred-behind-main' -and
+        $sBranchBusy = Get-Content (Join-Path $fixture 's3-plan-branch-busy\summary.md') -Raw
+        Assert ($null -ne $branchBusyErr -and $branchBusyErr -match 'never overlap|preempt|active|pending' -and
+            $pBranchBusy.collect -eq $false -and $pBranchBusy.queueState -ceq 'deferred-behind-main' -and
+            $sBranchBusy -match 'never overlap|preempt' -and
             $tipAfterBranchDiag -ceq $tipBeforeBranchDiag) `
-            'Read-only feature-branch diagnostic preempted main or mutated ci-health-data.'
+            "Read-only feature-branch diagnostic must fail explicitly with visible summary and zero ci-health-data writes when main is busy (err=$branchBusyErr)."
 
         # Release A -> dispatches queue-drain -> queue-drain claims B (mainline order, ahead of C and nightly)!
         & "$root\eng\Invoke-MainValidation.ps1" -Stage Release -ClaimSeq 1 -Disposition qualified `
@@ -768,7 +804,7 @@ try {
                 }
             }
         }
-        function Add-FullQueueGraphAndControllers([string]$Revision, [long]$ValRunId) {
+        function Add-FullQueueGraphAndControllers([string]$Revision, [long]$ValRunId, [switch]$DiagnosticReadOnly, [string]$JobPrefix = '') {
             $entry = $global:MvQueueE2e.mvRuns["$ValRunId-1"]
             $dir = Join-Path $fixture "q3-htg-$ValRunId"
             $inv = [guid]::NewGuid().ToString('N'); $runDir = Join-Path $dir "run-$inv"
@@ -794,11 +830,15 @@ try {
             $artId = [int]($ValRunId * 1000 + 5); $artName = "higher-tier-graph-$Revision-$ValRunId-1"
             $global:MvQueueE2e.evidenceById[[string]$artId] = $dir
             $global:MvQueueE2e.evidenceByName[$artName] = $dir
+            $planName = if ($DiagnosticReadOnly) { "${JobPrefix}plan-diagnostic" } else { 'plan' }
+            $graphName = if ($DiagnosticReadOnly) { "${JobPrefix}Higher-tier graph correctness" } else { 'Higher-tier graph correctness' }
+            $decName = if ($DiagnosticReadOnly) { "${JobPrefix}decision-diagnostic" } else { 'decision' }
+            $qualName = if ($DiagnosticReadOnly) { "${JobPrefix}Main validation diagnostic qualification" } else { 'Main validation qualification' }
             $entry.jobs += @(
-                @{ id = [int]($ValRunId * 1000 + 1); name = 'plan'; status = 'completed'; conclusion = 'success'; steps = @() },
-                @{ id = [int]($ValRunId * 1000 + 2); runner_id = [int]($ValRunId * 1000 + 502); name = 'Higher-tier graph correctness'; status = 'completed'; conclusion = 'success'; steps = @() },
-                @{ id = [int]($ValRunId * 1000 + 3); name = 'decision'; status = 'completed'; conclusion = 'success'; steps = @() },
-                @{ id = [int]($ValRunId * 1000 + 4); name = 'Main validation qualification'; status = 'in_progress'; conclusion = $null; steps = @() }
+                @{ id = [int]($ValRunId * 1000 + 1); name = $planName; status = 'completed'; conclusion = 'success'; steps = @() },
+                @{ id = [int]($ValRunId * 1000 + 2); runner_id = [int]($ValRunId * 1000 + 502); name = $graphName; status = 'completed'; conclusion = 'success'; steps = @() },
+                @{ id = [int]($ValRunId * 1000 + 3); name = $decName; status = 'completed'; conclusion = 'success'; steps = @() },
+                @{ id = [int]($ValRunId * 1000 + 4); name = $qualName; status = 'in_progress'; conclusion = $null; steps = @() }
             )
             $entry.artifacts += @{
                 id = $artId; name = $artName; expired = $false; size_in_bytes = 4096
@@ -918,7 +958,7 @@ try {
             $pMan.authority -ceq 'diagnostic-manual' -and $null -eq $pMan.claimSeq) `
             'Manual branch diagnostic did not plan feature/diag in read-only mode.'
 
-        Add-FullQueueGraphAndControllers -Revision $revF -ValRunId 3008
+        Add-FullQueueGraphAndControllers -Revision $revF -ValRunId 3008 -DiagnosticReadOnly -JobPrefix 'Diagnostic validation / '
         foreach ($n in 1..3) { Add-FullQueueSample -Revision $revF -ValRunId 3008 -Number $n }
         $decDirM = Join-Path $fixture 's3-manual-dec'
         & "$root\eng\Invoke-MainValidation.ps1" -Stage Decision -Authority diagnostic-manual `
@@ -966,7 +1006,185 @@ try {
                 -ValidationRunId 3008 -ValidationRunAttempt 1 -GitDirectory $remoteIdle
         } 'diagnostic-manual validation record for authoritative production qualification'
 
-        Write-Host "PASS: Main validation queue Slice 3 full e2e ($checks checks)."
+        # --- Slice 5: Queue stall/claim-leak regressions (Standards #1 + Spec #c2) & live non-main diagnostic exclusion (Spec #c3) ---
+        $remoteReg = Join-Path $fixture 'remote-reg.git'
+        Copy-Item -LiteralPath $remote3 -Destination $remoteReg -Recurse
+        $null = & git "--git-dir=$remoteReg" update-ref refs/heads/main $revD
+        $global:MvQueueE2e.remote = $remoteReg
+
+        # (1) workflow_run Plan when Invoke-NonUiCohort Plan returns collect=$false (prior unqualified cohort-observation for same runId!)
+        #     MUST release its claim instead of leaking it AND dispatch next queued entry when -DispatchNext is set!
+        $hReg1 = Open-QueueHistory 'reg1-init' $remoteReg
+        $stReg1 = Get-MainValidationQueueState -History $hReg1
+        while ($null -ne $stReg1.nextEntry) {
+            $cTmp1 = Request-MainValidationQueueClaim -History $hReg1 -ValidationRunId 3900 -ValidationRunAttempt 1 -ValidationEvent 'workflow_dispatch' -ControllerRevision $revD
+            $null = Complete-MainValidationQueueClaim -History $hReg1 -ClaimSeq $cTmp1.claim.claimSeq -Disposition 'skipped-already-observed' `
+                -Reason 'Reset queue for regression fixture' -ReleasedByRunId 3900 -ReleasedByRunAttempt 1 -ControllerRevision $revD
+            $stReg1 = Get-MainValidationQueueState -History $hReg1
+        }
+        # Enqueue C (so there is a waiting queued candidate behind A), and record a prior cohort-observation for run 3101 so Invoke-NonUiCohort Plan returns collect=$false!
+        $fD = New-QueueCiFixture -Revision $revD -CiRunId 604 -CiAttempt 1
+        $global:MvQueueE2e.ciRuns['604-1'] = $fD
+        $global:MvQueueE2e.evidenceById[$fD.selectionArtifactId] = $fD.selectionDir
+        $fA2 = New-QueueCiFixture -Revision $revA -CiRunId 611 -CiAttempt 1
+        $global:MvQueueE2e.ciRuns['611-1'] = $fA2
+        $global:MvQueueE2e.evidenceById[$fA2.selectionArtifactId] = $fA2.selectionDir
+        $fC2 = New-QueueCiFixture -Revision $revC -CiRunId 613 -CiAttempt 1
+        $global:MvQueueE2e.ciRuns['613-1'] = $fC2
+        $global:MvQueueE2e.evidenceById[$fC2.selectionArtifactId] = $fC2.selectionDir
+        $null = Add-MainValidationQueueEntry -History $hReg1 -EntryKind 'main-push' -Revision $revC `
+            -SourceBranch 'main' -TriggerEvent 'workflow_run' -TriggerRunId 3102 -TriggerRunAttempt 1 `
+            -CiRunId 613 -CiRunAttempt 1 -ControllerRevision $revD
+        $obsPrior = @{
+            schemaVersion = 1; recordType = 'cohort-observation'; repository = 'geevensingh/org-explorer'
+            authority = 'trusted-controller-observation'; controllerRevision = $revD
+            baselineEligible = $false; comparisonInputEligible = $false; revision = $null
+            validation = 'incomplete'; timingHealth = 'inconclusive'
+            cohortRunId = '3101'; cohortRunAttempt = '1'
+            observedAt = '2026-12-01T10:00:00Z'; reason = 'Prior unqualified attempt on run 3101'
+        }
+        $hReg1.observationWriterAuthorized = $true
+        $null = Publish-HealthRecord $hReg1 $obsPrior
+        Register-MvRun 3101 'workflow_run' 'main' $revD
+        $global:MvQueueE2e.dispatches.Clear()
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_run -UseQueue -DispatchNext `
+            -Revision $revA -CiRunId 611 -CiRunAttempt 1 -ValidationRunId 3101 -ValidationRunAttempt 1 `
+            -WorkingDirectory (Join-Path $fixture 's5-wf-nocollect') -ApprovedPolicyVersion ci-timing-v5 `
+            -PublishPlan -AllowLocalFixture -HistoryRemote $remoteReg -SourceGitDirectory $remoteReg `
+            -DownloadArtifact $q3DownloadById -DispatchWorkflow $q3Dispatch
+        $pWfNoCollect = Get-Content (Join-Path $fixture 's5-wf-nocollect\plan.json') -Raw | ConvertFrom-Json -AsHashtable
+        $hReg1After = Open-QueueHistory 'reg1-after' $remoteReg
+        $stReg1After = Get-MainValidationQueueState -History $hReg1After
+        Assert ($pWfNoCollect.collect -eq $false -and $null -eq $pWfNoCollect.claimSeq -and
+            $null -eq $stReg1After.activeClaim -and
+            $global:MvQueueE2e.dispatches.Count -eq 1 -and
+            $global:MvQueueE2e.dispatches[0].inputs.mode -ceq 'queue-drain') `
+            "workflow_run Plan with collect=false leaked its claim or failed to dispatch next queued candidate (active=$($null -ne $stReg1After.activeClaim), dispatches=$($global:MvQueueE2e.dispatches.Count))."
+
+        # (2) queue-drain Plan when Invoke-NonUiCohort Plan returns collect=$false (prior cohort-observation on run 3103!)
+        #     MUST release its claim AND dispatch next queued candidate (D) when -DispatchNext is set!
+        $null = Add-MainValidationQueueEntry -History $hReg1After -EntryKind 'main-push' -Revision $revD `
+            -SourceBranch 'main' -TriggerEvent 'workflow_run' -TriggerRunId 3104 -TriggerRunAttempt 1 `
+            -CiRunId 604 -CiRunAttempt 1 -ControllerRevision $revD
+        $obsPriorDrain = $obsPrior.Clone(); $obsPriorDrain.cohortRunId = '3103'
+        $hReg1After.observationWriterAuthorized = $true
+        $null = Publish-HealthRecord $hReg1After $obsPriorDrain
+        Register-MvRun 3103 'workflow_dispatch' 'main' $revD
+        $global:MvQueueE2e.dispatches.Clear()
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_dispatch -DispatchMode queue-drain -UseQueue -DispatchNext `
+            -ControllerRef 'refs/heads/main' -ValidationRunId 3103 -ValidationRunAttempt 1 `
+            -WorkingDirectory (Join-Path $fixture 's5-drain-nocollect') -ApprovedPolicyVersion ci-timing-v5 `
+            -PublishPlan -AllowLocalFixture -HistoryRemote $remoteReg -SourceGitDirectory $remoteReg `
+            -DownloadArtifact $q3DownloadById -DispatchWorkflow $q3Dispatch
+        $pDrainNoCollect = Get-Content (Join-Path $fixture 's5-drain-nocollect\plan.json') -Raw | ConvertFrom-Json -AsHashtable
+        $hReg2After = Open-QueueHistory 'reg2-after' $remoteReg
+        $stReg2After = Get-MainValidationQueueState -History $hReg2After
+        Assert ($pDrainNoCollect.collect -eq $false -and $null -eq $pDrainNoCollect.claimSeq -and
+            $null -eq $stReg2After.activeClaim -and
+            $global:MvQueueE2e.dispatches.Count -eq 1 -and
+            $global:MvQueueE2e.dispatches[0].inputs.mode -ceq 'queue-drain') `
+            "queue-drain Plan with collect=false leaked claim or stalled remaining queued candidate D (active=$($null -ne $stReg2After.activeClaim), dispatches=$($global:MvQueueE2e.dispatches.Count))."
+
+        # (3) Plan exception AFTER claiming (simulate Invoke-NonUiCohort Plan failure by giving run 3105 an invalid event for PublishPlan!)
+        #     MUST release claim as 'failed' AND dispatch next queued entry when -DispatchNext is set!
+        #     D is still pending; enqueue another entry (diagnostic-nightly) so after D's claim fails, queue-drain dispatches next!
+        $null = Add-MainValidationQueueEntry -History $hReg2After -EntryKind 'diagnostic-nightly' -Revision $revD `
+            -SourceBranch 'main' -TriggerEvent 'schedule' -TriggerRunId 3106 -TriggerRunAttempt 1 -ControllerRevision $revD
+        Register-MvRun 3105 'pull_request' 'main' $revD
+        $global:MvQueueE2e.dispatches.Clear()
+        Assert-Rejected {
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_dispatch -DispatchMode queue-drain -UseQueue -DispatchNext `
+                -ControllerRef 'refs/heads/main' -ValidationRunId 3105 -ValidationRunAttempt 1 `
+                -WorkingDirectory (Join-Path $fixture 's5-drain-throw') -ApprovedPolicyVersion ci-timing-v5 `
+                -PublishPlan -AllowLocalFixture -HistoryRemote $remoteReg -SourceGitDirectory $remoteReg `
+                -DownloadArtifact $q3DownloadById -DispatchWorkflow $q3Dispatch
+        } 'queue-drain Plan exception after claiming slot'
+        $hReg3After = Open-QueueHistory 'reg3-after' $remoteReg
+        $stReg3After = Get-MainValidationQueueState -History $hReg3After
+        Assert ($null -eq $stReg3After.activeClaim -and $global:MvQueueE2e.dispatches.Count -eq 1 -and
+            $global:MvQueueE2e.dispatches[0].inputs.mode -ceq 'queue-drain') `
+            "Plan exception after claiming failed to release claim and dispatch next queued entry (active=$($null -ne $stReg3After.activeClaim), dispatches=$($global:MvQueueE2e.dispatches.Count))."
+
+        # (4) Observe -DispatchNext when NO active claim exists (already released earlier, NOT freshly reaped!) while queued work remains pending
+        #     MUST still dispatch queue-drain (both via workflow_run Observe AND scheduled sweep Observe -TriggerEvent schedule)!
+        Register-MvRun 3107 'workflow_dispatch' 'main' $revD -Status 'completed' -Conclusion 'success'
+        $global:MvQueueE2e.dispatches.Clear()
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -ValidationRunId 3107 -ValidationRunAttempt 1 `
+            -WorkingDirectory (Join-Path $fixture 's5-obs-stranded') -ApprovedPolicyVersion ci-timing-v5 `
+            -AllowLocalFixture -HistoryRemote $remoteReg -DispatchNext -DispatchWorkflow $q3Dispatch
+        Assert ($global:MvQueueE2e.dispatches.Count -eq 1 -and $global:MvQueueE2e.dispatches[0].inputs.mode -ceq 'queue-drain') `
+            'Observe -DispatchNext failed to dispatch stranded queued entry when no active claim existed.'
+
+        $global:MvQueueE2e.dispatches.Clear()
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent schedule -ControllerRevision $revD `
+            -ValidationRunId 3199 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-obs-schedule') `
+            -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteReg `
+            -DispatchNext -DispatchWorkflow $q3Dispatch
+        Assert ($global:MvQueueE2e.dispatches.Count -eq 1 -and $global:MvQueueE2e.dispatches[0].inputs.mode -ceq 'queue-drain') `
+            'Scheduled sweep Observe -TriggerEvent schedule -DispatchNext failed to dispatch stranded queued entry.'
+
+        # (5) Live non-main read-only diagnostic cohort execution prevents overlapping main-push cohort while retaining durable enqueue (Spec #c3)!
+        #     Clear remaining diagnostic entry so queue is idle; add a live in-progress non-main diagnostic run 3150 executing Higher-tier graph correctness!
+        $hReg5 = Open-QueueHistory 'reg5-init' $remoteReg
+        $stReg5 = Get-MainValidationQueueState -History $hReg5
+        while ($null -ne $stReg5.nextEntry) {
+            $cTmp5 = Request-MainValidationQueueClaim -History $hReg5 -ValidationRunId 3905 -ValidationRunAttempt 1 -ValidationEvent 'workflow_dispatch' -ControllerRevision $revD
+            $null = Complete-MainValidationQueueClaim -History $hReg5 -ClaimSeq $cTmp5.claim.claimSeq -Disposition 'skipped-already-observed' `
+                -Reason 'Clear for live diagnostic test' -ReleasedByRunId 3905 -ReleasedByRunAttempt 1 -ControllerRevision $revD
+            $stReg5 = Get-MainValidationQueueState -History $hReg5
+        }
+        $fD2 = New-QueueCiFixture -Revision $revD -CiRunId 614 -CiAttempt 1
+        $global:MvQueueE2e.ciRuns['614-1'] = $fD2
+        $global:MvQueueE2e.evidenceById[$fD2.selectionArtifactId] = $fD2.selectionDir
+        Register-MvRun 3150 'workflow_dispatch' 'feature/diag' $revF -Status 'in_progress'
+        $global:MvQueueE2e.mvRuns['3150-1'].jobs = @(
+            @{ id = 31501; name = 'Diagnostic validation / plan-diagnostic'; status = 'completed'; conclusion = 'success' },
+            @{ id = 31502; name = 'Diagnostic validation / Higher-tier graph correctness'; status = 'in_progress'; conclusion = $null }
+        )
+        $global:MvQueueE2e.liveRuns = @($global:MvQueueE2e.mvRuns['3150-1'].run)
+        Register-MvRun 3151 'workflow_run' 'main' $revD
+        $global:MvQueueE2e.dispatches.Clear()
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_run -UseQueue -DispatchNext `
+            -Revision $revD -CiRunId 614 -CiRunAttempt 1 -ValidationRunId 3151 -ValidationRunAttempt 1 `
+            -WorkingDirectory (Join-Path $fixture 's5-main-waits-diag') -ApprovedPolicyVersion ci-timing-v5 `
+            -PublishPlan -AllowLocalFixture -HistoryRemote $remoteReg -SourceGitDirectory $remoteReg `
+            -DownloadArtifact $q3DownloadById -DispatchWorkflow $q3Dispatch
+        $pWaitDiag = Get-Content (Join-Path $fixture 's5-main-waits-diag\plan.json') -Raw | ConvertFrom-Json -AsHashtable
+        $hAfterWaitDiag = Open-QueueHistory 'reg5-after-wait' $remoteReg
+        $stAfterWaitDiag = Get-MainValidationQueueState -History $hAfterWaitDiag
+        Assert ($pWaitDiag.collect -eq $false -and $pWaitDiag.queueState -ceq 'queued' -and
+            $null -eq $stAfterWaitDiag.activeClaim -and $stAfterWaitDiag.mainBacklogDepth -eq 1 -and
+            $stAfterWaitDiag.pendingMain[0].revision -ceq $revD -and $global:MvQueueE2e.dispatches.Count -eq 0) `
+            'Main-push run overlapped a live non-main diagnostic cohort or dropped its durable enqueue.'
+
+        # Once the live diagnostic run completes, Observe -DispatchNext dispatches queue-drain and D claims cleanly!
+        $global:MvQueueE2e.mvRuns['3150-1'].run.status = 'completed'; $global:MvQueueE2e.mvRuns['3150-1'].run.conclusion = 'success'
+        $global:MvQueueE2e.mvRuns['3150-1'].latestRun = $global:MvQueueE2e.mvRuns['3150-1'].run.Clone()
+        $global:MvQueueE2e.liveRuns = @()
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -ValidationRunId 3150 -ValidationRunAttempt 1 `
+            -WorkingDirectory (Join-Path $fixture 's5-obs-diag-done') -ApprovedPolicyVersion ci-timing-v5 `
+            -AllowLocalFixture -HistoryRemote $remoteReg -DispatchNext -DispatchWorkflow $q3Dispatch
+        Assert ($global:MvQueueE2e.dispatches.Count -eq 1 -and $global:MvQueueE2e.dispatches[0].inputs.mode -ceq 'queue-drain') `
+            'Completion of non-main diagnostic run did not dispatch queue-drain for durably queued main candidate D.'
+
+        # Also verify a mere plan-diagnostic-only run (not executing cohort jobs!) does NOT block main queue-drain!
+        Register-MvRun 3152 'workflow_dispatch' 'feature/diag' $revF -Status 'in_progress'
+        $global:MvQueueE2e.mvRuns['3152-1'].jobs = @(
+            @{ id = 31521; name = 'Diagnostic validation / plan-diagnostic'; status = 'in_progress'; conclusion = $null }
+        )
+        $global:MvQueueE2e.liveRuns = @($global:MvQueueE2e.mvRuns['3152-1'].run)
+        Register-MvRun 3153 'workflow_dispatch' 'main' $revD
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_dispatch -DispatchMode queue-drain -UseQueue -DispatchNext `
+            -ControllerRef 'refs/heads/main' -ValidationRunId 3153 -ValidationRunAttempt 1 `
+            -WorkingDirectory (Join-Path $fixture 's5-drain-after-diag') -ApprovedPolicyVersion ci-timing-v5 `
+            -PublishPlan -AllowLocalFixture -HistoryRemote $remoteReg -SourceGitDirectory $remoteReg `
+            -DownloadArtifact $q3DownloadById -DispatchWorkflow $q3Dispatch
+        $pDrainAfterDiag = Get-Content (Join-Path $fixture 's5-drain-after-diag\plan.json') -Raw | ConvertFrom-Json -AsHashtable
+        Assert ($pDrainAfterDiag.collect -eq $true -and $pDrainAfterDiag.candidateRevision -ceq $revD -and $pDrainAfterDiag.claimSeq -gt 0) `
+            'Main queue-drain was blocked by a non-cohort plan-diagnostic-only run or failed to claim D after diagnostic finished.'
+        $global:MvQueueE2e.liveRuns = @()
+
+        Write-Host "PASS: Main validation queue Slice 3 & 5 full e2e ($checks checks)."
     } finally {
         Remove-Item Function:\gh -ErrorAction SilentlyContinue
         Remove-Variable MvQueueE2e -Scope Global -ErrorAction SilentlyContinue

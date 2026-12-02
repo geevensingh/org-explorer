@@ -296,10 +296,8 @@ function Assert-ReleaseRehearsalQualification {
 
     $latestRun = Invoke-MainValidationApi "repos/$Repository/actions/runs/$runId" $false $ReadApi
     if (!$latestRun -or [long]$latestRun.id -ne $runId -or
-        $latestRun.path -cne $MainValidationWorkflowPath -or
-        $latestRun.status -cne 'completed' -or $latestRun.conclusion -cne 'success' -or
-        !(Test-ReleaseProperty $latestRun 'head_repository') -or $latestRun.head_repository.full_name -cne $Repository -or
-        ((Test-ReleaseProperty $latestRun 'repository') -and $latestRun.repository.full_name -cne $Repository)) {
+        !(Test-MainValidationDiagnosticRun -Run $latestRun -Repository $Repository) -or
+        $latestRun.status -cne 'completed' -or $latestRun.conclusion -cne 'success') {
         throw "Diagnostic Main validation run $runId is missing, failed, incomplete, or untrusted for rehearsal."
     }
     if ([int]$latestRun.run_attempt -ne $runAttempt) {
@@ -581,6 +579,56 @@ function Resolve-ReleaseNonPublishingMainValidation {
     }
 }
 
+function Select-PendingQualifiedMainCandidate {
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][Collections.IDictionary]$History,
+        [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}\z')][string]$MainRevision,
+        $LastRelease = $null
+    )
+    $mainline = Get-MainlineRevisionOrder -Root $Root -MainRevision $MainRevision
+    $lastIndex = -1
+    if ($null -ne $LastRelease) {
+        $lastSource = [string]$LastRelease.sourceSha
+        if ($lastSource -cnotmatch '^[0-9a-f]{40}\z') {
+            throw 'Last publication has invalid source provenance.'
+        }
+        if (!$mainline.order.ContainsKey($lastSource)) {
+            throw "Last published app release $($LastRelease.tag) ($lastSource) is not on the first-parent mainline of trusted main ($MainRevision). Owner must reconcile release history."
+        }
+        $lastIndex = $mainline.order[$lastSource]
+    }
+
+    $eligible = @($History.records | Where-Object {
+        $_.Contains('recordType') -and $_.recordType -ceq 'main-qualification' -and
+        $_.authority -ceq 'trusted-main-push' -and
+        $_.authoritative -is [bool] -and $_.authoritative -and
+        $_.productionQualified -is [bool] -and $_.productionQualified -and
+        $_.verdict -ceq 'qualified' -and
+        $_.revision -cmatch '^[0-9a-f]{40}\z' -and
+        $mainline.order.ContainsKey($_.revision) -and
+        $mainline.order[$_.revision] -gt $lastIndex -and
+        $_.Contains('higherTierValidation') -and $_.higherTierValidation -is [Collections.IDictionary] -and
+        $_.higherTierValidation.runId -cmatch '^[1-9][0-9]*\z' -and
+        $_.higherTierValidation.runAttempt -cmatch '^[1-9][0-9]*\z'
+    } | Sort-Object `
+        @{ Expression = { $mainline.order[$_.revision] }; Descending = $true },
+        @{ Expression = { [DateTimeOffset]$_.issuedAt }; Descending = $true },
+        @{ Expression = { [long]$_.higherTierValidation.runId }; Descending = $true },
+        @{ Expression = { [int]$_.higherTierValidation.runAttempt }; Descending = $true })
+
+    if ($eligible.Count -eq 0) { return $null }
+    $selected = $eligible[0]
+    return [ordered]@{
+        candidate = [string]$selected.revision
+        validationRunId = [long]$selected.higherTierValidation.runId
+        validationRunAttempt = [int]$selected.higherTierValidation.runAttempt
+        qualification = $selected
+        mainlineIndex = $mainline.order[$selected.revision]
+        lastIndex = $lastIndex
+    }
+}
+
 function Assert-ReleaseUpstreamQualification {
     param(
         [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ValidationRunId,
@@ -678,20 +726,11 @@ function Assert-ReleaseUpstreamQualification {
             Repository = $Repository
         }
         if ($null -ne $CandidateRecord) { $proofArgs.CandidateRecord = $CandidateRecord }
-        if ($GitDirectory) {
-            $proofArgs.GitDirectory = $GitDirectory
+        $resolvedGitDir = Resolve-ReleaseGitDirectory -GitDirectory $GitDirectory -SourceDirectory $SourceDirectory
+        if ($resolvedGitDir) {
+            $proofArgs.GitDirectory = $resolvedGitDir
         } elseif ($SourceDirectory) {
-            $dotGit = Join-Path $SourceDirectory '.git'
-            if (Test-Path -LiteralPath $dotGit -PathType Container) {
-                $proofArgs.GitDirectory = $dotGit
-            } else {
-                $resolvedGitDir = (& git -C $SourceDirectory rev-parse --absolute-git-dir 2>$null)
-                if ($LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($resolvedGitDir)) {
-                    $proofArgs.GitDirectory = $resolvedGitDir.Trim()
-                } else {
-                    $proofArgs.SourceDirectory = $SourceDirectory
-                }
-            }
+            $proofArgs.SourceDirectory = $SourceDirectory
         }
         if ($ReadApi) { $proofArgs.ReadApi = $ReadApi }
         $proof = Assert-MainQualificationProof @proofArgs
