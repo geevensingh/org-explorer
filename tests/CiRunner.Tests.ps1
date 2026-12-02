@@ -278,8 +278,31 @@ public class ReportingImportTests {
     git -C $tierFixture add .
     git -C $tierFixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Two-tier core runner fixture'
     if ($LASTEXITCODE -ne 0) { throw 'Tier-core fixture could not be committed.' }
-    $tierOut = & pwsh -NoProfile -File (Join-Path $tierFixture 'eng\Run-CiLane.ps1') core 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "Lower-tier core runner failed on ci-two-tier-v2 fixture: $($tierOut -join "`n")" }
+    $tierStart = [Diagnostics.ProcessStartInfo]::new((Get-Command pwsh -CommandType Application).Source)
+    $tierStart.UseShellExecute = $false
+    $tierStart.CreateNoWindow = $true
+    $tierStart.RedirectStandardOutput = $true
+    $tierStart.RedirectStandardError = $true
+    $tierStart.WorkingDirectory = $tierFixture
+    foreach ($argument in @('-NoProfile', '-File', (Join-Path $tierFixture 'eng\Run-CiLane.ps1'), 'core')) {
+        $tierStart.ArgumentList.Add($argument)
+    }
+    foreach ($key in @('LANE_STARTED_AT', 'GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT',
+        'GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
+        $null = $tierStart.Environment.Remove($key)
+    }
+    $tierProcess = [Diagnostics.Process]::Start($tierStart)
+    try {
+        $tierStdout = $tierProcess.StandardOutput.ReadToEndAsync()
+        $tierStderr = $tierProcess.StandardError.ReadToEndAsync()
+        if (!$tierProcess.WaitForExit(180000)) {
+            $tierProcess.Kill($true)
+            $tierProcess.WaitForExit()
+            throw 'Lower-tier core runner timed out on ci-two-tier-v2 fixture.'
+        }
+        $tierOut = ($tierStdout.GetAwaiter().GetResult() + "`n" + $tierStderr.GetAwaiter().GetResult()).Trim()
+        if ($tierProcess.ExitCode -ne 0) { throw "Lower-tier core runner failed on ci-two-tier-v2 fixture: $tierOut" }
+    } finally { $tierProcess.Dispose() }
     $tierExecution = Get-Content -LiteralPath (Join-Path $tierFixture '.ci-results\core\execution.json') -Raw | ConvertFrom-Json
     if (!$tierExecution.complete -or $tierExecution.outcome -cne 'success' -or
         $tierExecution.selector -cne 'Category!=HigherTierGraph' -or

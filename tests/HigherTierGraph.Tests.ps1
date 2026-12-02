@@ -31,15 +31,30 @@ function Get-DiscoveredTests([string]$TargetAssembly, [string]$Filter = '') {
 }
 
 function Invoke-GraphRunnerProbe([string]$ScriptPath, [string[]]$Arguments, [string]$Log) {
-    $quoted = @('-NoProfile', '-File', $ScriptPath) + $Arguments |
-        ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }
-    $process = Start-Process pwsh -ArgumentList $quoted -PassThru -NoNewWindow -RedirectStandardOutput $Log -RedirectStandardError "$Log-errors"
+    $start = [Diagnostics.ProcessStartInfo]::new((Get-Command pwsh -CommandType Application).Source)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.WorkingDirectory = Split-Path (Split-Path $ScriptPath -Parent) -Parent
+    foreach ($argument in @('-NoProfile', '-File', $ScriptPath) + $Arguments) {
+        $start.ArgumentList.Add($argument)
+    }
+    foreach ($key in @('LANE_STARTED_AT', 'GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT',
+        'GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
+        $null = $start.Environment.Remove($key)
+    }
+    $process = [Diagnostics.Process]::Start($start)
     try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
         if (!$process.WaitForExit(120000)) {
             $process.Kill($true)
             $process.WaitForExit()
             throw 'Higher-tier graph runner probe exceeded its bounded test deadline.'
         }
+        [IO.File]::WriteAllText($Log, $stdout.GetAwaiter().GetResult())
+        [IO.File]::WriteAllText("$Log-errors", $stderr.GetAwaiter().GetResult())
         return $process.ExitCode
     } finally { $process.Dispose() }
 }
