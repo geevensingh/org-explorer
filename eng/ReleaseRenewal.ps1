@@ -65,12 +65,134 @@ function Read-ReleaseAuthorization([string]$Text, [string]$TrustFile, $Product, 
     }
 }
 
+function Assert-RenewalOriginalQualificationProvenance {
+    param(
+        [Parameter(Mandatory)]$OriginalQualification,
+        $Product = $null,
+        [switch]$AllowDiagnosticRehearsal
+    )
+    if ($null -eq $OriginalQualification -or !(Test-ReleaseProperty $OriginalQualification 'source')) {
+        throw 'Metadata renewal requires authenticated originalQualification provenance.'
+    }
+    $oq = $OriginalQualification
+    $source = [string]$oq.source
+    if (!(Test-ReleaseProperty $oq 'relabeledAsMainValidation') -or
+        $oq.relabeledAsMainValidation -isnot [bool] -or $oq.relabeledAsMainValidation) {
+        throw 'Metadata renewal originalQualification must explicitly record relabeledAsMainValidation = false.'
+    }
+
+    if ($source -ceq 'diagnostic-rehearsal') {
+        if (!$AllowDiagnosticRehearsal) {
+            throw 'Diagnostic rehearsal qualification cannot authorize production metadata renewal.'
+        }
+        if (!(Test-ReleaseProperty $oq 'authoritative') -or $oq.authoritative -isnot [bool] -or $oq.authoritative -or
+            !(Test-ReleaseProperty $oq 'productionQualified') -or $oq.productionQualified -isnot [bool] -or $oq.productionQualified -or
+            !(Test-ReleaseProperty $oq 'referenceEligible') -or $oq.referenceEligible -isnot [bool] -or $oq.referenceEligible -or
+            !(Test-ReleaseProperty $oq 'recordType') -or $oq.recordType -cne 'diagnostic-validation' -or
+            !(Test-ReleaseProperty $oq 'authority') -or $oq.authority -cnotin @('diagnostic-nightly', 'diagnostic-manual') -or
+            !(Test-ReleaseProperty $oq 'workflowPath') -or $oq.workflowPath -cne '.github/workflows/main-validation.yml' -or
+            !(Test-ReleaseProperty $oq 'validationRunId') -or [long]$oq.validationRunId -le 0 -or
+            !(Test-ReleaseProperty $oq 'validationRunAttempt') -or [int]$oq.validationRunAttempt -lt 1 -or
+            !(Test-ReleaseProperty $oq 'cohortId') -or [string]::IsNullOrWhiteSpace([string]$oq.cohortId) -or
+            !(Test-ReleaseProperty $oq 'qualificationPayloadSha256') -or $oq.qualificationPayloadSha256 -cnotmatch '^[0-9a-f]{64}\z') {
+            throw 'Diagnostic rehearsal originalQualification provenance is invalid or claims unauthorized production authority.'
+        }
+        return
+    }
+
+    if (!(Test-ReleaseProperty $oq 'authoritative') -or $oq.authoritative -isnot [bool] -or !$oq.authoritative -or
+        !(Test-ReleaseProperty $oq 'productionQualified') -or $oq.productionQualified -isnot [bool] -or !$oq.productionQualified -or
+        !(Test-ReleaseProperty $oq 'durableHistoryUsed') -or $oq.durableHistoryUsed -isnot [bool]) {
+        throw 'Production metadata renewal requires authoritative originalQualification provenance.'
+    }
+
+    if ($source -ceq 'main-validation') {
+        if (!$oq.durableHistoryUsed -or
+            !(Test-ReleaseProperty $oq 'qualificationVersion') -or $oq.qualificationVersion -cne 'main-qualification-v1' -or
+            !(Test-ReleaseProperty $oq 'recordType') -or $oq.recordType -cne 'main-qualification' -or
+            !(Test-ReleaseProperty $oq 'authority') -or $oq.authority -cne 'trusted-main-push' -or
+            !(Test-ReleaseProperty $oq 'workflowPath') -or $oq.workflowPath -cne '.github/workflows/main-validation.yml' -or
+            !(Test-ReleaseProperty $oq 'validationRunId') -or [long]$oq.validationRunId -le 0 -or
+            !(Test-ReleaseProperty $oq 'validationRunAttempt') -or [int]$oq.validationRunAttempt -lt 1 -or
+            !(Test-ReleaseProperty $oq 'ciRunId') -or [long]$oq.ciRunId -le 0 -or
+            !(Test-ReleaseProperty $oq 'ciRunAttempt') -or [int]$oq.ciRunAttempt -lt 1 -or
+            !(Test-ReleaseProperty $oq 'ciContractVersion') -or $oq.ciContractVersion -cne 'ci-two-tier-v2' -or
+            !(Test-ReleaseProperty $oq 'ciHasReusedWorkers') -or $oq.ciHasReusedWorkers -isnot [bool] -or
+            !(Test-ReleaseProperty $oq 'higherTierGraphSelectionId') -or $oq.higherTierGraphSelectionId -cne 'higher-tier-graph-v1' -or
+            !(Test-ReleaseProperty $oq 'higherTierGraphJobId') -or [long]$oq.higherTierGraphJobId -le 0 -or
+            !(Test-ReleaseProperty $oq 'cohortId') -or [string]::IsNullOrWhiteSpace([string]$oq.cohortId) -or
+            !(Test-ReleaseProperty $oq 'cohortSampleCount') -or ([int]$oq.cohortSampleCount -notin @(3, 5)) -or
+            !(Test-ReleaseProperty $oq 'cohortExtended') -or $oq.cohortExtended -isnot [bool] -or ([bool]$oq.cohortExtended -ne ([int]$oq.cohortSampleCount -eq 5)) -or
+            !(Test-ReleaseProperty $oq 'cohortTimingHealth') -or $oq.cohortTimingHealth -cnotin @('green', 'yellow', 'unbaselined', 'inconclusive') -or
+            !(Test-ReleaseProperty $oq 'cohortComparisonState') -or $oq.cohortComparisonState -cnotin @('compared-green', 'compared-yellow', 'unbaselined', 'inconclusive') -or
+            !(Test-ReleaseProperty $oq 'cohortRecordPath') -or [string]::IsNullOrWhiteSpace([string]$oq.cohortRecordPath) -or
+            !(Test-ReleaseProperty $oq 'cohortRecordCommit') -or $oq.cohortRecordCommit -cnotmatch '^[0-9a-f]{40}\z' -or
+            !(Test-ReleaseProperty $oq 'cohortRecordSha256') -or $oq.cohortRecordSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
+            !(Test-ReleaseProperty $oq 'durableHistoryBranch') -or $oq.durableHistoryBranch -cne 'ci-health-data' -or
+            !(Test-ReleaseProperty $oq 'qualificationPath') -or [string]::IsNullOrWhiteSpace([string]$oq.qualificationPath) -or
+            !(Test-ReleaseProperty $oq 'qualificationCommit') -or $oq.qualificationCommit -cnotmatch '^[0-9a-f]{40}\z' -or
+            !(Test-ReleaseProperty $oq 'qualificationPayloadSha256') -or $oq.qualificationPayloadSha256 -cnotmatch '^[0-9a-f]{64}\z') {
+            throw 'Post-cutover main-validation originalQualification provenance in renewal is incomplete or tampered.'
+        }
+        if ($null -ne $Product) {
+            if (!(Test-ReleaseProperty $Product 'upstreamQualification')) {
+                throw 'Pre-cutover historical release cannot be relabelled as a Main validation qualification.'
+            }
+            $uq = $Product.upstreamQualification
+            if ([long]$oq.validationRunId -ne [long]$uq.validationRunId -or
+                [int]$oq.validationRunAttempt -ne [int]$uq.validationRunAttempt -or
+                [long]$oq.ciRunId -ne [long]$uq.ciRunId -or
+                [long]$oq.ciRunId -ne [long]$Product.ciRunId -or
+                [int]$oq.ciRunAttempt -ne [int]$uq.ciRunAttempt -or
+                [long]$oq.higherTierGraphJobId -ne [long]$uq.higherTierGraphJobId -or
+                $oq.cohortId -cne $uq.cohortId -or
+                $oq.cohortRecordPath -cne $uq.cohortRecordPath -or
+                $oq.cohortRecordCommit -cne $uq.cohortRecordCommit -or
+                $oq.cohortRecordSha256 -cne $uq.cohortRecordSha256 -or
+                $oq.qualificationPath -cne $uq.qualificationPath -or
+                $oq.qualificationCommit -cne $uq.qualificationCommit -or
+                $oq.qualificationPayloadSha256 -cne $uq.qualificationPayloadSha256) {
+                throw 'Renewal originalQualification disagrees with the original product upstreamQualification.'
+            }
+        }
+        return
+    }
+
+    if ($source -ceq 'historical-pre-cutover-release') {
+        if ($oq.durableHistoryUsed -or
+            !(Test-ReleaseProperty $oq 'ciRunId') -or [long]$oq.ciRunId -le 0 -or
+            !(Test-ReleaseProperty $oq 'originalVerificationRunId') -or [long]$oq.originalVerificationRunId -le 0 -or
+            [long]$oq.originalVerificationRunId -eq [long]$oq.ciRunId -or
+            !(Test-ReleaseProperty $oq 'originalVerificationWorkflowPath') -or $oq.originalVerificationWorkflowPath -cne '.github/workflows/release.yml' -or
+            !(Test-ReleaseProperty $oq 'originalVerificationLayout') -or $oq.originalVerificationLayout -cnotin @('isolated-workers', 'legacy-single-worker')) {
+            throw 'Historical pre-cutover originalQualification provenance in renewal is incomplete or tampered.'
+        }
+        if ($null -ne $Product) {
+            if (Test-ReleaseProperty $Product 'upstreamQualification') {
+                throw 'Post-cutover release carrying upstreamQualification cannot downgrade to historical-pre-cutover-release renewal provenance.'
+            }
+            if ([long]$oq.ciRunId -ne [long]$Product.ciRunId -or
+                [long]$oq.originalVerificationRunId -ne [long]$Product.verificationRunId) {
+                throw 'Historical renewal originalQualification disagrees with the original product release provenance.'
+            }
+        }
+        return
+    }
+
+    throw "Unsupported metadata renewal originalQualification source: '$source'."
+}
+
 function Get-MetadataRenewalPlan(
     $State, $Authorization, [string]$ControllerRevision, [long]$RunId, [int]$Attempt,
-    [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow
+    [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow,
+    $OriginalQualification = $null,
+    [switch]$AllowDiagnosticRehearsal
 ) {
     if ($ControllerRevision -cnotmatch '^[0-9a-f]{40}\z' -or $RunId -le 0 -or $Attempt -le 0) { throw 'Renewal requires an exact controller revision and execution identity.' }
     if ($null -eq $State) { return @{ publish = $false; reason = 'No published product; metadata renewal cannot create an app release.' } }
+    if ($null -ne $OriginalQualification) {
+        Assert-RenewalOriginalQualificationProvenance -OriginalQualification $OriginalQualification -Product $State.product -AllowDiagnosticRehearsal:$AllowDiagnosticRehearsal
+    }
     if ([DateTimeOffset]$Authorization.expiresAt -gt $Now.AddDays(7)) {
         return @{ publish = $false; reason = 'Authenticated metadata has more than seven days remaining.' }
     }
@@ -80,7 +202,7 @@ function Get-MetadataRenewalPlan(
         $original[0].digest -cnotmatch '^sha256:[0-9a-f]{64}\z' -or $manifest[0].digest -cnotmatch '^sha256:[0-9a-f]{64}\z') {
         throw 'Renewal requires immutable GitHub SHA256 provenance and manifest digests.'
     }
-    return [ordered]@{
+    $plan = [ordered]@{
         publish = $true; kind = 'metadata-renewal'; reason = 'Authenticated metadata expires within seven days.'
         version = $State.product.version; tag = $State.product.tag; sourceSha = $State.product.sourceSha
         ciRunId = $State.product.ciRunId; verificationRunId = $RunId; publicationTag = "metadata-$($State.product.tag)-$RunId-$Attempt"
@@ -89,6 +211,10 @@ function Get-MetadataRenewalPlan(
         previousPublicationTag = $State.publicationRelease.tag_name; previousPublicationId = $State.publicationRelease.id
         previousManifestDigest = $manifest[0].digest
     }
+    if ($null -ne $OriginalQualification) {
+        $plan.originalQualification = $OriginalQualification
+    }
+    return $plan
 }
 
 function Assert-PublishedReleaseInventory($Release, $Provenance) {
@@ -106,6 +232,16 @@ function Assert-PublishedReleaseInventory($Release, $Provenance) {
         $item = @($Provenance.artifacts | Where-Object { $_.fileName -ceq $asset.name })
         if ($item.Count -ne 1 -or $item[0].size -ne $asset.size -or "sha256:$($item[0].sha256)" -cne $asset.digest) {
             throw 'Published bootstrap bytes differ from original provenance.'
+        }
+    }
+}
+
+function Assert-UnchangedPublishedBootstrapAssets($ProductProvenance, $PublicationProvenance) {
+    foreach ($item in $ProductProvenance.artifacts) {
+        if ($item.fileName -ceq 'org-explorer-update.win-x64.json') { continue }
+        $matched = @($PublicationProvenance.artifacts | Where-Object { $_.fileName -ceq $item.fileName })
+        if ($matched.Count -ne 1 -or $matched[0].size -ne $item.size -or $matched[0].sha256 -ine $item.sha256) {
+            throw "Published renewal bootstrap asset '$($item.fileName)' differs from original product provenance; changed binaries cannot qualify for metadata-only renewal and require new authoritative main-push qualification."
         }
     }
 }
@@ -133,30 +269,47 @@ function Assert-OriginalPackageTrust([string]$PackagePath, [string]$TrustFile) {
 
 function New-MetadataRenewalArtifacts(
     [string]$OriginalDirectory, [string]$Destination, $Plan, [Security.Cryptography.ECDsa]$Key, [string]$KeyId,
-    [long]$VerificationRunId, [long]$ControllerCiRunId
+    [long]$VerificationRunId, [long]$ControllerCiRunId,
+    [string]$TrustFile = '',
+    [switch]$AllowDiagnosticRehearsal
 ) {
     if (!$Plan.publish -or $VerificationRunId -ne $Plan.verificationRunId -or $ControllerCiRunId -le 0 -or (Test-Path $Destination)) { throw 'Renewal needs a fresh output and verified execution identities.' }
+    if (!(Test-ReleaseProperty $Plan 'originalQualification') -or $null -eq $Plan.originalQualification) {
+        throw 'Metadata renewal requires authenticated originalQualification provenance on the renewal plan.'
+    }
     $original = Get-Content (Join-Path $OriginalDirectory 'release-provenance.json') -Raw | ConvertFrom-Json
     if ((Get-FileHash (Join-Path $OriginalDirectory 'release-provenance.json')).Hash.ToLowerInvariant() -cne $Plan.originalProvenanceSha256) { throw 'Original provenance bytes changed.' }
+    Assert-RenewalOriginalQualificationProvenance -OriginalQualification $Plan.originalQualification -Product $original -AllowDiagnosticRehearsal:$AllowDiagnosticRehearsal
     New-Item $Destination -ItemType Directory | Out-Null
     foreach ($item in $original.artifacts) {
         if ($item.fileName -ceq 'org-explorer-update.win-x64.json') { continue }
         if ($item.fileName -cnotin @('geevensingh.OrgExplorer-win-Setup.exe', "geevensingh.OrgExplorer-$($Plan.version)-full.nupkg",
             'geevensingh.OrgExplorer-win-Portable.zip', 'releases.win.json', 'assets.win.json', 'RELEASES', 'package-metadata.json')) { throw 'Unexpected original bootstrap artifact.' }
-        Copy-Item -LiteralPath (Join-Path $OriginalDirectory $item.fileName) -Destination (Join-Path $Destination $item.fileName)
+        $sourcePath = Join-Path $OriginalDirectory $item.fileName
+        $sourceFile = Get-Item -LiteralPath $sourcePath
+        if ($sourceFile.Length -ne $item.size -or (Get-FileHash -LiteralPath $sourceFile.FullName -Algorithm SHA256).Hash -ine $item.sha256) {
+            throw "Original product asset '$($item.fileName)' differs from immutable published provenance; changed binaries cannot qualify for metadata-only renewal and require new authoritative main-push qualification."
+        }
+        Copy-Item -LiteralPath $sourcePath -Destination (Join-Path $Destination $item.fileName)
     }
     $null = New-SignedReleaseManifest -ReleaseDirectory $Destination -Version $Plan.version -Key $Key -KeyId $KeyId
     [ordered]@{
         schemaVersion = 1; kind = 'metadata-renewal'; sourceSha = $Plan.sourceSha; version = $Plan.version; tag = $Plan.tag
         publicationTag = $Plan.publicationTag; originalReleaseId = $Plan.originalReleaseId; originalProvenanceSha256 = $Plan.originalProvenanceSha256
         previousPublicationTag = $Plan.previousPublicationTag; controllerSha = $Plan.controllerSha; controllerCiRunId = $ControllerCiRunId
-        ciRunId = $Plan.ciRunId; verificationRunId = $VerificationRunId; createdAt = [DateTimeOffset]::UtcNow.ToString('O')
+        ciRunId = $Plan.ciRunId; verificationRunId = $VerificationRunId; originalQualification = $Plan.originalQualification
+        createdAt = [DateTimeOffset]::UtcNow.ToString('O')
         artifacts = @(Get-ReleaseInventory $Destination)
-    } | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $Destination 'release-provenance.json') -Encoding utf8NoBOM
-    Assert-RenewalArtifacts -OriginalDirectory $OriginalDirectory -RenewalDirectory $Destination -Plan $Plan -Key $Key -KeyId $KeyId
+    } | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $Destination 'release-provenance.json') -Encoding utf8NoBOM
+    Assert-RenewalArtifacts -OriginalDirectory $OriginalDirectory -RenewalDirectory $Destination -Plan $Plan -Key $Key -KeyId $KeyId `
+        -TrustFile $TrustFile -AllowDiagnosticRehearsal:$AllowDiagnosticRehearsal
 }
 
-function Assert-RenewalArtifacts([string]$OriginalDirectory, [string]$RenewalDirectory, $Plan, [Security.Cryptography.ECDsa]$Key, [string]$KeyId) {
+function Assert-RenewalArtifacts(
+    [string]$OriginalDirectory, [string]$RenewalDirectory, $Plan, [Security.Cryptography.ECDsa]$Key, [string]$KeyId,
+    [string]$TrustFile = '',
+    [switch]$AllowDiagnosticRehearsal
+) {
     $originalPath = Join-Path $OriginalDirectory 'release-provenance.json'
     if ((Get-FileHash $originalPath).Hash.ToLowerInvariant() -cne $Plan.originalProvenanceSha256) { throw 'Original product provenance changed during renewal.' }
     $original = Get-Content $originalPath -Raw | ConvertFrom-Json
@@ -164,43 +317,110 @@ function Assert-RenewalArtifacts([string]$OriginalDirectory, [string]$RenewalDir
         $original.version -cne $Plan.version -or $original.ciRunId -ne $Plan.ciRunId) { throw 'Renewal cannot change original product identity/provenance.' }
     foreach ($item in $original.artifacts) {
         if ($item.fileName -ceq 'org-explorer-update.win-x64.json') { continue }
+        $origFile = Get-Item -LiteralPath (Join-Path $OriginalDirectory $item.fileName)
+        if ($origFile.Length -ne $item.size -or (Get-FileHash $origFile.FullName).Hash -ine $item.sha256) {
+            throw "Original product asset '$($item.fileName)' changed; changed binaries cannot qualify for metadata-only renewal and require new authoritative main-push qualification."
+        }
         $copy = Get-Item -LiteralPath (Join-Path $RenewalDirectory $item.fileName)
-        if ($copy.Length -ne $item.size -or (Get-FileHash $copy.FullName).Hash -ine $item.sha256) { throw 'Renewal bootstrap assets must be byte-identical to the original product publication.' }
+        if ($copy.Length -ne $item.size -or (Get-FileHash $copy.FullName).Hash -ine $item.sha256) {
+            throw "Renewal bootstrap asset '$($item.fileName)' must be byte-identical to the original product publication; changed binaries cannot qualify for metadata-only renewal and require new authoritative main-push qualification."
+        }
+    }
+    if ($TrustFile) {
+        Assert-OriginalPackageTrust -PackagePath (Join-Path $RenewalDirectory "geevensingh.OrgExplorer-$($Plan.version)-full.nupkg") -TrustFile $TrustFile
     }
     Assert-ReleaseInventory -ReleaseDirectory $RenewalDirectory -Version $Plan.version -Key $Key -KeyId $KeyId
     $renewal = Get-Content (Join-Path $RenewalDirectory 'release-provenance.json') -Raw | ConvertFrom-Json
+    if ($renewal.PSObject.Properties.Name -ccontains 'upstreamQualification') {
+        throw 'Metadata renewal provenance must record preserved originalQualification, never a new product upstreamQualification.'
+    }
     if ($renewal.kind -cne 'metadata-renewal' -or $renewal.publicationTag -cne $Plan.publicationTag -or
+        $renewal.version -cne $Plan.version -or $renewal.tag -cne $Plan.tag -or
         $renewal.sourceSha -cne $Plan.sourceSha -or $renewal.ciRunId -ne $Plan.ciRunId -or
         $renewal.originalReleaseId -ne $Plan.originalReleaseId -or $renewal.originalProvenanceSha256 -cne $Plan.originalProvenanceSha256 -or
-        $renewal.controllerSha -cne $Plan.controllerSha -or $renewal.verificationRunId -ne $Plan.verificationRunId -or $renewal.controllerCiRunId -le 0) { throw 'Renewal publication provenance is invalid.' }
+        $renewal.controllerSha -cne $Plan.controllerSha -or $renewal.verificationRunId -ne $Plan.verificationRunId -or $renewal.controllerCiRunId -le 0) {
+        throw 'Renewal publication provenance is invalid.'
+    }
+    if (!(Test-ReleaseProperty $Plan 'originalQualification') -or $null -eq $Plan.originalQualification -or
+        !(Test-ReleaseProperty $renewal 'originalQualification') -or $null -eq $renewal.originalQualification) {
+        throw 'Renewal publication provenance lacks authenticated originalQualification.'
+    }
+    Assert-RenewalOriginalQualificationProvenance -OriginalQualification $renewal.originalQualification -Product $original -AllowDiagnosticRehearsal:$AllowDiagnosticRehearsal
+    if ((Get-CanonicalJsonSha256Lower $renewal.originalQualification) -cne (Get-CanonicalJsonSha256Lower $Plan.originalQualification)) {
+        throw 'Renewal provenance originalQualification disagrees with the authenticated renewal plan.'
+    }
 }
 
-function Assert-RenewalSnapshot($Plan, [long]$ControllerCiRunId) {
+function Assert-RenewalSnapshot(
+    $Plan,
+    [long]$ControllerCiRunId,
+    [string]$SourceDirectory = (Split-Path $PSScriptRoot -Parent),
+    [Collections.IDictionary]$History = $null,
+    [string]$HistoryRemote = "https://github.com/$ReleaseRepository.git",
+    [switch]$AllowLocalFixture,
+    [scriptblock]$ReadApi
+) {
+    if (!(Test-ReleaseProperty $Plan 'originalQualification') -or $null -eq $Plan.originalQualification) {
+        throw 'Renewal snapshot verification requires authenticated originalQualification on the renewal plan.'
+    }
+    Assert-RenewalOriginalQualificationProvenance -OriginalQualification $Plan.originalQualification
     $state = Get-ReleasePublicationState
     if ($null -eq $state -or $state.productRelease.id -ne $Plan.originalReleaseId -or $state.product.tag -cne $Plan.tag -or
         $state.product.sourceSha -cne $Plan.sourceSha -or $state.publicationRelease.id -ne $Plan.previousPublicationId -or
         $state.publicationRelease.tag_name -cne $Plan.previousPublicationTag) { throw 'A product or metadata publication superseded this renewal. Re-evaluate without replacing latest.' }
     Assert-PublishedReleaseInventory $state.productRelease $state.product
+    if ($state.publicationRelease.id -ne $state.productRelease.id) {
+        Assert-PublishedReleaseInventory $state.publicationRelease $state.publication
+        Assert-UnchangedPublishedBootstrapAssets $state.product $state.publication
+    }
     $manifest = @($state.publicationRelease.assets | Where-Object name -CEQ 'org-explorer-update.win-x64.json')
     $original = @($state.productRelease.assets | Where-Object name -CEQ 'release-provenance.json')
     if ($manifest.Count -ne 1 -or $manifest[0].digest -cne $Plan.previousManifestDigest -or
         $original.Count -ne 1 -or $original[0].digest -cne "sha256:$($Plan.originalProvenanceSha256)" -or
         (Invoke-ReleaseApi "repos/$ReleaseRepository/releases/latest").id -ne $Plan.previousPublicationId) { throw 'Latest bootstrap/manifest/provenance changed during renewal.' }
-    Assert-TrustedCi -Candidate $Plan.sourceSha -CiRunId $Plan.ciRunId
+    $qualArgs = @{
+        Product = $state.product
+        SourceDirectory = $SourceDirectory
+        HistoryRemote = $HistoryRemote
+        AllowLocalFixture = [bool]$AllowLocalFixture
+    }
+    if ($null -ne $History) { $qualArgs.History = $History }
+    if ($ReadApi) { $qualArgs.ReadApi = $ReadApi }
+    $liveOriginalQualification = Assert-RenewalOriginalQualification @qualArgs
+    if ((Get-CanonicalJsonSha256Lower $liveOriginalQualification) -cne (Get-CanonicalJsonSha256Lower $Plan.originalQualification)) {
+        throw 'Re-authenticated original qualification changed or disagrees with the planned renewal.'
+    }
     Assert-TrustedMainCi -Candidate $Plan.controllerSha -CiRunId $ControllerCiRunId
 }
 
 function Publish-MetadataRenewal(
-    $Plan, [string]$OriginalDirectory, [string]$RenewalDirectory, [long]$ControllerCiRunId, [Security.Cryptography.ECDsa]$Key, [string]$KeyId
+    $Plan, [string]$OriginalDirectory, [string]$RenewalDirectory, [long]$ControllerCiRunId, [Security.Cryptography.ECDsa]$Key, [string]$KeyId,
+    [string]$TrustFile = '',
+    [string]$SourceDirectory = (Split-Path $PSScriptRoot -Parent),
+    [Collections.IDictionary]$History = $null,
+    [string]$HistoryRemote = "https://github.com/$ReleaseRepository.git",
+    [switch]$AllowLocalFixture,
+    [scriptblock]$ReadApi
 ) {
     if (!$Plan.publish -or $Plan.kind -cne 'metadata-renewal' -or
         $Plan.publicationTag -cnotmatch ('^metadata-' + [regex]::Escape($Plan.tag) + '-[1-9][0-9]*-[1-9][0-9]*\z')) { throw 'Invalid immutable metadata renewal plan.' }
+    if (!(Test-ReleaseProperty $Plan 'originalQualification') -or $null -eq $Plan.originalQualification) {
+        throw 'Production metadata renewal requires authenticated originalQualification.'
+    }
+    Assert-RenewalOriginalQualificationProvenance -OriginalQualification $Plan.originalQualification
     $proof = Get-Content (Join-Path $RenewalDirectory 'release-provenance.json') -Raw | ConvertFrom-Json
     if ($proof.controllerCiRunId -ne $ControllerCiRunId) { throw 'Renewal controller CI provenance differs from its guarded execution.' }
+    $oq = $Plan.originalQualification
+    $qualText = if ($oq.source -ceq 'main-validation') {
+        "Durable original Main validation qualification ($($oq.validationRunId) attempt $($oq.validationRunAttempt); cohort $($oq.cohortId)) and renewal provenance are recorded in release-provenance.json."
+    } else {
+        "Preserved historical pre-cutover release qualification (release.yml run $($oq.originalVerificationRunId); CI run $($oq.ciRunId)) and renewal provenance are recorded in release-provenance.json."
+    }
     Publish-VerifiedReleaseDraft -PublicationTag $Plan.publicationTag -SourceSha $Plan.sourceSha -Name "Org explorer $($Plan.version) update metadata renewal" `
-        -Body "Metadata renewal only. Original app/package remains $($Plan.tag) at $($Plan.sourceSha); no new app version. Bootstrap assets are byte-identical. Fresh exact-product scale verification and provenance are recorded in release-provenance.json." `
+        -Body "Metadata renewal only. Original app/package remains $($Plan.tag) at $($Plan.sourceSha); no new app version. Bootstrap assets are byte-identical. $qualText" `
         -ReleaseDirectory $RenewalDirectory -BeforePromotion {
-            Assert-RenewalArtifacts -OriginalDirectory $OriginalDirectory -RenewalDirectory $RenewalDirectory -Plan $Plan -Key $Key -KeyId $KeyId
-            Assert-RenewalSnapshot -Plan $Plan -ControllerCiRunId $ControllerCiRunId
+            Assert-RenewalArtifacts -OriginalDirectory $OriginalDirectory -RenewalDirectory $RenewalDirectory -Plan $Plan -Key $Key -KeyId $KeyId -TrustFile $TrustFile
+            Assert-RenewalSnapshot -Plan $Plan -ControllerCiRunId $ControllerCiRunId -SourceDirectory $SourceDirectory `
+                -History $History -HistoryRemote $HistoryRemote -AllowLocalFixture:$AllowLocalFixture -ReadApi $ReadApi
         }
 }

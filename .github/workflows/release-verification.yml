@@ -7,25 +7,22 @@ on:
         description: Exact immutable candidate to verify without production publication
         required: true
         type: string
+      diagnostic_validation_run_id:
+        description: Completed passing diagnostic Main validation run ID for this exact candidate
+        required: true
+        type: string
+      diagnostic_validation_run_attempt:
+        description: Exact run attempt of the matching diagnostic Main validation run (default 1)
+        required: false
+        default: '1'
+        type: string
 
 permissions:
   contents: read
   actions: read
 
 jobs:
-  scale:
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/scale-verification.yml
-    with:
-      revision: ${{ inputs.revision }}
-
   package:
-    needs: scale
-    if: ${{ always() && needs.scale.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -39,18 +36,12 @@ jobs:
           dotnet-version: 10.0.x
           cache: true
           cache-dependency-path: '**/packages.lock.json'
-      - uses: actions/download-artifact@v4
-        with:
-          name: non-ui-performance-${{ inputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .artifacts/release-gates/performance
-      - uses: actions/download-artifact@v4
-        with:
-          name: ui-scale-${{ inputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .artifacts/release-gates/ui-scale
-      - name: Verify genuine candidate packaging with ephemeral signing and no publication
+      - name: Verify diagnostic Main validation proof and genuine ephemeral packaging/renewal without publication
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE: ${{ inputs.revision }}
+          DIAGNOSTIC_VALIDATION_RUN_ID: ${{ inputs.diagnostic_validation_run_id }}
+          DIAGNOSTIC_VALIDATION_RUN_ATTEMPT: ${{ inputs.diagnostic_validation_run_attempt }}
         run: |
           .\tests\Release.Tests.ps1
           .\tests\Release.Gates.Tests.ps1
@@ -59,7 +50,7 @@ jobs:
           .\tests\Release.Workflow.Tests.ps1
           .\tests\Release.Payload.Tests.ps1
           .\tests\Update.TrustLifetime.Tests.ps1
-          .\eng\Test-ReleaseCandidate.ps1 -Candidate $env:CANDIDATE
+          .\eng\Test-ReleaseCandidate.ps1 -Candidate $env:CANDIDATE -DiagnosticValidationRunId $env:DIAGNOSTIC_VALIDATION_RUN_ID -DiagnosticValidationRunAttempt $env:DIAGNOSTIC_VALIDATION_RUN_ATTEMPT
       - name: Remove any interrupted ephemeral fixture
         if: ${{ always() }}
         run: |

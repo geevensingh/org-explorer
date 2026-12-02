@@ -112,6 +112,7 @@ $latestRelease = $null
 $manifestResponse = $null
 $renewalProvenanceResponse = $null
 $missingCurrentCi = $false
+$controllerHeadOverride = $null
 $createdBody = $null
 $newerPublishedReleaseResponse = $null
 
@@ -180,9 +181,16 @@ function gh {
             return
         }
         '/actions/runs/42(/attempts/[45])?$' { $script:run | ConvertTo-Json -Depth 10 -Compress; return }
-        '/actions/runs/44$' { $newRun = $script:run.Clone(); $newRun.id = 44; $newRun.head_sha = 'd' * 40; $newRun | ConvertTo-Json -Depth 10 -Compress; return }
+        '/actions/runs/44$' {
+            $newRun = $script:run.Clone(); $newRun.id = 44
+            $newRun.head_sha = if ($script:controllerHeadOverride) { $script:controllerHeadOverride } else { 'd' * 40 }
+            $newRun | ConvertTo-Json -Depth 10 -Compress; return
+        }
         '/actions/workflows/ci.yml/runs\?' {
-            @{ workflow_runs = if ($script:missingCurrentCi) { @() } else { @($script:run) } } | ConvertTo-Json -Depth 10 -Compress; return
+            $ctrlRun = if ($script:controllerHeadOverride) {
+                $r44 = $script:run.Clone(); $r44.id = 44; $r44.head_sha = $script:controllerHeadOverride; $r44
+            } else { $script:run }
+            @{ workflow_runs = if ($script:missingCurrentCi) { @() } else { @($ctrlRun) } } | ConvertTo-Json -Depth 10 -Compress; return
         }
         '/git/ref/heads/main$' { @{ object = @{ sha = $script:main } } | ConvertTo-Json -Compress; return }
         '/git/ref/tags/(v0.0.9|metadata-v0.0.9-45-1)$' { @{ object = @{ sha = $previousSource; type = 'commit' } } | ConvertTo-Json -Compress; return }
@@ -659,7 +667,7 @@ try {
         Update-FixtureProvenance -Plan $plan
         Remove-Item "$fixture\org-explorer-update.win-x64.json", "$fixture\release-provenance.json"
         $null = New-SignedReleaseManifest -ReleaseDirectory $fixture -Version 0.1.0 -Key $key -KeyId test-active -Now ([DateTimeOffset]::UtcNow.AddDays(-8))
-        New-ReleaseProvenance -Plan $plan -ReleaseDirectory $fixture -CiRunId 42 -VerificationRunId 43
+        New-ReleaseProvenance -Plan $plan -ReleaseDirectory $fixture -CiRunId 420 -VerificationRunId 900 -Qualification (Get-FixtureUpstreamSummary $qualFixtureA)
         $assetResponse = Get-Content "$fixture\release-provenance.json" -Raw
         $originalRelease = @{ id = 100; draft = $false; prerelease = $false; tag_name = 'v0.1.0'; published_at = [DateTimeOffset]::UtcNow.AddDays(-8).ToString('O')
             assets = @(Get-ReleaseInventory $fixture | ForEach-Object {
@@ -668,7 +676,8 @@ try {
         $releases = @($originalRelease); $latestRelease = $originalRelease
         $renewalState = Get-ReleasePublicationState
         $renewalAuthorization = @{ expiresAt = [DateTimeOffset]::UtcNow.AddDays(6).ToString('O') }
-        $renewalPlan = Get-MetadataRenewalPlan -State $renewalState -Authorization $renewalAuthorization -ControllerRevision $candidate -RunId 123 -Attempt 1
+        $postOrigQual = Assert-RenewalOriginalQualification -Product $renewalState.product -SourceDirectory $history -HistoryRemote $qualRemoteA -AllowLocalFixture
+        $renewalPlan = Get-MetadataRenewalPlan -State $renewalState -Authorization $renewalAuthorization -ControllerRevision $candidate -RunId 123 -Attempt 1 -OriginalQualification $postOrigQual
         $renewalDirectory = "$fixture-renewal"
         $uploadDirectory = $renewalDirectory
         New-MetadataRenewalArtifacts -OriginalDirectory $fixture -Destination $renewalDirectory -Plan $renewalPlan -Key $key -KeyId test-active -VerificationRunId 123 -ControllerCiRunId 42
@@ -682,28 +691,24 @@ try {
         Rejects { Assert-RenewalArtifacts -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -Plan $renewalPlan -Key $key -KeyId test-active } 'changed copied latest-download bootstrap bytes'
         [IO.File]::WriteAllBytes("$renewalDirectory\geevensingh.OrgExplorer-win-Setup.exe", [Text.Encoding]::UTF8.GetBytes('abc'))
         $failUpload = $true; $effects.Clear(); $draft = $false
-        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active } 'failed renewal upload'
+        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active -SourceDirectory $history -HistoryRemote $qualRemoteA -AllowLocalFixture } 'failed renewal upload'
         Assert (!$effects.Contains('publish')) 'Failed renewal must leave latest unchanged.'
         $failUpload = $false; $effects.Clear(); $draft = $false
         $latestRelease = @{ id = 101 }
-        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active } 'a concurrent product/metadata latest promotion'
+        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active -SourceDirectory $history -HistoryRemote $qualRemoteA -AllowLocalFixture } 'a concurrent product/metadata latest promotion'
         Assert ($effects.Count -eq 0) 'Superseded latest must reject before any new tag or draft.'
         $latestRelease = $originalRelease
         $moveMainOnUpload = $true; $effects.Clear(); $draft = $false
-        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active } 'renewal main advancing during upload'
+        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active -SourceDirectory $history -HistoryRemote $qualRemoteA -AllowLocalFixture } 'renewal main advancing during upload'
         Assert (!$effects.Contains('publish')) 'Stale renewal cannot replace latest.'
         $moveMainOnUpload = $false; $main = $candidate; $effects.Clear(); $draft = $false
         $renewalPlan.controllerSha = 'd' * 40; $main = 'd' * 40
         $renewalProof = Get-Content "$renewalDirectory\release-provenance.json" -Raw | ConvertFrom-Json
         $renewalProof.controllerSha = 'd' * 40; $renewalProof.controllerCiRunId = 44
         $renewalProof | ConvertTo-Json -Depth 10 | Set-Content "$renewalDirectory\release-provenance.json"
-        $originalCiJobs = $historicalJobs
-        $workflowBlob = 'a8070b98ddb256dbf6dfd8880c0ededfe9cdb369'
-        Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 44 -Key $key -KeyId test-active
-        $originalCiJobs = $null
-        $workflowBlob = '6bca4e7e585fef8e9a8c2b6cbdb6a0562bcb5cb9'
+        Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 44 -Key $key -KeyId test-active -SourceDirectory $history -HistoryRemote $qualRemoteA -AllowLocalFixture
         Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and $currentTag -ceq 'metadata-v0.1.0-123-1') 'Renewal must publish only an immutable metadata tag while preserving the original app version.'
-        Assert ($createdBody -ceq "Metadata renewal only. Original app/package remains v0.1.0 at $candidate; no new app version. Bootstrap assets are byte-identical. Fresh exact-product scale verification and provenance are recorded in release-provenance.json.") 'Metadata renewal descriptions must remain unchanged, without a new source-subject paragraph.'
+        Assert ($createdBody -ceq "Metadata renewal only. Original app/package remains v0.1.0 at $candidate; no new app version. Bootstrap assets are byte-identical. Durable original Main validation qualification (900 attempt 1; cohort $candidate-900-1) and renewal provenance are recorded in release-provenance.json.") 'Post-cutover metadata renewal description must record durable original Main validation qualification truthfully without claiming fresh scale execution.'
         $renewalProvenanceResponse = Get-Content "$renewalDirectory\release-provenance.json" -Raw
         $renewedRelease = @{ id = 99; tag_name = $currentTag; draft = $false; prerelease = $false; published_at = [DateTimeOffset]::UtcNow.ToString('O')
             assets = @(Get-ReleaseInventory $renewalDirectory | ForEach-Object {
@@ -714,50 +719,76 @@ try {
             (Get-NextReleaseVersion -InitialVersion '0.1.0' -LastVersion (Get-LastSuccessfulRelease).version) -ceq '0.1.1') 'A genuinely generated metadata publication must preserve the original product baseline and next app version.'
         $releases = @($originalRelease); $latestRelease = $originalRelease
         Remove-Item $renewalDirectory -Recurse -Force
+
+        # Pre-cutover historical product renewal context: no obsolete scale opt-out requirement; authenticates historical release.yml + ci.yml, and fails closed when historical verification run is missing!
         $sourceRoot = "$fixture-source"
-        New-Item "$sourceRoot\src\OrgExplorer.Desktop", "$sourceRoot\tests\OrgExplorer.Desktop.Smoke", "$sourceRoot\tests\OrgExplorer.Core.Tests" -ItemType Directory -Force | Out-Null
+        New-Item "$sourceRoot\src\OrgExplorer.Desktop" -ItemType Directory -Force | Out-Null
         @{ schemaVersion = 1; manifestUrl = 'https://github.com/geevensingh/org-explorer/releases/latest/download/org-explorer-update.win-x64.json'
             keys = @(@{ keyId = 'test-active'; algorithm = 'ES256'; publicKey = [Convert]::ToBase64String($key.ExportSubjectPublicKeyInfo()) }) } |
             ConvertTo-Json -Depth 5 | Set-Content "$sourceRoot\src\OrgExplorer.Desktop\update-trust.json"
         git -C $sourceRoot init --quiet
-        $currentRegressions = Get-Content "$PSScriptRoot\OrgExplorer.Core.Tests\DesktopScenarioRunnerTests.cs" -Raw
-        foreach ($source in @(
-            @{ name = 'current'; regressions = $currentRegressions; isolated = $true; allowed = $true },
-            @{ name = 'historical'; regressions = 'Scale_fixtures_opt_out_of_production_updates_before_any_application_can_launch'; isolated = $true; allowed = $true },
-            @{ name = 'missing-regression'; regressions = 'Unrelated_passing_tests'; isolated = $true; allowed = $false },
-            @{ name = 'missing-isolation'; regressions = $currentRegressions; isolated = $false; allowed = $false }
-        )) {
-            $runner = if ($source.isolated) { 'checkOnStartup = false' } else { 'No startup opt-out' }
-            $runner | Set-Content "$sourceRoot\tests\OrgExplorer.Desktop.Smoke\SmokeScenarioRunner.cs"
-            $source.regressions | Set-Content "$sourceRoot\tests\OrgExplorer.Core.Tests\DesktopScenarioRunnerTests.cs"
-            git -C $sourceRoot add -- src\OrgExplorer.Desktop\update-trust.json `
-                tests\OrgExplorer.Desktop.Smoke\SmokeScenarioRunner.cs tests\OrgExplorer.Core.Tests\DesktopScenarioRunnerTests.cs
-            git -C $sourceRoot -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m "Controlled original source: $($source.name)"
-            if ($LASTEXITCODE -ne 0) { throw 'Controlled original source commit failed.' }
-            $candidate = (git -C $sourceRoot rev-parse HEAD).Trim()
-            $main = $candidate; $run.head_sha = $candidate
-            $original = $assetResponse | ConvertFrom-Json
-            $original.sourceSha = $candidate
-            $original | ConvertTo-Json -Depth 10 | Set-Content "$fixture\release-provenance.json"
-            $assetResponse = Get-Content "$fixture\release-provenance.json" -Raw
-            $manifestResponse = Get-Content "$fixture\org-explorer-update.win-x64.json" -Raw
-            $originalRelease.assets = @(Get-ReleaseInventory $fixture | ForEach-Object {
-                @{ id = if ($_.fileName -ceq 'release-provenance.json') { 7 } else { 8 }; name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
-            })
-            $effects.Clear()
-            if ($source.allowed) {
-                $context = Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $candidate -RunId 123 -Attempt 1
-                Assert ($context.plan.publish -and $context.plan.sourceSha -ceq $candidate -and $context.controllerCiRunId -eq 42 -and $effects.Count -eq 0) "Scheduled evaluation must authenticate $($source.name) original metadata/trust at its real Git source without publication effects."
-                $missingCurrentCi = $true
-                Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $candidate -RunId 123 -Attempt 1 } 'a controller main without successful CI'
-                $missingCurrentCi = $false
-            } else {
-                Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $candidate -RunId 123 -Attempt 1 } $source.name
-                Assert ($effects.Count -eq 0) 'Missing isolation evidence must fail before publication effects.'
+        git -C $sourceRoot add -- src\OrgExplorer.Desktop\update-trust.json
+        git -C $sourceRoot -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Pre-cutover historical product without scale opt-out test'
+        if ($LASTEXITCODE -ne 0) { throw 'Historical source commit failed.' }
+        $histCandidate = (git -C $sourceRoot rev-parse HEAD).Trim()
+        'controller change' | Set-Content "$sourceRoot\controller-note.txt"
+        git -C $sourceRoot add -- controller-note.txt
+        git -C $sourceRoot -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Trusted scheduled main controller ahead of product'
+        if ($LASTEXITCODE -ne 0) { throw 'Controller commit failed.' }
+        $controllerHead = (git -C $sourceRoot rev-parse HEAD).Trim()
+
+        $candidate = $histCandidate; $main = $controllerHead; $run.head_sha = $histCandidate
+        $histPlanObj = @{ sourceSha = $histCandidate; version = '0.1.0'; tag = 'v0.1.0'; lastSourceSha = ''; lastTag = '' }
+        Remove-Item "$fixture\release-provenance.json"
+        New-ReleaseProvenance -Plan $histPlanObj -ReleaseDirectory $fixture -CiRunId 42 -VerificationRunId 43
+        $assetResponse = Get-Content "$fixture\release-provenance.json" -Raw
+        $manifestResponse = Get-Content "$fixture\org-explorer-update.win-x64.json" -Raw
+        $originalRelease.assets = @(Get-ReleaseInventory $fixture | ForEach-Object {
+            @{ id = if ($_.fileName -ceq 'release-provenance.json') { 7 } else { 8 }; name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
+        })
+        $histVerRun = @{
+            id = 43; event = 'workflow_run'; head_branch = 'main'; head_sha = $histCandidate; status = 'completed'; conclusion = 'success'
+            path = '.github/workflows/release.yml'; head_repository = @{ full_name = 'geevensingh/org-explorer' }
+        }
+        $histVerJobs = @(
+            @{ name = 'plan'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'scale / Thorough non-UI performance'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'scale / Rich combined normal and held-export saves'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'scale / Rich logical Join, delivery, reopen and navigation'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'scale / Complete scale acceptance union'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'publish'; status = 'completed'; conclusion = 'success' }
+        )
+        $histReadApi = {
+            param($Endpoint, $Paginate)
+            if ($Endpoint -match '/artifacts') { throw "Historical renewal must never query 30-day artifacts: $Endpoint" }
+            switch -Regex ($Endpoint) {
+                '/contents/\.github/workflows/ci\.yml\?ref=' { return @{ type = 'file'; path = '.github/workflows/ci.yml'; sha = 'a8070b98ddb256dbf6dfd8880c0ededfe9cdb369' } }
+                '/actions/runs/42$' { return $script:run }
+                '/actions/runs/42/jobs\?per_page=100$' { return @(@{ jobs = $script:historicalJobs }) }
+                '/actions/runs/43$' { return $script:histVerRun }
+                '/actions/runs/43/jobs\?per_page=100$' { return @(@{ jobs = $script:histVerJobs }) }
+                default { throw "Unexpected historical readApi endpoint: $Endpoint" }
             }
         }
+        $controllerRunObj = $run.Clone(); $controllerRunObj.id = 44; $controllerRunObj.head_sha = $controllerHead
+        $savedControllerRun = $null
+        # Temporarily map run 44 / ci workflow lookup to $controllerHead via $script:controllerHeadOverride
+        $script:controllerHeadOverride = $controllerHead
+        $effects.Clear()
+        $context = Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi
+        Assert ($context.plan.publish -and $context.plan.sourceSha -ceq $histCandidate -and $context.plan.controllerSha -ceq $controllerHead -and
+            $context.controllerCiRunId -eq 44 -and $context.originalQualification.source -ceq 'historical-pre-cutover-release' -and
+            !$context.originalQualification.relabeledAsMainValidation -and $effects.Count -eq 0) `
+            'Scheduled evaluation must authenticate pre-cutover historical release separately from newer main controller without obsolete scale opt-out checks.'
+        $missingCurrentCi = $true
+        Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a controller main without successful CI'
+        $missingCurrentCi = $false
+        $histVerRun.conclusion = 'failure'
+        Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a historical release whose original verification run cannot be authenticated'
+        $histVerRun.conclusion = 'success'
+        $script:controllerHeadOverride = $null
         $releases = @()
-        Assert (!(Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $candidate -RunId 123 -Attempt 1).plan.publish) 'First scheduled evaluation without a public product must not require or fabricate an original source/release.'
+        Assert (!(Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1).plan.publish) 'First scheduled evaluation without a public product must not require or fabricate an original source/release.'
         Remove-Item $sourceRoot -Recurse -Force
     } finally { $key.Dispose() }
     Write-Host "PASS: $checks trusted publication checks."

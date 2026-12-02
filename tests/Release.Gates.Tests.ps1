@@ -392,6 +392,120 @@ try {
             -SourceDirectory $upSource -HistoryRemote $tamperedRemote -AllowLocalFixture -ReadApi (New-UpstreamReadApi $qualA)
     } 'tampered durable performance-cohort on ci-health-data'
 
+    # --- Diagnostic rehearsal qualification gate (Release rehearsal consuming unified Main validation) ---
+    $diagRunId = 950; $diagAttempt = 1
+    $diagCol = @{
+        id = $diagRunId; run_attempt = $diagAttempt; head_sha = $revA; head_branch = 'feature/rehearsal'
+        event = 'workflow_dispatch'; path = '.github/workflows/main-validation.yml'
+        status = 'completed'; conclusion = 'success'
+        repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+        head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+    }
+    $diagHtg = $qualA.higherTierGraph | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 10
+    $diagHtg.runId = [string]$diagRunId; $diagHtg.runAttempt = [string]$diagAttempt
+    $diagHtg.artifactName = "higher-tier-graph-$revA-$diagRunId-$diagAttempt"
+    $diagCohort = $qualA.cohortRecord | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
+    $diagCohort.cohortId = "$revA-$diagRunId-$diagAttempt"
+    $diagCohort.cohortRunId = [string]$diagRunId; $diagCohort.cohortRunAttempt = [string]$diagAttempt
+    $diagCohort.authority = 'diagnostic-manual'; $diagCohort.eligibility = 'inconclusive'
+    $diagRecord = New-MainQualificationRecord -HigherTierGraph $diagHtg -CohortRecord $diagCohort `
+        -CohortDecisionRecord $qualA.decisionRecord -Collection $diagCol -ControllerRevision $revB `
+        -Authority 'diagnostic-manual' -SourcePolicies $qualA.lowerTierCi.sourcePolicies -SourceBranch 'feature/rehearsal'
+    $diagArtDir = Join-Path $upRoot 'diag-art-950'
+    New-Item -ItemType Directory -Path $diagArtDir -Force | Out-Null
+    $diagJson = $diagRecord | ConvertTo-Json -Depth 40
+    $diagJson | Set-Content (Join-Path $diagArtDir 'qualification.json') -Encoding utf8NoBOM
+    $diagJson | Set-Content (Join-Path $diagArtDir 'diagnostic-validation.json') -Encoding utf8NoBOM
+    $diagArtId = '950900'
+    $diagFixture = @{
+        runLatest = $diagCol.Clone(); runExact = $diagCol.Clone()
+        jobs = @($qualA.mvJobs | ForEach-Object { $_.Clone() })
+        artifacts = @(@{
+            id = [long]$diagArtId; name = "main-validation-qualification-$diagRunId-$diagAttempt"
+            expired = $false; size_in_bytes = 4096
+            workflow_run = @{ id = $diagRunId; head_sha = $revA; repository_id = 7; head_repository_id = 7 }
+        })
+        artDir = $diagArtDir
+    }
+    function Invoke-DiagRehearsalGate($Fx, [string]$Cand = $revA, [string]$RId = '950', [string]$Att = '1', [DateTimeOffset]$AtNow = [DateTimeOffset]::UtcNow) {
+        $dId = 950; $dAtt = 1
+        $api = {
+            param($Endpoint, $Paginate)
+            if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$dId") { return $Fx.runLatest }
+            if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$dId/attempts/$dAtt") { return $Fx.runExact }
+            if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$dId/attempts/$dAtt/jobs?per_page=100") {
+                return @(@{ total_count = $Fx.jobs.Count; jobs = $Fx.jobs })
+            }
+            if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$dId/artifacts?per_page=100") {
+                return @(@{ total_count = $Fx.artifacts.Count; artifacts = $Fx.artifacts })
+            }
+            throw "Unexpected diagnostic rehearsal API endpoint: $Endpoint"
+        }.GetNewClosure()
+        $dl = {
+            param($Repo, $ArtId, $Dest)
+            New-Item -ItemType Directory -Path $Dest -Force | Out-Null
+            Copy-Item -Path (Join-Path $Fx.artDir '*') -Destination $Dest -Recurse -Force
+        }.GetNewClosure()
+        return Assert-ReleaseRehearsalQualification -Candidate $Cand -DiagnosticValidationRunId $RId `
+            -DiagnosticValidationRunAttempt $Att -WorkingDirectory (Join-Path $upRoot ('reh-' + [guid]::NewGuid().ToString('N').Substring(0, 6))) `
+            -SourceDirectory $upSource -Now $AtNow -ReadApi $api -DownloadArtifact $dl
+    }
+
+    $rehOk = Invoke-DiagRehearsalGate $diagFixture
+    if ($rehOk.source -cne 'diagnostic-rehearsal' -or $rehOk.recordType -cne 'diagnostic-validation' -or
+        $rehOk.authority -cne 'diagnostic-manual' -or $rehOk.authoritative -or $rehOk.productionQualified -or
+        $rehOk.referenceEligible -or !$rehOk.rehearsalOnly -or $rehOk.validationRunId -ne 950 -or
+        $rehOk.validationRunAttempt -ne 1 -or $rehOk.cohortSampleCount -ne 3) {
+        throw 'Valid diagnostic-manual proof failed Assert-ReleaseRehearsalQualification or claimed production authority.'
+    }
+    $checks++
+
+    # Diagnostic rehearsal proof can NEVER be upgraded into production qualification!
+    Rejects {
+        $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 950 -ValidationRunAttempt 1 `
+            -History $openedUpHistory -CandidateRecord $rehOk.proof -SourceDirectory $upSource -ReadApi { param($e, $p) throw 'Must reject before API' }
+    } 'diagnostic rehearsal proof upgraded to production qualification'
+
+    # Fail closed: missing/invalid run ID or attempt!
+    foreach ($badInput in @(@('', '1'), @('0', '1'), @('abc', '1'), @('950', ''), @('950', '0'))) {
+        Rejects { $null = Invoke-DiagRehearsalGate $diagFixture -RId $badInput[0] -Att $badInput[1] } "missing/invalid rehearsal run input ($($badInput[0])/$($badInput[1]))"
+    }
+
+    # Fail closed: stale age (>7 days) and future issuedAt!
+    Rejects { $null = Invoke-DiagRehearsalGate $diagFixture -AtNow ([DateTimeOffset]::Parse($diagRecord.issuedAt).AddDays(8)) } 'stale diagnostic proof older than 7 days'
+    Rejects { $null = Invoke-DiagRehearsalGate $diagFixture -AtNow ([DateTimeOffset]::Parse($diagRecord.issuedAt).AddMinutes(-10)) } 'future-dated diagnostic proof'
+
+    # Fail closed: mismatched candidate revision!
+    Rejects { $null = Invoke-DiagRehearsalGate $diagFixture -Cand $revB } 'diagnostic proof for different candidate revision'
+
+    # Fail closed: missing/expired artifact, failed/running/superseded run, wrong workflow, fork repo, incomplete jobs, unexpected sample 4, tampered artifact, production record!
+    foreach ($dCase in @(
+        @{ name = 'missing-artifact'; mutate = { param($f) $f.artifacts = @() } },
+        @{ name = 'expired-artifact'; mutate = { param($f) $f.artifacts[0].expired = $true } },
+        @{ name = 'failed-run'; mutate = { param($f) $f.runLatest.conclusion = 'failure'; $f.runExact.conclusion = 'failure' } },
+        @{ name = 'latest-in-progress'; mutate = { param($f) $f.runLatest.run_attempt = 2; $f.runLatest.status = 'in_progress'; $f.runLatest.conclusion = $null } },
+        @{ name = 'superseded-attempt'; mutate = { param($f) $f.runLatest.run_attempt = 2 } },
+        @{ name = 'wrong-workflow-scale'; mutate = { param($f) $f.runLatest.path = '.github/workflows/scale-verification.yml'; $f.runExact.path = '.github/workflows/scale-verification.yml' } },
+        @{ name = 'fork-repo'; mutate = { param($f) $f.runLatest.head_repository = @{ id = 99; full_name = 'attacker/org-explorer' }; $f.runExact.head_repository = @{ id = 99; full_name = 'attacker/org-explorer' } } },
+        @{ name = 'failed-graph-job'; mutate = { param($f) $f.jobs[1].conclusion = 'failure' } },
+        @{ name = 'missing-sample-3'; mutate = { param($f) $f.jobs = @($f.jobs | Where-Object { $_.name -notmatch '\(3\)' }) } },
+        @{ name = 'unexpected-sample-4'; mutate = { param($f) $f.jobs += @{ id = 950401; name = 'rich-sample-4 / Non-UI cohort sample (4)'; status = 'completed'; conclusion = 'success' } } }
+    )) {
+        $df = @{
+            runLatest = $diagFixture.runLatest.Clone(); runExact = $diagFixture.runExact.Clone()
+            jobs = @($diagFixture.jobs | ForEach-Object { $_.Clone() })
+            artifacts = @($diagFixture.artifacts | ForEach-Object { $c = $_.Clone(); $c.workflow_run = $_.workflow_run.Clone(); $c })
+            artDir = $diagFixture.artDir
+        }
+        & $dCase.mutate $df
+        Rejects { $null = Invoke-DiagRehearsalGate $df } "diagnostic rehearsal $($dCase.name)"
+    }
+    $mismatchArtDir = Join-Path $upRoot 'diag-art-mismatch'
+    Copy-Item -LiteralPath $diagArtDir -Destination $mismatchArtDir -Recurse
+    '{}' | Set-Content (Join-Path $mismatchArtDir 'diagnostic-validation.json') -Encoding utf8NoBOM
+    $dfMismatch = @{ runLatest = $diagFixture.runLatest.Clone(); runExact = $diagFixture.runExact.Clone(); jobs = $diagFixture.jobs; artifacts = $diagFixture.artifacts; artDir = $mismatchArtDir }
+    Rejects { $null = Invoke-DiagRehearsalGate $dfMismatch } 'disagreeing qualification.json and diagnostic-validation.json'
+
     Write-Host "PASS: $checks fail-closed release and upstream qualification gate checks."
 } finally {
     if (Test-Path $root) { Remove-Item $root -Recurse -Force }

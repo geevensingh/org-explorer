@@ -5,11 +5,17 @@ function Invoke-ReleaseApi([string]$Endpoint, [string[]]$Arguments = @()) {
 }
 
 function Assert-TrustedCi([string]$Candidate, [long]$CiRunId, [switch]$RequireCurrentLayout,
-    [ValidateRange(1, [int]::MaxValue)][int]$RunAttempt) {
+    [ValidateRange(1, [int]::MaxValue)][int]$RunAttempt, [scriptblock]$ReadApi) {
     if ($Candidate -cnotmatch '^[0-9a-f]{40}$' -or $CiRunId -le 0) { throw 'An exact candidate and successful trusted CI run ID are required.' }
+    $read = {
+        param([string]$Endpoint, [bool]$Paginate = $false)
+        if ($ReadApi) { return & $ReadApi $Endpoint $Paginate }
+        if ($Paginate) { return Invoke-ReleaseApi $Endpoint @('--paginate', '--slurp') }
+        return Invoke-ReleaseApi $Endpoint
+    }
     $runPath = "repos/$ReleaseRepository/actions/runs/$CiRunId"
     if ($PSBoundParameters.ContainsKey('RunAttempt')) { $runPath += "/attempts/$RunAttempt" }
-    $run = Invoke-ReleaseApi $runPath
+    $run = & $read $runPath $false
     if ($PSBoundParameters.ContainsKey('RunAttempt') -and $run.run_attempt -ne $RunAttempt) {
         throw 'Required CI evidence differs from the exact requested attempt.'
     }
@@ -22,7 +28,7 @@ function Assert-TrustedCi([string]$Candidate, [long]$CiRunId, [switch]$RequireCu
         'Actual Windows desktop smoke (people)', 'Actual Windows desktop smoke (workspace)',
         'High-resolution Windows smoke (reading)', 'High-resolution Windows smoke (context)', 'CI')
     if (!$RequireCurrentLayout) {
-        $source = Invoke-ReleaseApi "repos/$ReleaseRepository/contents/.github/workflows/ci.yml?ref=$Candidate"
+        $source = & $read "repos/$ReleaseRepository/contents/.github/workflows/ci.yml?ref=$Candidate" $false
         if ($source.type -cne 'file' -or $source.path -cne '.github/workflows/ci.yml' -or
             $source.sha -cnotmatch '^[0-9a-f]{40}\z') { throw 'Cannot authenticate the CI layout at the exact original product source.' }
         # Immutable historical workflow blobs, never a fallback inferred from missing jobs.
@@ -37,7 +43,7 @@ function Assert-TrustedCi([string]$Candidate, [long]$CiRunId, [switch]$RequireCu
             }
         }
     }
-    $pages = Invoke-ReleaseApi "$runPath/jobs?per_page=100" @('--paginate', '--slurp')
+    $pages = & $read "$runPath/jobs?per_page=100" $true
     $jobs = @($pages | ForEach-Object { $_.jobs })
     $nativeNames = @($required | Where-Object { $_ -match '^(Actual Windows desktop smoke|High-resolution Windows smoke)' })
     $nativeJobs = @($jobs | Where-Object { $_.name -match '^(Actual Windows desktop smoke|High-resolution Windows smoke)' })
@@ -84,6 +90,9 @@ function Get-ReleasePublicationState {
             $publication.originalProvenanceSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
             "sha256:$($publication.originalProvenanceSha256)" -cne $original.digest -or
             $publication.controllerSha -cnotmatch '^[0-9a-f]{40}\z' -or $publication.controllerCiRunId -le 0) { throw 'Metadata publication does not reference the exact original app/provenance.' }
+        if (Test-ReleaseProperty $publication 'originalQualification') {
+            Assert-RenewalOriginalQualificationProvenance -OriginalQualification $publication.originalQualification -Product $product
+        }
     }
     return @{ product = $product; productRelease = $productRelease; publication = $publication; publicationRelease = $latest }
 }
@@ -96,6 +105,10 @@ function Get-PublishedReleaseProvenance($Release) {
         $provenance.tag -cne "v$($provenance.version)" -or
         $provenance.ciRunId -le 0 -or $provenance.verificationRunId -le 0) { throw 'Last publication provenance is invalid.' }
     Assert-ReleaseUpstreamQualificationProvenance $provenance
+    if ((Test-ReleaseProperty $provenance 'kind') -and $provenance.kind -ceq 'metadata-renewal' -and
+        (Test-ReleaseProperty $provenance 'originalQualification')) {
+        Assert-RenewalOriginalQualificationProvenance -OriginalQualification $provenance.originalQualification
+    }
     Assert-ReleaseVersion $provenance.version
     $tag = Invoke-ReleaseApi "repos/$ReleaseRepository/git/ref/tags/$($Release.tag_name)"
     if ($tag.object.type -cne 'commit' -or $tag.object.sha -cne $provenance.sourceSha) { throw 'Published tag and recorded exact source disagree.' }

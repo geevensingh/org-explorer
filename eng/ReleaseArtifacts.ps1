@@ -21,7 +21,9 @@ function Get-ReleaseInventory([string]$Directory) {
 }
 
 function Assert-ReleaseUpstreamQualificationProvenance($Provenance) {
-    if (!($Provenance.PSObject.Properties.Name -contains 'upstreamQualification')) { return }
+    $hasUpstream = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('upstreamQualification') }
+        else { $Provenance.PSObject.Properties.Name -ccontains 'upstreamQualification' }
+    if (!$hasUpstream) { return }
     $uq = $Provenance.upstreamQualification
     if ($null -eq $uq) { throw 'Upstream qualification provenance cannot be null.' }
     $expectedCohortId = "$($Provenance.sourceSha)-$($uq.validationRunId)-$($uq.validationRunAttempt)"

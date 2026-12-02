@@ -6,22 +6,26 @@ function Read-PublishedAuthorization($Release, [string]$TrustFile, $Product) {
     return Read-ReleaseAuthorization -Text ($text -join "`n") -TrustFile $TrustFile -Product $Product -AllowExpired
 }
 
-function Get-MetadataRenewalContext([string]$Root, [string]$ControllerRevision, [long]$RunId, [int]$Attempt) {
+function Get-MetadataRenewalContext(
+    [string]$Root,
+    [string]$ControllerRevision,
+    [long]$RunId,
+    [int]$Attempt,
+    [Collections.IDictionary]$History = $null,
+    [string]$HistoryRemote = "https://github.com/$ReleaseRepository.git",
+    [switch]$AllowLocalFixture,
+    [scriptblock]$ReadApi
+) {
     $state = Get-ReleasePublicationState
     if ($null -eq $state) {
-        return @{ state = $null; plan = (Get-MetadataRenewalPlan -State $null -Authorization $null -ControllerRevision $ControllerRevision -RunId $RunId -Attempt $Attempt) }
+        return @{ state = $null; originalQualification = $null; plan = (Get-MetadataRenewalPlan -State $null -Authorization $null -ControllerRevision $ControllerRevision -RunId $RunId -Attempt $Attempt) }
     }
     $null = Invoke-ReleaseGit $Root @('merge-base', '--is-ancestor', $state.product.sourceSha, $ControllerRevision)
-    $runner = (Invoke-ReleaseGit $Root @('show', "$($state.product.sourceSha):tests/OrgExplorer.Desktop.Smoke/SmokeScenarioRunner.cs", '--')) -join "`n"
-    $regressions = (Invoke-ReleaseGit $Root @('show', "$($state.product.sourceSha):tests/OrgExplorer.Core.Tests/DesktopScenarioRunnerTests.cs", '--')) -join "`n"
-    $hasIsolationRegression =
-        $regressions.Contains('Scale_fixtures_opt_out_of_production_updates_before_any_application_can_launch') -or
-        $regressions.Contains('Non_update_fixtures_opt_out_of_production_updates_before_any_application_can_launch')
-    if (!$runner.Contains('checkOnStartup = false') -or !$hasIsolationRegression) {
-        throw 'Original candidate predates scale production-update isolation. Ship a genuine bridge product release before automatic renewal; do not modify an historical candidate or run it against production updates.'
-    }
     Assert-PublishedReleaseInventory $state.productRelease $state.product
     Assert-PublishedReleaseInventory $state.publicationRelease $state.publication
+    if ($state.publicationRelease.id -ne $state.productRelease.id) {
+        Assert-UnchangedPublishedBootstrapAssets $state.product $state.publication
+    }
     if ((Invoke-ReleaseApi "repos/$ReleaseRepository/releases/latest").id -ne $state.publicationRelease.id) { throw 'GitHub latest differs from the recognized publication history; owner reconciliation is required.' }
     $directory = Join-Path $Root '.artifacts\metadata-renewal'
     New-Item $directory -ItemType Directory -Force | Out-Null
@@ -30,7 +34,17 @@ function Get-MetadataRenewalContext([string]$Root, [string]$ControllerRevision, 
         Set-Content $trustFile -Encoding utf8NoBOM
     $null = Read-PublishedAuthorization -Release $state.productRelease -TrustFile $trustFile -Product $state.product
     $authorization = Read-PublishedAuthorization -Release $state.publicationRelease -TrustFile $trustFile -Product $state.product
-    Assert-TrustedCi -Candidate $state.product.sourceSha -CiRunId $state.product.ciRunId
+
+    $qualArgs = @{
+        Product = $state.product
+        SourceDirectory = $Root
+        HistoryRemote = $HistoryRemote
+        AllowLocalFixture = [bool]$AllowLocalFixture
+    }
+    if ($null -ne $History) { $qualArgs.History = $History }
+    if ($ReadApi) { $qualArgs.ReadApi = $ReadApi }
+    $originalQualification = Assert-RenewalOriginalQualification @qualArgs
+
     $runs = Invoke-ReleaseApi "repos/$ReleaseRepository/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$ControllerRevision&status=success&per_page=100"
     $matches = @($runs.workflow_runs | Where-Object { $_.head_sha -ceq $ControllerRevision -and $_.conclusion -ceq 'success' })
     if ($matches.Count -eq 0) { throw 'Renewal controller main has no successful trusted push CI. Wait for successful main CI; do not bypass it.' }
@@ -38,7 +52,8 @@ function Get-MetadataRenewalContext([string]$Root, [string]$ControllerRevision, 
     Assert-TrustedMainCi -Candidate $ControllerRevision -CiRunId $controllerCiRunId
     return @{
         state = $state; trustFile = $trustFile; controllerCiRunId = $controllerCiRunId
-        plan = (Get-MetadataRenewalPlan -State $state -Authorization $authorization -ControllerRevision $ControllerRevision -RunId $RunId -Attempt $Attempt)
+        originalQualification = $originalQualification
+        plan = (Get-MetadataRenewalPlan -State $state -Authorization $authorization -ControllerRevision $ControllerRevision -RunId $RunId -Attempt $Attempt -OriginalQualification $originalQualification)
     }
 }
 
