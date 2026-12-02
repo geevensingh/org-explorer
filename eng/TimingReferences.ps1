@@ -54,7 +54,7 @@ function Assert-TimingControl($Record, [string]$Path) {
 function Get-TimingReferenceRecordTypes {
     return @{
         'timing-bootstrap'   = @{
-            PathPattern     = '^timing-bootstrap/ci-timing-v[234]\.json$'
+            PathPattern     = '^timing-bootstrap/ci-timing-v[2345]\.json$'
             GetPath         = { param($record) Get-TimingControlPath $record }
             Validate        = { param($record, $path) Assert-TimingControl $record $path }
             ValidateHistory = { param($history) Assert-TimingHistory $history }
@@ -107,7 +107,8 @@ function Get-TimingBootstrap($History, [string]$ExplicitRevision,
 function Assert-TimingAutomation($Collection, [long]$RunId, [int]$RunAttempt, [switch]$AllowLocalFixture) {
     if ($Collection.id -ne $RunId -or $Collection.run_attempt -ne $RunAttempt -or
         $Collection.head_repository.full_name -cne $FilesystemHealthRepository -or
-        $Collection.event -cne 'workflow_run' -or $Collection.path -cne '.github/workflows/non-ui-cohorts.yml') {
+        $Collection.event -cne 'workflow_run' -or
+        $Collection.path -cnotin @('.github/workflows/non-ui-cohorts.yml', '.github/workflows/main-validation.yml')) {
         throw 'Only authenticated automatic collection can maintain timing references.'
     }
     if (!$AllowLocalFixture) {
@@ -121,7 +122,7 @@ function Assert-TimingAutomation($Collection, [long]$RunId, [int]$RunAttempt, [s
         if ($writer.id -ne [long]$env:GITHUB_RUN_ID -or $writer.run_attempt -ne [int]$env:GITHUB_RUN_ATTEMPT -or
             $writer.head_sha -cne $head -or $writer.event -cne 'workflow_run' -or
             $writer.head_repository.full_name -cne $FilesystemHealthRepository -or
-            $writer.path -cnotin @('.github/workflows/non-ui-cohorts.yml', '.github/workflows/non-ui-cohort-history.yml') -or
+            $writer.path -cnotin @('.github/workflows/non-ui-cohorts.yml', '.github/workflows/non-ui-cohort-history.yml', '.github/workflows/main-validation.yml') -or
             (Get-SourceTimingPolicyVersion $head) -cnotin @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')) {
             throw 'Canonical history requires the current approved trusted controller, independently of the older collection source.'
         }

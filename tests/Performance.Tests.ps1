@@ -356,3 +356,4 @@ Write-Output 'captured-diagnostic-deadline'
 } finally {
     Remove-Item $results -Recurse -Force
 }
+& "$PSScriptRoot\MainValidation.Tests.ps1" -CoreSmoke
