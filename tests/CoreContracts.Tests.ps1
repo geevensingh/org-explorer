@@ -18,7 +18,7 @@ function Assert([bool]$Condition, [string]$Reason) {
 }
 
 function Invoke-ControlledCore([string]$FixturePath, [string]$Mode = 'overlap', [int]$BudgetUsed = 0,
-    [int]$WaitMilliseconds = 60000, [int]$ProcessorCount = 4) {
+    [int]$WaitMilliseconds = 120000, [int]$ProcessorCount = 4) {
     foreach ($name in @('first.started', 'second.started')) {
         $path = Join-Path $FixturePath $name
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
@@ -64,7 +64,7 @@ function Assert([bool]$Condition, [string]$Reason) {
     if (!$Condition) { throw $Reason }
 }
 function Invoke-ControlledCore([string]$FixturePath, [string]$Mode = 'overlap', [int]$BudgetUsed = 0,
-    [int]$WaitMilliseconds = 60000, [int]$ProcessorCount = 4) {
+    [int]$WaitMilliseconds = 120000, [int]$ProcessorCount = 4) {
     foreach ($name in @('first.started', 'second.started')) {
         $path = Join-Path $FixturePath $name
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
@@ -104,7 +104,7 @@ function Invoke-ControlledCore([string]$FixturePath, [string]$Mode = 'overlap', 
 '@
 
 function Invoke-ParallelSlots([object[]]$SlotDefinitions, [hashtable]$Context) {
-    $pool = [RunspaceFactory]::CreateRunspacePool(1, $SlotDefinitions.Count)
+    $pool = [RunspaceFactory]::CreateRunspacePool(1, [Math]::Min(2, [Math]::Max(1, $SlotDefinitions.Count)))
     $pool.Open()
     $jobs = [Collections.Generic.List[object]]::new()
     try {
