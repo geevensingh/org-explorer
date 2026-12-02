@@ -27,30 +27,54 @@ function Invoke-FixtureGit([string]$Directory, [string[]]$Arguments) {
 
 try {
     . "$root\eng\MainValidation.ps1"
+    . "$PSScriptRoot\ReleaseQualificationFixture.ps1"
 
-    # Build an isolated real Git repository with authenticated two-tier source policies.
+    # Build an isolated real bare Git repository with authenticated two-tier source policies via fast-import.
     $remote = Join-Path $fixture 'remote.git'
-    $source = Join-Path $fixture 'source'
-    & git init --bare --quiet $remote
-    & git clone --quiet $remote $source
-    $null = Invoke-FixtureGit $source @('checkout', '--quiet', '-b', 'main')
-    New-Item -ItemType Directory -Path (Join-Path $source 'eng') -Force | Out-Null
-    '{"version":"ci-retry-v1"}' | Set-Content (Join-Path $source 'eng\ci-acceptance-policy.json')
-    '{"version":"ci-timing-v5"}' | Set-Content (Join-Path $source 'eng\timing-policy.json')
-    '{"version":"core-goal-safety-v2"}' | Set-Content (Join-Path $source 'eng\core-timing-policy.json')
-    '{"version":"desktop-reading-safety-v2"}' | Set-Content (Join-Path $source 'eng\desktop-timing-policy.json')
-    '{"version":"high-resolution-headroom-v2"}' | Set-Content (Join-Path $source 'eng\high-resolution-timing-policy.json')
-    '{"version":"rich-note-continuous-v2"}' | Set-Content (Join-Path $source 'eng\note-typing-policy.json')
-    $null = Invoke-FixtureGit $source @('add', '.')
-    $null = Invoke-FixtureGit $source @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Legacy v1 policy commit')
-    $v1Rev = Invoke-FixtureGit $source @('rev-parse', 'HEAD')
+    & git init --bare --quiet -b main $remote
+    $initSb = [Text.StringBuilder]::new()
+    $null = $initSb.Append("commit refs/heads/main`nmark :1`nauthor Fixture <fixture@example.invalid> 1796119000 +0000`ncommitter Fixture <fixture@example.invalid> 1796119000 +0000`n")
+    $null = $initSb.Append((Format-FixtureFastImportData 'Legacy v1 policy commit'))
+    foreach ($kv in @(
+        @('eng/ci-acceptance-policy.json', '{"version":"ci-retry-v1"}'),
+        @('eng/timing-policy.json', '{"version":"ci-timing-v5"}'),
+        @('eng/core-timing-policy.json', '{"version":"core-goal-safety-v2"}'),
+        @('eng/desktop-timing-policy.json', '{"version":"desktop-reading-safety-v2"}'),
+        @('eng/high-resolution-timing-policy.json', '{"version":"high-resolution-headroom-v2"}'),
+        @('eng/note-typing-policy.json', '{"version":"rich-note-continuous-v2"}')
+    )) {
+        $null = $initSb.Append("M 100644 inline $($kv[0])`n")
+        $null = $initSb.Append((Format-FixtureFastImportData $kv[1]))
+    }
+    $null = $initSb.Append("commit refs/heads/main`nmark :2`nauthor Fixture <fixture@example.invalid> 1796119001 +0000`ncommitter Fixture <fixture@example.invalid> 1796119001 +0000`n")
+    $null = $initSb.Append((Format-FixtureFastImportData 'Two-tier v2 docs commit'))
+    $null = $initSb.Append("from :1`nM 100644 inline eng/ci-acceptance-policy.json`n" + (Format-FixtureFastImportData '{"version":"ci-two-tier-v2"}'))
+    $null = $initSb.Append("M 100644 inline README.md`n" + (Format-FixtureFastImportData 'docs-only change'))
+    $null = $initSb.Append("done`n")
+    Invoke-FixtureFastImport $remote $initSb.ToString()
+    $initShas = @(& git "--git-dir=$remote" rev-parse refs/heads/main~1 refs/heads/main)
+    if ($LASTEXITCODE -ne 0 -or $initShas.Count -ne 2) { throw 'Failed to resolve initial fixture SHAs.' }
+    $v1Rev = $initShas[0].Trim()
+    $revA = $initShas[1].Trim()
 
-    '{"version":"ci-two-tier-v2"}' | Set-Content (Join-Path $source 'eng\ci-acceptance-policy.json')
-    'docs-only change' | Set-Content (Join-Path $source 'README.md')
-    $null = Invoke-FixtureGit $source @('add', '.')
-    $null = Invoke-FixtureGit $source @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Two-tier v2 docs commit')
-    $revA = Invoke-FixtureGit $source @('rev-parse', 'HEAD')
-    $null = Invoke-FixtureGit $source @('push', '--quiet', 'origin', 'main')
+    # Pre-load authenticated Git tree/blob snapshots once so repeated negative mutation loops can
+    # exercise the hosted ReadApi policy path without spawning redundant git processes per iteration.
+    $remoteTreeCache = @{}
+    $remoteBlobCache = @{}
+    foreach ($rKey in @($v1Rev, $revA)) {
+        $entries = @(& git "--git-dir=$remote" ls-tree -r $rKey -- eng)
+        $treeRows = @()
+        foreach ($line in $entries) {
+            if ($line -cmatch '^[0-9]+ blob (?<sha>[0-9a-f]{40})\t(?<path>.+)$') {
+                $treeRows += @{ path = $Matches.path; type = 'blob'; sha = $Matches.sha }
+                if (!$remoteBlobCache.ContainsKey($Matches.sha)) {
+                    $bText = (& git "--git-dir=$remote" cat-file blob $Matches.sha) -join "`n"
+                    $remoteBlobCache[$Matches.sha] = @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($bText)) }
+                }
+            }
+        }
+        $remoteTreeCache[$rKey] = @{ truncated = $false; tree = $treeRows }
+    }
 
     function New-LowerTierCiFixture(
         [string]$Revision,
@@ -121,10 +145,12 @@ try {
         }
     }
 
-    function Invoke-LowerTierCheck($CiState, [string]$Revision, [long]$CiRunId = 420, [int]$ConsumingAttempt = 2, [string]$Label = 'case') {
+    function Invoke-LowerTierCheck($CiState, [string]$Revision, [long]$CiRunId = 420, [int]$ConsumingAttempt = 2, [string]$Label = 'case', [switch]$UseReadApiPolicies) {
         $dir = Join-Path $fixture "ci-check-$Label-$([guid]::NewGuid().ToString('N').Substring(0, 6))"
         $readApi = {
             param($Endpoint, $Paginate)
+            if ($Endpoint -cmatch '/git/trees/(?<rev>[0-9a-f]{40})\?recursive=1$') { return $remoteTreeCache[$Matches.rev] }
+            if ($Endpoint -cmatch '/git/blobs/(?<sha>[0-9a-f]{40})$') { return $remoteBlobCache[$Matches.sha] }
             if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$CiRunId") { return $CiState.latestRun }
             if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$CiRunId/attempts/$ConsumingAttempt") { return $CiState.runAttempt }
             if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$CiRunId/attempts/$ConsumingAttempt/jobs?per_page=100") {
@@ -140,8 +166,12 @@ try {
             New-Item -ItemType Directory -Path $Destination -Force | Out-Null
             $CiState.selection | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $Destination 'selection.json') -Encoding utf8NoBOM
         }
-        return Assert-LowerTierCiAcceptance -Revision $Revision -CiRunId $CiRunId -CiRunAttempt $ConsumingAttempt `
-            -WorkingDirectory $dir -GitDirectory $remote -ReadApi $readApi -DownloadArtifact $download
+        $lciArgs = @{
+            Revision = $Revision; CiRunId = $CiRunId; CiRunAttempt = $ConsumingAttempt
+            WorkingDirectory = $dir; ReadApi = $readApi; DownloadArtifact = $download
+        }
+        if (!$UseReadApiPolicies) { $lciArgs.GitDirectory = $remote }
+        return Assert-LowerTierCiAcceptance @lciArgs
     }
 
     # 1. Retry-composed two-tier lower-tier CI (attempt 2, 5 reused workers from attempt 1 + 1 new filesystem retry) passes!
@@ -189,7 +219,7 @@ try {
     )) {
         $bad = New-LowerTierCiFixture -Revision $revA -CiRunId 420 -ConsumingAttempt 2 -WorkerProducerAttempts @(1, 2, 1, 1, 1, 1)
         & $mutation.mutate $bad
-        Assert-Rejected { $null = Invoke-LowerTierCheck $bad $revA 420 2 $mutation.name } $mutation.name
+        Assert-Rejected { $null = Invoke-LowerTierCheck $bad $revA 420 2 $mutation.name -UseReadApiPolicies } $mutation.name
     }
 
     # 3b. Legacy ci-retry-v1 candidate refused for two-tier main validation.
@@ -347,52 +377,115 @@ try {
             setup = 'locked-restore;isolated-build;setup-and-cleanup-included'
         }
         $nonUiSeries = Get-HealthSeriesKey @{ policyVersion = 'non-ui-original-v1'; selector = $PerformanceFilter; configuration = $cfg }
-        $tmplRich = New-RichCohortSampleFixture (Join-Path $fixture "s3-rich-$ValidationRunId-tmpl-$([guid]::NewGuid().ToString('N').Substring(0, 5))") `
-            $Revision 1 ([string]$ValidationRunId) ([string]$ValidationRunAttempt) $PolicyVersion
-        $tmplPrefixJson = Get-Content (Join-Path $tmplRich.prefix 'result.json') -Raw
-        $tmplTailJson = Get-Content (Join-Path $tmplRich.tail 'result.json') -Raw
-        $tmplUnionJson = Get-Content (Join-Path $tmplRich.union 'result.json') -Raw
-        $tmplPrefixRun = ($tmplPrefixJson | ConvertFrom-Json).runDirectory
-        $tmplTailRun = ($tmplTailJson | ConvertFrom-Json).runDirectory
-        $tmplHandoffJson = Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\handoff\handoff.json") -Raw
-        $tmplReceiptJson = Get-Content (Join-Path $tmplRich.tail "$tmplTailRun\handoff-received.json") -Raw
-        $tmplNoteNormalJson = Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-normal-executable.json") -Raw
-        $tmplNoteBgJson = Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-background-export.json") -Raw
-        $tmplPrefixProfJson = Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-rich-profile-latency-background-export.json") -Raw
-        $tmplTailProfJson = Get-Content (Join-Path $tmplRich.tail "$tmplTailRun\scale-mutation-delivery-tail-ui-sqlite-rich-profile-latency-normal-executable.json") -Raw
-        $tmplLifecycleJson = Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-rich-export-lifecycle.json") -Raw
-        $tmplPrefixPhases = Read-RichCohortPhases @(Get-Content (Join-Path $tmplRich.prefix "$tmplPrefixRun\ui-scale.log"))
-        $tmplTailPhases = Read-RichCohortPhases @(Get-Content (Join-Path $tmplRich.tail "$tmplTailRun\ui-scale.log"))
+        $richTmpl = Get-ReleaseQualRichTemplate $fixture $PolicyVersion
+        $valRunStr = [string]$ValidationRunId
+        $valAttStr = [string]$ValidationRunAttempt
+        $bindingBase = @{
+            revision = $Revision; runId = $valRunStr; runAttempt = $valAttStr
+            sourceTree = ('b' * 40); testTree = ('c' * 40); engTree = ('d' * 40); workflowBlob = ('e' * 40)
+            productFiles = @{ 'OrgExplorer.Desktop.exe' = ('A' * 64); 'OrgExplorer.Desktop.dll' = ('B' * 64) }
+            harnessFiles = @{ 'OrgExplorer.Desktop.Smoke.dll' = ('C' * 64) }
+            nativeVersion = 'synthetic-native'; nativeSourceId = 'synthetic-source'; loadedNativeSha256 = ('D' * 64)
+        }
+        $commonRich = @{
+            revision = $Revision; runId = $valRunStr; runAttempt = $valAttStr
+            productExeSha256 = ('A' * 64); productAssemblySha256 = ('B' * 64)
+        }
+        $envInfo = @{ processors = 4; os = 'Windows'; runtime = '.NET 10'; powershell = '7.6'; image = 'win25'; imageVersion = '20261116' }
+        function New-S3Note([string]$Phase) {
+            $note = Copy-FixtureValue $commonRich
+            $note.phase = $Phase; $note.richScale = $true; $note.heldExport = ($Phase -ceq 'background-export')
+            $note.addTeamNote = @{ samplesMs = @(1) * 20; p95Ms = 1 }
+            $note.personNavigation = @{ samplesMs = @(1) * 42; p95Ms = 1 }
+            $note.localDurability = @{
+                samplesMs = @(1) * 21; p95Ms = 1; goalMs = 1000; goalMet = $true; budgetMs = 1500; budgetEnforced = $true
+                temporaryCeiling = $false; timingUse = 'acceptance'
+                independentFullReopenVerificationMs = @(1) * 21
+                independentVerificationScope = 'fresh-final-prefix-owner-and-exact-writing'
+                committedDuringTyping = @($true) * 21; continuedEditsPerNote = 6; nominalEditSpacingMs = 250
+                policyVersion = $PolicyVersion; receiptContract = 'native-request-scoped-note-v1'
+                acknowledgment = @{ samples = $richTmpl.ackSamples }
+            }
+            return $note
+        }
+        function New-S3Prof([string]$Phase) {
+            $prof = Copy-FixtureValue $commonRich
+            $prof.phase = $Phase; $prof.samplesMs = @(1) * 21; $prof.p95Ms = 1
+            $prof.budgetMs = 1500; $prof.goalMs = 1000; $prof.goalMet = $true; $prof.budgetEnforced = $true
+            $prof.timingUse = 'acceptance'; $prof.policyVersion = $PolicyVersion
+            $prof.independentFullReopenVerificationMs = @(1) * 21
+            return $prof
+        }
+        $noteNormal = New-S3Note 'normal-executable'; $noteBg = New-S3Note 'background-export'
+        $prefixProf = New-S3Prof 'background-export'; $tailProf = New-S3Prof 'normal-executable'
+        $lifecycle = Copy-FixtureValue $commonRich
+        $lifecycle.outcome = 'Passed'; $lifecycle.error = $null; $lifecycle.profileAdmittedAt = 1
+        $lifecycle.profileBrowsedAt = 2; $lifecycle.admittedAt = 3; $lifecycle.localWritingVerifiedAt = 4
+        $lifecycle.releasedAt = 5; $lifecycle.exportedRevision = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'; $lifecycle.latestRevision = $richTmpl.head
+        $prefixPhases = $richTmpl.prefixPhases
+        $tailPhases = $richTmpl.tailPhases
         for ($n = 1; $n -le $SampleCount; $n++) {
             $nonUiInv = [guid]::NewGuid().ToString('N')
             $prefixInv = [guid]::NewGuid().ToString('N')
             $tailInv = [guid]::NewGuid().ToString('N')
             $unionInv = [guid]::NewGuid().ToString('N')
-            $prefixReport = $tmplPrefixJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
-            $tailReport = $tmplTailJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
-            $unionReport = $tmplUnionJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
-            $prefixReport.sample = $n; $prefixReport.runDirectory = "run-$prefixInv"
-            $tailReport.sample = $n; $tailReport.runDirectory = "run-$tailInv"
-            $unionReport.sample = $n; $unionReport.runDirectory = "run-$unionInv"
-            $handoff = $tmplHandoffJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $receipt = $tmplReceiptJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $handoff.sourceRunDirectory = "run-$prefixInv"
-            $receipt.sourceRunDirectory = "run-$prefixInv"
-            $noteNormal = $tmplNoteNormalJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $noteBg = $tmplNoteBgJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $prefixProf = $tmplPrefixProfJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $tailProf = $tmplTailProfJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-            $lifecycle = $tmplLifecycleJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+            $prefixReport = @{
+                suite = 'ui-scale'; worker = 'prefix'; selector = '--ui-scale-prefix'
+                outcome = 'success'; observedOutcome = 'success'; phase = 'finished'; failure = $null
+                revision = $Revision; expectedRevision = $Revision; runId = $valRunStr; runAttempt = $valAttStr
+                cohortId = $cohortId; sample = $n
+                trackedChanges = $false; untrackedChanges = $false; diagnosticOnly = $false
+                environment = $envInfo; configuration = $richTmpl.cfg
+                ceilingSeconds = 900; observationSeconds = 900; executionSeconds = 1
+                startedAt = $richTmpl.startedAt; completedAt = $richTmpl.completedAt
+                runDirectory = "run-$prefixInv"; requiredScenarios = @($richTmpl.plan.workers.prefix)
+                completedPhases = @($richTmpl.plan.phases.prefix); handoffSha256 = $richTmpl.handoffSha
+                steps = $richTmpl.steps; policyVersion = $PolicyVersion; acceptancePolicyVersion = $PolicyVersion
+                verificationOutcome = 'success'; cleanup = @{ outcome = 'success'; warning = $false; phase = 'build-housekeeping' }
+            }
+            $tailReport = @{
+                suite = 'ui-scale'; worker = 'tail'; selector = '--ui-scale-tail'
+                outcome = 'success'; observedOutcome = 'success'; phase = 'finished'; failure = $null
+                revision = $Revision; expectedRevision = $Revision; runId = $valRunStr; runAttempt = $valAttStr
+                cohortId = $cohortId; sample = $n
+                trackedChanges = $false; untrackedChanges = $false; diagnosticOnly = $false
+                environment = $envInfo; configuration = $richTmpl.cfg
+                ceilingSeconds = 660; observationSeconds = 660; executionSeconds = 1
+                startedAt = $richTmpl.startedAt; completedAt = $richTmpl.completedAt
+                runDirectory = "run-$tailInv"; requiredScenarios = @($richTmpl.plan.workers.tail)
+                completedPhases = @($richTmpl.plan.phases.tail); handoffSha256 = $richTmpl.handoffSha
+                steps = $richTmpl.steps; policyVersion = $PolicyVersion; acceptancePolicyVersion = $PolicyVersion
+                verificationOutcome = 'success'; cleanup = @{ outcome = 'success'; warning = $false; phase = 'build-housekeeping' }
+            }
+            $unionReport = @{
+                schemaVersion = 1; suite = 'ui-scale'; verificationMode = 'isolated-workers'; outcome = 'success'
+                revision = $Revision; expectedRevision = $Revision; runId = $valRunStr; runAttempt = $valAttStr
+                cohortId = $cohortId; sample = $n; runDirectory = "run-$unionInv"
+                collectionStartedAt = $richTmpl.startedAt; collectionCompletedAt = $richTmpl.completedAt
+                policyVersion = $PolicyVersion
+            }
+            $handoff = @{
+                schemaVersion = 1; binding = $bindingBase; sourceRunDirectory = "run-$prefixInv"
+                sourceWorkspace = 'C:\synthetic\source'; workspaceId = $richTmpl.workspaceId; head = $richTmpl.head
+                snapshotFile = $richTmpl.snapshotFile; snapshotSha256 = ('1' * 64); payloadSha256 = ('E' * 64)
+                preferencesSha256 = ('2' * 64); selection = @{ personEmail = 'owner@example.com' }
+                publicStateSha256 = ('F' * 64)
+            }
+            $receipt = @{
+                schemaVersion = 1; binding = $bindingBase; sourceRunDirectory = "run-$prefixInv"
+                sourceWorkspace = 'C:\synthetic\source'; workspaceId = $richTmpl.workspaceId; head = $richTmpl.head
+                snapshotSha256 = ('1' * 64); payloadSha256 = ('E' * 64); preferencesSha256 = ('2' * 64)
+                selection = @{ personEmail = 'owner@example.com' }; publicStateSha256 = ('F' * 64)
+                outcome = 'Passed'; handoffSha256 = $richTmpl.handoffSha; receiverWorkspace = 'C:\synthetic\receiver'
+            }
             $runnerRep = @{
                 schemaVersion = 1; suite = 'non-ui-performance'; revision = $Revision; expectedRevision = $Revision
-                cohortId = $cohortId; sample = $n; invocationId = $nonUiInv; runId = [string]$ValidationRunId; runAttempt = [string]$ValidationRunAttempt
+                cohortId = $cohortId; sample = $n; invocationId = $nonUiInv; runId = $valRunStr; runAttempt = $valAttStr
                 outcome = 'success'; observedOutcome = 'success'; verificationOutcome = 'success'; diagnosticOnly = $false
                 policyVersion = $PolicyVersion; acceptancePolicyVersion = $PolicyVersion
                 cleanup = @{ outcome = 'success'; warning = $false; phase = 'build-housekeeping' }
                 executionSeconds = 150.0; ceilingSeconds = 660; observationSeconds = 660
             }
-            $prefixPhases = $tmplPrefixPhases
-            $tailPhases = $tmplTailPhases
             $s = [ordered]@{
                 number = $n; jobId = $baseJobId + ($n * 10); runnerId = $baseJobId + ($n * 10) + 5000; invocationId = $nonUiInv
                 jobOutcome = 'success'; runnerOutcome = 'success'; runnerFailure = $null; validation = 'success'
@@ -476,18 +569,15 @@ try {
         bootstrapRevision = $revA; mainRevision = $revA; historySnapshot = $null
         observedAt = '2026-12-01T09:59:30Z'
     }
-    $planCommit = Publish-HealthRecords $s3History @($bootstrapRec, $planRec)
-    Assert ($planCommit -cmatch '^[0-9a-f]{40}\z') 'ci-timing-v5 timing-bootstrap and timing-plan could not publish to ci-health-data.'
-
     $cohortRec = New-SyntheticCohortRecord -Revision $revA -CiRunId 420 -CiRunAttempt 2 `
-        -ValidationRunId 900 -ValidationRunAttempt 1 -BootstrapRev $revA -MainRev $revA -HistoryTip $planCommit
+        -ValidationRunId 900 -ValidationRunAttempt 1 -BootstrapRev $revA -MainRev $revA -HistoryTip $null
     $decisionRec = @{
         schemaVersion = 1; recordType = 'timing-decision'; repository = 'geevensingh/org-explorer'
         authority = 'trusted-main-push'; policyVersion = 'ci-timing-v5'
         revision = $revA; cohortRunId = '900'; cohortRunAttempt = '1'; cohort = $cohortRec
     }
-    $decisionCommit = Publish-HealthRecord $s3History $decisionRec
-    $cohortCommit = Publish-HealthRecord $s3History $cohortRec
+    $cohortCommit = Publish-HealthRecords $s3History @($bootstrapRec, $planRec, $decisionRec, $cohortRec)
+    Assert ($cohortCommit -cmatch '^[0-9a-f]{40}\z') 'ci-timing-v5 timing-bootstrap, timing-plan, timing-decision and performance-cohort could not publish to ci-health-data.'
 
     $qualRecord = New-MainQualificationRecord -LowerTierCi $accepted -HigherTierGraph $verifiedGraph `
         -CohortRecord $cohortRec -CohortDecisionRecord $decisionRec -CohortCommit $cohortCommit `
@@ -541,9 +631,11 @@ try {
     }
     function Invoke-LiveProof([Collections.IDictionary]$CiStateOverride = $liveCiState, [Collections.IDictionary]$MvLatestOverride = $liveMvLatest,
         [Collections.IDictionary]$MvAttemptOverride = $liveMvAttempt, [object[]]$MvJobsOverride = $liveMvJobs,
-        [Collections.IDictionary]$CandidateRec = $null, [string]$ExpRev = $revA, [switch]$AllowDiag) {
+        [Collections.IDictionary]$CandidateRec = $null, [string]$ExpRev = $revA, [switch]$AllowDiag, [switch]$UseGitPolicies) {
         $api = {
             param($Endpoint, $Paginate)
+            if ($Endpoint -cmatch '/git/trees/(?<rev>[0-9a-f]{40})\?recursive=1$') { return $remoteTreeCache[$Matches.rev] }
+            if ($Endpoint -cmatch '/git/blobs/(?<sha>[0-9a-f]{40})$') { return $remoteBlobCache[$Matches.sha] }
             if ($Endpoint -ceq 'repos/geevensingh/org-explorer/actions/runs/420') { return $CiStateOverride.latestRun }
             if ($Endpoint -ceq 'repos/geevensingh/org-explorer/actions/runs/420/attempts/2') { return $CiStateOverride.runAttempt }
             if ($Endpoint -ceq 'repos/geevensingh/org-explorer/actions/runs/420/attempts/2/jobs?per_page=100') {
@@ -558,13 +650,14 @@ try {
         }
         $argsMap = @{
             ExpectedRevision = $ExpRev; History = $reopened; ValidationRunId = 900; ValidationRunAttempt = 1
-            GitDirectory = $remote; ReadApi = $api; AllowDiagnostic = $AllowDiag
+            ReadApi = $api; AllowDiagnostic = $AllowDiag
         }
+        if ($UseGitPolicies) { $argsMap.GitDirectory = $remote }
         if ($null -ne $CandidateRec) { $argsMap.CandidateRecord = $CandidateRec }
         return Assert-MainQualificationProof @argsMap
     }
 
-    $liveVerified = Invoke-LiveProof
+    $liveVerified = Invoke-LiveProof -UseGitPolicies
     Assert ($liveVerified.productionQualified -eq $true -and $liveVerified.verdict -ceq 'qualified') 'Valid live qualification proof was rejected.'
 
     # Diagnostic record isolation (nightly + manual): rejected for authoritative qualification and ci-health-data, allowed with -AllowDiagnostic for rehearsal!
@@ -633,7 +726,7 @@ try {
         'ci.yml run lacking main-validation-diagnostic.yml referenced_workflows'
 
     # Reject forged / candidate-supplied JSON not matching durable ci-health-data.
-    $forged = $qualRecord | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+    $forged = Copy-FixtureValue $qualRecord
     $forged.issuedAt = '2026-12-01T11:59:59Z'
     $forged.evidenceDigests.qualificationPayloadSha256 = Get-MainQualificationPayloadDigest $forged
     Assert-Rejected { $null = Invoke-LiveProof -CandidateRec $forged } 'forged candidate-supplied JSON differing from ci-health-data'
@@ -654,7 +747,7 @@ try {
         @{ name = 'cohort-blocking'; change = { param($r) $r.cohort.blocking = $true; $r.evidenceDigests.qualificationPayloadSha256 = Get-MainQualificationPayloadDigest $r } },
         @{ name = 'same-ci-and-validation-run-id'; change = { param($r) $r.lowerTierCi.runId = '900'; $r.evidenceDigests.qualificationPayloadSha256 = Get-MainQualificationPayloadDigest $r } }
     )) {
-        $copy = $qualRecord | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+        $copy = Copy-FixtureValue $qualRecord
         & $tamper.change $copy
         Assert-Rejected { Assert-MainQualificationRecord -Record $copy } "tampered record: $($tamper.name)"
     }
@@ -682,25 +775,15 @@ try {
     # Reject ci-health-data whose linked performance-cohort was tampered after qualification.
     $tamperedRemote = Join-Path $fixture 'tampered-history.git'
     Copy-Item -LiteralPath $remote -Destination $tamperedRemote -Recurse
-    $tTip = (& git "--git-dir=$tamperedRemote" rev-parse refs/heads/ci-health-data).Trim()
-    $cohortPathInGit = "rich-scale-cohorts/$revA/900/1.json"
-    $tamperedCohort = ((& git "--git-dir=$tamperedRemote" show "${tTip}:$cohortPathInGit") -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
-    $tamperedCohort.observedAt = '2026-12-01T10:20:01Z'
-    $tmpCohortFile = Join-Path $fixture 'tampered-cohort.json'
-    $tamperedCohort | ConvertTo-Json -Depth 40 | Set-Content -LiteralPath $tmpCohortFile -Encoding utf8NoBOM
-    $null = & git "--git-dir=$tamperedRemote" read-tree $tTip
-    $tBlob = (& git "--git-dir=$tamperedRemote" hash-object -w $tmpCohortFile).Trim()
-    $null = & git "--git-dir=$tamperedRemote" update-index --add --cacheinfo "100644,$tBlob,$cohortPathInGit"
-    $tTree = (& git "--git-dir=$tamperedRemote" write-tree).Trim()
-    $tCommit = (& git "--git-dir=$tamperedRemote" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $tTree -p $tTip -m 'Tamper cohort').Trim()
-    $null = & git "--git-dir=$tamperedRemote" update-ref refs/heads/ci-health-data $tCommit $tTip
+    Set-FixtureTamperedCohortInBareRemote -BareRemote $tamperedRemote -CohortRelativePath "rich-scale-cohorts/$revA/900/1.json" `
+        -Mutate { param($c) $c.observedAt = '2026-12-01T10:20:01Z' }
     Assert-Rejected {
         $null = Open-HealthHistory (Join-Path $fixture 'tampered-reader.git') $tamperedRemote -AllowLocalFixture -RecordTypes $allTypes
     } 'tampered performance-cohort diverging from durable qualification'
 
     # Fast direct qualification checks for nonblocking inconclusive comparison, serious-regression blocking,
     # failed cohort blocking, and 4th/5th extension completeness (covered in both -CoreSmoke and full runs).
-    $inconclusiveCohort = $cohortRec | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
+    $inconclusiveCohort = Copy-FixtureValue $cohortRec
     $inconclusiveCohort.timingHealth = 'inconclusive'; $inconclusiveCohort.eligibility = 'inconclusive'
     $inconclusiveCohort.timingEvaluation.health = 'inconclusive'; $inconclusiveCohort.timingEvaluation.eligibility = 'inconclusive'
     $inconclusiveCohort.timingEvaluation.blocking = $false
@@ -712,7 +795,7 @@ try {
         $inconclusiveQual.cohort.comparisonState -ceq 'inconclusive' -and !$inconclusiveQual.referenceEligible) `
         'Nonblocking inconclusive comparison did not qualify visibly without claiming healthy/reference eligibility.'
 
-    $seriousCohort = $cohortRec | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
+    $seriousCohort = Copy-FixtureValue $cohortRec
     $seriousCohort.timingHealth = 'red'; $seriousCohort.eligibility = 'rejected'; $seriousCohort.timingEvaluation.blocking = $true
     Assert-Rejected {
         $null = New-MainQualificationRecord -LowerTierCi $accepted -HigherTierGraph $verifiedGraph `
@@ -721,7 +804,7 @@ try {
             -MainRevision $revA -BootstrapRevision $revA -HistorySnapshot $cohortCommit
     } 'serious-regression blocking cohort'
 
-    $failedCohort = $cohortRec | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
+    $failedCohort = Copy-FixtureValue $cohortRec
     $failedCohort.validation = 'rejected'; $failedCohort.richScaleAcceptance = 'rejected'; $failedCohort.timingEvaluation.blocking = $true
     Assert-Rejected {
         $null = New-MainQualificationRecord -LowerTierCi $accepted -HigherTierGraph $verifiedGraph `
@@ -730,7 +813,7 @@ try {
             -MainRevision $revA -BootstrapRevision $revA -HistorySnapshot $cohortCommit
     } 'failed cohort'
 
-    $extendPendingDecision = $decisionRec | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
+    $extendPendingDecision = Copy-FixtureValue $decisionRec
     $extendPendingDecision.cohort.extraSamples = @(4, 5)
     Assert-Rejected {
         $null = New-MainQualificationRecord -LowerTierCi $accepted -HigherTierGraph $verifiedGraph `
@@ -794,16 +877,21 @@ try {
     # End-to-end isolated Git + controlled gh boundary orchestration via Invoke-MainValidation.ps1!
     $e2eRemote = Join-Path $fixture 'e2e-remote.git'
     $e2eSource = Join-Path $fixture 'e2e-source'
-    & git init --bare --quiet $e2eRemote
-    & git clone --quiet $e2eRemote $e2eSource
-    $null = Invoke-FixtureGit $e2eSource @('checkout', '--quiet', '-b', 'main')
-    New-Item -ItemType Directory -Path (Join-Path $e2eSource 'eng') -Force | Out-Null
-    '{"version":"ci-two-tier-v2"}' | Set-Content (Join-Path $e2eSource 'eng\ci-acceptance-policy.json')
-    '{"version":"ci-timing-v5"}' | Set-Content (Join-Path $e2eSource 'eng\timing-policy.json')
-    '{"version":"core-goal-safety-v2"}' | Set-Content (Join-Path $e2eSource 'eng\core-timing-policy.json')
-    '{"version":"desktop-reading-safety-v2"}' | Set-Content (Join-Path $e2eSource 'eng\desktop-timing-policy.json')
-    '{"version":"high-resolution-headroom-v2"}' | Set-Content (Join-Path $e2eSource 'eng\high-resolution-timing-policy.json')
-    '{"version":"rich-note-continuous-v2"}' | Set-Content (Join-Path $e2eSource 'eng\note-typing-policy.json')
+    $script:e2eCommitCounter = 0
+    function Add-E2eBareMainCommit([string]$BareRepo, [string]$Message, [string]$FileName = 'README.md') {
+        $script:e2eCommitCounter++
+        $parent = (& git "--git-dir=$BareRepo" rev-parse --verify refs/heads/main 2>$null)
+        $hasParent = ($LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($parent))
+        $ts = 1796119100 + $script:e2eCommitCounter
+        $sb = [Text.StringBuilder]::new()
+        $null = $sb.Append("commit refs/heads/main`nauthor Fixture <fixture@example.invalid> $ts +0000`ncommitter Fixture <fixture@example.invalid> $ts +0000`n")
+        $null = $sb.Append((Format-FixtureFastImportData $Message))
+        if ($hasParent) { $null = $sb.Append("from $($parent.Trim())`n") }
+        $null = $sb.Append("M 100644 inline $FileName`n" + (Format-FixtureFastImportData "$Message $([guid]::NewGuid().ToString('N'))"))
+        $null = $sb.Append("done`n")
+        Invoke-FixtureFastImport $BareRepo $sb.ToString()
+        return (& git "--git-dir=$BareRepo" rev-parse refs/heads/main).Trim()
+    }
     function Add-E2eMainCommit([string]$Message, [string]$FileName = 'README.md') {
         "$Message $([guid]::NewGuid().ToString('N'))" | Set-Content (Join-Path $e2eSource $FileName)
         $null = Invoke-FixtureGit $e2eSource @('add', '.')
@@ -813,7 +901,7 @@ try {
     }
 
     $global:MvE2e = @{
-        remote = $e2eRemote
+        remote = $null
         ciRuns = @{}
         mvRuns = @{}
         evidenceByName = @{}
@@ -1052,12 +1140,27 @@ try {
         return @{ revision = $Revision; valRunId = $ValRunId; valAttempt = $ValAttempt; entry = $mvEntry; nullRich = [bool]$NullRichIdentity }
     }
 
-    # Clean empty-history remote template (no prior cohorts) for Scenarios E, G, G2 (and D, F in full mode).
+    # Clean empty-history remote template (no prior cohorts) built via fast-import for Scenarios E, G, G2 (and A-F in full mode).
     $cleanTemplateRemote = Join-Path $fixture 'e2e-clean.git'
-    & git init --bare --quiet $cleanTemplateRemote
-    $e2eRevBase = Add-E2eMainCommit 'Main commit base' 'base.md'
-    $null = Invoke-FixtureGit $e2eSource @('remote', 'set-url', 'origin', $cleanTemplateRemote)
-    $null = Invoke-FixtureGit $e2eSource @('push', '--quiet', 'origin', 'main')
+    & git init --bare --quiet -b main $cleanTemplateRemote
+    $e2eBaseSb = [Text.StringBuilder]::new()
+    $null = $e2eBaseSb.Append("commit refs/heads/main`nauthor Fixture <fixture@example.invalid> 1796119050 +0000`ncommitter Fixture <fixture@example.invalid> 1796119050 +0000`n")
+    $null = $e2eBaseSb.Append((Format-FixtureFastImportData 'Main commit base'))
+    foreach ($kv in @(
+        @('eng/ci-acceptance-policy.json', '{"version":"ci-two-tier-v2"}'),
+        @('eng/timing-policy.json', '{"version":"ci-timing-v5"}'),
+        @('eng/core-timing-policy.json', '{"version":"core-goal-safety-v2"}'),
+        @('eng/desktop-timing-policy.json', '{"version":"desktop-reading-safety-v2"}'),
+        @('eng/high-resolution-timing-policy.json', '{"version":"high-resolution-headroom-v2"}'),
+        @('eng/note-typing-policy.json', '{"version":"rich-note-continuous-v2"}'),
+        @('base.md', 'Main commit base')
+    )) {
+        $null = $e2eBaseSb.Append("M 100644 inline $($kv[0])`n")
+        $null = $e2eBaseSb.Append((Format-FixtureFastImportData $kv[1]))
+    }
+    $null = $e2eBaseSb.Append("done`n")
+    Invoke-FixtureFastImport $cleanTemplateRemote $e2eBaseSb.ToString()
+    $e2eRevBase = (& git "--git-dir=$cleanTemplateRemote" rev-parse refs/heads/main).Trim()
 
     function New-ClonedE2eRemote([string]$TemplateRemote, [string]$Tag) {
         $r = Join-Path $fixture "e2e-r-$Tag.git"
@@ -1068,8 +1171,10 @@ try {
     }
 
     # Scenario E: Moved 10,001-Person higher-tier graph test FAILS -> samples skipped in workflow, blocks qualification!
-    $remoteE = New-ClonedE2eRemote $cleanTemplateRemote 'E'
-    $e2eRevE = Add-E2eMainCommit 'Main commit E (graph test failure)' 'product.txt'
+    $remoteE = Join-Path $fixture 'e2e-r-E.git'
+    Copy-Item -LiteralPath $cleanTemplateRemote -Destination $remoteE -Recurse
+    $global:MvE2e.remote = $remoteE
+    $e2eRevE = Add-E2eBareMainCommit $remoteE 'Main commit E (graph test failure)' 'product.txt'
     $null = Register-E2eScenario -Revision $e2eRevE -CiRunId 705 -CiAttempt 1 -WorkerProducers @(1, 1, 1, 1, 1, 1) `
         -ValRunId 805 -SampleSeconds @() -FailGraph
     $global:MvE2e.mvRuns['805-1'].jobs[2].conclusion = 'skipped'
@@ -1077,17 +1182,18 @@ try {
         -ValidationRunId 805 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'e2e-E-plan') `
         -ApprovedPolicyVersion ci-timing-v5 -PublishPlan -InitializeBootstrap -AllowLocalFixture -HistoryRemote $remoteE `
         -DownloadArtifact $e2eDownloadById
+    $tipAfterEPlan = (& git "--git-dir=$remoteE" rev-parse refs/heads/ci-health-data).Trim()
     Assert-Rejected {
         & "$root\eng\Invoke-MainValidation.ps1" -Stage Qualify -Revision $e2eRevE -CiRunId 705 -CiRunAttempt 1 `
             -ValidationRunId 805 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'e2e-E-qualify') `
             -ApprovedPolicyVersion ci-timing-v5 -Publish -AllowLocalFixture -HistoryRemote $remoteE `
             -DownloadArtifact $e2eDownloadById
     } 'failed higher-tier 10,001-Person graph test'
-    $histAfterE = Open-HealthHistory (Join-Path $fixture 'e2e-hist-E.git') $remoteE -AllowLocalFixture -RecordTypes $allTypes
-    Assert ($null -eq (Get-MainQualificationRecord -History $histAfterE -Revision $e2eRevE)) 'Failed higher-tier graph test published a qualification record.'
+    $tipBeforeSkip = (& git "--git-dir=$remoteE" rev-parse refs/heads/ci-health-data).Trim()
+    $qualEntriesE = @(& git "--git-dir=$remoteE" ls-tree -r $tipBeforeSkip -- qualifications/)
+    Assert ($tipBeforeSkip -ceq $tipAfterEPlan -and $qualEntriesE.Count -eq 0) 'Failed higher-tier graph test published a qualification record.'
 
     # Scenario G: Observe an entirely skipped Main validation run (e.g. after lower-tier CI failure) -> explicit nonexecution, zero history writes!
-    $tipBeforeSkip = (& git "--git-dir=$remoteE" rev-parse refs/heads/ci-health-data).Trim()
     $global:MvE2e.mvRuns['807-1'] = @{
         run = @{ id = 807; run_attempt = 1; head_sha = $e2eRevE; event = 'workflow_run'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'skipped'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
         latestRun = @{ id = 807; run_attempt = 1; head_sha = $e2eRevE; event = 'workflow_run'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'skipped'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
@@ -1121,17 +1227,28 @@ try {
 
     # (b) Queued Main validation workflow_run (collect=false, durable main-push enqueue, no claim) -> clean queued observation, zero spurious unavailable record!
     $obsQueueRemote = $remoteE
-    $e2eRevQ1 = Add-E2eMainCommit 'Main commit Q1 (queued behind active)' 'q1.txt'
-    $e2eRevQ2 = Add-E2eMainCommit 'Main commit Q2 (next after interrupted drain)' 'q2.txt'
-    $qObsHist = Open-HealthHistory (Join-Path $fixture 'e2e-g2q-init.git') $obsQueueRemote -AllowLocalFixture -RecordTypes $allTypes
-    Set-TimingMainContext $qObsHist
-    $enqQ1 = Add-MainValidationQueueEntry -History $qObsHist -EntryKind 'main-push' -Revision $e2eRevQ1 `
-        -SourceBranch 'main' -TriggerEvent 'workflow_run' -TriggerRunId 808 -TriggerRunAttempt 1 `
-        -CiRunId 708 -CiRunAttempt 1 -ControllerRevision $e2eRevQ2 -Now ([DateTimeOffset]'2026-12-01T10:00:00Z')
-    $enqQ2 = Add-MainValidationQueueEntry -History $qObsHist -EntryKind 'main-push' -Revision $e2eRevQ2 `
-        -SourceBranch 'main' -TriggerEvent 'workflow_run' -TriggerRunId 809 -TriggerRunAttempt 1 `
-        -CiRunId 709 -CiRunAttempt 1 -ControllerRevision $e2eRevQ2 -Now ([DateTimeOffset]'2026-12-01T10:01:00Z')
-    $tipBeforeQueuedObs = (& git "--git-dir=$obsQueueRemote" rev-parse refs/heads/ci-health-data).Trim()
+    $e2eRevQ1 = Add-E2eBareMainCommit $obsQueueRemote 'Main commit Q1 (queued behind active)' 'q1.txt'
+    $e2eRevQ2 = Add-E2eBareMainCommit $obsQueueRemote 'Main commit Q2 (next after interrupted drain)' 'q2.txt'
+    $enqQ1Rec = [ordered]@{
+        schemaVersion = 1; recordType = 'main-validation-queue-enqueue'; queueVersion = $MainValidationQueueVersion
+        repository = 'geevensingh/org-explorer'; authority = 'trusted-main-push'
+        entryKind = 'main-push'; entryId = "$e2eRevQ1-708-1"; revision = $e2eRevQ1; sourceBranch = 'main'
+        triggerEvent = 'workflow_run'; triggerRunId = '808'; triggerRunAttempt = '1'
+        ciRunId = '708'; ciRunAttempt = '1'; controllerRevision = $e2eRevQ2; mainRevision = $e2eRevQ2
+        enqueuedAt = '2026-12-01T10:00:00Z'; capacityLimit = 32; backlogDepthAtEnqueue = 1
+    }
+    $enqQ2Rec = [ordered]@{
+        schemaVersion = 1; recordType = 'main-validation-queue-enqueue'; queueVersion = $MainValidationQueueVersion
+        repository = 'geevensingh/org-explorer'; authority = 'trusted-main-push'
+        entryKind = 'main-push'; entryId = "$e2eRevQ2-709-1"; revision = $e2eRevQ2; sourceBranch = 'main'
+        triggerEvent = 'workflow_run'; triggerRunId = '809'; triggerRunAttempt = '1'
+        ciRunId = '709'; ciRunAttempt = '1'; controllerRevision = $e2eRevQ2; mainRevision = $e2eRevQ2
+        enqueuedAt = '2026-12-01T10:01:00Z'; capacityLimit = 32; backlogDepthAtEnqueue = 2
+    }
+    Assert-MainValidationQueueEnqueue -Record $enqQ1Rec -Path (Get-MainValidationQueuePath $enqQ1Rec)
+    Assert-MainValidationQueueEnqueue -Record $enqQ2Rec -Path (Get-MainValidationQueuePath $enqQ2Rec)
+    $tipBeforeQueuedObs = Write-FixtureRecordsCommitToBareRemote -BareRemote $obsQueueRemote -Records @($enqQ1Rec, $enqQ2Rec) `
+        -RecordTypes $allTypes -ParentCommit $tipAfterObsSkip -Message 'Queue Q1 and Q2 for observation fixture'
     $global:MvE2e.mvRuns['808-1'] = @{
         run = @{ id = 808; run_attempt = 1; head_sha = $e2eRevQ1; head_branch = 'main'; event = 'workflow_run'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'success'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
         latestRun = @{ id = 808; run_attempt = 1; head_sha = $e2eRevQ1; head_branch = 'main'; event = 'workflow_run'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'success'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
@@ -1147,9 +1264,18 @@ try {
         "Healthy queued Main validation workflow_run wrote spurious unavailable history or failed observation: $obsQueuedSummary"
 
     # (c) Interrupted/cancelled queued workflow_dispatch drain holding a main-push claim -> reaps claim, dispatches next via -DispatchNext, and records unavailable cohort!
-    $claimQ1 = Request-MainValidationQueueClaim -History $qObsHist -ValidationRunId 810 -ValidationRunAttempt 1 `
-        -ValidationEvent 'workflow_dispatch' -ControllerRevision $e2eRevQ2 -ExpectedEntryId $enqQ1.record.entryId -Now ([DateTimeOffset]'2026-12-01T10:05:00Z')
-    Assert ($claimQ1.claimed) 'Failed to claim Q1 for interrupted drain observation test.'
+    $claimQ1Rec = [ordered]@{
+        schemaVersion = 1; recordType = 'main-validation-queue-claim'; queueVersion = $MainValidationQueueVersion
+        repository = 'geevensingh/org-explorer'; authority = 'trusted-main-push'
+        claimSeq = 1; entryKind = 'main-push'; entryId = $enqQ1Rec.entryId; enqueuePath = (Get-MainValidationQueuePath $enqQ1Rec)
+        revision = $e2eRevQ1; sourceBranch = 'main'; ciRunId = '708'; ciRunAttempt = '1'
+        validationRunId = '810'; validationRunAttempt = '1'; validationEvent = 'workflow_dispatch'
+        controllerRevision = $e2eRevQ2; claimedAt = '2026-12-01T10:05:00Z'; staleAfterAt = '2026-12-01T14:05:00Z'
+    }
+    Assert-MainValidationQueueClaim -Record $claimQ1Rec -Path (Get-MainValidationQueuePath $claimQ1Rec)
+    $claimQ1Tip = Write-FixtureRecordsCommitToBareRemote -BareRemote $obsQueueRemote -Records @($claimQ1Rec) `
+        -RecordTypes $allTypes -ParentCommit $tipAfterQueuedObs -Message 'Claim Q1 for cancelled drain observation fixture'
+    Assert ($claimQ1Tip -cmatch '^[0-9a-f]{40}\z') 'Failed to claim Q1 for interrupted drain observation test.'
     $global:MvE2e.mvRuns['810-1'] = @{
         run = @{ id = 810; run_attempt = 1; head_sha = $e2eRevQ2; head_branch = 'main'; event = 'workflow_dispatch'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'cancelled'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
         latestRun = @{ id = 810; run_attempt = 1; head_sha = $e2eRevQ2; head_branch = 'main'; event = 'workflow_dispatch'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'cancelled'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
@@ -1173,11 +1299,10 @@ try {
         return
     }
 
-    # Full-mode end-to-end multi-sample cohort scenarios (A, B, C, D, F):
-    $null = Invoke-FixtureGit $e2eSource @('reset', '--hard', $e2eRevBase)
-    $null = Invoke-FixtureGit $e2eSource @('remote', 'set-url', 'origin', $e2eRemote)
+    # Full-mode end-to-end multi-sample cohort scenarios (A, B, C, D, F, E2):
+    Copy-Item -LiteralPath $cleanTemplateRemote -Destination $e2eRemote -Recurse
+    & git clone --quiet -b main $e2eRemote $e2eSource
     $global:MvE2e.remote = $e2eRemote
-    $null = Invoke-FixtureGit $e2eSource @('push', '--quiet', 'origin', 'main')
 
     # Scenario A: Docs-only main commit A with retry-composed lower-tier CI (attempt 2), 3 samples -> qualifies & establishes canonical reference!
     $e2eRevA = Add-E2eMainCommit 'Docs-only main commit A' 'docs-note.md'

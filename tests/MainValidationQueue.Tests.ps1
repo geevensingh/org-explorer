@@ -29,6 +29,7 @@ try {
     . "$root\eng\LaneHealth.ps1"
     . "$root\eng\MainValidation.ps1"
     . "$root\eng\MainValidationQueue.ps1"
+    . "$PSScriptRoot\ReleaseQualificationFixture.ps1"
 
     # --- Slice 1: Durable queue registration, non-superseding A->B->C retention, mainline order, single active cohort & CAS race ---
     $allTypes = Get-LaneHealthRecordTypes
@@ -43,41 +44,40 @@ try {
         Assert ($cohortTypes.ContainsKey($recordType)) "NonUiCohort record types missing $recordType."
     }
 
-    # Build an isolated bare remote + working repo with main commits A -> B -> C and feature branch F.
+    # Build an isolated bare remote with main commits A -> B -> C and feature branch F via fast-import.
     $remote = Join-Path $fixture 'remote.git'
-    $source = Join-Path $fixture 'source'
-    & git init --bare --quiet $remote
-    & git clone --quiet $remote $source
-    $null = Invoke-FixtureGit $source @('checkout', '--quiet', '-b', 'main')
-    New-Item -ItemType Directory -Path (Join-Path $source 'eng') -Force | Out-Null
-    '{"version":"ci-two-tier-v2"}' | Set-Content (Join-Path $source 'eng\ci-acceptance-policy.json')
-    '{"version":"ci-timing-v5"}' | Set-Content (Join-Path $source 'eng\timing-policy.json')
-    '{"version":"core-goal-safety-v2"}' | Set-Content (Join-Path $source 'eng\core-timing-policy.json')
-    '{"version":"desktop-reading-safety-v2"}' | Set-Content (Join-Path $source 'eng\desktop-timing-policy.json')
-    '{"version":"high-resolution-headroom-v2"}' | Set-Content (Join-Path $source 'eng\high-resolution-timing-policy.json')
-    '{"version":"rich-note-continuous-v2"}' | Set-Content (Join-Path $source 'eng\note-typing-policy.json')
-    'commit A' | Set-Content (Join-Path $source 'change.txt')
-    $null = Invoke-FixtureGit $source @('add', '.')
-    $null = Invoke-FixtureGit $source @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Main A')
-    $revA = Invoke-FixtureGit $source @('rev-parse', 'HEAD')
-
-    'commit B' | Set-Content (Join-Path $source 'change.txt')
-    $null = Invoke-FixtureGit $source @('add', 'change.txt')
-    $null = Invoke-FixtureGit $source @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Main B')
-    $revB = Invoke-FixtureGit $source @('rev-parse', 'HEAD')
-
-    'commit C' | Set-Content (Join-Path $source 'change.txt')
-    $null = Invoke-FixtureGit $source @('add', 'change.txt')
-    $null = Invoke-FixtureGit $source @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Main C')
-    $revC = Invoke-FixtureGit $source @('rev-parse', 'HEAD')
-    $null = Invoke-FixtureGit $source @('push', '--quiet', 'origin', 'main')
-
-    $null = Invoke-FixtureGit $source @('checkout', '--quiet', '-b', 'feature/diag')
-    'feature diag' | Set-Content (Join-Path $source 'change.txt')
-    $null = Invoke-FixtureGit $source @('add', 'change.txt')
-    $null = Invoke-FixtureGit $source @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Feature diag')
-    $revF = Invoke-FixtureGit $source @('rev-parse', 'HEAD')
-    $null = Invoke-FixtureGit $source @('push', '--quiet', 'origin', 'feature/diag')
+    & git init --bare --quiet -b main $remote
+    $qInitSb = [Text.StringBuilder]::new()
+    $null = $qInitSb.Append("commit refs/heads/main`nmark :1`nauthor Fixture <fixture@example.invalid> 1796119000 +0000`ncommitter Fixture <fixture@example.invalid> 1796119000 +0000`n")
+    $null = $qInitSb.Append((Format-FixtureFastImportData 'Main A'))
+    foreach ($kv in @(
+        @('eng/ci-acceptance-policy.json', '{"version":"ci-two-tier-v2"}'),
+        @('eng/timing-policy.json', '{"version":"ci-timing-v5"}'),
+        @('eng/core-timing-policy.json', '{"version":"core-goal-safety-v2"}'),
+        @('eng/desktop-timing-policy.json', '{"version":"desktop-reading-safety-v2"}'),
+        @('eng/high-resolution-timing-policy.json', '{"version":"high-resolution-headroom-v2"}'),
+        @('eng/note-typing-policy.json', '{"version":"rich-note-continuous-v2"}'),
+        @('change.txt', 'commit A')
+    )) {
+        $null = $qInitSb.Append("M 100644 inline $($kv[0])`n")
+        $null = $qInitSb.Append((Format-FixtureFastImportData $kv[1]))
+    }
+    $null = $qInitSb.Append("commit refs/heads/main`nmark :2`nauthor Fixture <fixture@example.invalid> 1796119001 +0000`ncommitter Fixture <fixture@example.invalid> 1796119001 +0000`n")
+    $null = $qInitSb.Append((Format-FixtureFastImportData 'Main B'))
+    $null = $qInitSb.Append("from :1`nM 100644 inline change.txt`n" + (Format-FixtureFastImportData 'commit B'))
+    $null = $qInitSb.Append("commit refs/heads/main`nmark :3`nauthor Fixture <fixture@example.invalid> 1796119002 +0000`ncommitter Fixture <fixture@example.invalid> 1796119002 +0000`n")
+    $null = $qInitSb.Append((Format-FixtureFastImportData 'Main C'))
+    $null = $qInitSb.Append("from :2`nM 100644 inline change.txt`n" + (Format-FixtureFastImportData 'commit C'))
+    $null = $qInitSb.Append("commit refs/heads/feature/diag`nmark :4`nauthor Fixture <fixture@example.invalid> 1796119003 +0000`ncommitter Fixture <fixture@example.invalid> 1796119003 +0000`n")
+    $null = $qInitSb.Append((Format-FixtureFastImportData 'Feature diag'))
+    $null = $qInitSb.Append("from :3`nM 100644 inline change.txt`n" + (Format-FixtureFastImportData 'feature diag'))
+    $null = $qInitSb.Append("done`n")
+    Invoke-FixtureFastImport $remote $qInitSb.ToString()
+    $qShas = @(& git "--git-dir=$remote" rev-parse refs/heads/main~2 refs/heads/main~1 refs/heads/main refs/heads/feature/diag)
+    if ($LASTEXITCODE -ne 0 -or $qShas.Count -ne 4) { throw 'Failed to resolve initial queue fixture SHAs.' }
+    $revA = $qShas[0].Trim(); $revB = $qShas[1].Trim(); $revC = $qShas[2].Trim(); $revF = $qShas[3].Trim()
+    $cleanTemplateRemote = Join-Path $fixture 'remote-template.git'
+    if (!$CoreSmoke) { Copy-Item -LiteralPath $remote -Destination $cleanTemplateRemote -Recurse }
 
     function Open-QueueHistory([string]$Tag, [string]$RemotePath = $remote) {
         $h = Open-HealthHistory (Join-Path $fixture "qh-$Tag-$([guid]::NewGuid().ToString('N').Substring(0, 6)).git") `
@@ -336,19 +336,18 @@ try {
     Write-Host "PASS: Main validation queue Slice 1 ($checks checks)."
 
     # --- Slice 2: Capacity limits, visible incidents, stalled/unfinished reaping & dispatcher ---
-    # Add main commit D to the isolated repo.
-    $null = Invoke-FixtureGit $source @('checkout', '--quiet', 'main')
-    'commit D' | Set-Content (Join-Path $source 'change.txt')
-    $null = Invoke-FixtureGit $source @('add', 'change.txt')
-    $null = Invoke-FixtureGit $source @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Main D')
-    $revD = Invoke-FixtureGit $source @('rev-parse', 'HEAD')
-    $null = Invoke-FixtureGit $source @('push', '--quiet', 'origin', 'main')
-
-    # Isolated fresh remote for Slice 2 capacity + stall + dispatch tests.
+    # Add main commit D to a fresh bare template copied from clean A->B->C+F repo.
     $remote2 = Join-Path $fixture 'remote2.git'
-    & git init --bare --quiet $remote2
-    $null = Invoke-FixtureGit $source @('remote', 'set-url', 'origin', $remote2)
-    $null = Invoke-FixtureGit $source @('push', '--quiet', 'origin', 'main', 'feature/diag')
+    Copy-Item -LiteralPath $cleanTemplateRemote -Destination $remote2 -Recurse
+    $dSb = [Text.StringBuilder]::new()
+    $null = $dSb.Append("commit refs/heads/main`nauthor Fixture <fixture@example.invalid> 1796119004 +0000`ncommitter Fixture <fixture@example.invalid> 1796119004 +0000`n")
+    $null = $dSb.Append((Format-FixtureFastImportData 'Main D'))
+    $null = $dSb.Append("from $revC`nM 100644 inline change.txt`n" + (Format-FixtureFastImportData 'commit D'))
+    $null = $dSb.Append("done`n")
+    Invoke-FixtureFastImport $remote2 $dSb.ToString()
+    $revD = (& git "--git-dir=$remote2" rev-parse refs/heads/main).Trim()
+    $cleanTemplateRemoteD = Join-Path $fixture 'remote-template-d.git'
+    Copy-Item -LiteralPath $remote2 -Destination $cleanTemplateRemoteD -Recurse
 
     $h2 = Open-QueueHistory 's2' $remote2
     $s2t0 = [DateTimeOffset]'2026-12-01T12:00:00Z'
@@ -496,9 +495,7 @@ try {
 
     # --- Slice 3.2+: End-to-end Invoke-MainValidation.ps1 queue admission, non-preemption, release & queue-drain! ---
     $remote3 = Join-Path $fixture 'remote3.git'
-    & git init --bare --quiet $remote3
-    $null = Invoke-FixtureGit $source @('remote', 'set-url', 'origin', $remote3)
-    $null = Invoke-FixtureGit $source @('push', '--quiet', 'origin', 'main', 'feature/diag')
+    Copy-Item -LiteralPath $cleanTemplateRemoteD -Destination $remote3 -Recurse
 
     function New-QueueCiFixture([string]$Revision, [long]$CiRunId, [int]$CiAttempt = 1) {
         $workerDefs = @(

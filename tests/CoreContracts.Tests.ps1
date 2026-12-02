@@ -41,7 +41,7 @@ function Invoke-ControlledCore([string]$Mode = 'overlap', [int]$BudgetUsed = 0,
         $start.ArgumentList.Add($argument)
     }
     foreach ($key in @('LANE_STARTED_AT', 'GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT',
-        'GITHUB_STEP_SUMMARY', 'CORE_CONTRACT_ISOLATION')) { $null = $start.Environment.Remove($key) }
+        'GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV', 'CORE_CONTRACT_ISOLATION')) { $null = $start.Environment.Remove($key) }
     $start.Environment['CORE_CONTRACT_MODE'] = $Mode
     $start.Environment['DOTNET_PROCESSOR_COUNT'] = [string]$ProcessorCount
     $start.Environment['CORE_CONTRACT_HOLDER_STARTUP_DELAY_MS'] = [string]$HolderStartupDelayMilliseconds
@@ -84,7 +84,7 @@ if ($env:CORE_CONTRACT_MODE -ceq 'timeout') {
     Assert ([regex]::Matches($runner, [regex]::Escape($terminalClock)).Count -eq 1) 'Terminal clock has no unique reporting seam.'
     $terminalAdvance = @'
 if ($env:CORE_CONTRACT_MODE -ceq 'terminal-budget') {
-        $started = [DateTimeOffset]::UtcNow.AddSeconds(-301)
+        $started = [DateTimeOffset]::UtcNow.AddSeconds(-($ceilingSeconds + 1))
     }
     $elapsed = ([DateTimeOffset]::UtcNow - $started).TotalSeconds
 '@
@@ -95,7 +95,7 @@ if ($env:CORE_CONTRACT_MODE -ceq 'terminal-budget') {
     Assert ([regex]::Matches($normalized, [regex]::Escape($finalGuard)).Count -eq 1) 'Final reporting budget has no unique clock seam.'
     $finalAdvance = @'
 if ($env:CORE_CONTRACT_MODE -ceq 'terminal-reporting') {
-        $started = [DateTimeOffset]::UtcNow.AddSeconds(-301)
+        $started = [DateTimeOffset]::UtcNow.AddSeconds(-($ceilingSeconds + 1))
     }
     if ($Lane -ceq 'core' -and !$CoreCapacityDiagnostic -and $complete -and
 '@
@@ -116,8 +116,20 @@ if ($env:CORE_CONTRACT_MODE -ceq 'terminal-reporting') {
   </ItemGroup>
 </Project>
 '@ | Set-Content -LiteralPath (Join-Path $fixture 'tests\OrgExplorer.Core.Tests\OrgExplorer.Core.Tests.csproj')
+    '{"version":"ci-two-tier-v2"}' | Set-Content -LiteralPath (Join-Path $fixture 'eng\ci-acceptance-policy.json')
+    '{"version":"core-goal-safety-v2"}' | Set-Content -LiteralPath (Join-Path $fixture 'eng\core-timing-policy.json')
     'public class ControlledWorkload { [Xunit.Fact] public void CompilationCompleted() { if (System.Environment.GetEnvironmentVariable("CORE_CONTRACT_MODE") == "compiled-failure") throw new System.InvalidOperationException("Controlled compiled failure."); } }' |
         Set-Content -LiteralPath (Join-Path $fixture 'tests\OrgExplorer.Core.Tests\ControlledWorkload.cs')
+    @'
+using Xunit;
+namespace OrgExplorer.Core.Tests;
+public class ReportingImportTests {
+    [Fact]
+    [Trait("Category", "HigherTierGraph")]
+    public void Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap() =>
+        throw new System.InvalidOperationException("Moved higher-tier graph test must not execute in lower-tier core CI.");
+}
+'@ | Set-Content -LiteralPath (Join-Path $fixture 'tests\OrgExplorer.Core.Tests\ReportingImportTests.cs')
     @'
 if ($env:CORE_CONTRACT_HOLDER_STARTUP_DELAY_MS) {
     Start-Sleep -Milliseconds ([int]$env:CORE_CONTRACT_HOLDER_STARTUP_DELAY_MS)
@@ -218,6 +230,10 @@ if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tes
     $execution = $success.execution
     Assert ($success.exitCode -eq 0) "Controlled runner failed: $($success.errors)`n$($success.output)"
     Assert ($execution.complete -and $execution.outcome -ceq 'success') 'Overlapping execution did not complete.'
+    Assert ($execution.selector -ceq 'Category!=HigherTierGraph' -and
+        $execution.acceptanceContract -ceq 'ci-two-tier-v2' -and
+        $execution.selectionId -ceq 'lower-tier-core-v1' -and
+        $execution.ceilingSeconds -eq 420) 'Lower-tier core runner did not record its source-authenticated two-tier selection and unchanged safety budget.'
     Assert ($execution.configuration.processors -eq 4 -and $execution.configuration.coreContracts.maxParallelism -eq 4) 'The overlap fixture did not resolve its controlled four-CPU child configuration.'
     Assert (($execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $names) -join "`n")) 'Required receipts lost manifest order.'
     $first = $execution.steps[2]; $second = $execution.steps[3]
@@ -233,7 +249,10 @@ if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tes
             (Test-Path -LiteralPath (Join-Path $fixture ".ci-results\core\$($record.stderr)"))) 'A completed receipt lost actual exit or output diagnostics.'
     }
     $projection = Export-LocalCoreHealth (Join-Path $fixture '.ci-results\core') (Join-Path $fixture 'success projection') $success.exitCode
-    Assert ($projection.validation -ceq 'success' -and $projection.tests.total -eq 1 -and !$projection.baselineEligible) 'Real runner/TRX evidence did not pass the local public validator.'
+    Assert ($projection.validation -ceq 'success' -and $projection.tests.total -eq 1 -and
+        $projection.selector -ceq 'Category!=HigherTierGraph' -and
+        $projection.originalPolicy -ceq 'core-goal-safety-v2' -and !$projection.baselineEligible) 'Real runner/TRX evidence did not pass the local public validator or failed to exclude the moved higher-tier graph test.'
+    Write-Host 'PASS: Run-CiLane.ps1 core enforces Category!=HigherTierGraph under ci-two-tier-v2 while excluding the moved graph test.'
     $omission = Join-Path $fixture 'omitted cleanup'
     Copy-Item -LiteralPath (Join-Path $fixture '.ci-results\core') -Destination $omission -Recurse
     $omitted = $execution | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
@@ -279,7 +298,7 @@ if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tes
     $ownedId = $null
     $ownedStarted = $null
     try {
-        $timeout = Invoke-ControlledCore timeout 292 20000
+        $timeout = Invoke-ControlledCore timeout 412 20000
         Assert ($timeout.exitCode -ne 0 -and !$timeout.execution.complete -and $timeout.execution.outcome -ceq 'timed_out') 'An exhausted core budget did not retain its failed incomplete execution.'
         Assert (($timeout.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $names) -join "`n")) 'Cancellation omitted ordered unfinished receipts.'
         Assert (@($timeout.execution.steps | Where-Object { $_.outcome -ceq 'not_started' }).Count -gt 0) 'A bounded queue launched work after deadline.'

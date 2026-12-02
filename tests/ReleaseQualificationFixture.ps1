@@ -5,6 +5,155 @@ if (!(Get-Command New-RichCohortSampleFixture -ErrorAction SilentlyContinue)) {
     . "$PSScriptRoot\UiScaleUnionFixture.ps1"
 }
 
+$script:ReleaseQualTemplateCache = @{}
+
+function Format-FixtureFastImportData([string]$Text) {
+    $byteCount = [Text.Encoding]::UTF8.GetByteCount($Text)
+    return "data $byteCount`n$Text`n"
+}
+
+function Invoke-FixtureFastImport([string]$GitDirectory, [string]$Stream) {
+    $gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+    $start = [Diagnostics.ProcessStartInfo]::new($gitExe)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.ArgumentList.Add("--git-dir=$GitDirectory")
+    $start.ArgumentList.Add('fast-import')
+    $start.ArgumentList.Add('--quiet')
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Stream)
+        $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $process.StandardInput.Close()
+        $process.WaitForExit()
+        $errText = $stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) {
+            throw "Fixture git fast-import failed (exit $($process.ExitCode)): $errText"
+        }
+    } finally {
+        if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        $process.Dispose()
+    }
+}
+
+function Copy-FixtureValue($Value) {
+    if ($Value -is [Collections.IDictionary]) {
+        $copy = @{}
+        foreach ($key in $Value.Keys) { $copy[$key] = Copy-FixtureValue $Value[$key] }
+        return $copy
+    }
+    if ($Value -is [Collections.IList]) {
+        $arr = New-Object object[] $Value.Count
+        for ($i = 0; $i -lt $Value.Count; $i++) { $arr[$i] = Copy-FixtureValue $Value[$i] }
+        return ,$arr
+    }
+    return $Value
+}
+
+function Write-FixtureRecordsCommitToBareRemote {
+    param(
+        [Parameter(Mandatory)][string]$BareRemote,
+        [Parameter(Mandatory)][object[]]$Records,
+        [Parameter(Mandatory)][hashtable]$RecordTypes,
+        [string]$ParentCommit = '',
+        [string]$Branch = 'ci-health-data',
+        [string]$Message = 'Record fixture health history'
+    )
+    $sb = [Text.StringBuilder]::new()
+    $null = $sb.Append("commit refs/heads/$Branch`n")
+    $null = $sb.Append("author CI observation <ci-observation@users.noreply.github.com> 1796119200 +0000`n")
+    $null = $sb.Append("committer CI observation <ci-observation@users.noreply.github.com> 1796119200 +0000`n")
+    $null = $sb.Append((Format-FixtureFastImportData $Message))
+    if ($ParentCommit) { $null = $sb.Append("from $ParentCommit`n") }
+    foreach ($record in $Records) {
+        $path = Get-HealthRecordPath $record $RecordTypes
+        $json = ($record | ConvertTo-Json -Depth 30 -Compress) + [Environment]::NewLine
+        $null = $sb.Append("M 100644 inline $path`n")
+        $null = $sb.Append((Format-FixtureFastImportData $json))
+    }
+    $null = $sb.Append("done`n")
+    Invoke-FixtureFastImport $BareRemote $sb.ToString()
+    $tip = (& git "--git-dir=$BareRemote" rev-parse "refs/heads/$Branch").Trim()
+    if ($LASTEXITCODE -ne 0 -or $tip -cnotmatch '^[0-9a-f]{40}\z') {
+        throw "Failed to resolve fixture commit tip on $Branch."
+    }
+    return $tip
+}
+
+function Set-FixtureTamperedCohortInBareRemote {
+    param(
+        [Parameter(Mandatory)][string]$BareRemote,
+        [Parameter(Mandatory)][string]$CohortRelativePath,
+        [Parameter(Mandatory)][scriptblock]$Mutate
+    )
+    $tip = (& git "--git-dir=$BareRemote" rev-parse refs/heads/ci-health-data).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to read ci-health-data tip for tamper fixture.' }
+    $cohort = ((& git "--git-dir=$BareRemote" show "${tip}:$CohortRelativePath") -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
+    & $Mutate $cohort
+    $json = ($cohort | ConvertTo-Json -Depth 40) + [Environment]::NewLine
+    $sb = [Text.StringBuilder]::new()
+    $null = $sb.Append("commit refs/heads/ci-health-data`n")
+    $null = $sb.Append("author Fixture <fixture@example.invalid> 1796119260 +0000`n")
+    $null = $sb.Append("committer Fixture <fixture@example.invalid> 1796119260 +0000`n")
+    $null = $sb.Append((Format-FixtureFastImportData 'Tamper cohort'))
+    $null = $sb.Append("from $tip`n")
+    $null = $sb.Append("M 100644 inline $CohortRelativePath`n")
+    $null = $sb.Append((Format-FixtureFastImportData $json))
+    $null = $sb.Append("done`n")
+    Invoke-FixtureFastImport $BareRemote $sb.ToString()
+}
+
+function Get-ReleaseQualRichTemplate([string]$WorkRoot, [string]$PolicyVersion = 'ci-timing-v5') {
+    if (!$script:ReleaseQualTemplateCache.ContainsKey($PolicyVersion)) {
+        $plan = Get-UiScalePlan
+        $startedAt = '2026-12-01T10:00:00.0000000Z'
+        $completedAt = '2026-12-01T10:00:01.0000000Z'
+        $handoffSha = 'F' * 64
+        $head = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        $workspaceId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        $snapshotFile = "$workspaceId-$head.oesnapshot"
+        $cfg = @{
+            workload = 'OrgExplorer.Desktop.Smoke'; testTree = 'c' * 40; fixtureTree = 'd' * 40
+            sdk = '10.0.100'; runtimes = @('Microsoft.NETCore.App 10.0.0'); os = 'Windows'; architecture = 'X64'
+            processors = 4; image = 'win25'; imageVersion = '20261116'; powershell = '7.6'
+            setup = 'locked-restore;isolated-build;setup-and-cleanup-included'
+            display = @{
+                schemaVersion = 1; command = '--verify-high-resolution'
+                state = @{
+                    Device = '\\.\DISPLAY1'
+                    Mode = @{ Width = 1920; Height = 1080; BitsPerPixel = 32; Frequency = 60 }
+                    MonitorWidth = 1920; MonitorHeight = 1080; WorkWidth = 1920; WorkHeight = 1040
+                    Dpi = 96; MaximumTrackWidth = 1936; MaximumTrackHeight = 1096
+                }
+            }
+            native = @{ version = 'synthetic-native'; sourceId = 'synthetic-source'; loadedSha256 = 'D' * 64 }
+        }
+        $steps = @('restore-app', 'restore-tests', 'build-app', 'display-prerequisite', 'ui-scale' |
+            ForEach-Object { @{ name = $_; exitCode = 0; seconds = 0 } })
+        $ackSamples = @(1..21 | ForEach-Object {
+            @{
+                scope = if ($_ -eq 1) { 'Person' } else { 'Team' }; ownerEmail = 'owner@example.com'
+                noteId = [guid]::NewGuid().ToString(); requestSha256 = 'A' * 64
+                acceptedWritingFingerprint = 'note-writing-v1:' + ('B' * 64)
+                acknowledgmentObservedAt = 123; independentlyVerifiedOwnerAndRequest = $true
+            }
+        })
+        $script:ReleaseQualTemplateCache[$PolicyVersion] = @{
+            plan = $plan; startedAt = $startedAt; completedAt = $completedAt; handoffSha = $handoffSha
+            head = $head; workspaceId = $workspaceId; snapshotFile = $snapshotFile
+            cfg = $cfg; steps = $steps; ackSamples = $ackSamples
+            prefixPhases = Read-RichCohortPhases @($plan.phases.prefix | ForEach-Object { "SCALE END $_; outcome=Passed; ms=0" })
+            tailPhases = Read-RichCohortPhases @($plan.phases.tail | ForEach-Object { "SCALE END $_; outcome=Passed; ms=0" })
+        }
+    }
+    return $script:ReleaseQualTemplateCache[$PolicyVersion]
+}
+
 function Write-TwoTierSourcePolicies([string]$SourceDirectory) {
     $eng = Join-Path $SourceDirectory 'eng'
     New-Item -ItemType Directory -Path $eng -Force | Out-Null
@@ -42,8 +191,21 @@ function Add-ReleaseQualificationToHistory {
 
     $script:RichTypingVersions[$Revision] = 'rich-note-original-v1'
     $allTypes = Get-LaneHealthRecordTypes
-    $histDir = Join-Path $WorkRoot ("hist-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.git')
-    $history = Open-HealthHistory $histDir $HistoryRemote -AllowLocalFixture -RecordTypes $allTypes
+    $existingTip = $null
+    $existingRecords = @()
+    $resolvedTip = (& git "--git-dir=$HistoryRemote" rev-parse --verify refs/heads/ci-health-data 2>$null)
+    if ($LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($resolvedTip)) {
+        $existingTip = $resolvedTip.Trim()
+        $existingPaths = @()
+        foreach ($entry in @((Invoke-HealthGit $HistoryRemote @('ls-tree', '-r', $existingTip)) -split "`n")) {
+            if ($entry -cmatch '^100644 blob [0-9a-f]{40}\t(?<path>.*)$') { $existingPaths += $Matches.path }
+        }
+        if ($existingPaths.Count -gt 0) {
+            $existingRecords = @(Read-HealthHistoryJson $HistoryRemote $existingTip $existingPaths)
+        }
+    }
+    $history = @{ directory = $HistoryRemote; tip = $existingTip; records = $existingRecords; remote = $HistoryRemote
+        localFixture = $true; recordTypes = $allTypes; observationWriterAuthorized = $false }
 
     $workerDefs = @(
         @{ worker = 'core'; lane = 'core'; partition = ''; job = 'Core and view models'; selection = 'Category!=HigherTierGraph' },
@@ -161,51 +323,118 @@ function Add-ReleaseQualificationToHistory {
     }
     $nonUiSeries = Get-HealthSeriesKey @{ policyVersion = 'non-ui-original-v1'; selector = $PerformanceFilter; configuration = $cfg }
 
-    $templateRich = New-RichCohortSampleFixture (Join-Path $WorkRoot "rich-$ValidationRunId-tmpl-$([guid]::NewGuid().ToString('N').Substring(0, 6))") `
-        $Revision 1 ([string]$ValidationRunId) ([string]$ValidationRunAttempt) 'ci-timing-v5'
-    $tmplPrefixReportJson = Get-Content (Join-Path $templateRich.prefix 'result.json') -Raw
-    $tmplTailReportJson = Get-Content (Join-Path $templateRich.tail 'result.json') -Raw
-    $tmplUnionReportJson = Get-Content (Join-Path $templateRich.union 'result.json') -Raw
-    $tmplPrefixRun = ($tmplPrefixReportJson | ConvertFrom-Json).runDirectory
-    $tmplTailRun = ($tmplTailReportJson | ConvertFrom-Json).runDirectory
-    $tmplHandoffJson = Get-Content (Join-Path $templateRich.prefix "$tmplPrefixRun\handoff\handoff.json") -Raw
-    $tmplReceiptJson = Get-Content (Join-Path $templateRich.tail "$tmplTailRun\handoff-received.json") -Raw
-    $tmplNoteNormalJson = Get-Content (Join-Path $templateRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-normal-executable.json") -Raw
-    $tmplNoteBgJson = Get-Content (Join-Path $templateRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-background-export.json") -Raw
-    $tmplPrefixProfJson = Get-Content (Join-Path $templateRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-rich-profile-latency-background-export.json") -Raw
-    $tmplTailProfJson = Get-Content (Join-Path $templateRich.tail "$tmplTailRun\scale-mutation-delivery-tail-ui-sqlite-rich-profile-latency-normal-executable.json") -Raw
-    $tmplLifecycleJson = Get-Content (Join-Path $templateRich.prefix "$tmplPrefixRun\scale-mutation-save-prefix-ui-sqlite-rich-export-lifecycle.json") -Raw
-    $tmplPrefixPhases = Read-RichCohortPhases @(Get-Content (Join-Path $templateRich.prefix "$tmplPrefixRun\ui-scale.log"))
-    $tmplTailPhases = Read-RichCohortPhases @(Get-Content (Join-Path $templateRich.tail "$tmplTailRun\ui-scale.log"))
+    $richTmpl = Get-ReleaseQualRichTemplate $WorkRoot 'ci-timing-v5'
+    $tmplPrefixPhases = $richTmpl.prefixPhases
+    $tmplTailPhases = $richTmpl.tailPhases
+    $valRunStr = [string]$ValidationRunId
+    $valAttStr = [string]$ValidationRunAttempt
+    $bindingBase = @{
+        revision = $Revision; runId = $valRunStr; runAttempt = $valAttStr
+        sourceTree = ('b' * 40); testTree = ('c' * 40); engTree = ('d' * 40); workflowBlob = ('e' * 40)
+        productFiles = @{ 'OrgExplorer.Desktop.exe' = ('A' * 64); 'OrgExplorer.Desktop.dll' = ('B' * 64) }
+        harnessFiles = @{ 'OrgExplorer.Desktop.Smoke.dll' = ('C' * 64) }
+        nativeVersion = 'synthetic-native'; nativeSourceId = 'synthetic-source'; loadedNativeSha256 = ('D' * 64)
+    }
+    $commonRich = @{
+        revision = $Revision; runId = $valRunStr; runAttempt = $valAttStr
+        productExeSha256 = ('A' * 64); productAssemblySha256 = ('B' * 64)
+    }
+    $envInfo = @{ processors = 4; os = 'Windows'; runtime = '.NET 10'; powershell = '7.6'; image = 'win25'; imageVersion = '20261116' }
+
+    function New-InMemoryNote([string]$Phase, [bool]$ExtendedNote) {
+        $note = Copy-FixtureValue $commonRich
+        $note.phase = $Phase; $note.richScale = $true; $note.heldExport = ($Phase -ceq 'background-export')
+        $note.addTeamNote = @{ samplesMs = @(1) * 20; p95Ms = 1 }
+        $note.personNavigation = @{ samplesMs = @(1) * 42; p95Ms = 1 }
+        $samplesMs = if ($ExtendedNote) { @(400.0) * 19 + @(1050.0, 1200.0) } else { @(1) * 21 }
+        $note.localDurability = @{
+            samplesMs = $samplesMs; p95Ms = $(if ($ExtendedNote) { 1050.0 } else { 1 })
+            goalMs = 1000; goalMet = !$ExtendedNote; budgetMs = 1500; budgetEnforced = $true
+            temporaryCeiling = $false; timingUse = 'acceptance'
+            independentFullReopenVerificationMs = @(1) * 21
+            independentVerificationScope = 'fresh-final-prefix-owner-and-exact-writing'
+            committedDuringTyping = @($true) * 21
+            continuedEditsPerNote = 6; nominalEditSpacingMs = 250
+            policyVersion = 'ci-timing-v5'; receiptContract = 'native-request-scoped-note-v1'
+            acknowledgment = @{ samples = $richTmpl.ackSamples }
+        }
+        return $note
+    }
+    function New-InMemoryProfile([string]$Phase) {
+        $prof = Copy-FixtureValue $commonRich
+        $prof.phase = $Phase; $prof.samplesMs = @(1) * 21; $prof.p95Ms = 1
+        $prof.budgetMs = 1500; $prof.goalMs = 1000; $prof.goalMet = $true; $prof.budgetEnforced = $true
+        $prof.timingUse = 'acceptance'; $prof.policyVersion = 'ci-timing-v5'
+        $prof.independentFullReopenVerificationMs = @(1) * 21
+        return $prof
+    }
+    $baseNoteNormal = New-InMemoryNote 'normal-executable' ([bool]$Extended)
+    $baseNoteBg = New-InMemoryNote 'background-export' $false
+    $basePrefixProf = New-InMemoryProfile 'background-export'
+    $baseTailProf = New-InMemoryProfile 'normal-executable'
+    $baseLifecycle = Copy-FixtureValue $commonRich
+    $baseLifecycle.outcome = 'Passed'; $baseLifecycle.error = $null; $baseLifecycle.profileAdmittedAt = 1
+    $baseLifecycle.profileBrowsedAt = 2; $baseLifecycle.admittedAt = 3; $baseLifecycle.localWritingVerifiedAt = 4
+    $baseLifecycle.releasedAt = 5; $baseLifecycle.exportedRevision = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'; $baseLifecycle.latestRevision = $richTmpl.head
 
     for ($n = 1; $n -le $sampleCount; $n++) {
         $nonUiInv = [guid]::NewGuid().ToString('N')
         $prefixInv = [guid]::NewGuid().ToString('N')
         $tailInv = [guid]::NewGuid().ToString('N')
         $unionInv = [guid]::NewGuid().ToString('N')
-        $prefixReport = $tmplPrefixReportJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
-        $tailReport = $tmplTailReportJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
-        $unionReport = $tmplUnionReportJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
-        $prefixReport.sample = $n; $prefixReport.runDirectory = "run-$prefixInv"
-        $tailReport.sample = $n; $tailReport.runDirectory = "run-$tailInv"
-        $unionReport.sample = $n; $unionReport.runDirectory = "run-$unionInv"
-        $handoff = $tmplHandoffJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-        $receipt = $tmplReceiptJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-        $handoff.sourceRunDirectory = "run-$prefixInv"
-        $receipt.sourceRunDirectory = "run-$prefixInv"
-        $noteNormal = $tmplNoteNormalJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-        $noteBg = $tmplNoteBgJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-        $prefixProf = $tmplPrefixProfJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-        $tailProf = $tmplTailProfJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-        $lifecycle = $tmplLifecycleJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-        if ($Extended) {
-            $noteNormal.localDurability.samplesMs = @(400.0) * 19 + @(1050.0, 1200.0)
-            $noteNormal.localDurability.p95Ms = 1050.0
-            $noteNormal.localDurability.goalMet = $false
+        $prefixCfg = Copy-FixtureValue $richTmpl.cfg
+        if ($Inconclusive) { $prefixCfg.Remove('display') }
+        $prefixReport = @{
+            suite = 'ui-scale'; worker = 'prefix'; selector = '--ui-scale-prefix'
+            outcome = 'success'; observedOutcome = 'success'; phase = 'finished'; failure = $null
+            revision = $Revision; expectedRevision = $Revision; runId = $valRunStr; runAttempt = $valAttStr
+            cohortId = $cohortId; sample = $n
+            trackedChanges = $false; untrackedChanges = $false; diagnosticOnly = $false
+            environment = $envInfo; configuration = $prefixCfg
+            ceilingSeconds = 900; observationSeconds = 900; executionSeconds = 1
+            startedAt = $richTmpl.startedAt; completedAt = $richTmpl.completedAt
+            runDirectory = "run-$prefixInv"; requiredScenarios = @($richTmpl.plan.workers.prefix)
+            completedPhases = @($richTmpl.plan.phases.prefix); handoffSha256 = $richTmpl.handoffSha
+            steps = $richTmpl.steps; policyVersion = 'ci-timing-v5'; acceptancePolicyVersion = 'ci-timing-v5'
+            verificationOutcome = 'success'; cleanup = @{ outcome = 'success'; warning = $false; phase = 'build-housekeeping' }
         }
-        if ($Inconclusive) {
-            $prefixReport.configuration.Remove('display')
+        $tailReport = @{
+            suite = 'ui-scale'; worker = 'tail'; selector = '--ui-scale-tail'
+            outcome = 'success'; observedOutcome = 'success'; phase = 'finished'; failure = $null
+            revision = $Revision; expectedRevision = $Revision; runId = $valRunStr; runAttempt = $valAttStr
+            cohortId = $cohortId; sample = $n
+            trackedChanges = $false; untrackedChanges = $false; diagnosticOnly = $false
+            environment = $envInfo; configuration = $richTmpl.cfg
+            ceilingSeconds = 660; observationSeconds = 660; executionSeconds = 1
+            startedAt = $richTmpl.startedAt; completedAt = $richTmpl.completedAt
+            runDirectory = "run-$tailInv"; requiredScenarios = @($richTmpl.plan.workers.tail)
+            completedPhases = @($richTmpl.plan.phases.tail); handoffSha256 = $richTmpl.handoffSha
+            steps = $richTmpl.steps; policyVersion = 'ci-timing-v5'; acceptancePolicyVersion = 'ci-timing-v5'
+            verificationOutcome = 'success'; cleanup = @{ outcome = 'success'; warning = $false; phase = 'build-housekeeping' }
         }
+        $unionReport = @{
+            schemaVersion = 1; suite = 'ui-scale'; verificationMode = 'isolated-workers'; outcome = 'success'
+            revision = $Revision; expectedRevision = $Revision; runId = $valRunStr; runAttempt = $valAttStr
+            cohortId = $cohortId; sample = $n; runDirectory = "run-$unionInv"
+            collectionStartedAt = $richTmpl.startedAt; collectionCompletedAt = $richTmpl.completedAt
+            policyVersion = 'ci-timing-v5'
+        }
+        $handoff = @{
+            schemaVersion = 1; binding = $bindingBase; sourceRunDirectory = "run-$prefixInv"
+            sourceWorkspace = 'C:\synthetic\source'; workspaceId = $richTmpl.workspaceId; head = $richTmpl.head
+            snapshotFile = $richTmpl.snapshotFile; snapshotSha256 = ('1' * 64); payloadSha256 = ('E' * 64)
+            preferencesSha256 = ('2' * 64); selection = @{ personEmail = 'owner@example.com' }
+            publicStateSha256 = ('F' * 64)
+        }
+        $receipt = @{
+            schemaVersion = 1; binding = $bindingBase; sourceRunDirectory = "run-$prefixInv"
+            sourceWorkspace = 'C:\synthetic\source'; workspaceId = $richTmpl.workspaceId; head = $richTmpl.head
+            snapshotSha256 = ('1' * 64); payloadSha256 = ('E' * 64); preferencesSha256 = ('2' * 64)
+            selection = @{ personEmail = 'owner@example.com' }; publicStateSha256 = ('F' * 64)
+            outcome = 'Passed'; handoffSha256 = $richTmpl.handoffSha; receiverWorkspace = 'C:\synthetic\receiver'
+        }
+        $noteNormal = $baseNoteNormal; $noteBg = $baseNoteBg
+        $prefixProf = $basePrefixProf; $tailProf = $baseTailProf; $lifecycle = $baseLifecycle
         $prefixPhases = $tmplPrefixPhases
         $tailPhases = $tmplTailPhases
         $runnerRep = @{
@@ -297,7 +526,7 @@ function Add-ReleaseQualificationToHistory {
         cohort = $decisionCohort
     }
 
-    $finalCohort = Build-CohortRec -SampleSlice $samples
+    $finalCohort = if ($sampleCount -eq 3) { $decisionCohort } else { Build-CohortRec -SampleSlice $samples }
     $queueEnqueue = $null
     $queueClaim = $null
     $queueRecords = @()
@@ -334,7 +563,11 @@ function Add-ReleaseQualificationToHistory {
         }
         $queueRecords = @($queueEnqueue, $queueClaim, $queueRelease)
     }
-    $cohortCommit = Publish-HealthRecords $history ($planBatch + $queueRecords + @($decisionRec, $finalCohort))
+    $commit1Records = @($planBatch) + @($queueRecords) + @($decisionRec, $finalCohort)
+    $cohortCommit = Write-FixtureRecordsCommitToBareRemote -BareRemote $HistoryRemote -Records $commit1Records `
+        -RecordTypes $allTypes -ParentCommit ([string]$priorHistoryTip) -Message "Record cohort fixture $Revision/$ValidationRunId/$ValidationRunAttempt"
+    $history.tip = $cohortCommit
+    $history.records = @($history.records) + @($commit1Records)
 
     $collection = @{
         id = $ValidationRunId; run_attempt = $ValidationRunAttempt; head_sha = $ControllerHeadSha
@@ -356,7 +589,10 @@ function Add-ReleaseQualificationToHistory {
     $qualRecord = New-MainQualificationRecord @qualNewArgs
     $qualCommit = $null
     if (!$OmitQualification) {
-        $qualCommit = Publish-HealthRecord $history $qualRecord
+        $qualCommit = Write-FixtureRecordsCommitToBareRemote -BareRemote $HistoryRemote -Records @($qualRecord) `
+            -RecordTypes $allTypes -ParentCommit $cohortCommit -Message "Record qualification fixture $Revision/$ValidationRunId/$ValidationRunAttempt"
+        $history.tip = $qualCommit
+        $history.records = @($history.records) + @($qualRecord)
     }
 
     $ciRun = @{
@@ -380,7 +616,6 @@ function Add-ReleaseQualificationToHistory {
         )
     }
 
-    Remove-Item -LiteralPath $histDir -Recurse -Force -ErrorAction SilentlyContinue
     return @{
         revision = $Revision
         ciRunId = $CiRunId
@@ -401,5 +636,6 @@ function Add-ReleaseQualificationToHistory {
         qualificationRecord = $qualRecord
         qualificationCommit = $qualCommit
         qualificationPath = Get-MainQualificationPath $qualRecord
+        history = $history
     }
 }

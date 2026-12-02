@@ -15,22 +15,62 @@ function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
     if (!$rejected) { throw "Higher-tier graph contract accepted $Reason." }
 }
 
-function Get-DiscoveredTests([string]$TargetAssembly, [string]$Filter = '') {
-    $arguments = @('test', $TargetAssembly, '--list-tests')
-    if ($Filter) { $arguments += @('--filter', $Filter) }
-    $output = & dotnet @arguments 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "dotnet test --list-tests failed (filter='$Filter'): $($output -join "`n")" }
-    $lines = @($output | ForEach-Object { [string]$_ })
-    $marker = [Array]::IndexOf($lines, 'The following Tests are available:')
-    if ($marker -lt 0) { throw "Test discovery header missing (filter='$Filter'): $($lines -join "`n")" }
-    $discovered = [Collections.Generic.List[string]]::new()
-    for ($i = $marker + 1; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -match '^\s{4}(\S.*)$') { $discovered.Add($Matches[1].Trim()) }
+function Get-DiscoveredTestsMap([string]$TargetAssembly, [string[]]$Filters) {
+    $dotnetExe = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
+    $launched = [Collections.Generic.List[object]]::new()
+    try {
+        foreach ($filter in $Filters) {
+            $start = [Diagnostics.ProcessStartInfo]::new($dotnetExe)
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $start.ArgumentList.Add('test')
+            $start.ArgumentList.Add($TargetAssembly)
+            $start.ArgumentList.Add('--list-tests')
+            if ($filter) {
+                $start.ArgumentList.Add('--filter')
+                $start.ArgumentList.Add($filter)
+            }
+            $process = [Diagnostics.Process]::Start($start)
+            $launched.Add(@{
+                filter = $filter
+                process = $process
+                stdout = $process.StandardOutput.ReadToEndAsync()
+                stderr = $process.StandardError.ReadToEndAsync()
+            })
+        }
+        $results = @{}
+        foreach ($item in $launched) {
+            if (!$item.process.WaitForExit(120000)) {
+                $item.process.Kill($true)
+                $item.process.WaitForExit()
+                throw "dotnet test --list-tests timed out (filter='$($item.filter)')."
+            }
+            $outText = $item.stdout.GetAwaiter().GetResult()
+            $errText = $item.stderr.GetAwaiter().GetResult()
+            if ($item.process.ExitCode -ne 0) {
+                throw "dotnet test --list-tests failed (filter='$($item.filter)'): $outText`n$errText"
+            }
+            $lines = @($outText -split '\r?\n')
+            $marker = [Array]::IndexOf($lines, 'The following Tests are available:')
+            if ($marker -lt 0) { throw "Test discovery header missing (filter='$($item.filter)'): $outText`n$errText" }
+            $discovered = [Collections.Generic.List[string]]::new()
+            for ($i = $marker + 1; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -match '^\s{4}(\S.*)$') { $discovered.Add($Matches[1].Trim()) }
+            }
+            $results[$item.filter] = @($discovered.ToArray())
+        }
+        return $results
+    } finally {
+        foreach ($item in $launched) {
+            if (!$item.process.HasExited) { $item.process.Kill($true); $item.process.WaitForExit() }
+            $item.process.Dispose()
+        }
     }
-    return @($discovered.ToArray())
 }
 
-function Invoke-GraphRunnerProbe([string]$ScriptPath, [string[]]$Arguments, [string]$Log) {
+function Start-GraphRunnerProbe([string]$ScriptPath, [string[]]$Arguments, [string]$Log, [hashtable]$ExtraEnvironment = @{}) {
     $start = [Diagnostics.ProcessStartInfo]::new((Get-Command pwsh -CommandType Application).Source)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
@@ -40,23 +80,41 @@ function Invoke-GraphRunnerProbe([string]$ScriptPath, [string[]]$Arguments, [str
     foreach ($argument in @('-NoProfile', '-File', $ScriptPath) + $Arguments) {
         $start.ArgumentList.Add($argument)
     }
-    foreach ($key in @('LANE_STARTED_AT', 'GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT',
+    foreach ($key in @('LANE_STARTED_AT', 'SCALE_STARTED_AT', 'GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT',
         'GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
         $null = $start.Environment.Remove($key)
     }
+    foreach ($key in $ExtraEnvironment.Keys) {
+        $start.Environment[$key] = [string]$ExtraEnvironment[$key]
+    }
     $process = [Diagnostics.Process]::Start($start)
+    return @{
+        process = $process
+        stdout = $process.StandardOutput.ReadToEndAsync()
+        stderr = $process.StandardError.ReadToEndAsync()
+        log = $Log
+    }
+}
+
+function Wait-GraphRunnerProbe($Handle) {
     try {
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
-        if (!$process.WaitForExit(120000)) {
-            $process.Kill($true)
-            $process.WaitForExit()
+        if (!$Handle.process.WaitForExit(120000)) {
+            $Handle.process.Kill($true)
+            $Handle.process.WaitForExit()
             throw 'Higher-tier graph runner probe exceeded its bounded test deadline.'
         }
-        [IO.File]::WriteAllText($Log, $stdout.GetAwaiter().GetResult())
-        [IO.File]::WriteAllText("$Log-errors", $stderr.GetAwaiter().GetResult())
-        return $process.ExitCode
-    } finally { $process.Dispose() }
+        [IO.File]::WriteAllText($Handle.log, $Handle.stdout.GetAwaiter().GetResult())
+        [IO.File]::WriteAllText("$($Handle.log)-errors", $Handle.stderr.GetAwaiter().GetResult())
+        return $Handle.process.ExitCode
+    } finally {
+        if (!$Handle.process.HasExited) { $Handle.process.Kill($true); $Handle.process.WaitForExit() }
+        $Handle.process.Dispose()
+    }
+}
+
+function Invoke-GraphRunnerProbe([string]$ScriptPath, [string[]]$Arguments, [string]$Log, [hashtable]$ExtraEnvironment = @{}) {
+    $handle = Start-GraphRunnerProbe $ScriptPath $Arguments $Log $ExtraEnvironment
+    return Wait-GraphRunnerProbe $handle
 }
 
 $movedTest = 'OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap'
@@ -77,9 +135,10 @@ try {
     }
     Assert (Test-Path -LiteralPath $assemblyPath -PathType Leaf) "Compiled core test assembly missing: $assemblyPath"
 
-    $allTests = @(Get-DiscoveredTests $assemblyPath)
-    $lowerTests = @(Get-DiscoveredTests $assemblyPath 'Category!=HigherTierGraph')
-    $higherTests = @(Get-DiscoveredTests $assemblyPath 'Category=HigherTierGraph')
+    $discovered = Get-DiscoveredTestsMap $assemblyPath @('', 'Category!=HigherTierGraph', 'Category=HigherTierGraph', 'Category=Filesystem', 'Category=Runner')
+    $allTests = @($discovered[''])
+    $lowerTests = @($discovered['Category!=HigherTierGraph'])
+    $higherTests = @($discovered['Category=HigherTierGraph'])
 
     Assert ($allTests.Count -gt 50) "Unexpectedly small core test set: $($allTests.Count)"
     Assert ($higherTests.Count -eq 1 -and $higherTests[0] -ceq $movedTest) `
@@ -111,8 +170,8 @@ try {
     $lowerReporting = @($lowerTests | Where-Object { $_.StartsWith('OrgExplorer.Core.Tests.ReportingImportTests.', [StringComparison]::Ordinal) })
     Assert ($allReporting.Count -gt 10 -and $lowerReporting.Count -eq ($allReporting.Count - 1)) `
         "Only one ReportingImportTests case may move (all=$($allReporting.Count), lower=$($lowerReporting.Count))."
-    $filesystemInCore = @(Get-DiscoveredTests $assemblyPath 'Category=Filesystem')
-    $runnerInCore = @(Get-DiscoveredTests $assemblyPath 'Category=Runner')
+    $filesystemInCore = @($discovered['Category=Filesystem'])
+    $runnerInCore = @($discovered['Category=Runner'])
     Assert ($filesystemInCore.Count -gt 0 -and $runnerInCore.Count -gt 0) 'Expected Category=Filesystem and Category=Runner cases in OrgExplorer.Core.Tests.'
     foreach ($t in @($filesystemInCore + $runnerInCore)) {
         Assert ($lowerSet.Contains($t)) "Lower-tier core dropped required categorized test: $t"
@@ -173,21 +232,19 @@ try {
     $probe = Join-Path $work 'revision-probe'
     New-Item -ItemType Directory -Path $probe | Out-Null
     '{"outcome":"success","revision":"stale"}' | Set-Content -LiteralPath (Join-Path $probe 'result.json')
-    $exitCode = Invoke-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ExpectedRevision', ('0' * 40), '-ResultsDirectory', $probe) (Join-Path $work 'rev-probe.log')
+    $expired = Join-Path $work 'expired-probe'
+    $revHandle = Start-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ExpectedRevision', ('0' * 40), '-ResultsDirectory', $probe) (Join-Path $work 'rev-probe.log')
+    $expHandle = Start-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ResultsDirectory', $expired) (Join-Path $work 'exp-probe.log') `
+        @{ SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddMinutes(-12).ToString('O') }
+    $exitCode = Wait-GraphRunnerProbe $revHandle
+    $expExitCode = Wait-GraphRunnerProbe $expHandle
     $status = Get-Content -LiteralPath (Join-Path $probe 'result.json') -Raw | ConvertFrom-Json
     Assert ($exitCode -ne 0 -and $status.outcome -ceq 'failure' -and $status.revision -cmatch '^[0-9a-f]{40}$' -and
         $status.expectedRevision -ceq ('0' * 40) -and $status.steps.Count -eq 0) `
         'Higher-tier graph runner accepted a mismatched candidate or launched commands before refusing.'
-
-    $previousStarted = $env:SCALE_STARTED_AT
-    try {
-        $env:SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddMinutes(-12).ToString('O')
-        $expired = Join-Path $work 'expired-probe'
-        $exitCode = Invoke-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ResultsDirectory', $expired) (Join-Path $work 'exp-probe.log')
-        $status = Get-Content -LiteralPath (Join-Path $expired 'result.json') -Raw | ConvertFrom-Json
-        Assert ($exitCode -ne 0 -and $status.outcome -ceq 'timed_out' -and $status.steps.Count -eq 0 -and $status.executionSeconds -gt 660) `
-            'Higher-tier graph runner did not enforce the shared setup-through-cleanup execution budget.'
-    } finally { $env:SCALE_STARTED_AT = $previousStarted }
+    $expStatus = Get-Content -LiteralPath (Join-Path $expired 'result.json') -Raw | ConvertFrom-Json
+    Assert ($expExitCode -ne 0 -and $expStatus.outcome -ceq 'timed_out' -and $expStatus.steps.Count -eq 0 -and $expStatus.executionSeconds -gt 660) `
+        'Higher-tier graph runner did not enforce the shared setup-through-cleanup execution budget.'
     Write-Host 'PASS: Run-HigherTierGraph.ps1 refuses candidate mismatch and expired budget before execution.'
 
     # 4. End-to-end isolated git fixture proving source-authenticated execution and suite result validator.
@@ -221,10 +278,7 @@ public class ReportingImportTests {
     public void Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap() => Assert.True(true);
 }
 '@ | Set-Content -LiteralPath (Join-Path $fixture 'tests\OrgExplorer.Core.Tests\ReportingImportTests.cs')
-    & dotnet restore (Join-Path $fixture 'tests\OrgExplorer.Core.Tests') | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Fixture lock-file generation failed.' }
-    Remove-Item -LiteralPath (Join-Path $fixture 'tests\OrgExplorer.Core.Tests\obj') -Recurse -Force
-    '.ci-results/' | Set-Content -LiteralPath (Join-Path $fixture '.gitignore')
+    ".ci-results/`ntests/OrgExplorer.Core.Tests/packages.lock.json`n" | Set-Content -LiteralPath (Join-Path $fixture '.gitignore') -NoNewline
     '{"version":"ci-retry-v1"}' | Set-Content -LiteralPath (Join-Path $fixture 'eng\ci-acceptance-policy.json')
     git -C $fixture init --quiet -b main
     git -C $fixture add .

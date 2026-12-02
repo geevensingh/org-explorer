@@ -5,7 +5,33 @@ $root = Split-Path $PSScriptRoot -Parent
 
 $results = Join-Path $root ".ci-results\performance-contract-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory $results | Out-Null
+$mainValidationSmokes = @()
 try {
+    # Run MainValidation and MainValidationQueue -CoreSmoke in isolated child processes while this
+    # script executes its sleep-bound heartbeat/deadline checks, keeping every assertion intact.
+    $pwshExe = (Get-Command pwsh -CommandType Application).Source
+    foreach ($smokeScript in @('MainValidation.Tests.ps1', 'MainValidationQueue.Tests.ps1')) {
+        $smokeStart = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+        $smokeStart.UseShellExecute = $false
+        $smokeStart.CreateNoWindow = $true
+        $smokeStart.RedirectStandardOutput = $true
+        $smokeStart.RedirectStandardError = $true
+        $smokeStart.WorkingDirectory = $root
+        foreach ($key in @('SCALE_STARTED_AT', 'SCALE_TIMING_FILE', 'SCALE_DEADLINE_AT', 'LANE_STARTED_AT',
+            'GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
+            $null = $smokeStart.Environment.Remove($key)
+        }
+        foreach ($argument in @('-NoProfile', '-File', (Join-Path $PSScriptRoot $smokeScript), '-CoreSmoke')) {
+            $smokeStart.ArgumentList.Add($argument)
+        }
+        $smokeProcess = [Diagnostics.Process]::Start($smokeStart)
+        $mainValidationSmokes += @{
+            name = $smokeScript
+            process = $smokeProcess
+            stdout = $smokeProcess.StandardOutput.ReadToEndAsync()
+            stderr = $smokeProcess.StandardError.ReadToEndAsync()
+        }
+    }
     function Write-Result([string] $Outcome = 'Passed', [int] $Total = 1, [string] $Name = $PerformanceTests[0]) {
         @"
 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
@@ -353,8 +379,27 @@ Write-Output 'captured-diagnostic-deadline'
     }
     Write-Host 'PASS: registered CI offers only manual opt-in reuse at its exact dispatch commit, outside the four required smoke lanes.'
     Write-Host 'PASS: ordinary selection and separate nightly/manual candidate-bound execution preserve their contracts.'
+    foreach ($smoke in $mainValidationSmokes) {
+        if (!$smoke.process.WaitForExit(180000)) {
+            $smoke.process.Kill($true)
+            $smoke.process.WaitForExit()
+            throw "$($smoke.name) -CoreSmoke exceeded its bounded test deadline."
+        }
+        $smokeStdout = $smoke.stdout.GetAwaiter().GetResult()
+        $smokeStderr = $smoke.stderr.GetAwaiter().GetResult()
+        if ($smokeStdout) { [Console]::Out.Write($smokeStdout) }
+        if ($smokeStderr) { [Console]::Error.Write($smokeStderr) }
+        if ($smoke.process.ExitCode -ne 0) {
+            throw "$($smoke.name) -CoreSmoke failed with exit code $($smoke.process.ExitCode)."
+        }
+    }
 } finally {
+    foreach ($smoke in $mainValidationSmokes) {
+        if (!$smoke.process.HasExited) {
+            $smoke.process.Kill($true)
+            $smoke.process.WaitForExit()
+        }
+        $smoke.process.Dispose()
+    }
     Remove-Item $results -Recurse -Force
 }
-& "$PSScriptRoot\MainValidation.Tests.ps1" -CoreSmoke
-& "$PSScriptRoot\MainValidationQueue.Tests.ps1" -CoreSmoke

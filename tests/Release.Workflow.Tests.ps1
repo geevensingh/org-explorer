@@ -200,10 +200,10 @@ $remQ = Join-Path $work 'q.git'
 $remEmpty = Join-Path $work 'empty.git'
 New-Item -ItemType Directory -Path "$repo\src\OrgExplorer.Desktop" -Force | Out-Null
 & git -C $repo init --quiet -b main
-& git init --bare --quiet -b main $remA
-& git init --bare --quiet -b main $remD
-& git init --bare --quiet -b main $remQ
 & git init --bare --quiet -b main $remEmpty
+Copy-Item -LiteralPath $remEmpty -Destination $remA -Recurse
+Copy-Item -LiteralPath $remEmpty -Destination $remD -Recurse
+Copy-Item -LiteralPath $remEmpty -Destination $remQ -Recurse
 $savedEnv = @{}
 foreach ($name in @('GITHUB_EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REF', 'GITHUB_EVENT_PATH', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY', 'GITHUB_WORKFLOW_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')) {
     $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -421,6 +421,7 @@ try {
     $env:GITHUB_WORKFLOW_SHA = $revB
 
     # 1. Plan resolves earlier qualified commit A even though checkout/main/workflow_run.head_sha are at newer pending B!
+    # Run #1 via fresh child-scope '&' to exercise cold standalone script loading + real remote Open-HealthHistory round-trip.
     $outA = Join-Path $work 'out-a.txt'; $sumA = Join-Path $work 'sum-a.md'
     $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId 900 -Attempt 1
     $env:GITHUB_OUTPUT = $outA; $env:GITHUB_STEP_SUMMARY = $sumA
@@ -435,12 +436,39 @@ try {
         throw "Invoke-Release Plan failed to resolve earlier qualified commit A while main is at pending B.`nOutputs:`n$outAText`nSummary:`n$sumAText"
     }
 
+    # For subsequent read-only workflow boundary invocations, reuse already-loaded helper definitions
+    # and cache immutable fixture remote fetches after one real Open-HealthHistory round-trip per remote
+    # ($remA was already fetched above; $remQ and $remEmpty undergo real Open-HealthHistory on first use).
+    $realOpenHealthHistory = (Get-Item Function:\Open-HealthHistory).ScriptBlock
+    $openedWorkflowCache = @{
+        $remA = $qualA.history
+        $remD = $qualD.history
+    }
+    function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowLocalFixture, [hashtable]$RecordTypes = @{}) {
+        if ($AllowLocalFixture -and $Remote -cin @($remA, $remD, $remQ, $remEmpty)) {
+            if (!$openedWorkflowCache.ContainsKey($Remote)) {
+                $cacheDir = Join-Path $work ('opened-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.git')
+                $openedWorkflowCache[$Remote] = & $realOpenHealthHistory $cacheDir $Remote -AllowLocalFixture -RecordTypes $RecordTypes
+            }
+            $cached = $openedWorkflowCache[$Remote]
+            return @{
+                directory = $cached.directory; tip = $cached.tip; records = $cached.records
+                remote = $cached.remote; localFixture = $cached.localFixture
+                recordTypes = $cached.recordTypes; observationWriterAuthorized = $false
+            }
+        }
+        return & $realOpenHealthHistory $Directory $Remote -AllowLocalFixture:$AllowLocalFixture -RecordTypes $RecordTypes
+    }
+    function Invoke-WorkflowScript([string]$ScriptPath, [hashtable]$Params) {
+        . $ScriptPath @Params
+    }
+
     # 1b. Direct workflow_run trigger strictly REJECTS workflow_dispatch events (so human diagnostic-manual/queue-status on main NEVER trigger Product release),
     #     while trusted scheduled pending-qualification sweep on main discovers queued main-push candidate A completed via queue-drain (run 905) and authorizes publish=true!
     $wfDispatchRejected = $false
     try {
         $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId 905 -Attempt 1 -Event 'workflow_dispatch'
-        & "$root\eng\Invoke-Release.ps1" -Mode Plan -ValidationRunId 905 -ValidationRunAttempt 1 -RepositoryRoot $repo -HistoryRemote $remQ -AllowLocalFixture -DownloadArtifact $downloadStub
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; ValidationRunId = 905; ValidationRunAttempt = 1; RepositoryRoot = $repo; HistoryRemote = $remQ; AllowLocalFixture = $true; DownloadArtifact = $downloadStub }
     } catch { $wfDispatchRejected = $true }
     if (!$wfDispatchRejected) {
         throw 'Invoke-Release Plan under workflow_run must strictly reject event.workflow_run.event == workflow_dispatch.'
@@ -451,7 +479,7 @@ try {
     $env:GITHUB_RUN_ID = '776'
     $env:GITHUB_RUN_ATTEMPT = '1'
     $env:GITHUB_OUTPUT = $outQ; $env:GITHUB_STEP_SUMMARY = $sumQ
-    & "$root\eng\Invoke-Release.ps1" -Mode Plan -RepositoryRoot $repo -HistoryRemote $remQ -AllowLocalFixture -DownloadArtifact $downloadStub
+    Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; RepositoryRoot = $repo; HistoryRemote = $remQ; AllowLocalFixture = $true; DownloadArtifact = $downloadStub }
     $outQText = Get-Content -LiteralPath $outQ -Raw
     $sumQText = Get-Content -LiteralPath $sumQ -Raw
     if (!$outQText.Contains('publish=true') -or !$outQText.Contains('version=0.1.1') -or
@@ -464,7 +492,7 @@ try {
     # Scheduled sweep when no newer qualified candidate exists ahead of last published release (or only empty/diagnostic history) -> clean publish=false!
     $outNoPend = Join-Path $work 'out-nopend.txt'; $sumNoPend = Join-Path $work 'sum-nopend.md'
     $env:GITHUB_OUTPUT = $outNoPend; $env:GITHUB_STEP_SUMMARY = $sumNoPend
-    & "$root\eng\Invoke-Release.ps1" -Mode Plan -RepositoryRoot $repo -HistoryRemote $remEmpty -AllowLocalFixture -DownloadArtifact $downloadStub
+    Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; RepositoryRoot = $repo; HistoryRemote = $remEmpty; AllowLocalFixture = $true; DownloadArtifact = $downloadStub }
     $outNoPendText = Get-Content -LiteralPath $outNoPend -Raw
     if (!$outNoPendText.Contains('publish=false') -or $outNoPendText.Contains('publish=true')) {
         throw "Scheduled pending-qualification sweep did not emit clean publish=false when no pending qualified candidate exists.`nOutputs:`n$outNoPendText"
@@ -477,7 +505,7 @@ try {
     )
     $outNoRollback = Join-Path $work 'out-norollback.txt'; $sumNoRollback = Join-Path $work 'sum-norollback.md'
     $env:GITHUB_OUTPUT = $outNoRollback; $env:GITHUB_STEP_SUMMARY = $sumNoRollback
-    & "$root\eng\Invoke-Release.ps1" -Mode Plan -RepositoryRoot $repo -HistoryRemote $remQ -AllowLocalFixture -DownloadArtifact $downloadStub
+    Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; RepositoryRoot = $repo; HistoryRemote = $remQ; AllowLocalFixture = $true; DownloadArtifact = $downloadStub }
     $outNoRollbackText = Get-Content -LiteralPath $outNoRollback -Raw
     if (!$outNoRollbackText.Contains('publish=false') -or $outNoRollbackText.Contains('publish=true')) {
         throw "Scheduled sweep attempted to roll back already-published newer B to older qualified A.`nOutputs:`n$outNoRollbackText"
@@ -487,7 +515,7 @@ try {
     # Scheduled Publish mode also rejects candidate HEAD mismatch (checkout is $revB, candidate is $revA)!
     $schedPubRejected = $false
     try {
-        & "$root\eng\Invoke-Release.ps1" -Mode Publish -Candidate $revA -ValidationRunId 905 -ValidationRunAttempt 1 -ExpectedVersion '0.1.1' -RepositoryRoot $repo -HistoryRemote $remQ -AllowLocalFixture
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Publish'; Candidate = $revA; ValidationRunId = 905; ValidationRunAttempt = 1; ExpectedVersion = '0.1.1'; RepositoryRoot = $repo; HistoryRemote = $remQ; AllowLocalFixture = $true }
     } catch { $schedPubRejected = $true }
     if (!$schedPubRejected) { throw 'Scheduled Publish mode accepted checkout HEAD differing from exact qualified candidate.' }
 
@@ -500,7 +528,7 @@ try {
     $sumNp = Join-Path $work 'sum-np-queued-main-waiter.md'
     $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId 885 -Attempt 1 -Event 'workflow_run'
     $env:GITHUB_OUTPUT = $outNp; $env:GITHUB_STEP_SUMMARY = $sumNp
-    & "$root\eng\Invoke-Release.ps1" -Mode Plan -ValidationRunId 885 -ValidationRunAttempt 1 -RepositoryRoot $repo -HistoryRemote $remQ -AllowLocalFixture -DownloadArtifact $downloadStub
+    Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; ValidationRunId = 885; ValidationRunAttempt = 1; RepositoryRoot = $repo; HistoryRemote = $remQ; AllowLocalFixture = $true; DownloadArtifact = $downloadStub }
     $outNpText = Get-Content -LiteralPath $outNp -Raw
     $sumNpText = Get-Content -LiteralPath $sumNp -Raw
     $planNp = Get-Content (Join-Path $repo '.artifacts\release-plan.json') -Raw | ConvertFrom-Json
@@ -517,7 +545,7 @@ try {
         $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId $npCase.runId -Attempt 1 -Event $npCase.ev
         $pubRejected = $false
         try {
-            & "$root\eng\Invoke-Release.ps1" -Mode Publish -Candidate $revB -ValidationRunId $npCase.runId -ValidationRunAttempt 1 -ExpectedVersion '0.1.1' -RepositoryRoot $repo -HistoryRemote $npCase.rem -AllowLocalFixture -DownloadArtifact $downloadStub
+            Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Publish'; Candidate = $revB; ValidationRunId = $npCase.runId; ValidationRunAttempt = 1; ExpectedVersion = '0.1.1'; RepositoryRoot = $repo; HistoryRemote = $npCase.rem; AllowLocalFixture = $true; DownloadArtifact = $downloadStub }
         } catch { $pubRejected = $true }
         if (!$pubRejected) { throw "Invoke-Release Publish failed to reject non-authoritative run: $($npCase.name)" }
     }
@@ -526,7 +554,7 @@ try {
     $outD = Join-Path $work 'out-d.txt'; $sumD = Join-Path $work 'sum-d.md'
     $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId 901 -Attempt 1
     $env:GITHUB_OUTPUT = $outD; $env:GITHUB_STEP_SUMMARY = $sumD
-    & "$root\eng\Invoke-Release.ps1" -Mode Plan -ValidationRunId 901 -ValidationRunAttempt 1 -RepositoryRoot $repo -HistoryRemote $remD -AllowLocalFixture
+    Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; ValidationRunId = 901; ValidationRunAttempt = 1; RepositoryRoot = $repo; HistoryRemote = $remD; AllowLocalFixture = $true }
     $outDText = Get-Content -LiteralPath $outD -Raw
     $sumDText = Get-Content -LiteralPath $sumD -Raw
     if (!$outDText.Contains('publish=false') -or !$outDText.Contains("candidate=$revD") -or
@@ -543,7 +571,7 @@ try {
     $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId 900 -Attempt 1
     $rollbackCaught = $null
     try {
-        & "$root\eng\Invoke-Release.ps1" -Mode Plan -ValidationRunId 900 -ValidationRunAttempt 1 -RepositoryRoot $repo -HistoryRemote $remA -AllowLocalFixture
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; ValidationRunId = 900; ValidationRunAttempt = 1; RepositoryRoot = $repo; HistoryRemote = $remA; AllowLocalFixture = $true }
     } catch { $rollbackCaught = $_.Exception.Message }
     if (!$rollbackCaught -or $rollbackCaught -notmatch 'roll back') {
         throw "Invoke-Release Plan failed to reject rollback of newer published B by older A: $rollbackCaught"
@@ -565,7 +593,7 @@ try {
         $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId $badTrigger.runId -Event $badTrigger.ev -Path $badTrigger.path -Branch $badTrigger.branch -HeadRepo $badTrigger.hrepo
         $rejected = $false
         try {
-            & "$root\eng\Invoke-Release.ps1" -Mode Plan -ValidationRunId $badTrigger.runId -ValidationRunAttempt 1 -RepositoryRoot $repo -HistoryRemote $remEmpty -AllowLocalFixture
+            Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; ValidationRunId = $badTrigger.runId; ValidationRunAttempt = 1; RepositoryRoot = $repo; HistoryRemote = $remEmpty; AllowLocalFixture = $true }
         } catch { $rejected = $true }
         if (!$rejected) { throw "Invoke-Release accepted untrusted trigger: $($badTrigger.name)" }
     }
@@ -574,7 +602,7 @@ try {
     $headMismatchRejected = $false
     try {
         # Checkout HEAD is $revB, NOT $revA -> Publish mode must refuse!
-        & "$root\eng\Invoke-Release.ps1" -Mode Publish -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 -ExpectedVersion '0.1.1' -RepositoryRoot $repo -HistoryRemote $remA -AllowLocalFixture
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Publish'; Candidate = $revA; ValidationRunId = 900; ValidationRunAttempt = 1; ExpectedVersion = '0.1.1'; RepositoryRoot = $repo; HistoryRemote = $remA; AllowLocalFixture = $true }
     } catch { $headMismatchRejected = $true }
     if (!$headMismatchRejected) { throw 'Invoke-Release Publish accepted checkout HEAD differing from exact qualified candidate.' }
 
@@ -641,7 +669,7 @@ try {
     $env:GITHUB_RUN_ID = '777'
     $env:GITHUB_RUN_ATTEMPT = '1'
     $env:GITHUB_OUTPUT = $outRen
-    & "$root\eng\Invoke-MetadataRenewal.ps1" -Mode Plan -ControllerRevision $revB -RepositoryRoot $repo -HistoryRemote $remA -AllowLocalFixture
+    Invoke-WorkflowScript "$root\eng\Invoke-MetadataRenewal.ps1" @{ Mode = 'Plan'; ControllerRevision = $revB; RepositoryRoot = $repo; HistoryRemote = $remA; AllowLocalFixture = $true }
     $outRenText = Get-Content -LiteralPath $outRen -Raw
     if (!$outRenText.Contains('renew=true') -or !$outRenText.Contains("product-revision=$revA") -or
         !$outRenText.Contains('previous-publication=v0.1.0') -or !$outRenText.Contains('qualification-source=main-validation')) {
@@ -651,7 +679,7 @@ try {
     $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
     $nonSchedRejected = $false
     try {
-        & "$root\eng\Invoke-MetadataRenewal.ps1" -Mode Plan -ControllerRevision $revB -RepositoryRoot $repo -HistoryRemote $remA -AllowLocalFixture
+        Invoke-WorkflowScript "$root\eng\Invoke-MetadataRenewal.ps1" @{ Mode = 'Plan'; ControllerRevision = $revB; RepositoryRoot = $repo; HistoryRemote = $remA; AllowLocalFixture = $true }
     } catch { $nonSchedRejected = $true }
     if (!$nonSchedRejected) { throw 'Invoke-MetadataRenewal accepted non-schedule trigger.' }
 
@@ -659,13 +687,13 @@ try {
     # (a) Missing diagnostic validation run ID fails closed.
     $missingDiagRejected = $false
     try {
-        & "$root\eng\Test-ReleaseCandidate.ps1" -Candidate $revB -DiagnosticValidationRunId '' -RepositoryRoot $repo -AllowLocalFixture
+        Invoke-WorkflowScript "$root\eng\Test-ReleaseCandidate.ps1" @{ Candidate = $revB; DiagnosticValidationRunId = ''; RepositoryRoot = $repo; AllowLocalFixture = $true }
     } catch { $missingDiagRejected = $true }
     if (!$missingDiagRejected) { throw 'Test-ReleaseCandidate accepted missing DiagnosticValidationRunId.' }
     # (b) Failed/unmatched diagnostic validation run fails closed.
     $failedDiagRejected = $false
     try {
-        & "$root\eng\Test-ReleaseCandidate.ps1" -Candidate $revB -DiagnosticValidationRunId '999' -DiagnosticValidationRunAttempt '1' -RepositoryRoot $repo -AllowLocalFixture
+        Invoke-WorkflowScript "$root\eng\Test-ReleaseCandidate.ps1" @{ Candidate = $revB; DiagnosticValidationRunId = '999'; DiagnosticValidationRunAttempt = '1'; RepositoryRoot = $repo; AllowLocalFixture = $true }
     } catch { $failedDiagRejected = $true }
     if (!$failedDiagRejected) { throw 'Test-ReleaseCandidate accepted unmatched/non-diagnostic validation run.' }
     # (c) Production signing secret present in environment fails closed!
@@ -674,12 +702,13 @@ try {
         $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 = 'simulated-production-secret-must-never-exist-in-rehearsal'
         $secretRejected = $false
         try {
-            & "$root\eng\Test-ReleaseCandidate.ps1" -Candidate $revB -DiagnosticValidationRunId '999' -DiagnosticValidationRunAttempt '1' -RepositoryRoot $repo -AllowLocalFixture
+            Invoke-WorkflowScript "$root\eng\Test-ReleaseCandidate.ps1" @{ Candidate = $revB; DiagnosticValidationRunId = '999'; DiagnosticValidationRunAttempt = '1'; RepositoryRoot = $repo; AllowLocalFixture = $true }
         } catch { $secretRejected = ($_.Exception.Message -match 'production signing secret|isolated') }
         if (!$secretRejected) { throw 'Test-ReleaseCandidate did not fail closed when production signing secret was present.' }
     } finally { [Environment]::SetEnvironmentVariable('ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', $savedSecret) }
 } finally {
     if ($renTrustKey) { $renTrustKey.Dispose() }
+    if (Get-Variable -Name realOpenHealthHistory -ErrorAction SilentlyContinue) { Set-Item Function:\Open-HealthHistory $realOpenHealthHistory }
     if (Test-Path Function:\gh) { Remove-Item Function:\gh }
     Remove-Variable -Name ReleaseWorkflowFixture -Scope Global -ErrorAction SilentlyContinue
     foreach ($name in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnv[$name]) }

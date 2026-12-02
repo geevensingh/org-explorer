@@ -53,6 +53,29 @@ $upstreamStates = @{
 }
 $activeQual = $qualFixtureA
 
+# $qualRemoteA undergoes one full real Open-HealthHistory fetch/validation round-trip; subsequent
+# reads of unchanged read-only fixture remotes reuse the already-fetched/validated history handles
+# so repeated Publish-Release assertions do not re-clone identical bare repos 15+ times.
+$realOpenHealthHistory = (Get-Item Function:\Open-HealthHistory).ScriptBlock
+$openedRemoteCache = @{
+    $qualRemoteB = $qualFixtureB.history
+}
+function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowLocalFixture, [hashtable]$RecordTypes = @{}) {
+    if ($AllowLocalFixture -and $Remote -cin @($qualRemoteA, $qualRemoteB, $qualRemoteMerge)) {
+        if (!$openedRemoteCache.ContainsKey($Remote)) {
+            $cacheDir = Join-Path $qualWork ('opened-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.git')
+            $openedRemoteCache[$Remote] = & $realOpenHealthHistory $cacheDir $Remote -AllowLocalFixture -RecordTypes $RecordTypes
+        }
+        $cached = $openedRemoteCache[$Remote]
+        return @{
+            directory = $cached.directory; tip = $cached.tip; records = $cached.records
+            remote = $cached.remote; localFixture = $cached.localFixture
+            recordTypes = $cached.recordTypes; observationWriterAuthorized = $false
+        }
+    }
+    return & $realOpenHealthHistory $Directory $Remote -AllowLocalFixture:$AllowLocalFixture -RecordTypes $RecordTypes
+}
+
 function Get-FixtureUpstreamSummary($State) {
     return [ordered]@{
         qualification = $State.qualificationRecord
@@ -566,6 +589,7 @@ try {
             -CiRunId 422 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
             -ValidationRunId 902 -ValidationRunAttempt 1
         $qualFixtureMerge.historyRemote = $qualRemoteMerge
+        $openedRemoteCache[$qualRemoteMerge] = $qualFixtureMerge.history
         $upstreamStates[902] = $qualFixtureMerge
         $script:activeQual = $qualFixtureMerge
         $plan.sourceSha = $candidate; $main = $candidate; $run.head_sha = $candidate
@@ -691,22 +715,22 @@ try {
         Rejects { Assert-RenewalArtifacts -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -Plan $renewalPlan -Key $key -KeyId test-active } 'changed copied latest-download bootstrap bytes'
         [IO.File]::WriteAllBytes("$renewalDirectory\geevensingh.OrgExplorer-win-Setup.exe", [Text.Encoding]::UTF8.GetBytes('abc'))
         $failUpload = $true; $effects.Clear(); $draft = $false
-        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active -SourceDirectory $history -HistoryRemote $qualRemoteA -AllowLocalFixture } 'failed renewal upload'
+        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active -SourceDirectory $history -History $qualFixtureA.history } 'failed renewal upload'
         Assert (!$effects.Contains('publish')) 'Failed renewal must leave latest unchanged.'
         $failUpload = $false; $effects.Clear(); $draft = $false
         $latestRelease = @{ id = 101 }
-        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active -SourceDirectory $history -HistoryRemote $qualRemoteA -AllowLocalFixture } 'a concurrent product/metadata latest promotion'
+        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active -SourceDirectory $history -History $qualFixtureA.history } 'a concurrent product/metadata latest promotion'
         Assert ($effects.Count -eq 0) 'Superseded latest must reject before any new tag or draft.'
         $latestRelease = $originalRelease
         $moveMainOnUpload = $true; $effects.Clear(); $draft = $false
-        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active -SourceDirectory $history -HistoryRemote $qualRemoteA -AllowLocalFixture } 'renewal main advancing during upload'
+        Rejects { Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 42 -Key $key -KeyId test-active -SourceDirectory $history -History $qualFixtureA.history } 'renewal main advancing during upload'
         Assert (!$effects.Contains('publish')) 'Stale renewal cannot replace latest.'
         $moveMainOnUpload = $false; $main = $candidate; $effects.Clear(); $draft = $false
         $renewalPlan.controllerSha = 'd' * 40; $main = 'd' * 40
         $renewalProof = Get-Content "$renewalDirectory\release-provenance.json" -Raw | ConvertFrom-Json
         $renewalProof.controllerSha = 'd' * 40; $renewalProof.controllerCiRunId = 44
         $renewalProof | ConvertTo-Json -Depth 10 | Set-Content "$renewalDirectory\release-provenance.json"
-        Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 44 -Key $key -KeyId test-active -SourceDirectory $history -HistoryRemote $qualRemoteA -AllowLocalFixture
+        Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 44 -Key $key -KeyId test-active -SourceDirectory $history -History $qualFixtureA.history
         Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and $currentTag -ceq 'metadata-v0.1.0-123-1') 'Renewal must publish only an immutable metadata tag while preserving the original app version.'
         Assert ($createdBody -ceq "Metadata renewal only. Original app/package remains v0.1.0 at $candidate; no new app version. Bootstrap assets are byte-identical. Durable original Main validation qualification (900 attempt 1; cohort $candidate-900-1) and renewal provenance are recorded in release-provenance.json.") 'Post-cutover metadata renewal description must record durable original Main validation qualification truthfully without claiming fresh scale execution.'
         $renewalProvenanceResponse = Get-Content "$renewalDirectory\release-provenance.json" -Raw
@@ -793,6 +817,7 @@ try {
     } finally { $key.Dispose() }
     Write-Host "PASS: $checks trusted publication checks."
 } finally {
+    if ($realOpenHealthHistory) { Set-Item Function:\Open-HealthHistory $realOpenHealthHistory }
     Remove-Item Function:\gh
     Remove-Item $fixture -Recurse -Force
     Remove-Item $history -Recurse -Force

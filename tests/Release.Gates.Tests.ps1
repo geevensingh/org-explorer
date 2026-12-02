@@ -18,16 +18,28 @@ $candidate = 'a' * 40
 $month = [DateTimeOffset]::UtcNow.AddMonths(-1)
 $started = [DateTimeOffset]::new($month.Year, $month.Month, 23, 17, 0, 0, [TimeSpan]::Zero)
 $runName = 'run-' + ('b' * 32)
+$uiScaleBase = Join-Path $root 'ui-scale-base'
 function Write-FixtureReport([string]$Suite, [string]$Outcome = 'success', [string]$Revision = $candidate, [DateTimeOffset]$Start = $started.AddSeconds(1)) {
     $directory = Join-Path $root $Suite
     if ($Suite -eq 'ui-scale') {
-        $fixture = New-UiScaleUnionFixture (Join-Path $root 'split-source') $Revision -StartedAt $Start
-        & "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $fixture.prefix -TailDirectory $fixture.tail `
-            -ExpectedRevision $Revision -RunId '123' -RunAttempt '2' -ResultsDirectory $directory -ExpectedPolicyVersion rich-scale-original-v1 -ExpectedTypingVersion rich-note-original-v1
-        $report = Get-Content (Join-Path $directory 'result.json') -Raw | ConvertFrom-Json
-        $report.outcome = $Outcome
-        $report | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $directory 'result.json')
-        $report | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $directory "$($report.runDirectory)\result.json")
+        $isDefaultIdentity = ($Revision -ceq $candidate -and $Start -eq $started.AddSeconds(1))
+        if ($isDefaultIdentity -and (Test-Path -LiteralPath $uiScaleBase)) {
+            if (Test-Path -LiteralPath $directory) { Remove-Item -LiteralPath $directory -Recurse -Force }
+            Copy-Item -LiteralPath $uiScaleBase -Destination $directory -Recurse
+        } else {
+            $fixture = New-UiScaleUnionFixture (Join-Path $root 'split-source') $Revision -StartedAt $Start
+            & "$PSScriptRoot\..\eng\Assert-UiScaleUnion.ps1" -PrefixDirectory $fixture.prefix -TailDirectory $fixture.tail `
+                -ExpectedRevision $Revision -RunId '123' -RunAttempt '2' -ResultsDirectory $directory -ExpectedPolicyVersion rich-scale-original-v1 -ExpectedTypingVersion rich-note-original-v1
+            if ($isDefaultIdentity -and $Outcome -ceq 'success') {
+                Copy-Item -LiteralPath $directory -Destination $uiScaleBase -Recurse
+            }
+        }
+        if ($Outcome -cne 'success') {
+            $report = Get-Content (Join-Path $directory 'result.json') -Raw | ConvertFrom-Json
+            $report.outcome = $Outcome
+            $report | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $directory 'result.json')
+            $report | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $directory "$($report.runDirectory)\result.json")
+        }
         return
     }
     $report = @{
@@ -242,9 +254,30 @@ try {
         -CiRunId 423 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
         -ValidationRunId 903 -ValidationRunAttempt 1 -Inconclusive
 
+    $upTreeCache = @{}
+    $upBlobCache = @{}
+    foreach ($upRev in @($revA, $revB, $revC)) {
+        $entries = @(& git -C $upSource ls-tree -r $upRev -- eng)
+        $treeRows = @()
+        foreach ($line in $entries) {
+            if ($line -cmatch '^[0-9]+ blob (?<sha>[0-9a-f]{40})\t(?<path>.+)$') {
+                $treeRows += @{ path = $Matches.path; type = 'blob'; sha = $Matches.sha }
+                if (!$upBlobCache.ContainsKey($Matches.sha)) {
+                    $bText = (& git -C $upSource cat-file blob $Matches.sha) -join "`n"
+                    $upBlobCache[$Matches.sha] = @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($bText)) }
+                }
+            }
+        }
+        $upTreeCache[$upRev] = @{ truncated = $false; tree = $treeRows }
+    }
+
     function New-UpstreamReadApi($State) {
+        $tCache = $upTreeCache
+        $bCache = $upBlobCache
         return {
             param($Endpoint, $Paginate)
+            if ($Endpoint -cmatch '/git/trees/(?<rev>[0-9a-f]{40})\?recursive=1$') { return $tCache[$Matches.rev] }
+            if ($Endpoint -cmatch '/git/blobs/(?<sha>[0-9a-f]{40})$') { return $bCache[$Matches.sha] }
             if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$($State.ciRunId)") { return $State.ciLatest }
             if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$($State.ciRunId)/attempts/$($State.ciConsumingAttempt)") { return $State.ciExact }
             if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$($State.ciRunId)/attempts/$($State.ciConsumingAttempt)/jobs?per_page=100") {
@@ -273,7 +306,7 @@ try {
     }
     $checks++
 
-    $openedUpHistory = Open-HealthHistory (Join-Path $upRoot 'opened.git') $upRemote -AllowLocalFixture -RecordTypes (Get-LaneHealthRecordTypes)
+    $openedUpHistory = $qualA.history
 
     # Explicit -Candidate matching durable qualification succeeds.
     $explicitA = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
@@ -285,7 +318,7 @@ try {
 
     # Extended 5-sample nonblocking yellow qualification succeeds visibly.
     $resolvedC = Assert-ReleaseUpstreamQualification -Candidate $revC -ValidationRunId 901 -ValidationRunAttempt 1 `
-        -HistoryRemote $upRemoteC -AllowLocalFixture -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualC)
+        -History $qualC.history -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualC)
     if ($resolvedC.cohortSampleCount -ne 5 -or !$resolvedC.cohortExtended -or
         $resolvedC.cohortTimingHealth -cne 'yellow' -or $resolvedC.cohortComparisonState -cne 'compared-yellow') {
         throw 'Extended 5-sample nonblocking yellow qualification lost sample count or honest comparison state.'
@@ -294,7 +327,7 @@ try {
 
     # Nonblocking inconclusive 3-sample qualification succeeds visibly without claiming reference eligibility.
     $resolvedInconclusiveB = Assert-ReleaseUpstreamQualification -Candidate $revB -ValidationRunId 903 -ValidationRunAttempt 1 `
-        -HistoryRemote $upRemoteInconclusive -AllowLocalFixture -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualInconclusiveB)
+        -History $qualInconclusiveB.history -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualInconclusiveB)
     if ($resolvedInconclusiveB.cohortSampleCount -ne 3 -or $resolvedInconclusiveB.cohortExtended -or
         $resolvedInconclusiveB.cohortTimingHealth -cne 'inconclusive' -or $resolvedInconclusiveB.cohortComparisonState -cne 'inconclusive' -or
         $resolvedInconclusiveB.qualification.referenceEligible) {
@@ -310,7 +343,7 @@ try {
         -CiRunId 424 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
         -ValidationRunId 904 -ValidationRunAttempt 1 -QueuedMainDispatch -ClaimSeq 1 -EnqueueRunId 884 -EnqueueRunAttempt 1
     $resolvedQueuedB = Assert-ReleaseUpstreamQualification -Candidate $revB -ValidationRunId 904 -ValidationRunAttempt 1 `
-        -HistoryRemote $upRemoteQueued -AllowLocalFixture -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualQueuedB)
+        -History $qualQueuedB.history -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualQueuedB)
     if ($resolvedQueuedB.candidate -cne $revB -or $resolvedQueuedB.ciRunId -ne 424 -or
         $resolvedQueuedB.validationRunId -ne 904 -or $resolvedQueuedB.validationRunAttempt -ne 1 -or
         $resolvedQueuedB.qualification.higherTierValidation.event -cne 'workflow_dispatch' -or
@@ -331,27 +364,27 @@ try {
         $legacyMut.mvLatest.path = $legacyPath; $legacyMut.mvExact.path = $legacyPath
         Rejects {
             $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
-                -History $openedUpHistory -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $legacyMut)
+                -History $openedUpHistory -ReadApi (New-UpstreamReadApi $legacyMut)
         } "in-flight legacy workflow $legacyPath bypassing upstream qualification"
     }
 
     # Fail closed: workflow-green-only without durable qualification record on ci-health-data!
     Rejects {
         $null = Assert-ReleaseUpstreamQualification -ValidationRunId 902 -ValidationRunAttempt 1 `
-            -History $openedUpHistory -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $greenOnlyB)
+            -History $openedUpHistory -ReadApi (New-UpstreamReadApi $greenOnlyB)
     } 'workflow-green-only Main validation without durable ci-health-data qualification'
 
     # Fail closed: candidate-supplied unauthenticated JSON (forged JSON differing from ci-health-data, or supplied for green-only B)!
-    $forgedA = $qualA.qualificationRecord | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+    $forgedA = Copy-FixtureValue $qualA.qualificationRecord
     $forgedA.issuedAt = '2026-12-01T11:59:59Z'
     $forgedA.evidenceDigests.qualificationPayloadSha256 = Get-MainQualificationPayloadDigest $forgedA
     Rejects {
         $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
-            -History $openedUpHistory -CandidateRecord $forgedA -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualA)
+            -History $openedUpHistory -CandidateRecord $forgedA -ReadApi (New-UpstreamReadApi $qualA)
     } 'forged candidate-supplied JSON differing from durable ci-health-data'
     Rejects {
         $null = Assert-ReleaseUpstreamQualification -Candidate $revB -ValidationRunId 902 -ValidationRunAttempt 1 `
-            -History $openedUpHistory -CandidateRecord $greenOnlyB.qualificationRecord -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $greenOnlyB)
+            -History $openedUpHistory -CandidateRecord $greenOnlyB.qualificationRecord -ReadApi (New-UpstreamReadApi $greenOnlyB)
     } 'candidate-supplied unauthenticated JSON without durable ci-health-data backing'
 
     # Fail closed: diagnostic nightly and manual proofs!
@@ -363,18 +396,18 @@ try {
         $diagState = $qualA.Clone(); $diagState.mvLatest = $diagCol; $diagState.mvExact = $diagCol.Clone()
         Rejects {
             $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
-                -History $openedUpHistory -CandidateRecord $diagRec -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $diagState)
+                -History $openedUpHistory -CandidateRecord $diagRec -ReadApi (New-UpstreamReadApi $diagState)
         } "diagnostic $($diag[0]) record"
         Rejects {
             $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
-                -History $openedUpHistory -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $diagState)
+                -History $openedUpHistory -ReadApi (New-UpstreamReadApi $diagState)
         } "live $($diag[1]) Main validation event"
     }
 
     # Fail closed: mismatched/stale candidate revision!
     Rejects {
         $null = Assert-ReleaseUpstreamQualification -Candidate $revB -ValidationRunId 900 -ValidationRunAttempt 1 `
-            -History $openedUpHistory -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualA)
+            -History $openedUpHistory -ReadApi (New-UpstreamReadApi $qualA)
     } 'stale/mismatched candidate revision for upstream validation run'
 
     # Fail closed: CI alone, PR, fork, non-main branch, currently failing upstream CI/Main validation, failed graph job, unexpected sample 4!
@@ -401,25 +434,15 @@ try {
         & $case.mutate $mut
         Rejects {
             $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
-                -History $openedUpHistory -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $mut)
+                -History $openedUpHistory -ReadApi (New-UpstreamReadApi $mut)
         } $case.name
     }
 
     # Fail closed: tampered cohort in ci-health-data behind qualification!
     $tamperedRemote = Join-Path $upRoot 't.git'
     Copy-Item -LiteralPath $upRemote -Destination $tamperedRemote -Recurse
-    $tTip = (& git "--git-dir=$tamperedRemote" rev-parse refs/heads/ci-health-data).Trim()
-    $cohortRel = "rich-scale-cohorts/$revA/900/1.json"
-    $tamperedCohort = ((& git "--git-dir=$tamperedRemote" show "${tTip}:$cohortRel") -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
-    $tamperedCohort.observedAt = '2026-12-01T10:20:09Z'
-    $tmpFile = Join-Path $upRoot 'tampered-cohort.json'
-    $tamperedCohort | ConvertTo-Json -Depth 40 | Set-Content -LiteralPath $tmpFile -Encoding utf8NoBOM
-    $null = & git "--git-dir=$tamperedRemote" read-tree $tTip
-    $tBlob = (& git "--git-dir=$tamperedRemote" hash-object -w $tmpFile).Trim()
-    $null = & git "--git-dir=$tamperedRemote" update-index --add --cacheinfo "100644,$tBlob,$cohortRel"
-    $tTree = (& git "--git-dir=$tamperedRemote" write-tree).Trim()
-    $tCommit = (& git "--git-dir=$tamperedRemote" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $tTree -p $tTip -m 'Tamper cohort').Trim()
-    $null = & git "--git-dir=$tamperedRemote" update-ref refs/heads/ci-health-data $tCommit $tTip
+    Set-FixtureTamperedCohortInBareRemote -BareRemote $tamperedRemote -CohortRelativePath "rich-scale-cohorts/$revA/900/1.json" `
+        -Mutate { param($c) $c.observedAt = '2026-12-01T10:20:09Z' }
     Rejects {
         $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
             -SourceDirectory $upSource -HistoryRemote $tamperedRemote -AllowLocalFixture -ReadApi (New-UpstreamReadApi $qualA)
@@ -460,10 +483,13 @@ try {
         })
         artDir = $diagArtDir
     }
-    function Invoke-DiagRehearsalGate($Fx, [string]$Cand = $revA, [string]$RId = '950', [string]$Att = '1', [DateTimeOffset]$AtNow = [DateTimeOffset]::UtcNow) {
+    function Invoke-DiagRehearsalGate($Fx, [string]$Cand = $revA, [string]$RId = '950', [string]$Att = '1', [DateTimeOffset]$AtNow = [DateTimeOffset]::UtcNow, [switch]$UseSourceDir) {
         $dId = 950; $dAtt = 1
+        $tCache = $upTreeCache; $bCache = $upBlobCache
         $api = {
             param($Endpoint, $Paginate)
+            if ($Endpoint -cmatch '/git/trees/(?<rev>[0-9a-f]{40})\?recursive=1$') { return $tCache[$Matches.rev] }
+            if ($Endpoint -cmatch '/git/blobs/(?<sha>[0-9a-f]{40})$') { return $bCache[$Matches.sha] }
             if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$dId") { return $Fx.runLatest }
             if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$dId/attempts/$dAtt") { return $Fx.runExact }
             if ($Endpoint -ceq "repos/geevensingh/org-explorer/actions/runs/$dId/attempts/$dAtt/jobs?per_page=100") {
@@ -479,12 +505,16 @@ try {
             New-Item -ItemType Directory -Path $Dest -Force | Out-Null
             Copy-Item -Path (Join-Path $Fx.artDir '*') -Destination $Dest -Recurse -Force
         }.GetNewClosure()
-        return Assert-ReleaseRehearsalQualification -Candidate $Cand -DiagnosticValidationRunId $RId `
-            -DiagnosticValidationRunAttempt $Att -WorkingDirectory (Join-Path $upRoot ('reh-' + [guid]::NewGuid().ToString('N').Substring(0, 6))) `
-            -SourceDirectory $upSource -Now $AtNow -ReadApi $api -DownloadArtifact $dl
+        $rehArgs = @{
+            Candidate = $Cand; DiagnosticValidationRunId = $RId; DiagnosticValidationRunAttempt = $Att
+            WorkingDirectory = (Join-Path $upRoot ('reh-' + [guid]::NewGuid().ToString('N').Substring(0, 6)))
+            Now = $AtNow; ReadApi = $api; DownloadArtifact = $dl
+        }
+        if ($UseSourceDir) { $rehArgs.SourceDirectory = $upSource }
+        return Assert-ReleaseRehearsalQualification @rehArgs
     }
 
-    $rehOk = Invoke-DiagRehearsalGate $diagFixture
+    $rehOk = Invoke-DiagRehearsalGate $diagFixture -UseSourceDir
     if ($rehOk.source -cne 'diagnostic-rehearsal' -or $rehOk.recordType -cne 'diagnostic-validation' -or
         $rehOk.authority -cne 'diagnostic-manual' -or $rehOk.authoritative -or $rehOk.productionQualified -or
         $rehOk.referenceEligible -or !$rehOk.rehearsalOnly -or $rehOk.validationRunId -ne 950 -or

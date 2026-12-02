@@ -163,10 +163,10 @@ try {
     # Tampered qualification digest, wrong revision, or missing durable history must fail closed.
     $badDigest = $postProduct | ConvertTo-Json -Depth 12 | ConvertFrom-Json
     $badDigest.upstreamQualification.qualificationPayloadSha256 = 'f' * 64
-    Rejects { $null = Assert-RenewalOriginalQualification -Product $badDigest -SourceDirectory $postRepo -HistoryRemote $qualRemote -AllowLocalFixture -ReadApi $forbidApi } 'tampered upstream qualification payload digest'
+    Rejects { $null = Assert-RenewalOriginalQualification -Product $badDigest -SourceDirectory $postRepo -History $qualP.history -ReadApi $forbidApi } 'tampered upstream qualification payload digest'
     $badCommit = $postProduct | ConvertTo-Json -Depth 12 | ConvertFrom-Json
     $badCommit.upstreamQualification.qualificationCommit = 'e' * 40
-    Rejects { $null = Assert-RenewalOriginalQualification -Product $badCommit -SourceDirectory $postRepo -HistoryRemote $qualRemote -AllowLocalFixture -ReadApi $forbidApi } 'unauthenticated qualification commit'
+    Rejects { $null = Assert-RenewalOriginalQualification -Product $badCommit -SourceDirectory $postRepo -History $qualP.history -ReadApi $forbidApi } 'unauthenticated qualification commit'
     $emptyRemote = Join-Path $qualFixture 'empty.git'
     & git init --bare --quiet -b main $emptyRemote
     Rejects { $null = Assert-RenewalOriginalQualification -Product $postProduct -SourceDirectory $postRepo -HistoryRemote $emptyRemote -AllowLocalFixture -ReadApi $forbidApi } 'missing durable ci-health-data qualification'
@@ -174,7 +174,7 @@ try {
     # Anti-downgrade: a ci-two-tier-v2 commit lacking upstreamQualification cannot downgrade to historical pre-cutover renewal!
     $downgraded = [ordered]@{ schemaVersion = 1; sourceSha = $revP; version = '0.1.0'; tag = 'v0.1.0'; ciRunId = 420; verificationRunId = 421 }
     $downgradeError = $null
-    try { $null = Assert-RenewalOriginalQualification -Product $downgraded -SourceDirectory $postRepo -HistoryRemote $qualRemote -AllowLocalFixture -ReadApi $forbidApi } catch { $downgradeError = $_.Exception.Message }
+    try { $null = Assert-RenewalOriginalQualification -Product $downgraded -SourceDirectory $postRepo -History $qualP.history -ReadApi $forbidApi } catch { $downgradeError = $_.Exception.Message }
     Assert ($downgradeError -and $downgradeError -match 'ci-two-tier-v2|upstreamQualification|Migration blocker') 'Post-cutover ci-two-tier-v2 release without upstreamQualification must be refused.'
 
     # Pre-cutover historical source repo (no ci-two-tier-v2 policy, no obsolete scale opt-out test required).
