@@ -46,13 +46,18 @@ public sealed class ReleaseSignerInteropTests
             start.Environment.Remove("RELEASE_TEST_PRIVATE");
             var output = process.StandardOutput.ReadToEndAsync();
             var error = process.StandardError.ReadToEndAsync();
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            try { await process.WaitForExitAsync(deadline.Token); }
-            catch
+            try
             {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync();
-                throw;
+                if (!process.WaitForExit(30_000))
+                    throw new TimeoutException($"Controlled publication signer process {process.Id} did not signal exit within thirty seconds.");
+            }
+            finally
+            {
+                if (!process.WaitForExit(0))
+                {
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit(5000);
+                }
             }
             Assert.True(process.ExitCode == 0, $"Controlled publication signer failed: {await output}\n{await error}");
             var envelope = await File.ReadAllBytesAsync(Path.Combine(directory, "org-explorer-update.win-x64.json"));
