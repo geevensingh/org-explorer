@@ -177,6 +177,20 @@ readiness retry. Permanent absence or failure to expand still fails. Controlled
 provider regressions prove this observation protocol, not the historical Windows
 actor behind a hosted missing-control failure or native acceptance.
 
+Initial window discovery separates locating an existing window (`FindWindow`)
+from maximizing a freshly acquired application window (`Window`). `Window`
+waits within one existing 20-second observation bound for `WindowPattern`
+readiness (`ReadyForUserInteraction`, `CanMaximize`, non-modal), requests
+`WindowVisualState.Maximized` once when not already maximized, and requires
+both `WindowVisualState.Maximized` and native `IsZoomed` before returning;
+timeout reports the last UIA visual/interaction state and native window/monitor
+bounds rather than silently returning an unmaximized window. Close helpers
+(`Close`, `ClosePublishedWorkspace`, `CloseUnpublishedWorkspace`) use
+`FindWindow` instead of issuing an extra maximize request before shutdown.
+Controlled Runner regressions cover readiness gating, single-request
+verification, refusal propagation and timeout bounds without opening a window;
+hosted WPF remains the actual native proof.
+
 ## Clipboard observation
 
 Exact clipboard-copy observation uses the existing bounded STA dispatcher pump,
