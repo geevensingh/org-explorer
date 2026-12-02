@@ -139,7 +139,8 @@ public sealed partial class ApplicationWorkflow
         synchronization = synchronization with { LocalRevision = Guid.Parse(next) };
     }
 
-    private void LoadLocalSynchronization(SqliteConnection connection, Guid identity, Guid committedRevision)
+    private void LoadLocalSynchronization(SqliteConnection connection, Guid identity, Guid committedRevision,
+        CancellationToken cancellationToken = default)
     {
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='synchronization';";
@@ -156,15 +157,23 @@ public sealed partial class ApplicationWorkflow
         command.CommandText = "SELECT revision FROM revision_ancestry ORDER BY sequence;";
         var ancestry = new List<Guid>();
         using (var reader = command.ExecuteReader())
-            while (reader.Read()) ancestry.Add(ParseSnapshotId(reader.GetString(0)));
-        ValidateAncestry(ancestry.ToArray(), committedRevision);
+            while (reader.Read())
+            {
+                ancestry.Add(ParseSnapshotId(reader.GetString(0)));
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        ValidateAncestry(ancestry.ToArray(), committedRevision, cancellationToken);
         command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='resolved_revisions';";
         var resolved = new List<Guid>();
         if (Convert.ToInt32(command.ExecuteScalar()) != 0)
         {
             command.CommandText = "SELECT revision FROM resolved_revisions ORDER BY revision;";
             using var reader = command.ExecuteReader();
-            while (reader.Read()) resolved.Add(ParseSnapshotId(reader.GetString(0)));
+            while (reader.Read())
+            {
+                resolved.Add(ParseSnapshotId(reader.GetString(0)));
+                cancellationToken.ThrowIfCancellationRequested();
+            }
         }
         command.CommandText = "SELECT folder,published_revision,joining,divergence FROM synchronization WHERE singleton=1;";
         using var state = command.ExecuteReader();
@@ -401,11 +410,17 @@ public sealed partial class ApplicationWorkflow
         Guid.TryParseExact(value, "D", out var id) && id != Guid.Empty ? id :
             throw new FormatException("Invalid Workspace identity or revision.");
 
-    private static void ValidateAncestry(Guid[] ancestry, Guid revision)
+    private static void ValidateAncestry(Guid[] ancestry, Guid revision, CancellationToken cancellationToken = default)
     {
-        if (ancestry.Length == 0 || ancestry[^1] != revision || ancestry.Any(id => id == Guid.Empty) ||
-            ancestry.Distinct().Count() != ancestry.Length)
+        if (ancestry.Length == 0 || ancestry[^1] != revision)
             throw new FormatException("Invalid or incomplete Workspace revision ancestry.");
+        var revisions = new HashSet<Guid>();
+        foreach (var id in ancestry)
+        {
+            if (id == Guid.Empty || !revisions.Add(id))
+                throw new FormatException("Invalid or incomplete Workspace revision ancestry.");
+            cancellationToken.ThrowIfCancellationRequested();
+        }
     }
 
     private static bool IsPrefix(Guid[] earlier, Guid[] later) =>

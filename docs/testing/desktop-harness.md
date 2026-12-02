@@ -168,6 +168,15 @@ refusal remain failures. Read-only capture/batch/version and actual clipboard
 assertions remain. Controlled delayed-discovery/absence/provider-refusal cases
 do not replace the hosted native journey.
 
+Secondary Team/history section discovery and expansion share one existing
+20-second observation bound. Every poll reacquires the actual section/provider;
+an already-expanded section needs no input, otherwise Expand is requested once.
+Post-request missing or replaced providers cannot cause another request, and
+an action-side unavailable-provider error propagates rather than becoming a
+readiness retry. Permanent absence or failure to expand still fails. Controlled
+provider regressions prove this observation protocol, not the historical Windows
+actor behind a hosted missing-control failure or native acceptance.
+
 ## Clipboard observation
 
 Exact clipboard-copy observation uses the existing bounded STA dispatcher pump,
@@ -180,6 +189,9 @@ or text mismatch and preserves both the wait failure and latest cannot-open exce
 unexpected read errors propagate. Runner-category `ClipboardObservationTests` drive
 the same tooling observer with a controlled external reader and bounded wait, without
 accessing the local clipboard or opening a window. Actual native proof stays hosted.
+Opening diagnostics use their existing step-match predicate through that same protocol;
+path/privacy assertions inspect the accepted read, not a second clipboard read.
+The wait's final predicate recheck retains that accepted payload without reading again.
 
 ## Harness runtime diagnostics
 
@@ -220,10 +232,15 @@ Unexpected diagnostic programming errors are not silently caught.
 ## Local-work readiness observation
 
 `AwaitLocalWorkIdle` preserves its original exact `Ready` activity and ordinal
-non-`Pending` status guards before requesting one fresh, four-ID filtered native
-snapshot per eligible poll. The snapshot contains only Email, WorkspaceStart and
-the two note surfaces, never elements/properties retained across polls or owners.
-Absent Email still requires the actual visible starting view; empty Email retains
+non-`Pending` status guards before requesting one fresh, eight-ID filtered native
+snapshot per eligible poll: Email, WorkspaceStart, PersonNotesSurface,
+TeamNotesSurface, SettingsTitle, NoticeSummary, NoticeRecovery and NoticeRetry.
+It captures actual cached `IsEnabled` alongside identity, feedback and offscreen
+state, never retaining elements/properties across polls or owners.
+Absent Email requires the actual visible starting view or visible Settings with
+a visible notice starting exactly `Workspace unavailable.` and visible enabled
+NoticeRecovery/NoticeRetry actions. Settings alone or old startup feedback is not
+idle, and attempted Workspace identity is not normalized. Empty Email retains
 its original optional-note behavior. A selected Person still requires Person then
 Team feedback without `Pending`, including offscreen note reading. Required-control
 absence and provider failures are not readiness, and no local-save phase/status is

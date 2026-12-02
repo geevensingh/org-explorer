@@ -18,6 +18,7 @@ public partial class MainWindow
     private bool arrangingPanes;
     private bool draggingPane;
     private string? pendingPeopleRevealEmail;
+    private bool pendingPeopleRevealFocus;
     private int peopleBrowseRequest;
 
     private void ResizeWorkspace(object sender, SizeChangedEventArgs e) => ArrangeWorkspace();
@@ -233,6 +234,7 @@ public partial class MainWindow
             PeoplePanel.Visibility != Visibility.Visible || workflow.IsImportOpen) return;
         var email = pendingPeopleRevealEmail;
         if (email is null) return;
+        var focusRow = pendingPeopleRevealFocus;
         var request = ++peopleBrowseRequest;
         Dispatcher.BeginInvoke(() =>
         {
@@ -275,7 +277,7 @@ public partial class MainWindow
                 // Preserve leading-edge reveal without including the expanded subtree or trailing blank width.
                 var target = new Rect(0, 0, 1, Math.Min(28, row.ActualHeight));
                 row.BringIntoView(target);
-                if (wideWorkspace)
+                if (wideWorkspace && focusRow)
                 {
                     FocusManager.SetFocusedElement(this, row);
                     if (IsVisible) row.Focus();

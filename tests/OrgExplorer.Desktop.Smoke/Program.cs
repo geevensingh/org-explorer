@@ -21,6 +21,8 @@ internal static partial class Program
                 return RunAutomaticSnapshotFixture(args);
             if (args.Length > 0 && args[0] == "--workspace-exit-fixture")
                 return RunWorkspaceExitFixture(args);
+            if (args.Length > 0 && args[0] == "--workspace-opening-fixture")
+                return RunWorkspaceOpeningFixture(args);
             if (args.Length > 0 && args[0] == "--held-snapshot-fixture")
                 return RunHeldSnapshotFixture(args);
             if (args.Length == 1 && args[0] is "--prepare-high-resolution" or "--verify-high-resolution" or "--verify-standard-display")
@@ -94,6 +96,8 @@ internal static partial class Program
             if (args.Length == 2 && args[1] == "--verify-cutover-ordinary-fixture-state")
                 return VerifyHostedCutoverContracts(executable, VerifyHostedOrdinaryFixtureStateContracts);
             if (args.Length == 2 && args[1] == "--verify-xaml") return VerifyCompiledXaml(executable);
+            if (args.Length == 2 && args[1] == "--verify-workspace-opening")
+                return VerifyCompiledXaml(executable, verifyWorkspaceOpening: true);
             if (args.Length == 2 && args[1] == "--verify-profile-submission") return VerifyProfileSubmissionDeadline();
             if (args.Length == 2 && args[1] == "--verify-exit") return VerifyCompiledXaml(executable, verifyExit: true);
             if (args.Length == 2 && args[1] == "--verify-exit-host-startup")
@@ -203,7 +207,7 @@ internal static partial class Program
         catch (InvalidOperationException) { /* A using-scoped scenario already disposed this process. */ }
     }
 
-    internal static AutomationElement Window(Process process)
+    internal static AutomationElement Window(Process process, bool allowOpening = false)
     {
         AutomationElement? window = null;
         Await(() =>
@@ -212,8 +216,9 @@ internal static partial class Program
             if (process.HasExited) throw new InvalidOperationException($"App exited with {process.ExitCode}.");
             window = AutomationElement.RootElement.FindFirst(TreeScope.Children,
                 new PropertyCondition(AutomationElement.ProcessIdProperty, process.Id));
-            return window is not null && window.FindFirst(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.AutomationIdProperty, "OpenSettings")) is not null;
+            return window is not null && ControlReadiness.IsApplicationWindow(id =>
+                window.FindFirst(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, id)) is not null, allowOpening);
         });
         ((WindowPattern)window!.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Maximized);
         return window!;
@@ -320,13 +325,16 @@ internal static partial class Program
         cache.Add(AutomationElement.NameProperty);
         cache.Add(AutomationElement.ItemStatusProperty);
         cache.Add(AutomationElement.IsOffscreenProperty);
+        cache.Add(AutomationElement.IsEnabledProperty);
         AutomationElementCollection controls;
         using (cache.Activate())
             controls = window.FindAll(TreeScope.Descendants, new OrCondition(
-                new[] { "Email", "WorkspaceStart", "PersonNotesSurface", "TeamNotesSurface" }
+                new[] { "Email", "WorkspaceStart", "PersonNotesSurface", "TeamNotesSurface",
+                    "SettingsTitle", "NoticeSummary", "NoticeRecovery", "NoticeRetry" }
                     .Select(id => new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray()));
         return controls.Cast<AutomationElement>().Select(control => new LocalWorkObservation.Control(
-            control.Cached.AutomationId, control.Cached.Name, control.Cached.ItemStatus, control.Cached.IsOffscreen)).ToArray();
+            control.Cached.AutomationId, control.Cached.Name, control.Cached.ItemStatus,
+            control.Cached.IsOffscreen, control.Cached.IsEnabled)).ToArray();
     }
     private static void AssertValue(AutomationElement window, string id, string expected)
     {

@@ -439,6 +439,11 @@
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
+    <Grid x:Name="ExplorerChrome" Grid.RowSpan="3">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
     <StackPanel>
       <DockPanel Margin="0,0,0,12">
         <Button x:Name="OpenSettingsButton" DockPanel.Dock="Right" Style="{StaticResource QuietButton}"
@@ -497,16 +502,6 @@
                  TextWrapping="Wrap" Foreground="#8A3B12" Visibility="Collapsed" Margin="0,0,0,8"/>
       <TextBlock x:Name="PanePreferenceStatus" AutomationProperties.AutomationId="PanePreferenceStatus"
                  TextWrapping="Wrap" Foreground="#8A3B12" Visibility="Collapsed" Margin="0,0,0,8"/>
-      <StackPanel x:Name="WorkspaceStartupPanel" Visibility="Collapsed" Margin="0,0,0,12">
-        <TextBlock x:Name="WorkspaceStartupStatus" AutomationProperties.AutomationId="WorkspaceStartupStatus"
-                   TextWrapping="Wrap"/>
-        <WrapPanel Margin="0,8,0,0">
-          <Button x:Name="RetryStartupWorkspaceButton" Content="Retry previous Workspace"
-                  AutomationProperties.AutomationId="RetryStartupWorkspace" Click="RetryStartupWorkspace" Margin="0,0,12,0"/>
-          <Button Content="Choose another folder..." AutomationProperties.AutomationId="ChooseAnotherWorkspace"
-                  Click="ChooseAnotherWorkspace"/>
-        </WrapPanel>
-      </StackPanel>
     </StackPanel>
     <Border x:Name="SettingsPanel" Grid.Row="2" Visibility="Collapsed" BorderBrush="#D0D7DE" BorderThickness="0,1,0,0"
             Background="White" Padding="12">
@@ -515,6 +510,26 @@
                    AutomationProperties.AutomationId="SettingsTitle"/>
         <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <StackPanel MaxWidth="840" HorizontalAlignment="Left">
+            <StackPanel x:Name="WorkspaceStartupPanel" Visibility="Collapsed" Margin="0,16,0,12">
+              <TextBlock x:Name="WorkspaceStartupStatus" AutomationProperties.AutomationId="WorkspaceStartupStatus"
+                         TextWrapping="Wrap"/>
+              <WrapPanel Margin="0,8,0,0">
+                <Button x:Name="RetryStartupWorkspaceButton" Content="Retry"
+                        AutomationProperties.AutomationId="RetryStartupWorkspace" Click="RetryStartupWorkspace" Margin="0,0,12,0"/>
+                <Button x:Name="ChooseAnotherWorkspaceButton" Content="Choose another workspace..."
+                        AutomationProperties.AutomationId="ChooseAnotherWorkspace" Click="ChooseAnotherWorkspace"/>
+              </WrapPanel>
+              <Expander x:Name="WorkspaceOpeningFailureDetails" Header="Technical Details"
+                        AutomationProperties.AutomationId="WorkspaceOpeningFailureDetails" Margin="0,8,0,0">
+                <StackPanel>
+                  <TextBlock Text="Storage errors can include private values. Review these details before sharing."
+                             TextWrapping="Wrap" Margin="0,4,0,8"/>
+                  <TextBlock x:Name="WorkspaceOpeningFailureEvidence"
+                             AutomationProperties.AutomationId="WorkspaceOpeningFailureEvidence" TextWrapping="Wrap"
+                             Focusable="True" KeyboardNavigation.IsTabStop="True"/>
+                </StackPanel>
+              </Expander>
+            </StackPanel>
             <TextBlock Text="Workspace" FontSize="20" FontWeight="SemiBold" Margin="0,24,0,12"/>
             <TextBlock x:Name="WorkspacePathLabel" Text="Current Workspace folder"
                        Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>
@@ -1306,6 +1321,69 @@
       </ScrollViewer>
       </Expander>
     </StackPanel>
+    </GroupBox>
+    </Grid>
+    <GroupBox x:Name="OpeningPanel" Grid.RowSpan="3" Visibility="Collapsed" BorderThickness="0"
+            HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="600" Margin="20"
+            AutomationProperties.AutomationId="WorkspaceOpening" AutomationProperties.Name="Opening workspace">
+      <GroupBox.Template>
+        <ControlTemplate TargetType="GroupBox"><ContentPresenter/></ControlTemplate>
+      </GroupBox.Template>
+      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+          <TextBlock x:Name="OpeningHeading" Text="{Binding Heading}" FontSize="28" FontWeight="SemiBold" Margin="0,0,0,16"
+                     AutomationProperties.AutomationId="OpeningHeading" AutomationProperties.LiveSetting="Polite"/>
+          <TextBlock x:Name="OpeningLocation" Text="{Binding Attempt.Path}" TextWrapping="Wrap" Margin="0,0,0,16"
+                     AutomationProperties.AutomationId="OpeningLocation"/>
+          <ProgressBar IsIndeterminate="True" Height="3" Width="120" HorizontalAlignment="Left" Margin="0,0,0,16"/>
+          <TextBlock x:Name="OpeningStep" Text="{Binding CurrentStep}" TextWrapping="Wrap"
+                     AutomationProperties.AutomationId="OpeningStep" AutomationProperties.LiveSetting="Polite"/>
+          <TextBlock x:Name="OpeningCompleted" Text="{Binding CompletedSteps}" TextWrapping="Wrap"
+                     Foreground="{StaticResource MutedBrush}" Margin="0,8,0,8"
+                     AutomationProperties.AutomationId="OpeningCompleted"/>
+          <TextBlock x:Name="OpeningElapsed" Text="{Binding ElapsedText}" Margin="0,0,0,8"
+                     AutomationProperties.AutomationId="OpeningElapsed"/>
+          <TextBlock x:Name="OpeningSafeStop" Text="{Binding SafeStopMessage}" TextWrapping="Wrap" Margin="0,0,0,8"
+                     AutomationProperties.AutomationId="OpeningSafeStop" AutomationProperties.LiveSetting="Polite"/>
+          <TextBlock x:Name="OpeningSlow" Text="Opening is taking longer than usual" TextWrapping="Wrap"
+                     AutomationProperties.AutomationId="OpeningSlow" AutomationProperties.LiveSetting="Polite">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding IsTakingLonger}" Value="True">
+                    <Setter Property="Visibility" Value="Visible"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+          <Button x:Name="CancelWorkspaceOpeningButton" Content="_Cancel" HorizontalAlignment="Left"
+                  IsEnabled="{Binding Attempt.CanCancel}" Click="CancelWorkspaceOpening"
+                  AutomationProperties.AutomationId="CancelWorkspaceOpening">
+            <Button.Style>
+              <Style TargetType="Button">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding ShowCancel}" Value="True">
+                    <Setter Property="Visibility" Value="Visible"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Button.Style>
+          </Button>
+          <Expander x:Name="OpeningDetails" Header="_Details" IsExpanded="False" Margin="0,16,0,8"
+                    AutomationProperties.AutomationId="OpeningDetails">
+            <TextBox x:Name="OpeningDiagnostics" Text="{Binding Diagnostics, Mode=OneWay}" IsReadOnly="True"
+                     TextWrapping="Wrap" MaxHeight="180" VerticalScrollBarVisibility="Auto"
+                     AutomationProperties.AutomationId="OpeningDiagnostics" AutomationProperties.Name="Opening diagnostics"/>
+          </Expander>
+          <Button x:Name="CopyOpeningDiagnosticsButton" Content="Copy _diagnostics" HorizontalAlignment="Left"
+                  Click="CopyOpeningDiagnostics" AutomationProperties.AutomationId="CopyOpeningDiagnostics"/>
+          <TextBlock x:Name="OpeningCopyFeedback" TextWrapping="Wrap" Margin="0,8,0,0"
+                     AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
+      </ScrollViewer>
     </GroupBox>
     <GroupBox x:Name="ExitDecision" Grid.Row="3" Visibility="Collapsed" Background="#FFF4DC"
             BorderBrush="#E6D3AB" BorderThickness="1" Padding="12" Margin="0,8,0,0"

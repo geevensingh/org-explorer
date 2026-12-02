@@ -122,6 +122,7 @@ internal static partial class Program
                 fixture.Control<Button>("RetryProfileButton").IsEnabled);
         }
         fixture.Observer.Hold("local-sqlite-read-snapshot");
+        PumpUntil(() => fixture.Control<Button>(retry).IsEnabled);
         fixture.Click(retry);
         PumpUntil(() => fixture.Observer.Entered.IsSet);
         try
@@ -392,7 +393,7 @@ internal static partial class Program
             Window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
                 [ApplicationWorkflow.CreateFileBacked(fileObserver: Observer), (Func<Window, string?>)(_ => path)], null)!;
             Model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
-            Click("OpenSettingsButton");
+            PrepareCompiledSettings(Window);
             Click("OpenWorkspaceButton");
             PumpUntil(() => Model.People.Count == 2 && Control<TextBlock>("WorkflowActivity").Text == "Ready");
         }
@@ -497,7 +498,7 @@ internal static partial class Program
         }
         try
         {
-            Invoke("OpenSettingsButton");
+            PrepareCompiledSettings(window);
             ChooseCompiledWorkspace(window, path);
             PumpUntil(() => workflow.People.Count == 2 && Control<TextBlock>("WorkflowActivity").Text == "Ready");
             Select("avery@example.com");

@@ -9,6 +9,7 @@ internal static partial class Program
 {
     private static void RunWorkspaceCompatibilityFlow(string executable, string root)
     {
+        HarnessRuntime.Run("native-workspace-opening", () => VerifyHostedWorkspaceOpening(executable, root));
         var workspace = Path.Combine(root, "current");
         WorkspaceFixtures.CopyCurrent(workspace);
         using var process = Launch(executable);
@@ -16,16 +17,22 @@ internal static partial class Program
         {
             var window = Window(process);
             Await(() => Status(window) == "Choose a Workspace.");
-            AssertEverydayChrome(window, "No Workspace open");
+            Await(() =>
+            {
+                var state = ControlObservation.Capture(window, "SettingsTitle", "OpenWorkspace");
+                return !state["SettingsTitle"].Cached.IsOffscreen && state["OpenWorkspace"].Cached.IsEnabled;
+            });
             ShowTechnicalSettings(window);
-            if (Find(window, "WorkspacePath").Current.Name != "No Workspace open")
+            var firstRun = ControlObservation.Capture(window, "WorkspacePath", "OpenWorkspace");
+            if (firstRun["WorkspacePath"].Cached.Name != "No Workspace open")
                 throw new InvalidOperationException("First-run Settings invented a current Workspace path.");
-            if (!Find(window, "OpenWorkspace").Current.IsEnabled)
+            if (!firstRun["OpenWorkspace"].Cached.IsEnabled)
                 throw new InvalidOperationException("First launch did not leave usable Workspace-opening controls.");
             Await(() => Find(window, "SettingsGuidance").Current.Name.Contains("Settings"));
             AssertNoFakeUpdater(window);
             PickWorkspaceFolder(window, workspace);
             AwaitRestoredWorkspace(window, workspace, "casey@example.com");
+            AssertEverydayChrome(window, "current");
             AssertSelectedPeopleRow(window, "casey@example.com");
             OpenPerson(window, "casey@example.com", "alex@example.com");
             Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
@@ -48,6 +55,8 @@ internal static partial class Program
             SetSettingsVisible(window, true);
             PickWorkspaceFolder(window, unsupported);
             Await(() => Status(window).Contains("does not migrate"));
+            AssertOpeningFailureSettings(window, unsupported, "Checking location and format");
+            CaptureVisualEvidence(window, "workspace-opening-manual-failure");
             SetSettingsVisible(window, false);
             var mutationState = "";
             try
@@ -68,7 +77,7 @@ internal static partial class Program
                 throw new TimeoutException("Unsupported readable-file Workspace did not present disabled mutation controls. " +
                     mutationState, error);
             }
-            if (CurrentPersonEmail(window).Length != 0)
+            if (HasObservedPersonIdentity(window))
                 throw new InvalidOperationException("Unsupported readable-file Workspace fabricated a Person.");
             OpenImportView(window);
             if (Find(window, "ApplyImport").Current.IsEnabled)
@@ -118,7 +127,7 @@ internal static partial class Program
                 SetSettingsVisible(window, false);
                 var edit = window.FindFirst(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.AutomationIdProperty, "EditPreferredName"));
-                if (edit?.Current.IsEnabled == true || CurrentPersonEmail(window).Length != 0)
+                if (edit?.Current.IsEnabled == true || HasObservedPersonIdentity(window))
                     throw new InvalidOperationException("Older Workspace falsely loaded a writable profile.");
                 OpenImportView(window);
                 if (Find(window, "ApplyImport").Current.IsEnabled)
@@ -160,8 +169,12 @@ internal static partial class Program
                 AwaitStartupRecovery(window, workspace);
                 if (Directory.Exists(workspace))
                     throw new InvalidOperationException("Startup recreated a missing Workspace.");
+                AssertOpeningFailureSettings(window, workspace, "Checking location and format");
+                CaptureVisualEvidence(window, "workspace-opening-startup-failure");
                 Directory.Move(moved, workspace);
-                Click(window, "RetryStartupWorkspace");
+                Find(window, "RetryStartupWorkspace").SetFocus();
+                Await(() => Find(window, "RetryStartupWorkspace").Current.HasKeyboardFocus);
+                PressCopyKey(0x20);
                 AwaitRestoredWorkspace(window, workspace, "avery@example.com");
                 OpenPerson(window, "casey@example.com", "alex@example.com");
                 Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
@@ -186,7 +199,27 @@ internal static partial class Program
                 SetSettingsVisible(window, true);
                 PickWorkspaceFolder(window, invalid);
                 Await(() => Status(window).Contains("could not be opened"));
+                AssertOpeningFailureSettings(window, invalid, "Checking location and format");
+                var failure = Find(window, "WorkspaceStartupStatus").Current.Name;
+                var preferencesPath = Path.Combine(
+                    Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")!, "workspace-settings.json");
+                var preferences = File.ReadAllBytes(preferencesPath);
+                PickWorkspaceFolder(window, null, "ChooseAnotherWorkspace");
+                Await(() =>
+                {
+                    var state = ControlObservation.Capture(window, "SettingsTitle", "WorkspaceStartupStatus");
+                    return !state["SettingsTitle"].Cached.IsOffscreen &&
+                        state["WorkspaceStartupStatus"].Cached.Name == failure;
+                });
+                if (!preferences.SequenceEqual(File.ReadAllBytes(preferencesPath)))
+                    throw new InvalidOperationException("Cancelling recovery selection changed the remembered successful destination.");
                 AssertWorkspaceBytes(invalid, invalidBytes);
+                File.Delete(Path.Combine(invalid, "workspace.json"));
+                File.WriteAllText(Path.Combine(invalid, "local-workspace.format"), "OrgExplorer local SQLite Workspace");
+                var interruptedBytes = WorkspaceFixtures.Bytes(invalid);
+                PrimaryClick(() => Find(window, "RetryStartupWorkspace"));
+                AssertOpeningFailureSettings(window, invalid, "Reading and validating saved data");
+                AssertWorkspaceBytes(invalid, interruptedBytes);
                 Close(failedManual);
             }
             finally { StopApplication(failedManual); }
@@ -366,26 +399,67 @@ internal static partial class Program
     }
 
     private static string CurrentPersonEmail(AutomationElement window) =>
-        ControlReadiness.AwaitPersonIdentity(() =>
-        {
-            var observed = ControlObservation.Capture(window, "Email", "WorkspaceStart");
-            return new(
-                observed.Contains("Email") ? observed["Email"].Cached.Name : null,
-                observed.Contains("WorkspaceStart") ? observed["WorkspaceStart"].Cached.IsOffscreen : null);
-        }, Await);
+        ControlReadiness.AwaitPersonIdentity(() => ObservePersonIdentity(window), Await);
+
+    private static bool HasObservedPersonIdentity(AutomationElement window) =>
+        ControlReadiness.HasObservedPersonIdentity(() => ObservePersonIdentity(window), Await);
+
+    private static ControlReadiness.PersonIdentity ObservePersonIdentity(AutomationElement window)
+    {
+        var observed = ControlObservation.Capture(window, "Email", "WorkspaceStart");
+        return new(
+            observed.Contains("Email") ? observed["Email"].Cached.Name : null,
+            observed.Contains("WorkspaceStart") ? observed["WorkspaceStart"].Cached.IsOffscreen : null);
+    }
 
     private static void AwaitStartupRecovery(AutomationElement window, string workspace)
     {
-        Await(() => !Find(window, "WorkspaceStartupStatus").Current.IsOffscreen &&
-            Find(window, "WorkspaceStartupStatus").Current.Name.Contains(workspace) &&
-            Find(window, "WorkspaceStartupStatus").Current.Name.Contains("could not be reopened") &&
-            Activity(window) == "Ready");
-        if (!Find(window, "RetryStartupWorkspace").Current.IsEnabled ||
-            !Find(window, "ChooseAnotherWorkspace").Current.IsEnabled ||
-            CurrentPersonEmail(window).Length != 0 ||
-            Find(window, "People").FindFirst(TreeScope.Descendants,
+        Await(() =>
+        {
+            var state = ControlObservation.Capture(window, "WorkspaceStartupStatus", "WorkspaceName");
+            return !state["WorkspaceStartupStatus"].Cached.IsOffscreen &&
+                state["WorkspaceStartupStatus"].Cached.Name.Contains(workspace) &&
+                state["WorkspaceStartupStatus"].Cached.Name.Contains("could not be reopened") &&
+                state["WorkspaceName"].Cached.Name == "No Workspace open" &&
+                Activity(window) == "Ready";
+        });
+        var recovery = ControlObservation.Capture(window, "People", "RetryStartupWorkspace", "ChooseAnotherWorkspace");
+        var people = recovery.Contains("People") ? recovery["People"] : null;
+        if (!recovery["RetryStartupWorkspace"].Cached.IsEnabled ||
+            !recovery["ChooseAnotherWorkspace"].Cached.IsEnabled ||
+            HasObservedPersonIdentity(window) ||
+            people?.FindFirst(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)) is not null)
             throw new InvalidOperationException("Failed startup did not remain empty with actionable recovery controls.");
+    }
+
+    private static void AssertOpeningFailureSettings(AutomationElement window, string workspace, string step)
+    {
+        Await(() =>
+        {
+            var state = ControlObservation.Capture(window, "SettingsTitle", "WorkspaceStartupStatus",
+                "RetryStartupWorkspace", "ChooseAnotherWorkspace");
+            return state.IsVisible("SettingsTitle") && state.IsVisible("WorkspaceStartupStatus") &&
+                state["WorkspaceStartupStatus"].Cached.Name.Contains(workspace) &&
+                state["WorkspaceStartupStatus"].Cached.Name.Contains("Failed step: " + step) &&
+                state.IsVisible("RetryStartupWorkspace") && state["RetryStartupWorkspace"].Cached.IsEnabled &&
+                state["RetryStartupWorkspace"].Cached.HasKeyboardFocus &&
+                state.IsVisible("ChooseAnotherWorkspace") && state["ChooseAnotherWorkspace"].Cached.IsEnabled;
+        });
+        if (HasObservedPersonIdentity(window) || IsVisible(window, "WorkspaceOpening"))
+            throw new InvalidOperationException("Failed opening retained a Person or the loading gate instead of Settings recovery.");
+        var disclosure = ControlReadiness.AwaitPattern(() => Find(window, "WorkspaceOpeningFailureDetails"),
+            control => control.Current.IsEnabled && !control.Current.IsOffscreen,
+            control => (ExpandCollapsePattern)control.GetCurrentPattern(ExpandCollapsePattern.Pattern), Await);
+        disclosure.Expand();
+        Await(() =>
+        {
+            var state = ControlObservation.Capture(window, "WorkspaceOpeningFailureEvidence");
+            return state.IsVisible("WorkspaceOpeningFailureEvidence") &&
+                state["WorkspaceOpeningFailureEvidence"].Cached.Name.Contains("Outcome: Failed") &&
+                state["WorkspaceOpeningFailureEvidence"].Cached.Name.Contains("Current step: " + step);
+        });
+        disclosure.Collapse();
     }
 
     private static void AssertNoFakeUpdater(AutomationElement window)

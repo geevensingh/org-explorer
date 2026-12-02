@@ -8,6 +8,35 @@ public sealed class ClipboardObservationTests
 {
     [Fact]
     [Trait("Category", "Runner")]
+    public void Matching_diagnostics_return_the_accepted_read_without_reading_again_when_the_wait_rechecks()
+    {
+        var reads = 0;
+        var waits = 0;
+        var copied = ClipboardObservation.AwaitText(text => text.Contains("Preparing local access"), () => ++reads switch
+        {
+            1 => throw new COMException("OpenClipboard Failed", unchecked((int)0x800401D0)),
+            2 => "Opening diagnostics not copied.",
+            3 => "Current step: Preparing local access\nLocation: C:\\fixture\\local",
+            _ => throw new InvalidOperationException("The clipboard changed after the accepted read.")
+        }, condition =>
+        {
+            waits++;
+            for (var poll = 0; poll < 4; poll++)
+            {
+                if (!condition()) continue;
+                Assert.True(condition());
+                return;
+            }
+            throw new TimeoutException("The scripted observation expired.");
+        });
+
+        Assert.Equal("Current step: Preparing local access\nLocation: C:\\fixture\\local", copied);
+        Assert.Equal(3, reads);
+        Assert.Equal(1, waits);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
     public void Cannot_open_read_keeps_observing_until_the_exact_copied_text_is_available()
     {
         var reads = 0;

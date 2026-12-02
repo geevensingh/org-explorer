@@ -90,7 +90,8 @@ public sealed partial class ApplicationWorkflow
             note.Id, note.OwnerEmail, note.Title, note.Markdown, note.CreatedAt, note.UpdatedAt, note.ConfirmedContextRevision
         }, JsonOptions)));
 
-    private static void ValidateHistoricalCapture(HistoricalTeamContext? capture, string email, HashSet<Guid> ids)
+    private static void ValidateHistoricalCapture(HistoricalTeamContext? capture, string email, HashSet<Guid> ids,
+        CancellationToken cancellationToken = default)
     {
         if (capture is null || capture.Id == Guid.Empty || !ids.Add(capture.Id) ||
             !string.Equals(capture.PersonEmail, email, StringComparison.OrdinalIgnoreCase) ||
@@ -102,6 +103,7 @@ public sealed partial class ApplicationWorkflow
         var chain = new Dictionary<string, PersonProfile>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < capture.ReportingChain.Count; index++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var person = capture.ReportingChain[index];
             if (person is null || person.Archived || person.TeamName is not null ||
                 string.Equals(person.Email, email, StringComparison.OrdinalIgnoreCase) ||
@@ -114,16 +116,20 @@ public sealed partial class ApplicationWorkflow
         }
         var noteIds = new HashSet<Guid>();
         foreach (var note in capture.TeamNotes)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             if (note is null || note.Id == Guid.Empty || !noteIds.Add(note.Id) || note.OwnerEmail is null ||
                 !chain.ContainsKey(note.OwnerEmail) || string.IsNullOrWhiteSpace(note.Title) || note.Markdown is null ||
                 note.CreatedAt == default || note.UpdatedAt == default || note.CreatedAt > note.UpdatedAt ||
                 note.CreatedAt.Offset != TimeSpan.Zero || note.UpdatedAt.Offset != TimeSpan.Zero ||
                 note.Version != CapturedNoteVersion(note))
                 throw new FormatException("Historical team context contains invalid attributed Team-note text or versions.");
+        }
 
         var changedEdges = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var transition in capture.Transitions)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (transition is null || transition.PersonEmail is null ||
                 transition.Change is not { Field: "managerEmail" or "archived" } change ||
                 !changedEdges.Add(transition.PersonEmail + ":" + change.Field) ||

@@ -53,6 +53,9 @@ internal static partial class Program
             process = Launch(executable);
             var window = Window(process);
             CaptureWindowIconEvidence(window, executable, "profile");
+            if (!IsVisible(window, "SettingsTitle"))
+                throw new InvalidOperationException("First launch did not present Settings.");
+            SetSettingsVisible(window, false);
             var settings = Find(window, "OpenSettings");
             if (settings.Current.Name != "Settings" || !settings.Current.IsKeyboardFocusable)
                 throw new InvalidOperationException("Settings lacks a meaningful, keyboard-accessible action.");

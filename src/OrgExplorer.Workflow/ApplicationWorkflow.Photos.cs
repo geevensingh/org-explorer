@@ -21,18 +21,28 @@ public sealed partial class ApplicationWorkflow
         new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     private static IEnumerable<string> RequiredPhotos(Dictionary<string, PersonProfile> population,
-        Dictionary<string, PersonHistory> history, Dictionary<string, List<HistoricalTeamContext>> contexts)
+        Dictionary<string, PersonHistory> history, Dictionary<string, List<HistoricalTeamContext>> contexts,
+        CancellationToken cancellationToken = default)
     {
         return population.Values.Select(person => person.PhotoPath)
             .Concat(history.Values.SelectMany(person => person.Observations)
-                .Where(evidence => evidence.Field == "photoPath").Select(evidence => evidence.Value.GetString()))
+                .Select(evidence =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return evidence.Field == "photoPath" ? evidence.Value.GetString() : null;
+                }))
             .Concat(history.Values.SelectMany(person => person.Changes).SelectMany(ChangePhotos))
             .Concat(contexts.Values.SelectMany(captures => captures).SelectMany(capture => capture.ReportingChain)
                 .Select(person => person.PhotoPath))
-            .OfType<string>().Distinct(StringComparer.Ordinal);
+            .Select(reference =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return reference;
+            }).OfType<string>().Distinct(StringComparer.Ordinal);
 
-        static IEnumerable<string?> ChangePhotos(ProfileChange change)
+        IEnumerable<string?> ChangePhotos(ProfileChange change)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (change.Field == "photoPath")
             {
                 yield return change.OldValue.GetString();
@@ -137,14 +147,14 @@ public sealed partial class ApplicationWorkflow
         }
     }
 
-    private static PersonPhoto DecodePhoto(byte[] bytes, string field)
+    private static PersonPhoto DecodePhoto(byte[] bytes, string field, CancellationToken cancellationToken = default)
     {
         if (!OperatingSystem.IsWindows()) throw new IOException("Local photo decoding requires Windows.");
         var png = bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
         var jpeg = bytes.AsSpan().StartsWith(new byte[] { 255, 216, 255 });
         if (!png && !jpeg) throw new FormatException($"{field}: supplied photo must contain a decodable JPEG or PNG.");
-        if (png) ValidatePng(bytes, field);
-        else ValidateJpeg(bytes, field);
+        if (png) ValidatePng(bytes, field, cancellationToken);
+        else ValidateJpeg(bytes, field, cancellationToken);
         try
         {
             var (width, height) = WindowsImageDecoder.Decode(bytes, png);
@@ -156,12 +166,13 @@ public sealed partial class ApplicationWorkflow
         }
     }
 
-    private static void ValidatePng(ReadOnlySpan<byte> bytes, string field)
+    private static void ValidatePng(ReadOnlySpan<byte> bytes, string field, CancellationToken cancellationToken)
     {
         var offset = 8;
         var hasPixels = false;
         while (offset <= bytes.Length - 12)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var length = BinaryPrimitives.ReadUInt32BigEndian(bytes[offset..]);
             if (length > bytes.Length - offset - 12) break;
             var count = (int)length;
@@ -169,9 +180,10 @@ public sealed partial class ApplicationWorkflow
             var type = chunk[..4];
             if (offset == 8 && (!type.SequenceEqual("IHDR"u8) || count != 13)) break;
             uint crc = uint.MaxValue;
-            foreach (var value in chunk)
+            for (var index = 0; index < chunk.Length; index++)
             {
-                crc ^= value;
+                if ((index & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                crc ^= chunk[index];
                 for (var bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0 : 0xedb88320);
             }
             if (~crc != BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(offset + 8 + count, 4))) break;
@@ -186,13 +198,18 @@ public sealed partial class ApplicationWorkflow
         throw new FormatException($"{field}: supplied PNG is corrupt or truncated (invalid chunks/checksums).");
     }
 
-    private static void ValidateJpeg(ReadOnlySpan<byte> bytes, string field)
+    private static void ValidateJpeg(ReadOnlySpan<byte> bytes, string field, CancellationToken cancellationToken)
     {
         var offset = 2;
         var hasScan = false;
         while (offset < bytes.Length && bytes[offset++] == 0xff)
         {
-            while (offset < bytes.Length && bytes[offset] == 0xff) offset++;
+            cancellationToken.ThrowIfCancellationRequested();
+            while (offset < bytes.Length && bytes[offset] == 0xff)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                offset++;
+            }
             if (offset >= bytes.Length) break;
             var marker = bytes[offset++];
             if (marker == 0xd9)
@@ -208,9 +225,14 @@ public sealed partial class ApplicationWorkflow
             hasScan = true;
             while (offset < bytes.Length)
             {
+                if ((offset & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
                 if (bytes[offset] != 0xff) { offset++; continue; }
                 var start = offset++;
-                while (offset < bytes.Length && bytes[offset] == 0xff) offset++;
+                while (offset < bytes.Length && bytes[offset] == 0xff)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    offset++;
+                }
                 if (offset >= bytes.Length) break;
                 if (bytes[offset] is 0 or >= 0xd0 and <= 0xd7) { offset++; continue; }
                 offset = start;

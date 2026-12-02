@@ -6,6 +6,143 @@ Open this reference when changing Create/Open, compatibility, startup preference
 
 For real local Commit, reader locks and unknown outcomes, read [storage and recovery](workspace-storage-recovery.md). For publication, adoption or divergent versions, read [synchronization](workspace-synchronization.md). For safe updater handoff, read [application updates](application-updates.md). For retained writing, read [Person profiles](person-profiles.md) and [note writing](note-writing.md).
 
+## Dedicated opening gate (#171)
+
+`WorkspaceOpeningTests` observes real Create/Open through `IApplicationWorkflow`
+and `WorkspaceViewModel`, including actual completed stages, terminal results,
+overlap rejection, remembered preferences and draft guards. Its held actual
+SQLite reader proves unfinished reading cannot become completed progress.
+The framework `TimeProvider` controls the presentation immediately below, at
+and above ten seconds without wall-clock sleeps. `WalWorkspaceTests` retains
+the genuine WAL-refusal matrix and additionally requires read-only browsing
+to reach the same Ready result.
+
+The invisible `--verify-workspace-opening` contract loads the actual BAML,
+replays normal Loaded startup with a held real read, and checks first-run
+Settings, initial automatic-reopen gating, current/completed progress outside
+collapsed Details, the exact elapsed threshold, diagnostic Copy, logical focus,
+manual reopen, chooser cancellation and explicit failure. It is included in
+the existing full `--verify-profile-refresh` selection. Remembered-Workspace
+compiled picker preparation now settles the actual Loaded lifecycle before
+entering Settings; it does not set view state to bypass the gate.
+These isolated fixtures disable startup update checks before replaying Loaded.
+The first-run gesture contract explicitly closes the initially visible Settings
+before testing its deliberate reopening and focus destination. The compiled
+retained-note picker contract requires Explorer itself to be visible after a
+rejected switch, not just unchanged text on collapsed controls.
+
+The held-opening compiled case also arranges the actual wide layout at the
+1024 x 728 viewport derived from the captured screen bounds, uses the shared
+restoration observation with the real Email automation peer, and settles queued work before checking the
+selected realized Person row and Search logical focus. Opening-origin row
+reveal retains selection and scrolling without superseding the opening view's
+focus destination; explicit accepted search still requests row focus.
+This reproduces the delayed logical-focus competition, not native keyboard
+focus or the identity of an unspecified target in a partial hosted trace.
+
+The existing hosted `compatibility-settings` journey also requires first-run
+Settings and a representative native opening host using the same compiled
+MainWindow and real SQLite workflow. It holds the actual read while checking
+the first rendered frame, pointer/keyboard exclusion, Details/Copy, focus and
+normal restored browsing. First-frame JSON and named opening captures are
+hosted evidence only; invisible success does not attest to them. Scenario
+selections, ordinary fixtures and whole-execution budgets are unchanged.
+`OpeningWindowDiscoveryTests` replays the failed hosted opening window's captured
+control IDs through the real runner readiness predicate. Only the held-opening
+host opts into loading-window discovery; ordinary callers still require Settings
+chrome before interacting with Explorer.
+
+## Safe opening and creation cancellation (#173/#174)
+
+The shared opening seam accepts attempt-ID-scoped cancellation for every
+file-backed opening route, including Create and unclassified OpenOrCreate.
+Cancellation requests are
+nonterminal; the actual current/completed steps, ten-second threshold and
+diagnostic access remain available behind the same gate.
+
+`WorkspaceOpeningTests` holds actual SQLite reads and their settled-resource
+observations, checks duplicate/overlapping/stale actions, and independently
+reopens the complete public state, including Favorites, notes, photos and
+history. A 512-Person malformed-store fixture distinguishes an encountered
+validation failure from cancellation stopping before a later invalid record.
+The WAL cases hold actual negotiated command completion with its live
+connection, or a genuine competing DELETE-journal reader, and require resource
+release and retained WAL/delete mode before independent reopening. These are
+safe-boundary observations, not suspension inside a native SQLite instruction.
+The existing aggregate storage observer also exposes `local-sqlite-open`:
+holding its successful return after real local preparation proves accepted
+but unobserved cancellation cannot replace Ready or ordinary preferences.
+Only cooperative read/validation checkpoints stop work; no worker is killed
+and completed durable preparation is not rolled back.
+
+Creation checks cancellation before starting its durable discriminator, then
+finishes schema and initial metadata Commit and resource disposal before the
+next checkpoint. The actual discriminator Flush and SQLite Commit observations
+hold both ends of that safe-stop span in real-file public-seam tests. Pending
+requests retain the gate, reject duplicates/overlap, and leave remembered
+preferences untouched on cancellation or failure. Independent reopening verifies
+committed schema/identity/revision and public data, including a subsequent real
+Import and reopen. A genuine exclusive-file access failure during pending
+cancellation stays Failed, never claims valid creation, and preserves the
+incomplete files for explicit recovery.
+
+The public attempt's `CreatedWorkspace` evidence is set only after successful
+creation Commit and disposal, not inferred from directory contents. Cancelled
+Settings explicitly explains the retained new Workspace and location; Open again
+uses ExistingOnly for that confirmed store. No folder/store/WAL is deleted or
+rolled back. Holding a completed creation return separately proves late
+unobserved Cancel still enters Ready and remembers normal success.
+
+`--verify-workspace-opening` drives the actual compiled Cancel control, disabled
+duplicate action, safe-stop heading, diagnostic access, competing-action gate,
+guarded Close/Cancel exit, neutral Settings/Open again and logical focus. It
+also holds the completed real opening return to require ordinary ready
+browsing after late Cancel. The representative hosted `compatibility-settings`
+opening host extends these two actual-work boundaries with pointer Cancel,
+keyboard Cancel, pending captures, native Open again focus and physical recovery.
+The same two native hosts continue through actual managed Create, pointer or
+keyboard Cancel, pending creation captures, retained-creation Settings/Open again
+or late-success Ready, correct focus and independent reopening. Existing
+publication and normal-close assertions remain. The invisible compiled contract
+replays these Create controls without Show, native handles or desktop access,
+including real access-failure precedence in persistent Settings during Cancel,
+using a short isolated fixture root to keep nested snapshot-publication paths
+within the native SQLite path limit.
+Hosted source and invisible passes alone are not native acceptance; fresh
+coordinator-owned hosted execution remains required. Scenario selections,
+matrices, policies and budgets are unchanged.
+
+## Failed-opening Settings recovery (#172)
+
+The shared terminal opening snapshot retains the actual failure reason and
+technical evidence independently of later operation feedback. `WorkspaceOpeningTests`
+opens real interrupted and malformed SQLite folders through `WorkspaceViewModel`,
+checks the actual failed stage and original mode, unloaded prior People/selection,
+unchanged preference and invalid-folder bytes, and explicit previous-Workspace
+recovery. Invalid saved values remain available in local failure Details;
+the separately formatted copied diagnostics retain only the error type/code,
+never those values. Settings warns that local storage errors can contain private
+values before sharing.
+
+`--verify-workspace-opening` also drives actual compiled Settings Retry/Choose
+controls after missing automatic restore, manual switching and managed Create
+failure. It requires the persistent attempted identity/location, reason and
+actual failed step inside Settings, expandable real technical evidence, logical
+Retry focus, chooser cancellation/Settings-return retention and disabled
+competing recovery actions during a held real read. Retry preserves ExistingOnly
+without replacement, or OpenOrCreate with independently reopenable creation;
+preferences change only on actual success. Existing compiled draft-refusal and
+read-only WAL cases retain their owning assertions.
+
+The existing hosted `compatibility-settings` journey additionally requires visible
+Settings failure evidence and native Retry focus, keyboard successful startup
+Retry, physical failed Retry observing a newly introduced interrupted-store
+failure at Reading, native chooser cancellation preserving the notice/preferences,
+and deliberate alternate-folder recovery. Named startup/manual failure captures
+remain hosted evidence. The invisible checks do not prove native focus, pointer
+input, rendered content or exact-candidate acceptance; required selections,
+matrices and timing policies are unchanged.
+
 ## Create/Open and current-format compatibility
 
 `SqliteWorkspaceTests` observes the normal shipping path through the same real-storage
@@ -17,7 +154,9 @@ existing retired Workspace. It does not inspect private tables as a business sea
 in-memory success. The existing `compatibility-settings` hosted journey also
 creates the app-managed local format without an opt-in, previews/applies, browses rendered Person facts and reporting
 navigation, closes and reopens the same population, and checks the old Workspace
-bytes. All prior scenario steps remain.
+bytes. All prior scenario steps remain. First-run Settings retains its visible
+management guidance; quiet everyday chrome is asserted after the chosen
+Workspace restores to Explorer.
 Compiling this journey or passing filesystem cases does not establish hosted
 WPF interaction evidence or any 10,000-Person responsiveness claim.
 The existing invisible `--verify-profile-refresh` contract also drives the
@@ -78,6 +217,13 @@ creation requires no selection.
 
 ## Compiled startup lifecycle and readiness evidence
 
+Failed-startup and rejected-format native checks observe intentional Person
+absence without invoking the positive Person-readiness wait. The ready recovery
+view must still identify no open Workspace and expose its reason, Retry and
+Choose actions; absent Email/People controls are not provider faults. Observed
+retained identities or rows still fail, and observation faults never prove
+absence. Valid Person and starting-view readiness guards remain unchanged.
+
 The exit host's one preparation Open waits for the actual compiled Ready activity
 and enabled Open control inside its original bounded preparation observation.
 Product Loaded performs asynchronous startup/update recovery even with startup
@@ -118,7 +264,8 @@ click, rather than sampling early.
 The compiled chrome contract keeps folder management and Import inside Settings,
 the quiet Workspace name non-interactive, and search outside the People-only view.
 Settings occupies the bounded main work area rather than growing above it;
-operational feedback and startup recovery stay outside that scrolling view.
+operational feedback stays outside that scrolling view. Persistent opening
+failure recovery is at the top of Settings, with its own technical disclosure.
 It requires one Open Workspace action and a focusable, copyable displayed path,
 without a pending-path TextBox or separate Choose action. Healthy reading collapses
 the operational notice rather than keeping Ready/validated/saved furniture.
@@ -257,6 +404,12 @@ After verifying and capturing the latest rich publication in Settings, the
 driver returns to browsing before the unchanged note-idle/normal-close checks.
 Those checks require the actual browsing note surfaces, not a Settings-only
 automation subtree. Neither local-idle criteria nor normal exit is bypassed.
+
+With no Email control, local-idle observation also recognizes visible Settings
+with the actual Workspace-unavailable notice and visible enabled recovery/Retry
+actions. It retains Ready/non-Pending root guards and fresh per-poll snapshots;
+Settings alone or old startup feedback is not idle. Attempted Workspace identity
+is not normalized, and a present Person still requires both real note surfaces.
 
 The compiled local-recovery fixture uses a separate synchronization scheduling
 clock, releases and joins its own admitted local save, then publishes through
