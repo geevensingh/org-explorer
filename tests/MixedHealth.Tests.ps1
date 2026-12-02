@@ -5,7 +5,10 @@ $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root ('.test-workspaces\mh-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $remote = Join-Path $fixture 'remote.git'
 $evidence = Join-Path $fixture 'evidence'
-New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+$gitTemplate = Join-Path $fixture 'git-template'
+New-Item -ItemType Directory -Path $evidence, (Join-Path $gitTemplate 'hooks') -Force | Out-Null
+$previousGitTemplateDir = $env:GIT_TEMPLATE_DIR
+$env:GIT_TEMPLATE_DIR = $gitTemplate
 git init --bare --quiet $remote
 $global:MixedHealthFixture = @{
     run = @{ id = 71; run_attempt = 1; head_sha = 'a' * 40; path = '.github/workflows/ci.yml'
@@ -77,24 +80,31 @@ try {
     Run-Observation core 3 -Unqualified
     Run-Observation core 2
     Run-Observation filesystem 2
-    $paths = @(git --git-dir=$remote ls-tree -r --name-only refs/heads/ci-health-data)
-    foreach ($path in @('lanes/71/1/core.json', 'filesystem/71/1.json', 'lanes/71/2/core.json', 'filesystem/71/2.json', 'observations/71/3/core.json')) {
+    $tip = (git --git-dir=$remote rev-parse refs/heads/ci-health-data).Trim()
+    $paths = @(git --git-dir=$remote ls-tree -r --name-only $tip)
+    $expectedPaths = @('lanes/71/1/core.json', 'filesystem/71/1.json', 'lanes/71/2/core.json', 'filesystem/71/2.json', 'observations/71/3/core.json')
+    foreach ($path in $expectedPaths) {
         if ($paths -cnotcontains $path) { throw "Mixed publication lost $path" }
-        $saved = (git --git-dir=$remote show "refs/heads/ci-health-data:$path") -join "`n" | ConvertFrom-Json -AsHashtable
+    }
+    $savedList = @(Read-HealthHistoryJson $remote $tip $expectedPaths)
+    $savedByPath = @{}
+    for ($i = 0; $i -lt $expectedPaths.Count; $i++) {
+        $saved = $savedList[$i]
+        $savedByPath[$expectedPaths[$i]] = $saved
         if ($saved.validation -cne 'success' -or $saved.measurements.executionSeconds -ne 120) { throw 'Mixed readers lost real validation/numeric inputs.' }
     }
-    $filesystem = (git --git-dir=$remote show refs/heads/ci-health-data:filesystem/71/2.json) -join "`n" | ConvertFrom-Json -AsHashtable
+    $filesystem = $savedByPath['filesystem/71/2.json']
     if ($filesystem.reliability.attempts -ne 2 -or $filesystem.reliability.success -ne 2) { throw 'Filesystem reliability counted other lane records.' }
     if ($filesystem.tests.workloads[0].name -cne 'WorkspaceReadLifetimeTests' -or
         $filesystem.tests.workloads[0].passed -ne 1 -or $filesystem.tests.workloads[0].seconds -ne .5) {
         throw 'Nested concurrent-reader coverage or actual test-case duration was lost.'
     }
-    $tip = git --git-dir=$remote rev-parse refs/heads/ci-health-data
     $rejected = $false
     try { Run-Observation filesystem 2 } catch { $rejected = $true }
     if (!$rejected -or (git --git-dir=$remote rev-parse refs/heads/ci-health-data) -cne $tip) { throw 'Mixed history lost immutable-attempt protection.' }
     Write-Host 'PASS: both public observers retain complete mixed history and reject duplicate immutable publication.'
 } finally {
+    $env:GIT_TEMPLATE_DIR = $previousGitTemplateDir
     Remove-Item Function:\gh
     Remove-Variable MixedHealthFixture -Scope Global
     Remove-Item -LiteralPath $fixture -Recurse -Force
