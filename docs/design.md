@@ -140,18 +140,18 @@ Person category is a read-only classification derived from email identity. An
 email beginning with `v-`, compared case-insensitively, identifies a Vendor.
 Every email not matching a recognized category prefix falls back to Employee.
 For example, `V-jane@example.com` is a Vendor, while `jane.v-smith@example.com`
-is an Employee. Employee is the workspace's default classification label,
+is an Employee. Employee is the workspace's default classification,
 not verified payroll, full-time, or legal employment status.
 
 Use a code-defined, extensible set of categories and recognized prefixes, with
 Employee as the fallback. Each Person belongs to exactly one category; the same
-definitions govern the profile badge and reporting breakdown. Initially only
+definitions govern non-default profile badges and reporting breakdowns. Initially only
 Employee and Vendor are supported. The possible future `t-` and `a-` prefixes
-are not active rules: they currently fall back to Employee. A future category
-must participate in classification and the displayed breakdown without adding
-another category-specific profile layout. This feature does not introduce
-user-configurable rules, a category settings screen, manual overrides, or an
-importable category field.
+are not active rules: they currently fall back to Employee. A future non-default
+category must participate in classification, display its profile badge, and
+appear in the reporting breakdown without adding another category-specific
+profile layout. This feature does not introduce user-configurable rules, a
+category settings screen, manual overrides, or an importable category field.
 
 For a Person with at least one current, non-archived direct report, show a
 reporting summary covering all their current, non-archived Reporting descendants
@@ -183,18 +183,23 @@ data to calculate these values. Derive the badge and counts from current
 accepted workspace data and refresh them with the profile after relevant
 imports, reporting changes, archival/reactivation, or external refresh.
 
-Retain the category badge for every Person, including archived profiles. Hide
-the reporting summary when there are no current direct reports, rather than
-using job-title wording or former-manager status to show zero-valued summaries.
-Keep the existing direct-reports list and its direct-only count distinct from
-the all-level reporting summary.
+Assume the default Employee category without displaying a profile badge—omitting
+it visually, from keyboard focus, and from accessibility—including on archived
+profiles. Show the category badge only for non-default categories (initially
+Vendor), including on archived profiles. Do not add category badges to the
+reporting tree, search results, Favorites, or direct-reports list. Hide the
+reporting summary when there are no current direct reports, rather than using
+job-title wording or former-manager status to show zero-valued summaries. Keep
+the existing direct-reports list and its direct-only count distinct from the
+all-level reporting summary.
 
-The approved layout places the category badge beside the name in anchored
-identity. Immediately after the always-first scrolling Team name, display
-`Reporting structure` as an ordinary compact fact: a short Total and category
-breakdown, followed by `Known current reports, all levels`. Preserve readable
-wrapping without a separate card, chart, large-number tiles, or individual
-category rows. See [Person profile and navigation](ui-design.md#person-profile-and-navigation).
+The approved layout places any applicable non-default category badge beside the
+name in anchored identity. Immediately after the always-first scrolling Team
+name, display `Reporting structure` as an ordinary compact fact: a short Total
+and category breakdown, followed by `Known current reports, all levels`.
+Preserve readable wrapping without a separate card, chart, large-number tiles,
+or individual category rows. See
+[Person profile and navigation](ui-design.md#person-profile-and-navigation).
 
 ### Favorites ordering
 
