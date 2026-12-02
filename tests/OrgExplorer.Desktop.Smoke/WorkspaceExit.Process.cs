@@ -264,8 +264,11 @@ internal static partial class Program
         return mode == "normal-latest" ? 0 : 31;
     }
 
-    private static Process StartWorkspaceExitFixture(string executable, string root, string mode, bool native,
-        bool replayStartup = false)
+    private static readonly string[] ExitProcessLaunchOrder =
+        ["stalled-save", "committed-unknown", "failed-save", "pending-save", "divergence", "active-export", "failed-export", "profile-saving", "unconfigured"];
+
+    private static ProcessStartInfo CreateWorkspaceExitFixtureStartInfo(string executable, string root, string mode,
+        bool native, bool replayStartup = false)
     {
         var settings = Path.Combine(root, "settings");
         Directory.CreateDirectory(settings);
@@ -274,70 +277,75 @@ internal static partial class Program
         var start = new ProcessStartInfo("dotnet")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
         start.Environment["ORG_EXPLORER_SETTINGS_DIRECTORY"] = settings;
+        start.Environment.Remove(BoundedProcessRunner.AdmissionGateVariable);
         foreach (var argument in new[] { typeof(Program).Assembly.Location, "--workspace-exit-fixture",
             Path.GetFullPath(executable), root, mode, native ? "native" : replayStartup ? "startup-invisible" : "invisible" })
             start.ArgumentList.Add(argument);
-        return Process.Start(start) ?? throw new InvalidOperationException("Owned exit fixture did not launch.");
+        return start;
     }
+
+    private static Process StartWorkspaceExitFixture(string executable, string root, string mode, bool native,
+        bool replayStartup = false) =>
+        Process.Start(CreateWorkspaceExitFixtureStartInfo(executable, root, mode, native, replayStartup))
+            ?? throw new InvalidOperationException("Owned exit fixture did not launch.");
 
     private static void VerifyOwnedExitProcesses(string executable, string settings)
     {
+        var roots = ExitProcessCases.ToDictionary(
+            mode => mode,
+            mode => Path.Combine(settings, ".test-workspaces", "exit-" + mode),
+            StringComparer.Ordinal);
+        var items = ExitProcessLaunchOrder.Select(mode => new BoundedProcessRunner.WorkItem(
+            mode,
+            () => CreateWorkspaceExitFixtureStartInfo(executable, roots[mode], mode, native: false),
+            TimeSpan.FromSeconds(20))).ToArray();
+        var results = BoundedProcessRunner.Run(items);
+        var byMode = results.ToDictionary(result => result.Name, StringComparer.Ordinal);
+        void ThrowIfFailed(string mode, BoundedProcessRunner.WorkResult result)
+        {
+            var root = roots[mode];
+            var boundedError = result.StandardError.Length <= 4096 ? result.StandardError : result.StandardError[..4096];
+            if (result.TimedOut)
+            {
+                throw new TimeoutException($"Exit anyway did not terminate the owned {mode} process. " +
+                    $"Fixture-start-before-launch={result.StartedTimestamp}; timeout-observed={result.FinishedTimestamp}; " +
+                    $"frequency={Stopwatch.Frequency}. The existing wait includes fixture seeding/startup/preparation; force intent is a separate host stage. " +
+                    $"Actual bounded host stages before cleanup: {ReadExitHostObservation(root)}; " +
+                    $"bounded asynchronous stderr (possibly incomplete): {boundedError}");
+            }
+            if (result.ExitCode != 0 || !File.Exists(Path.Combine(root, "decision.json")) ||
+                File.Exists(Path.Combine(root, "force-returned")) || File.Exists(Path.Combine(root, "closed")))
+                throw new InvalidOperationException($"Owned {mode} did not terminate through the compiled force action: {result.ExitCode}; {boundedError}");
+        }
+        var rootFailure = results.FirstOrDefault(result =>
+            result.TimedOut || (result.Failure is not null and not OperationCanceledException) ||
+            (result.ExitCode != 0 && result.Failure is not OperationCanceledException));
+        if (rootFailure is not null) ThrowIfFailed(rootFailure.Name, rootFailure);
         foreach (var mode in ExitProcessCases)
         {
-            var root = Path.Combine(settings, ".test-workspaces", "exit-" + mode);
-            var fixtureStartedAt = Stopwatch.GetTimestamp();
-            using var process = StartWorkspaceExitFixture(executable, root, mode, native: false);
-            var stderr = new StringBuilder();
-            var stderrGate = new object();
-            process.ErrorDataReceived += (_, data) =>
+            var root = roots[mode];
+            if (!byMode.TryGetValue(mode, out var result)) continue;
+            ThrowIfFailed(mode, result);
+            VerifyExitedWorkspace(root, mode);
+            if (mode == "pending-save")
             {
-                if (data.Data is not { } line) return;
-                lock (stderrGate)
-                    if (stderr.Length < 4096)
-                        stderr.AppendLine(line[..Math.Min(line.Length, 4096 - stderr.Length)]);
-            };
-            process.BeginErrorReadLine();
-            try
-            {
-                if (!process.WaitForExit(10000))
-                {
-                    string partialError;
-                    lock (stderrGate) partialError = stderr.ToString();
-                    throw new TimeoutException($"Exit anyway did not terminate the owned {mode} process. " +
-                        $"Fixture-start-before-launch={fixtureStartedAt}; timeout-observed={Stopwatch.GetTimestamp()}; " +
-                        $"frequency={Stopwatch.Frequency}. The existing wait includes fixture seeding/startup/preparation; force intent is a separate host stage. " +
-                        $"Actual bounded host stages before cleanup: {ReadExitHostObservation(root)}; " +
-                        $"bounded asynchronous stderr (possibly incomplete): {partialError}");
-                }
-                var processExitedObservedAt = Stopwatch.GetTimestamp();
-                string error;
-                lock (stderrGate) error = stderr.ToString();
-                if (process.ExitCode != 0 || !File.Exists(Path.Combine(root, "decision.json")) ||
-                    File.Exists(Path.Combine(root, "force-returned")) || File.Exists(Path.Combine(root, "closed")))
-                    throw new InvalidOperationException($"Owned {mode} did not terminate through the compiled force action: {process.ExitCode}; {error}");
-                VerifyExitedWorkspace(root, mode);
-                if (mode == "pending-save")
-                {
-                    using var reader = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "reader-held.json")));
-                    if (reader.RootElement.GetProperty("processId").GetInt32() != process.Id ||
-                        reader.RootElement.GetProperty("operationId").GetGuid() == Guid.Empty)
-                        throw new InvalidOperationException("The forced exit did not identify its actual same-process held public reader.");
-                }
-                Console.WriteLine("OWNED-EXIT-PROCESS-OBSERVATION " + JsonSerializer.Serialize(new
-                {
-                    mode, fixtureStartedAt, processExitedObservedAt, frequency = Stopwatch.Frequency,
-                    hostObservation = ReadExitHostObservation(root),
-                    boundary = "Parent start is before owned fixture launch and includes seed/startup/preparation/induced fault/close. Actual force intent is the separate child stage; observed process exit is an upper bound, not direct force-only latency."
-                }));
-                Console.WriteLine($"PASS: owned invisible compiled Exit anyway terminated PID {process.Id}: {mode}; actual durable recovery/republication verified.");
+                using var reader = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "reader-held.json")));
+                if (reader.RootElement.GetProperty("processId").GetInt32() != result.ProcessId ||
+                    reader.RootElement.GetProperty("operationId").GetGuid() == Guid.Empty)
+                    throw new InvalidOperationException("The forced exit did not identify its actual same-process held public reader.");
             }
-
-            finally
+            Console.WriteLine("OWNED-EXIT-PROCESS-OBSERVATION " + JsonSerializer.Serialize(new
             {
-                if (!process.HasExited) { process.Kill(true); process.WaitForExit(5000); }
-            }
+                mode, fixtureStartedAt = result.StartedTimestamp, processExitedObservedAt = result.FinishedTimestamp,
+                frequency = Stopwatch.Frequency,
+                hostObservation = ReadExitHostObservation(root),
+                boundary = "Parent start is before owned fixture launch and includes seed/startup/preparation/induced fault/close. Actual force intent is the separate child stage; observed process exit is an upper bound, not direct force-only latency."
+            }));
+            Console.WriteLine($"PASS: owned invisible compiled Exit anyway terminated PID {result.ProcessId}: {mode}; actual durable recovery/republication verified.");
         }
-
+        var missing = ExitProcessCases.Where(mode => !byMode.ContainsKey(mode)).ToArray();
+        if (missing.Length > 0)
+            throw new InvalidOperationException("Owned exit matrix did not run all required modes: " + string.Join(", ", missing));
     }
 
     private static string ReadExitHostObservation(string root)

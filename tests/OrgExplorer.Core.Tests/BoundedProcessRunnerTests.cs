@@ -1,0 +1,208 @@
+using System.Diagnostics;
+using System.Text.Json;
+using OrgExplorer.Desktop.Smoke;
+using OrgExplorer.Installer.ProcessFixture;
+using Xunit;
+
+namespace OrgExplorer.Core.Tests;
+
+public sealed class BoundedProcessRunnerTests
+{
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    [InlineData(4, 4)]
+    [InlineData(8, 4)]
+    [InlineData(16, 4)]
+    public void ResolveParallelism_clamps_to_one_through_four(int requested, int expected) =>
+        Assert.Equal(expected, BoundedProcessRunner.ResolveParallelism(requested));
+
+    [Fact]
+    public void ProfileRefreshShards_manifest_is_nonempty_and_unique()
+    {
+        Assert.NotEmpty(BoundedProcessRunner.ProfileRefreshShards);
+        Assert.All(BoundedProcessRunner.ProfileRefreshShards, shard => Assert.False(string.IsNullOrWhiteSpace(shard)));
+        Assert.Equal(BoundedProcessRunner.ProfileRefreshShards.Length,
+            BoundedProcessRunner.ProfileRefreshShards.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Run_preserves_input_order_and_respects_parallelism_limit()
+    {
+        var items = new[]
+        {
+            new BoundedProcessRunner.WorkItem("first",
+                () => Cmd("echo first-output"), TimeSpan.FromSeconds(10)),
+            new BoundedProcessRunner.WorkItem("second",
+                () => Cmd("echo second-output"), TimeSpan.FromSeconds(10)),
+            new BoundedProcessRunner.WorkItem("third",
+                () => Cmd("echo third-output"), TimeSpan.FromSeconds(10))
+        };
+
+        var results = BoundedProcessRunner.Run(items, maxParallelism: 2, useAdmissionGate: false);
+
+        Assert.Equal(["first", "second", "third"], results.Select(result => result.Name).ToArray());
+        Assert.All(results, result =>
+        {
+            Assert.Equal(0, result.ExitCode);
+            Assert.False(result.TimedOut);
+            Assert.Null(result.Failure);
+            Assert.Contains(result.Name + "-output", result.StandardOutput, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Run_stops_remaining_workers_on_failure_and_preserves_root_failure()
+    {
+        var root = Path.GetFullPath(Path.Combine(".test-workspaces", "bounded-failfast-" + Guid.NewGuid().ToString("N")));
+        var installation = Path.Combine(root, "Application");
+        var childPid = Path.Combine(root, "cleanup.pid");
+        var token = Guid.NewGuid().ToString("N");
+        var startedName = @"Local\OrgExplorer-bounded-ff-started-" + token;
+        var releaseName = @"Local\OrgExplorer-bounded-ff-release-" + token;
+        using var started = new EventWaitHandle(false, EventResetMode.ManualReset, startedName);
+        using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName);
+        Directory.CreateDirectory(Path.Combine(installation, "current"));
+        File.WriteAllText(Path.Combine(installation, "current", "app.txt"), "Fictitious file");
+
+        try
+        {
+            var items = new[]
+            {
+                new BoundedProcessRunner.WorkItem("held-sibling",
+                    () => DeferredUninstallStart(root, installation, startedName, releaseName, childPid),
+                    TimeSpan.FromSeconds(15)),
+                new BoundedProcessRunner.WorkItem("failing-worker",
+                    () => Cmd("echo failing-detail 1>&2 && exit /b 17"),
+                    TimeSpan.FromSeconds(10)),
+                new BoundedProcessRunner.WorkItem("unstarted-worker",
+                    () => Cmd("echo should-not-run"),
+                    TimeSpan.FromSeconds(10))
+            };
+
+            var results = BoundedProcessRunner.Run(items, maxParallelism: 2, failFast: true, useAdmissionGate: false);
+
+            var rootFailure = Assert.Single(results, result => result.Name == "failing-worker");
+            Assert.Equal(17, rootFailure.ExitCode);
+            Assert.Contains("failing-detail", rootFailure.StandardError, StringComparison.Ordinal);
+            Assert.DoesNotContain(results, result => result.Name == "unstarted-worker");
+            var sibling = Assert.Single(results, result => result.Name == "held-sibling");
+            Assert.IsType<OperationCanceledException>(sibling.Failure);
+
+            if (File.Exists(childPid))
+            {
+                try
+                {
+                    using var grandchild = Process.GetProcessById(int.Parse(File.ReadAllText(childPid)));
+                    Assert.True(grandchild.WaitForExit(5000), "Job-object cancellation left a descendant process running.");
+                }
+                catch (ArgumentException) { /* Grandchild already exited. */ }
+            }
+        }
+        finally
+        {
+            release.Set();
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public async Task Run_terminates_owned_descendant_processes_via_job_object_on_timeout()
+    {
+        var root = Path.GetFullPath(Path.Combine(".test-workspaces", "bounded-timeout-" + Guid.NewGuid().ToString("N")));
+        var installation = Path.Combine(root, "Application");
+        var childPid = Path.Combine(root, "cleanup.pid");
+        var token = Guid.NewGuid().ToString("N");
+        var startedName = @"Local\OrgExplorer-bounded-to-started-" + token;
+        var releaseName = @"Local\OrgExplorer-bounded-to-release-" + token;
+        using var started = new EventWaitHandle(false, EventResetMode.ManualReset, startedName);
+        using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName);
+        Directory.CreateDirectory(Path.Combine(installation, "current"));
+        File.WriteAllText(Path.Combine(installation, "current", "app.txt"), "Fictitious file");
+
+        Process? grandchild = null;
+        try
+        {
+            var items = new[]
+            {
+                new BoundedProcessRunner.WorkItem("timed-out-tree",
+                    () => DeferredUninstallStart(root, installation, startedName, releaseName, childPid),
+                    TimeSpan.FromSeconds(2))
+            };
+
+            var run = Task.Factory.StartNew(
+                () => BoundedProcessRunner.Run(items, maxParallelism: 1, useAdmissionGate: false),
+                TaskCreationOptions.LongRunning);
+
+            Assert.True(started.WaitOne(TimeSpan.FromSeconds(5)), "Owned descendant process did not start.");
+            grandchild = Process.GetProcessById(int.Parse(File.ReadAllText(childPid)));
+            _ = grandchild.Handle;
+
+            var results = await run.WaitAsync(TimeSpan.FromSeconds(10));
+            var timedOut = Assert.Single(results);
+            Assert.True(timedOut.TimedOut);
+            Assert.IsType<TimeoutException>(timedOut.Failure);
+            Assert.True(grandchild.WaitForExit(5000), "Timed-out job object left its owned descendant running.");
+        }
+        finally
+        {
+            release.Set();
+            if (grandchild is not null)
+            {
+                using (grandchild)
+                {
+                    if (!grandchild.WaitForExit(5000)) { grandchild.Kill(true); grandchild.WaitForExit(5000); }
+                }
+            }
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void HarnessRuntime_preserves_explicit_parent_context_for_child_shards()
+    {
+        var records = new List<string>();
+        HarnessRuntime.Run("compiled-profile-refresh-shard-profile-core", () =>
+        {
+            HarnessRuntime.Run("compiled-copy", () => true);
+            return 0;
+        }, new("candidate", "run", "attempt"), records.Add,
+            parentContext: "compiled-profile-refresh", parentPhase: "compiled-profile-refresh");
+
+        Assert.Equal(4, records.Count);
+        using var shardEnd = JsonDocument.Parse(records[3]["DIAGNOSTIC: harness-runtime ".Length..]);
+        Assert.Equal("compiled-profile-refresh", shardEnd.RootElement.GetProperty("context").GetString());
+        Assert.Equal("compiled-profile-refresh", shardEnd.RootElement.GetProperty("parent").GetString());
+        Assert.Equal("compiled-profile-refresh-shard-profile-core", shardEnd.RootElement.GetProperty("phase").GetString());
+        using var childEnd = JsonDocument.Parse(records[2]["DIAGNOSTIC: harness-runtime ".Length..]);
+        Assert.Equal("compiled-profile-refresh", childEnd.RootElement.GetProperty("context").GetString());
+        Assert.Equal("compiled-profile-refresh-shard-profile-core", childEnd.RootElement.GetProperty("parent").GetString());
+    }
+
+    private static ProcessStartInfo Cmd(string command)
+    {
+        var start = new ProcessStartInfo("cmd.exe");
+        start.ArgumentList.Add("/c");
+        start.ArgumentList.Add(command);
+        return start;
+    }
+
+    private static ProcessStartInfo DeferredUninstallStart(string root, string installation,
+        string startedName, string releaseName, string childPid)
+    {
+        var runtimeConfig = Path.ChangeExtension(typeof(BoundedProcessRunnerTests).Assembly.Location, ".runtimeconfig.json");
+        var start = new ProcessStartInfo("cmd.exe") { WorkingDirectory = root };
+        foreach (var argument in new[]
+        {
+            "/c", "dotnet", "exec", "--runtimeconfig", runtimeConfig,
+            typeof(DeferredUninstall).Assembly.Location, "child",
+            runtimeConfig, installation, startedName, releaseName, childPid
+        })
+            start.ArgumentList.Add(argument);
+        return start;
+    }
+}
