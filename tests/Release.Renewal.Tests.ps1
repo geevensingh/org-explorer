@@ -101,4 +101,294 @@ try {
     $changedTrust | Set-Content "$fixture\wrong-trust.json"
     Rejects { Read-ReleaseAuthorization -Text $text -TrustFile "$fixture\wrong-trust.json" -Product $product -AllowExpired } 'a current key not embedded in the original app'
 } finally { $key.Dispose(); Remove-Item $fixture -Recurse -Force }
+
+# --- Slice 1: Original qualification verification for metadata-only renewal ---
+. "$PSScriptRoot\ReleaseQualificationFixture.ps1"
+$qualFixture = Join-Path $PSScriptRoot ('..\.test-workspaces\rnq-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$postRepo = Join-Path $qualFixture 'post'
+$histRepo = Join-Path $qualFixture 'hist'
+$qualRemote = Join-Path $qualFixture 'q.git'
+New-Item -ItemType Directory -Path $postRepo, $histRepo -Force | Out-Null
+& git init --bare --quiet -b main $qualRemote
+try {
+    # Post-cutover source repo (ci-two-tier-v2) with product commit P and newer controller commit C.
+    & git -C $postRepo init --quiet -b main
+    Write-TwoTierSourcePolicies $postRepo
+    'product v0.1.0' | Set-Content (Join-Path $postRepo 'app.txt')
+    & git -C $postRepo add --all
+    & git -C $postRepo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Product P'
+    $revP = (& git -C $postRepo rev-parse HEAD).Trim()
+    'controller main C' | Set-Content (Join-Path $postRepo 'controller.txt')
+    & git -C $postRepo add --all
+    & git -C $postRepo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Controller C'
+    $revC = (& git -C $postRepo rev-parse HEAD).Trim()
+
+    $qualP = Add-ReleaseQualificationToHistory -WorkRoot $qualFixture -HistoryRemote $qualRemote -Revision $revP `
+        -BootstrapRevision $revP -MainRevision $revC -ControllerHeadSha $revC `
+        -CiRunId 420 -CiConsumingAttempt 2 -WorkerProducerAttempts @(1, 2, 1, 1, 1, 1) `
+        -ValidationRunId 900 -ValidationRunAttempt 1
+
+    # Simulate 45-day-old expired Actions artifacts: ANY GitHub API call must throw!
+    $forbidApi = { param($Endpoint, $Paginate) throw "Post-cutover offline renewal must not depend on live Actions API or 30-day artifacts: $Endpoint" }
+    $postProduct = [ordered]@{
+        schemaVersion = 1; kind = 'product-release'; sourceSha = $revP; version = '0.1.0'; tag = 'v0.1.0'
+        ciRunId = 420; verificationRunId = 900
+        upstreamQualification = [ordered]@{
+            source = 'main-validation'; qualificationVersion = 'main-qualification-v1'; recordType = 'main-qualification'
+            authority = 'trusted-main-push'; workflowPath = '.github/workflows/main-validation.yml'
+            validationRunId = 900; validationRunAttempt = 1; ciRunId = 420; ciRunAttempt = 2
+            ciContractVersion = 'ci-two-tier-v2'; ciHasReusedWorkers = $true
+            higherTierGraphSelectionId = 'higher-tier-graph-v1'; higherTierGraphJobId = $qualP.higherTierGraph.jobId
+            cohortId = $qualP.qualificationRecord.cohort.cohortId; cohortSampleCount = 3; cohortExtended = $false
+            cohortTimingHealth = $qualP.qualificationRecord.cohort.timingHealth
+            cohortComparisonState = $qualP.qualificationRecord.cohort.comparisonState
+            cohortRecordPath = $qualP.qualificationRecord.cohort.recordPath
+            cohortRecordCommit = $qualP.qualificationRecord.cohort.recordCommit
+            cohortRecordSha256 = $qualP.qualificationRecord.cohort.recordSha256
+            durableHistoryBranch = 'ci-health-data'
+            qualificationPath = $qualP.qualificationPath; qualificationCommit = $qualP.qualificationCommit
+            qualificationPayloadSha256 = $qualP.qualificationRecord.evidenceDigests.qualificationPayloadSha256
+        }
+    }
+    $verifiedPost = Assert-RenewalOriginalQualification -Product $postProduct -SourceDirectory $postRepo `
+        -HistoryRemote $qualRemote -AllowLocalFixture -ReadApi $forbidApi
+    Assert ($verifiedPost.source -ceq 'main-validation' -and !$verifiedPost.relabeledAsMainValidation -and
+        $verifiedPost.authoritative -and $verifiedPost.productionQualified -and $verifiedPost.durableHistoryUsed -and
+        $verifiedPost.validationRunId -eq 900 -and $verifiedPost.validationRunAttempt -eq 1 -and
+        $verifiedPost.ciRunId -eq 420 -and $verifiedPost.ciRunAttempt -eq 2 -and
+        $verifiedPost.qualificationCommit -ceq $qualP.qualificationCommit -and
+        $verifiedPost.qualificationPayloadSha256 -ceq $qualP.qualificationRecord.evidenceDigests.qualificationPayloadSha256) `
+        'Post-cutover renewal must authenticate durable ci-health-data qualification offline without touching Actions artifacts.'
+
+    # Tampered qualification digest, wrong revision, or missing durable history must fail closed.
+    $badDigest = $postProduct | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+    $badDigest.upstreamQualification.qualificationPayloadSha256 = 'f' * 64
+    Rejects { $null = Assert-RenewalOriginalQualification -Product $badDigest -SourceDirectory $postRepo -HistoryRemote $qualRemote -AllowLocalFixture -ReadApi $forbidApi } 'tampered upstream qualification payload digest'
+    $badCommit = $postProduct | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+    $badCommit.upstreamQualification.qualificationCommit = 'e' * 40
+    Rejects { $null = Assert-RenewalOriginalQualification -Product $badCommit -SourceDirectory $postRepo -HistoryRemote $qualRemote -AllowLocalFixture -ReadApi $forbidApi } 'unauthenticated qualification commit'
+    $emptyRemote = Join-Path $qualFixture 'empty.git'
+    & git init --bare --quiet -b main $emptyRemote
+    Rejects { $null = Assert-RenewalOriginalQualification -Product $postProduct -SourceDirectory $postRepo -HistoryRemote $emptyRemote -AllowLocalFixture -ReadApi $forbidApi } 'missing durable ci-health-data qualification'
+
+    # Anti-downgrade: a ci-two-tier-v2 commit lacking upstreamQualification cannot downgrade to historical pre-cutover renewal!
+    $downgraded = [ordered]@{ schemaVersion = 1; sourceSha = $revP; version = '0.1.0'; tag = 'v0.1.0'; ciRunId = 420; verificationRunId = 421 }
+    $downgradeError = $null
+    try { $null = Assert-RenewalOriginalQualification -Product $downgraded -SourceDirectory $postRepo -HistoryRemote $qualRemote -AllowLocalFixture -ReadApi $forbidApi } catch { $downgradeError = $_.Exception.Message }
+    Assert ($downgradeError -and $downgradeError -match 'ci-two-tier-v2|upstreamQualification|Migration blocker') 'Post-cutover ci-two-tier-v2 release without upstreamQualification must be refused.'
+
+    # Pre-cutover historical source repo (no ci-two-tier-v2 policy, no obsolete scale opt-out test required).
+    & git -C $histRepo init --quiet -b main
+    'historical pre-cutover product' | Set-Content (Join-Path $histRepo 'app.txt')
+    & git -C $histRepo add --all
+    & git -C $histRepo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Historical H'
+    $revH = (& git -C $histRepo rev-parse HEAD).Trim()
+
+    $histState = @{
+        ciRun = @{
+            id = 42; event = 'push'; head_branch = 'main'; head_sha = $revH; status = 'completed'; conclusion = 'success'
+            path = '.github/workflows/ci.yml'; head_repository = @{ full_name = 'geevensingh/org-explorer' }
+        }
+        ciBlob = 'a8070b98ddb256dbf6dfd8880c0ededfe9cdb369'
+        ciJobs = @(
+            @{ name = 'Core and view models'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'Real filesystem persistence'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'Actual Windows desktop smoke'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'High-resolution Windows smoke'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'CI'; status = 'completed'; conclusion = 'success' }
+        )
+        verRun = @{
+            id = 43; event = 'workflow_run'; head_branch = 'main'; head_sha = $revH; status = 'completed'; conclusion = 'success'
+            path = '.github/workflows/release.yml'; head_repository = @{ full_name = 'geevensingh/org-explorer' }
+        }
+        verJobs = @(
+            @{ name = 'plan'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'scale / Thorough non-UI performance'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'scale / Rich combined normal and held-export saves'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'scale / Rich logical Join, delivery, reopen and navigation'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'scale / Complete scale acceptance union'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'publish'; status = 'completed'; conclusion = 'success' }
+        )
+        failVerApi = $false
+    }
+    $histReadApi = {
+        param($Endpoint, $Paginate)
+        if ($Endpoint -match '/artifacts') { throw "Historical renewal must never depend on 30-day Actions artifacts: $Endpoint" }
+        switch -Regex ($Endpoint) {
+            '/contents/\.github/workflows/ci\.yml\?ref=' { return @{ type = 'file'; path = '.github/workflows/ci.yml'; sha = $histState.ciBlob } }
+            '/actions/runs/42$' { return $histState.ciRun }
+            '/actions/runs/42/jobs\?per_page=100$' { return @(@{ jobs = $histState.ciJobs }) }
+            '/actions/runs/43$' { if ($histState.failVerApi) { throw 'HTTP 404: Not Found' }; return $histState.verRun }
+            '/actions/runs/43/jobs\?per_page=100$' { if ($histState.failVerApi) { throw 'HTTP 404: Not Found' }; return @(@{ jobs = $histState.verJobs }) }
+            default { throw "Unexpected historical API endpoint: $Endpoint" }
+        }
+    }
+    $histProduct = [ordered]@{ schemaVersion = 1; sourceSha = $revH; version = '0.1.0'; tag = 'v0.1.0'; ciRunId = 42; verificationRunId = 43 }
+    $verifiedHist = Assert-RenewalOriginalQualification -Product $histProduct -SourceDirectory $histRepo -ReadApi $histReadApi
+    Assert ($verifiedHist.source -ceq 'historical-pre-cutover-release' -and !$verifiedHist.relabeledAsMainValidation -and
+        $verifiedHist.authoritative -and $verifiedHist.productionQualified -and !$verifiedHist.durableHistoryUsed -and
+        $verifiedHist.ciRunId -eq 42 -and $verifiedHist.originalVerificationRunId -eq 43 -and
+        $verifiedHist.originalVerificationWorkflowPath -ceq '.github/workflows/release.yml' -and
+        $verifiedHist.originalVerificationLayout -ceq 'isolated-workers') `
+        'Pre-cutover historical release must retain its actual historical qualification source without relabelling as Main validation.'
+
+    # Pre-split legacy single-worker historical release layout is also authenticated without relabelling.
+    $savedVerJobs = $histState.verJobs
+    $histState.verJobs = @(
+        @{ name = 'plan'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'scale / Thorough non-UI performance'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'scale / Genuine 10,000-Person WPF scale'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'publish'; status = 'completed'; conclusion = 'success' }
+    )
+    $verifiedLegacy = Assert-RenewalOriginalQualification -Product $histProduct -SourceDirectory $histRepo -ReadApi $histReadApi
+    Assert ($verifiedLegacy.source -ceq 'historical-pre-cutover-release' -and !$verifiedLegacy.relabeledAsMainValidation -and
+        $verifiedLegacy.originalVerificationLayout -ceq 'legacy-single-worker') 'Pre-split legacy historical release must be recognized truthfully.'
+    $histState.verJobs = $savedVerJobs
+
+    # Missing / unavailable / failed / incomplete / wrong-workflow historic qualification fails closed with explicit actionable migration blocker!
+    $histState.failVerApi = $true
+    $blockerErr = $null
+    try { $null = Assert-RenewalOriginalQualification -Product $histProduct -SourceDirectory $histRepo -ReadApi $histReadApi } catch { $blockerErr = $_.Exception.Message }
+    Assert ($blockerErr -and $blockerErr -match 'Migration blocker' -and $blockerErr -match 'Main validation') `
+        "Missing historical qualification proof must fail closed with an actionable migration blocker: $blockerErr"
+    $histState.failVerApi = $false
+
+    foreach ($badHist in @(
+        @{ name = 'failed-ver-run'; apply = { $histState.verRun.conclusion = 'failure' }; restore = { $histState.verRun.conclusion = 'success' } },
+        @{ name = 'wrong-ver-workflow'; apply = { $histState.verRun.path = '.github/workflows/scale-verification.yml' }; restore = { $histState.verRun.path = '.github/workflows/release.yml' } },
+        @{ name = 'wrong-ver-event'; apply = { $histState.verRun.event = 'workflow_dispatch' }; restore = { $histState.verRun.event = 'workflow_run' } },
+        @{ name = 'wrong-ver-sha'; apply = { $histState.verRun.head_sha = '0' * 40 }; restore = { $histState.verRun.head_sha = $revH } },
+        @{ name = 'missing-scale-union'; apply = { $histState.verJobs = @($histState.verJobs | Where-Object { $_.name -cne 'scale / Complete scale acceptance union' }) }; restore = { $histState.verJobs = $savedVerJobs } },
+        @{ name = 'failed-non-ui-scale'; apply = { $histState.verJobs[1].conclusion = 'failure' }; restore = { $histState.verJobs[1].conclusion = 'success' } }
+    )) {
+        & $badHist.apply
+        $err = $null
+        try { $null = Assert-RenewalOriginalQualification -Product $histProduct -SourceDirectory $histRepo -ReadApi $histReadApi } catch { $err = $_.Exception.Message }
+        & $badHist.restore
+        Assert ($err -and $err -match 'Migration blocker') "Historical renewal failed to block $($badHist.name) with migration blocker: $err"
+    }
+
+    # --- Slice 2: Renewal plan, unchanged-binary enforcement, truthful originalQualification provenance & diagnostic non-publication ---
+    $renWork = Join-Path $qualFixture 'ren-art'
+    $origPostDir = Join-Path $renWork 'orig-post'
+    $origHistDir = Join-Path $renWork 'orig-hist'
+    $outPostDir = Join-Path $renWork 'out-post'
+    $outHistDir = Join-Path $renWork 'out-hist'
+    $outDiagDir = Join-Path $renWork 'out-diag'
+    New-Item -ItemType Directory -Path $origPostDir, $origHistDir -Force | Out-Null
+    $renKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+    try {
+        function Populate-ReleaseDir([string]$Dir, [string]$SourceSha, $QualSummary = $null, [long]$CiId = 420, [long]$VerId = 900) {
+            foreach ($name in @('geevensingh.OrgExplorer-win-Setup.exe', 'geevensingh.OrgExplorer-0.1.0-full.nupkg', 'geevensingh.OrgExplorer-win-Portable.zip')) {
+                [IO.File]::WriteAllBytes((Join-Path $Dir $name), [Text.Encoding]::UTF8.GetBytes('abc'))
+            }
+            $pkg = Get-Item (Join-Path $Dir 'geevensingh.OrgExplorer-0.1.0-full.nupkg')
+            $sha256 = (Get-FileHash $pkg.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sha1 = (Get-FileHash $pkg.FullName -Algorithm SHA1).Hash
+            @{ Assets = @(@{ PackageId = 'geevensingh.OrgExplorer'; Version = '0.1.0'; Type = 'Full'; FileName = $pkg.Name; SHA1 = $sha1; SHA256 = $sha256; Size = $pkg.Length }) } |
+                ConvertTo-Json -Depth 5 | Set-Content (Join-Path $Dir 'releases.win.json') -Encoding utf8NoBOM
+            @(
+                @{ Type = 'Installer'; RelativeFileName = 'geevensingh.OrgExplorer-win-Setup.exe' },
+                @{ Type = 'Full'; RelativeFileName = $pkg.Name },
+                @{ Type = 'Portable'; RelativeFileName = 'geevensingh.OrgExplorer-win-Portable.zip' }
+            ) | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $Dir 'assets.win.json') -Encoding utf8NoBOM
+            "$sha1 $($pkg.Name) $($pkg.Length)" | Set-Content (Join-Path $Dir 'RELEASES') -Encoding utf8NoBOM
+            @{ schemaVersion = 1; appId = 'geevensingh.OrgExplorer'; version = '0.1.0'; platform = 'win-x64'; channel = 'win'
+               artifacts = @(Get-ReleaseInventory $Dir) } |
+                ConvertTo-Json -Depth 6 | Set-Content (Join-Path $Dir 'package-metadata.json') -Encoding utf8NoBOM
+            $null = New-SignedReleaseManifest -ReleaseDirectory $Dir -Version '0.1.0' -Key $renKey -KeyId 'ren-key' -Now ([DateTimeOffset]::UtcNow.AddDays(-8))
+            $dummyPlan = @{ sourceSha = $SourceSha; version = '0.1.0'; tag = 'v0.1.0'; lastSourceSha = ''; lastTag = '' }
+            New-ReleaseProvenance -Plan $dummyPlan -ReleaseDirectory $Dir -CiRunId $CiId -VerificationRunId $VerId -Qualification $QualSummary
+            $prov = Get-Content (Join-Path $Dir 'release-provenance.json') -Raw | ConvertFrom-Json
+            $assets = @(Get-ReleaseInventory $Dir | ForEach-Object { @{ name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 } })
+            $rel = @{ id = 100; tag_name = 'v0.1.0'; assets = $assets }
+            return @{ product = $prov; productRelease = $rel; publication = $prov; publicationRelease = $rel }
+        }
+
+        $postQualSummary = [ordered]@{
+            qualification = $qualP.qualificationRecord; candidate = $revP; ciRunId = 420; ciRunAttempt = 2
+            validationRunId = 900; validationRunAttempt = 1
+            qualificationPath = $qualP.qualificationPath; qualificationCommit = $qualP.qualificationCommit
+            qualificationPayloadSha256 = $qualP.qualificationRecord.evidenceDigests.qualificationPayloadSha256
+        }
+        $postState = Populate-ReleaseDir -Dir $origPostDir -SourceSha $revP -QualSummary $postQualSummary -CiId 420 -VerId 900
+        $histStateRel = Populate-ReleaseDir -Dir $origHistDir -SourceSha $revH -QualSummary $null -CiId 42 -VerId 43
+        $dueAuth = @{ expiresAt = [DateTimeOffset]::UtcNow.AddDays(6).ToString('O') }
+
+        # Post-cutover renewal plan + artifacts carry truthful main-validation originalQualification (never upstreamQualification).
+        $postPlan = Get-MetadataRenewalPlan -State $postState -Authorization $dueAuth -ControllerRevision $revC -RunId 501 -Attempt 1 -OriginalQualification $verifiedPost
+        Assert ($postPlan.publish -and $postPlan.version -ceq '0.1.0' -and $postPlan.sourceSha -ceq $revP -and $postPlan.controllerSha -ceq $revC -and
+            $postPlan.originalQualification.source -ceq 'main-validation' -and $postPlan.originalQualification.validationRunId -eq 900) `
+            'Post-cutover renewal plan must separate controllerSha from product sourceSha and bind originalQualification.'
+        New-MetadataRenewalArtifacts -OriginalDirectory $origPostDir -Destination $outPostDir -Plan $postPlan -Key $renKey -KeyId 'ren-key' `
+            -VerificationRunId 501 -ControllerCiRunId 777
+        $postRenProv = Get-Content (Join-Path $outPostDir 'release-provenance.json') -Raw | ConvertFrom-Json
+        Assert ($postRenProv.kind -ceq 'metadata-renewal' -and $postRenProv.version -ceq '0.1.0' -and
+            !($postRenProv.PSObject.Properties.Name -ccontains 'upstreamQualification') -and
+            $postRenProv.originalQualification.source -ceq 'main-validation' -and
+            $postRenProv.originalQualification.durableHistoryBranch -ceq 'ci-health-data' -and
+            $postRenProv.originalQualification.qualificationCommit -ceq $qualP.qualificationCommit -and
+            $postRenProv.originalQualification.validationRunId -eq 900 -and
+            $postRenProv.verificationRunId -eq 501) `
+            'Post-cutover renewed provenance must truthfully preserve durable original Main validation qualification separately from renewal run ID.'
+
+        # Pre-cutover historical renewal artifacts record historical-pre-cutover-release WITHOUT relabelling as Main validation!
+        $histPlan = Get-MetadataRenewalPlan -State $histStateRel -Authorization $dueAuth -ControllerRevision $revC -RunId 502 -Attempt 1 -OriginalQualification $verifiedHist
+        New-MetadataRenewalArtifacts -OriginalDirectory $origHistDir -Destination $outHistDir -Plan $histPlan -Key $renKey -KeyId 'ren-key' `
+            -VerificationRunId 502 -ControllerCiRunId 777
+        $histRenProv = Get-Content (Join-Path $outHistDir 'release-provenance.json') -Raw | ConvertFrom-Json
+        Assert ($histRenProv.kind -ceq 'metadata-renewal' -and $histRenProv.version -ceq '0.1.0' -and
+            $histRenProv.originalQualification.source -ceq 'historical-pre-cutover-release' -and
+            !$histRenProv.originalQualification.relabeledAsMainValidation -and
+            $histRenProv.originalQualification.originalVerificationRunId -eq 43 -and
+            $histRenProv.originalQualification.originalVerificationWorkflowPath -ceq '.github/workflows/release.yml') `
+            'Historical pre-cutover renewal provenance must retain its actual original qualification source without relabelling as Main validation.'
+
+        # Changed application binary in either original download or renewal directory MUST fail closed!
+        $origNupkg = Join-Path $origPostDir 'geevensingh.OrgExplorer-0.1.0-full.nupkg'
+        $savedBytes = [IO.File]::ReadAllBytes($origNupkg)
+        [IO.File]::WriteAllBytes($origNupkg, [Text.Encoding]::UTF8.GetBytes('changed binary'))
+        $changedErr = $null
+        try {
+            New-MetadataRenewalArtifacts -OriginalDirectory $origPostDir -Destination (Join-Path $renWork 'out-changed') -Plan $postPlan -Key $renKey -KeyId 'ren-key' `
+                -VerificationRunId 501 -ControllerCiRunId 777
+        } catch { $changedErr = $_.Exception.Message }
+        [IO.File]::WriteAllBytes($origNupkg, $savedBytes)
+        Assert ($changedErr -and $changedErr -match 'changed binaries|authoritative main-push qualification|byte-identical') `
+            "Changed original binary must be rejected for metadata-only renewal: $changedErr"
+
+        $outNupkg = Join-Path $outPostDir 'geevensingh.OrgExplorer-0.1.0-full.nupkg'
+        [IO.File]::WriteAllBytes($outNupkg, [Text.Encoding]::UTF8.GetBytes('changed renewal binary'))
+        Rejects { Assert-RenewalArtifacts -OriginalDirectory $origPostDir -RenewalDirectory $outPostDir -Plan $postPlan -Key $renKey -KeyId 'ren-key' } 'changed full package binary in renewal directory'
+        [IO.File]::WriteAllBytes($outNupkg, $savedBytes)
+
+        # Tampered originalQualification (relabelling historical as main-validation, or missing originalQualification) MUST fail closed!
+        $planNoQual = [ordered]@{}
+        foreach ($k in $postPlan.Keys) { $planNoQual[$k] = $postPlan[$k] }
+        $planNoQual.Remove('originalQualification')
+        Rejects { New-MetadataRenewalArtifacts -OriginalDirectory $origPostDir -Destination (Join-Path $renWork 'out-noqual') -Plan $planNoQual -Key $renKey -KeyId 'ren-key' -VerificationRunId 501 -ControllerCiRunId 777 } 'renewal without originalQualification'
+        $tamperedHist = $histRenProv | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+        $tamperedHist.originalQualification.source = 'main-validation'
+        $tamperedHist | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $outHistDir 'release-provenance.json') -Encoding utf8NoBOM
+        Rejects { Assert-RenewalArtifacts -OriginalDirectory $origHistDir -RenewalDirectory $outHistDir -Plan $histPlan -Key $renKey -KeyId 'ren-key' } 'historical renewal relabelled as main-validation'
+
+        # Diagnostic rehearsal qualification is ONLY allowed with -AllowDiagnosticRehearsal and NEVER in production Publish-MetadataRenewal!
+        $diagOrigQual = [ordered]@{
+            source = 'diagnostic-rehearsal'; relabeledAsMainValidation = $false
+            authoritative = $false; productionQualified = $false; referenceEligible = $false
+            recordType = 'diagnostic-validation'; authority = 'diagnostic-manual'
+            workflowPath = '.github/workflows/main-validation.yml'
+            validationRunId = 900; validationRunAttempt = 1; cohortId = $qualP.qualificationRecord.cohort.cohortId
+            qualificationPayloadSha256 = $qualP.qualificationRecord.evidenceDigests.qualificationPayloadSha256
+        }
+        Rejects { $null = Get-MetadataRenewalPlan -State $postState -Authorization $dueAuth -ControllerRevision $revC -RunId 503 -Attempt 1 -OriginalQualification $diagOrigQual } 'diagnostic-rehearsal plan without -AllowDiagnosticRehearsal'
+        $diagPlan = Get-MetadataRenewalPlan -State $postState -Authorization $dueAuth -ControllerRevision $revC -RunId 503 -Attempt 1 -OriginalQualification $diagOrigQual -AllowDiagnosticRehearsal
+        New-MetadataRenewalArtifacts -OriginalDirectory $origPostDir -Destination $outDiagDir -Plan $diagPlan -Key $renKey -KeyId 'ren-key' `
+            -VerificationRunId 503 -ControllerCiRunId 777 -AllowDiagnosticRehearsal
+        Rejects { Assert-RenewalArtifacts -OriginalDirectory $origPostDir -RenewalDirectory $outDiagDir -Plan $diagPlan -Key $renKey -KeyId 'ren-key' } 'diagnostic-rehearsal renewal accepted as production renewal'
+        Rejects { Publish-MetadataRenewal -Plan $diagPlan -OriginalDirectory $origPostDir -RenewalDirectory $outDiagDir -ControllerCiRunId 777 -Key $renKey -KeyId 'ren-key' } 'diagnostic-rehearsal renewal published to production'
+    } finally { $renKey.Dispose() }
+} finally {
+    if (Test-Path -LiteralPath $qualFixture) { Remove-Item -LiteralPath $qualFixture -Recurse -Force }
+}
 Write-Host "PASS: $checks metadata renewal checks."

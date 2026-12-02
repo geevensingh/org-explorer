@@ -17,10 +17,20 @@ on:
         default: false
         type: boolean
       run_release_verification:
-        description: Rehearse a product release with test keys; never publish
+        description: Rehearse a product release with test keys using matching diagnostic Main validation; never publish
         required: false
         default: false
         type: boolean
+      diagnostic_validation_run_id:
+        description: Completed passing diagnostic Main validation run ID required when run_release_verification is true
+        required: false
+        default: ''
+        type: string
+      diagnostic_validation_run_attempt:
+        description: Completed passing diagnostic Main validation run attempt for release rehearsal (default 1)
+        required: false
+        default: '1'
+        type: string
 
 permissions:
   contents: read
@@ -246,11 +256,11 @@ jobs:
     permissions:
       contents: read
       actions: read
-      id-token: write
-      attestations: write
     uses: ./.github/workflows/release-verification.yml
     with:
       revision: ${{ github.sha }}
+      diagnostic_validation_run_id: ${{ inputs.diagnostic_validation_run_id }}
+      diagnostic_validation_run_attempt: ${{ inputs.diagnostic_validation_run_attempt }}
 
   core-capacity:
     name: Nonaccepting core capacity calibration (${{ matrix.sample }})

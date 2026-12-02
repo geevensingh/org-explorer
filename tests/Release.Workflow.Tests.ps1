@@ -23,9 +23,9 @@ if ($release -match '(?m)^  scale:' -or $release.Contains('needs: [plan, scale]'
 $productReleaseBlock = [regex]::Match($release, '(?ms)^  plan:.*?(?=^  renewal-plan:|\z)').Value
 if (!$productReleaseBlock) { throw 'Could not isolate Product release jobs block in release.yml.' }
 foreach ($forbidden in @('scale-verification.yml', 'actions/download-artifact', 'non-ui-performance', 'ui-scale',
-    'Run-Performance', 'Run-UiScale', 'Assert-UiScaleUnion', 'release-gates')) {
-    if ($productReleaseBlock.Contains($forbidden)) {
-        throw "Product release jobs must not invoke scale verification or consume release-own-run scale artifacts: $forbidden"
+    'Run-Performance', 'Run-UiScale', 'Assert-UiScaleUnion', 'release-gates', 'renewal-scale')) {
+    if ($release.Contains($forbidden)) {
+        throw "release.yml (Product release and scheduled metadata renewal) must run zero scale/performance suites and download zero scale artifacts: $forbidden"
     }
 }
 if ($release -match '(?m)^  (pull_request|push|workflow_dispatch):' -or
@@ -37,25 +37,64 @@ foreach ($forbidden in @('Assert-ReleaseVerification', 'GatesDirectory', 'non-ui
         throw "Invoke-Release.ps1 must drop release-own-run scale artifact and CI-only tip assumptions: $forbidden"
     }
 }
+$invokeRenewal = Get-Content "$root\eng\Invoke-MetadataRenewal.ps1" -Raw
+foreach ($forbidden in @('Assert-ReleaseVerification', 'GatesDirectory', 'non-ui-performance', 'ui-scale')) {
+    if ($invokeRenewal.Contains($forbidden)) {
+        throw "Invoke-MetadataRenewal.ps1 must not invoke scale verification or consume release-gates artifacts: $forbidden"
+    }
+}
+$renewalContext = Get-Content "$root\eng\MetadataRenewalContext.ps1" -Raw
+foreach ($forbidden in @('Scale_fixtures_opt_out_of_production_updates', 'checkOnStartup = false')) {
+    if ($renewalContext.Contains($forbidden)) {
+        throw "MetadataRenewalContext.ps1 must drop obsolete scale production-update opt-out checks now that renewal runs zero scale suites: $forbidden"
+    }
+}
 
 $ci = Get-Content "$root\.github\workflows\ci.yml" -Raw
 if (!$ci.Contains('inputs.run_scale_verification && !inputs.run_release_verification')) {
     throw 'Selecting both manual verification options must run scale only through release verification, without duplicate artifact names.'
 }
 if ($ci -notmatch '(?s)run_release_verification:\s+description:[^\r\n]+\s+required: false\s+default: false\s+type: boolean' -or
+    !$ci.Contains('diagnostic_validation_run_id:') -or !$ci.Contains('diagnostic_validation_run_attempt:') -or
     !$ci.Contains('github.event_name == ''workflow_dispatch'' && !inputs.core_capacity_diagnostic && inputs.run_release_verification') -or
-    !$ci.Contains('uses: ./.github/workflows/release-verification.yml')) { throw 'PR-safe release verification must be a default-off manual bridge.' }
+    !$ci.Contains('uses: ./.github/workflows/release-verification.yml') -or
+    !$ci.Contains('diagnostic_validation_run_id: ${{ inputs.diagnostic_validation_run_id }}') -or
+    !$ci.Contains('diagnostic_validation_run_attempt: ${{ inputs.diagnostic_validation_run_attempt }}')) {
+    throw 'PR-safe release verification must be a default-off manual bridge forwarding diagnostic Main validation run/attempt inputs.'
+}
+$ciRehearsalJob = [regex]::Match($ci, '(?ms)^  release-verification:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+if ($ciRehearsalJob -match 'id-token:\s*write|attestations:\s*write|contents:\s*write|scale-verification\.yml') {
+    throw 'Manual release rehearsal bridge must not acquire write/attestation permissions or invoke scale-verification.yml.'
+}
 $verification = Get-Content "$root\.github\workflows\release-verification.yml" -Raw
-foreach ($required in @('workflow_call:', 'uses: ./.github/workflows/scale-verification.yml', 'revision: ${{ inputs.revision }}',
-    'needs.scale.result == ''success''', 'Test-ReleaseCandidate.ps1', 'actions/download-artifact@v4',
-    'non-ui-performance-${{ inputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}',
-    'ui-scale-${{ inputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}')) {
-    if (!$verification.Contains($required)) { throw "Fresh hosted verification contract missing: $required" }
+foreach ($required in @('workflow_call:', 'revision:', 'diagnostic_validation_run_id:', 'diagnostic_validation_run_attempt:',
+    'Test-ReleaseCandidate.ps1', '-DiagnosticValidationRunId', '-DiagnosticValidationRunAttempt')) {
+    if (!$verification.Contains($required)) { throw "Diagnostic release rehearsal workflow contract missing: $required" }
+}
+foreach ($forbidden in @('scale-verification.yml', 'actions/download-artifact', 'non-ui-performance', 'ui-scale',
+    'needs: scale', 'needs.scale.result', 'Run-Performance', 'Run-UiScale', 'Assert-UiScaleUnion', 'release-gates')) {
+    if ($verification.Contains($forbidden)) {
+        throw "release-verification.yml must run zero scale/performance suites and download zero release-run scale artifacts: $forbidden"
+    }
+}
+if ($verification -match '(?m)^  scale:') {
+    throw 'release-verification.yml must not declare a scale job.'
 }
 if ($verification -match 'contents: write|secrets\.|Invoke-Release\.ps1 -Mode Publish') { throw 'Candidate verification must not acquire production secrets/publication permissions.' }
-foreach ($required in @('schedule:', "cron: '17 9 * * *'", 'renewal-plan:', 'renewal-scale:', 'renew-metadata:',
-    'revision: ${{ needs.renewal-plan.outputs.product-revision }}', 'needs: [renewal-plan, renewal-scale]',
-    'needs.renewal-scale.result == ''success''', 'Invoke-MetadataRenewal.ps1 -Mode Plan', 'Invoke-MetadataRenewal.ps1 -Mode Publish')) {
+$testCandidate = Get-Content "$root\eng\Test-ReleaseCandidate.ps1" -Raw
+foreach ($forbidden in @('Assert-ReleaseVerification', 'GatesDirectory', 'non-ui-performance', 'ui-scale')) {
+    if ($testCandidate.Contains($forbidden)) {
+        throw "Test-ReleaseCandidate.ps1 must consume unified diagnostic Main validation rather than legacy scale gates: $forbidden"
+    }
+}
+foreach ($required in @('Assert-ReleaseRehearsalQualification', 'AllowDiagnosticRehearsal', 'ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', 'scaleExecutedInRehearsal')) {
+    if (!$testCandidate.Contains($required)) {
+        throw "Test-ReleaseCandidate.ps1 missing rehearsal isolation/diagnostic contract: $required"
+    }
+}
+foreach ($required in @('schedule:', "cron: '17 9 * * *'", 'renewal-plan:', 'renew-metadata:',
+    'needs: [renewal-plan]', "needs.renewal-plan.result == 'success' && needs.renewal-plan.outputs.renew == 'true'",
+    'Invoke-MetadataRenewal.ps1 -Mode Plan', 'Invoke-MetadataRenewal.ps1 -Mode Publish')) {
     if (!$release.Contains($required)) { throw "Automatic immutable metadata renewal contract missing: $required" }
 }
 if (!$verification.Contains('.\tests\Release.Renewal.Tests.ps1') -or !$verification.Contains('ephemeral-renewal-manifest.json')) {
@@ -74,14 +113,18 @@ New-Item -ItemType Directory -Path "$repo\src\OrgExplorer.Desktop" -Force | Out-
 & git init --bare --quiet -b main $remA
 & git init --bare --quiet -b main $remD
 $savedEnv = @{}
-foreach ($name in @('GITHUB_EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REF', 'GITHUB_EVENT_PATH', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY', 'GITHUB_WORKFLOW_SHA')) {
+foreach ($name in @('GITHUB_EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REF', 'GITHUB_EVENT_PATH', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY', 'GITHUB_WORKFLOW_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')) {
     $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name)
 }
+$renTrustKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
 try {
     Write-TwoTierSourcePolicies $repo
     '**/.artifacts/' | Set-Content "$repo\.gitignore" -Encoding utf8NoBOM
     '<Project><PropertyGroup><Version>0.1.0</Version></PropertyGroup></Project>' |
         Set-Content "$repo\src\OrgExplorer.Desktop\OrgExplorer.Desktop.csproj"
+    @{ schemaVersion = 1; manifestUrl = 'https://github.com/geevensingh/org-explorer/releases/latest/download/org-explorer-update.win-x64.json'
+       keys = @(@{ keyId = 'wf-ren-key'; algorithm = 'ES256'; publicKey = [Convert]::ToBase64String($renTrustKey.ExportSubjectPublicKeyInfo()) }) } |
+        ConvertTo-Json -Depth 5 | Set-Content "$repo\src\OrgExplorer.Desktop\update-trust.json" -Encoding utf8NoBOM
     & git -C $repo add --all
     & git -C $repo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Released baseline L'
     $revL = (& git -C $repo rev-parse HEAD).Trim()
@@ -151,6 +194,11 @@ try {
             }
         }
         switch -Regex ($ep) {
+            '/actions/runs/777$' { $fx.scheduleRun | ConvertTo-Json -Depth 10 -Compress; return }
+            '/actions/runs/778$' { $fx.controllerCiRun | ConvertTo-Json -Depth 10 -Compress; return }
+            '/actions/runs/778/jobs\?per_page=100$' { ConvertTo-Json -InputObject @(@{ jobs = $fx.controllerCiJobs }) -Depth 10 -Compress; return }
+            '/actions/workflows/ci\.yml/runs\?' { @{ workflow_runs = @($fx.controllerCiRun) } | ConvertTo-Json -Depth 10 -Compress; return }
+            '/releases/latest$' { $fx.latestRelease | ConvertTo-Json -Depth 10 -Compress; return }
             '/git/ref/heads/main$' { @{ object = @{ sha = $fx.liveMain } } | ConvertTo-Json -Compress; return }
             '/git/trees/[0-9a-f]{40}\?recursive=1$' { @{ truncated = $false; tree = @() } | ConvertTo-Json -Compress; return }
             '/git/matching-refs/tags/v$' { ConvertTo-Json -InputObject @(@(@{ ref = 'refs/tags/v0.1.0' })) -Depth 5 -Compress; return }
@@ -245,7 +293,109 @@ try {
         & "$root\eng\Invoke-Release.ps1" -Mode Publish -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 -ExpectedVersion '0.1.1' -RepositoryRoot $repo -HistoryRemote $remA -AllowLocalFixture
     } catch { $headMismatchRejected = $true }
     if (!$headMismatchRejected) { throw 'Invoke-Release Publish accepted checkout HEAD differing from exact qualified candidate.' }
+
+    # 5. End-to-end Invoke-MetadataRenewal.ps1 Plan: trusted scheduled main controller ($revB) renews older post-cutover product ($revA) using durable ci-health-data offline without touching Actions artifacts!
+    $renPkgDir = Join-Path $work 'ren-pkg'
+    New-Item -ItemType Directory -Path $renPkgDir -Force | Out-Null
+    foreach ($fn in @('geevensingh.OrgExplorer-win-Setup.exe', 'geevensingh.OrgExplorer-0.1.0-full.nupkg', 'geevensingh.OrgExplorer-win-Portable.zip')) {
+        [IO.File]::WriteAllBytes((Join-Path $renPkgDir $fn), [Text.Encoding]::UTF8.GetBytes('abc'))
+    }
+    $rPkg = Get-Item (Join-Path $renPkgDir 'geevensingh.OrgExplorer-0.1.0-full.nupkg')
+    $rSha256 = (Get-FileHash $rPkg.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $rSha1 = (Get-FileHash $rPkg.FullName -Algorithm SHA1).Hash
+    @{ Assets = @(@{ PackageId = 'geevensingh.OrgExplorer'; Version = '0.1.0'; Type = 'Full'; FileName = $rPkg.Name; SHA1 = $rSha1; SHA256 = $rSha256; Size = $rPkg.Length }) } |
+        ConvertTo-Json -Depth 5 | Set-Content (Join-Path $renPkgDir 'releases.win.json') -Encoding utf8NoBOM
+    @(
+        @{ Type = 'Installer'; RelativeFileName = 'geevensingh.OrgExplorer-win-Setup.exe' },
+        @{ Type = 'Full'; RelativeFileName = $rPkg.Name },
+        @{ Type = 'Portable'; RelativeFileName = 'geevensingh.OrgExplorer-win-Portable.zip' }
+    ) | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $renPkgDir 'assets.win.json') -Encoding utf8NoBOM
+    "$rSha1 $($rPkg.Name) $($rPkg.Length)" | Set-Content (Join-Path $renPkgDir 'RELEASES') -Encoding utf8NoBOM
+    @{ schemaVersion = 1; appId = 'geevensingh.OrgExplorer'; version = '0.1.0'; platform = 'win-x64'; channel = 'win'
+       artifacts = @(Get-ReleaseInventory $renPkgDir) } |
+        ConvertTo-Json -Depth 6 | Set-Content (Join-Path $renPkgDir 'package-metadata.json') -Encoding utf8NoBOM
+    $null = New-SignedReleaseManifest -ReleaseDirectory $renPkgDir -Version '0.1.0' -Key $renTrustKey -KeyId 'wf-ren-key' -Now ([DateTimeOffset]::UtcNow.AddDays(-8))
+    $renProdPlan = @{ sourceSha = $revA; version = '0.1.0'; tag = 'v0.1.0'; lastSourceSha = ''; lastTag = '' }
+    $renProdQual = [ordered]@{
+        qualification = $qualA.qualificationRecord; candidate = $revA; ciRunId = 420; ciRunAttempt = 2
+        validationRunId = 900; validationRunAttempt = 1; qualificationPath = $qualA.qualificationPath
+        qualificationCommit = $qualA.qualificationCommit; qualificationPayloadSha256 = $qualA.qualificationRecord.evidenceDigests.qualificationPayloadSha256
+    }
+    New-ReleaseProvenance -Plan $renProdPlan -ReleaseDirectory $renPkgDir -CiRunId 420 -VerificationRunId 900 -Qualification $renProdQual
+    $renProdAssets = @(Get-ReleaseInventory $renPkgDir | ForEach-Object {
+        @{ id = if ($_.fileName -ceq 'release-provenance.json') { 71 } elseif ($_.fileName -ceq 'org-explorer-update.win-x64.json') { 72 } else { 73 }
+           name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
+    })
+    $renProdRel = @{ id = 70; draft = $false; prerelease = $false; published_at = '2026-11-01T00:00:00Z'; tag_name = 'v0.1.0'; assets = $renProdAssets }
+    $global:ReleaseWorkflowFixture.publishedReleases = @($renProdRel)
+    $global:ReleaseWorkflowFixture.latestRelease = $renProdRel
+    $global:ReleaseWorkflowFixture.provByAssetId['71'] = Get-Content (Join-Path $renPkgDir 'release-provenance.json') -Raw
+    $global:ReleaseWorkflowFixture.provByAssetId['72'] = Get-Content (Join-Path $renPkgDir 'org-explorer-update.win-x64.json') -Raw
+    $global:ReleaseWorkflowFixture.tagTargets['v0.1.0'] = $revA
+    $global:ReleaseWorkflowFixture.scheduleRun = @{
+        id = 777; event = 'schedule'; path = '.github/workflows/release.yml'; head_sha = $revB
+        head_branch = 'main'; status = 'completed'; conclusion = 'success'; created_at = [DateTimeOffset]::UtcNow.ToString('O')
+        head_repository = @{ full_name = 'geevensingh/org-explorer' }
+    }
+    $global:ReleaseWorkflowFixture.controllerCiRun = @{
+        id = 778; event = 'push'; path = '.github/workflows/ci.yml'; head_sha = $revB
+        head_branch = 'main'; status = 'completed'; conclusion = 'success'
+        head_repository = @{ full_name = 'geevensingh/org-explorer' }
+    }
+    $global:ReleaseWorkflowFixture.controllerCiJobs = @(
+        'Core and view models', 'Real filesystem persistence',
+        'Actual Windows desktop smoke (people)', 'Actual Windows desktop smoke (workspace)',
+        'High-resolution Windows smoke (reading)', 'High-resolution Windows smoke (context)', 'CI'
+    ) | ForEach-Object { @{ name = $_; status = 'completed'; conclusion = 'success' } }
+    # Remove original product run 420 & 900 from live API so any attempt to hit original product Actions runs/artifacts FAILS!
+    $global:ReleaseWorkflowFixture.stateMap.Remove(900)
+
+    $outRen = Join-Path $work 'out-ren.txt'
+    $env:GITHUB_EVENT_NAME = 'schedule'
+    $env:GITHUB_REPOSITORY = 'geevensingh/org-explorer'
+    $env:GITHUB_REF = 'refs/heads/main'
+    $env:GITHUB_RUN_ID = '777'
+    $env:GITHUB_RUN_ATTEMPT = '1'
+    $env:GITHUB_OUTPUT = $outRen
+    & "$root\eng\Invoke-MetadataRenewal.ps1" -Mode Plan -ControllerRevision $revB -RepositoryRoot $repo -HistoryRemote $remA -AllowLocalFixture
+    $outRenText = Get-Content -LiteralPath $outRen -Raw
+    if (!$outRenText.Contains('renew=true') -or !$outRenText.Contains("product-revision=$revA") -or
+        !$outRenText.Contains('previous-publication=v0.1.0') -or !$outRenText.Contains('qualification-source=main-validation')) {
+        throw "Invoke-MetadataRenewal Plan failed to authenticate post-cutover durable renewal offline.`nOutputs:`n$outRenText"
+    }
+    # Reject non-schedule trigger on Invoke-MetadataRenewal.ps1!
+    $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+    $nonSchedRejected = $false
+    try {
+        & "$root\eng\Invoke-MetadataRenewal.ps1" -Mode Plan -ControllerRevision $revB -RepositoryRoot $repo -HistoryRemote $remA -AllowLocalFixture
+    } catch { $nonSchedRejected = $true }
+    if (!$nonSchedRejected) { throw 'Invoke-MetadataRenewal accepted non-schedule trigger.' }
+
+    # 6. End-to-end Test-ReleaseCandidate.ps1 fail-closed boundary checks (before any packaging runs):
+    # (a) Missing diagnostic validation run ID fails closed.
+    $missingDiagRejected = $false
+    try {
+        & "$root\eng\Test-ReleaseCandidate.ps1" -Candidate $revB -DiagnosticValidationRunId '' -RepositoryRoot $repo -AllowLocalFixture
+    } catch { $missingDiagRejected = $true }
+    if (!$missingDiagRejected) { throw 'Test-ReleaseCandidate accepted missing DiagnosticValidationRunId.' }
+    # (b) Failed/unmatched diagnostic validation run fails closed.
+    $failedDiagRejected = $false
+    try {
+        & "$root\eng\Test-ReleaseCandidate.ps1" -Candidate $revB -DiagnosticValidationRunId '999' -DiagnosticValidationRunAttempt '1' -RepositoryRoot $repo -AllowLocalFixture
+    } catch { $failedDiagRejected = $true }
+    if (!$failedDiagRejected) { throw 'Test-ReleaseCandidate accepted unmatched/non-diagnostic validation run.' }
+    # (c) Production signing secret present in environment fails closed!
+    $savedSecret = [Environment]::GetEnvironmentVariable('ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8')
+    try {
+        $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 = 'simulated-production-secret-must-never-exist-in-rehearsal'
+        $secretRejected = $false
+        try {
+            & "$root\eng\Test-ReleaseCandidate.ps1" -Candidate $revB -DiagnosticValidationRunId '999' -DiagnosticValidationRunAttempt '1' -RepositoryRoot $repo -AllowLocalFixture
+        } catch { $secretRejected = ($_.Exception.Message -match 'production signing secret|isolated') }
+        if (!$secretRejected) { throw 'Test-ReleaseCandidate did not fail closed when production signing secret was present.' }
+    } finally { [Environment]::SetEnvironmentVariable('ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', $savedSecret) }
 } finally {
+    if ($renTrustKey) { $renTrustKey.Dispose() }
     if (Test-Path Function:\gh) { Remove-Item Function:\gh }
     Remove-Variable -Name ReleaseWorkflowFixture -Scope Global -ErrorAction SilentlyContinue
     foreach ($name in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnv[$name]) }

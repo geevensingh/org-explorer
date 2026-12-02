@@ -6,6 +6,370 @@ if (!(Get-Command Assert-MainQualificationProof -ErrorAction SilentlyContinue)) 
     . "$PSScriptRoot\MainValidation.ps1"
 }
 
+function Test-ReleaseProperty($Object, [string]$Name) {
+    if ($null -eq $Object) { return $false }
+    if ($Object -is [Collections.IDictionary]) { return $Object.Contains($Name) }
+    return ($Object.PSObject.Properties.Name -ccontains $Name)
+}
+
+function Resolve-ReleaseGitDirectory([string]$GitDirectory, [string]$SourceDirectory) {
+    if ($GitDirectory) { return $GitDirectory }
+    if (!$SourceDirectory) { return $null }
+    $dotGit = Join-Path $SourceDirectory '.git'
+    if (Test-Path -LiteralPath $dotGit -PathType Container) { return $dotGit }
+    $resolved = (& git -C $SourceDirectory rev-parse --absolute-git-dir 2>$null)
+    if ($LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($resolved)) { return $resolved.Trim() }
+    return $null
+}
+
+function Assert-RenewalOriginalQualification {
+    param(
+        [Parameter(Mandatory)]$Product,
+        [string]$Repository = $ReleaseRepository,
+        [string]$GitDirectory,
+        [string]$SourceDirectory,
+        [Collections.IDictionary]$History,
+        [string]$HistoryRemote = "https://github.com/$ReleaseRepository.git",
+        [string]$HistoryDirectory,
+        [switch]$AllowLocalFixture,
+        [scriptblock]$ReadApi
+    )
+    if ($Repository -cne $ReleaseRepository) {
+        throw "Metadata renewal original qualification requires repository $Repository to match $ReleaseRepository."
+    }
+    if ($null -eq $Product -or
+        !(Test-ReleaseProperty $Product 'sourceSha') -or $Product.sourceSha -cnotmatch '^[0-9a-f]{40}\z' -or
+        !(Test-ReleaseProperty $Product 'version') -or !(Test-ReleaseProperty $Product 'tag') -or
+        $Product.tag -cne "v$($Product.version)" -or
+        !(Test-ReleaseProperty $Product 'ciRunId') -or [long]$Product.ciRunId -le 0 -or
+        !(Test-ReleaseProperty $Product 'verificationRunId') -or [long]$Product.verificationRunId -le 0) {
+        throw 'Original product release provenance is missing required identity or execution fields for metadata renewal.'
+    }
+    Assert-ReleaseVersion $Product.version
+    if ((Test-ReleaseProperty $Product 'kind') -and $Product.kind -cne 'product-release') {
+        throw "Metadata renewal original qualification requires a product-release record, not '$($Product.kind)'."
+    }
+
+    $resolvedGitDir = Resolve-ReleaseGitDirectory -GitDirectory $GitDirectory -SourceDirectory $SourceDirectory
+    $hasUpstream = Test-ReleaseProperty $Product 'upstreamQualification'
+
+    if ($hasUpstream) {
+        Assert-ReleaseUpstreamQualificationProvenance $Product
+        $uq = $Product.upstreamQualification
+        if ($uq.source -cne 'main-validation' -or $uq.recordType -cne 'main-qualification' -or
+            $uq.authority -cne 'trusted-main-push') {
+            throw 'Post-cutover metadata renewal requires authoritative main-validation original qualification.'
+        }
+        $ownedHistoryDir = $null
+        try {
+            if ($null -eq $History) {
+                $targetDir = if ($HistoryDirectory) {
+                    $HistoryDirectory
+                } else {
+                    $ownedHistoryDir = Join-Path (Split-Path $PSScriptRoot -Parent) ('.artifacts\rnq-' + [guid]::NewGuid().ToString('N').Substring(0, 10))
+                    $ownedHistoryDir
+                }
+                $History = Open-HealthHistory $targetDir $HistoryRemote -AllowLocalFixture:$AllowLocalFixture -RecordTypes (Get-LaneHealthRecordTypes)
+            }
+
+            $proofArgs = @{
+                ExpectedRevision = [string]$Product.sourceSha
+                History = $History
+                ValidationRunId = [long]$uq.validationRunId
+                ValidationRunAttempt = [int]$uq.validationRunAttempt
+                Repository = $Repository
+                OfflineHistoryOnly = $true
+            }
+            if ($resolvedGitDir) { $proofArgs.GitDirectory = $resolvedGitDir }
+            elseif ($SourceDirectory) { $proofArgs.SourceDirectory = $SourceDirectory }
+            elseif ($ReadApi) { $proofArgs.ReadApi = $ReadApi }
+
+            $proof = Assert-MainQualificationProof @proofArgs
+
+            if (!$proof -or $proof.recordType -cne 'main-qualification' -or
+                $proof.authority -cne 'trusted-main-push' -or
+                $proof.authoritative -isnot [bool] -or !$proof.authoritative -or
+                $proof.productionQualified -isnot [bool] -or !$proof.productionQualified -or
+                $proof.verdict -cne 'qualified' -or
+                $null -eq $proof.lowerTierCi -or
+                $proof.lowerTierCi.contractVersion -cne 'ci-two-tier-v2' -or
+                !$proof.lowerTierCi.accepted -or
+                $proof.higherTierGraph.outcome -cne 'success' -or
+                $proof.higherTierGraph.countedAsCohortSample -or
+                $proof.cohort.validation -cne 'success' -or
+                $proof.cohort.richScaleAcceptance -cne 'complete' -or
+                $proof.cohort.blocking) {
+                throw 'Durable ci-health-data record did not satisfy authoritative post-cutover original qualification.'
+            }
+
+            $qualPath = Get-MainQualificationPath $proof
+            if ($qualPath -cne $uq.qualificationPath -or
+                $proof.evidenceDigests.qualificationPayloadSha256 -cne $uq.qualificationPayloadSha256 -or
+                [long]$proof.lowerTierCi.runId -ne [long]$uq.ciRunId -or
+                [long]$proof.lowerTierCi.runId -ne [long]$Product.ciRunId -or
+                [int]$proof.lowerTierCi.consumingAttempt -ne [int]$uq.ciRunAttempt -or
+                [long]$proof.higherTierValidation.runId -ne [long]$uq.validationRunId -or
+                [long]$proof.higherTierValidation.runId -ne [long]$Product.verificationRunId -or
+                [int]$proof.higherTierValidation.runAttempt -ne [int]$uq.validationRunAttempt -or
+                $proof.higherTierGraph.selectionId -cne $uq.higherTierGraphSelectionId -or
+                [long]$proof.higherTierGraph.jobId -ne [long]$uq.higherTierGraphJobId -or
+                $proof.cohort.cohortId -cne $uq.cohortId -or
+                [int]$proof.cohort.sampleCount -ne [int]$uq.cohortSampleCount -or
+                [bool]$proof.cohort.extended -ne [bool]$uq.cohortExtended -or
+                $proof.cohort.timingHealth -cne $uq.cohortTimingHealth -or
+                $proof.cohort.comparisonState -cne $uq.cohortComparisonState -or
+                $proof.cohort.recordPath -cne $uq.cohortRecordPath -or
+                $proof.cohort.recordCommit -cne $uq.cohortRecordCommit -or
+                $proof.cohort.recordSha256 -cne $uq.cohortRecordSha256) {
+                throw 'Published upstreamQualification provenance disagrees with the durable authenticated ci-health-data record.'
+            }
+
+            $null = Invoke-HealthGit $History.directory @('merge-base', '--is-ancestor', $uq.qualificationCommit, $History.tip)
+            $savedBlob = (Invoke-HealthGit $History.directory @('rev-parse', "$($uq.qualificationCommit):$qualPath")).Trim()
+            $currentBlob = (Invoke-HealthGit $History.directory @('rev-parse', "$($History.tip):$qualPath")).Trim()
+            if ($savedBlob -cne $currentBlob) {
+                throw 'Durable ci-health-data qualification record changed after original product publication.'
+            }
+
+            return [ordered]@{
+                source = 'main-validation'
+                relabeledAsMainValidation = $false
+                authoritative = $true
+                productionQualified = $true
+                durableHistoryUsed = $true
+                qualificationVersion = $proof.qualificationVersion
+                recordType = $proof.recordType
+                authority = $proof.authority
+                workflowPath = $proof.higherTierValidation.workflowPath
+                validationRunId = [long]$proof.higherTierValidation.runId
+                validationRunAttempt = [int]$proof.higherTierValidation.runAttempt
+                ciRunId = [long]$proof.lowerTierCi.runId
+                ciRunAttempt = [int]$proof.lowerTierCi.consumingAttempt
+                ciContractVersion = $proof.lowerTierCi.contractVersion
+                ciHasReusedWorkers = [bool]$proof.lowerTierCi.hasReusedWorkers
+                higherTierGraphSelectionId = $proof.higherTierGraph.selectionId
+                higherTierGraphJobId = [long]$proof.higherTierGraph.jobId
+                cohortId = $proof.cohort.cohortId
+                cohortSampleCount = [int]$proof.cohort.sampleCount
+                cohortExtended = [bool]$proof.cohort.extended
+                cohortTimingHealth = $proof.cohort.timingHealth
+                cohortComparisonState = $proof.cohort.comparisonState
+                cohortRecordPath = $proof.cohort.recordPath
+                cohortRecordCommit = $proof.cohort.recordCommit
+                cohortRecordSha256 = $proof.cohort.recordSha256
+                durableHistoryBranch = 'ci-health-data'
+                qualificationPath = $qualPath
+                qualificationCommit = [string]$uq.qualificationCommit
+                qualificationPayloadSha256 = [string]$proof.evidenceDigests.qualificationPayloadSha256
+            }
+        } finally {
+            if ($ownedHistoryDir -and (Test-Path -LiteralPath $ownedHistoryDir)) {
+                Remove-Item -LiteralPath $ownedHistoryDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    # Pre-cutover historical release path (no upstreamQualification). Never downgrade a ci-two-tier-v2 release.
+    $policyArgs = @{ Revision = [string]$Product.sourceSha; Repository = $Repository }
+    if ($resolvedGitDir) { $policyArgs.GitDirectory = $resolvedGitDir }
+    elseif ($SourceDirectory) { $policyArgs.SourceDirectory = $SourceDirectory }
+    elseif ($ReadApi) { $policyArgs.ReadApi = $ReadApi }
+    $sourcePolicies = Get-MainValidationSourcePolicies @policyArgs
+    if ($sourcePolicies.acceptance -ceq 'ci-two-tier-v2') {
+        throw "Post-cutover product release $($Product.tag) ($($Product.sourceSha)) uses ci-two-tier-v2 but lacks upstreamQualification; it cannot downgrade to pre-cutover historical renewal. Migration blocker: ship a new authoritative main-push product release qualified by Main validation."
+    }
+
+    try {
+        if ([long]$Product.verificationRunId -eq [long]$Product.ciRunId) {
+            throw 'Historical verificationRunId cannot equal ciRunId.'
+        }
+        $ciArgs = @{ Candidate = [string]$Product.sourceSha; CiRunId = [long]$Product.ciRunId }
+        if ($ReadApi) { $ciArgs.ReadApi = $ReadApi }
+        Assert-TrustedCi @ciArgs
+
+        $readHistApi = {
+            param([string]$Endpoint, [bool]$Paginate = $false)
+            if ($ReadApi) { return & $ReadApi $Endpoint $Paginate }
+            if ($Paginate) { return Invoke-ReleaseApi $Endpoint @('--paginate', '--slurp') }
+            return Invoke-ReleaseApi $Endpoint
+        }
+        $verRunId = [long]$Product.verificationRunId
+        $verRun = & $readHistApi "repos/$Repository/actions/runs/$verRunId" $false
+        if (!$verRun -or [long]$verRun.id -ne $verRunId -or
+            $verRun.path -cne '.github/workflows/release.yml' -or
+            $verRun.event -cne 'workflow_run' -or
+            !(Test-ReleaseProperty $verRun 'head_branch') -or $verRun.head_branch -cne 'main' -or
+            $verRun.head_sha -cne $Product.sourceSha -or
+            $verRun.status -cne 'completed' -or $verRun.conclusion -cne 'success' -or
+            !(Test-ReleaseProperty $verRun 'head_repository') -or $verRun.head_repository.full_name -cne $Repository -or
+            ((Test-ReleaseProperty $verRun 'repository') -and $verRun.repository.full_name -cne $Repository)) {
+            throw "Original historical release.yml verification run $verRunId is missing, failed, or mismatched."
+        }
+        $verPages = & $readHistApi "repos/$Repository/actions/runs/$verRunId/jobs?per_page=100" $true
+        $verJobs = @($verPages | ForEach-Object { $_.jobs })
+        if ($verJobs.Count -eq 0) { throw "Original historical release.yml run $verRunId has no jobs." }
+        foreach ($job in $verJobs) {
+            if ($job.status -cne 'completed' -or $job.conclusion -cnotin @('success', 'skipped')) {
+                throw "Historical release.yml run $verRunId contains non-passing job '$($job.name)' ($($job.status)/$($job.conclusion))."
+            }
+        }
+        foreach ($requiredJob in @('plan', 'publish', 'scale / Thorough non-UI performance')) {
+            $matched = @($verJobs | Where-Object { $_.name -ceq $requiredJob })
+            if ($matched.Count -ne 1 -or $matched[0].conclusion -cne 'success') {
+                throw "Historical release.yml run $verRunId lacks passing required job '$requiredJob'."
+            }
+        }
+        $isolatedNames = @(
+            'scale / Rich combined normal and held-export saves',
+            'scale / Rich logical Join, delivery, reopen and navigation',
+            'scale / Complete scale acceptance union'
+        )
+        $legacyName = 'scale / Genuine 10,000-Person WPF scale'
+        $isolatedCounts = @($isolatedNames | ForEach-Object {
+            $n = $_
+            @($verJobs | Where-Object { $_.name -ceq $n -and $_.conclusion -ceq 'success' }).Count
+        })
+        $isolatedAny = @($verJobs | Where-Object { $_.name -cin $isolatedNames })
+        $legacyMatched = @($verJobs | Where-Object { $_.name -ceq $legacyName -and $_.conclusion -ceq 'success' })
+        $legacyAny = @($verJobs | Where-Object { $_.name -ceq $legacyName })
+
+        $requiresIsolated = $false
+        if ($resolvedGitDir) {
+            $scaleWf = (& git "--git-dir=$resolvedGitDir" show "$($Product.sourceSha):.github/workflows/scale-verification.yml" 2>$null) -join "`n"
+            if ($LASTEXITCODE -eq 0 -and $scaleWf.Contains('Complete scale acceptance union')) {
+                $requiresIsolated = $true
+            }
+        }
+
+        $layout = $null
+        if ((@($isolatedCounts | Where-Object { $_ -eq 1 }).Count -eq 3) -and $isolatedAny.Count -eq 3 -and $legacyAny.Count -eq 0) {
+            $layout = 'isolated-workers'
+        } elseif (!$requiresIsolated -and $legacyAny.Count -eq 1 -and $legacyMatched.Count -eq 1 -and $isolatedAny.Count -eq 0) {
+            $layout = 'legacy-single-worker'
+        } else {
+            throw "Historical release.yml run $verRunId lacks complete passing UI-scale verification jobs."
+        }
+
+        return [ordered]@{
+            source = 'historical-pre-cutover-release'
+            relabeledAsMainValidation = $false
+            authoritative = $true
+            productionQualified = $true
+            durableHistoryUsed = $false
+            ciRunId = [long]$Product.ciRunId
+            originalVerificationRunId = $verRunId
+            originalVerificationWorkflowPath = '.github/workflows/release.yml'
+            originalVerificationLayout = $layout
+        }
+    } catch {
+        throw "Historical pre-cutover original qualification proof for $($Product.tag) ($($Product.sourceSha)) cannot be authenticated ($($_.Exception.Message)). Migration blocker: metadata renewal does not fabricate acceptance or run hidden scale tests; ship a new authoritative main-push product release qualified by Main validation instead."
+    }
+}
+
+function Assert-ReleaseRehearsalQualification {
+    param(
+        [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}\z')][string]$Candidate,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$DiagnosticValidationRunId,
+        [AllowEmptyString()][string]$DiagnosticValidationRunAttempt = '1',
+        [Parameter(Mandatory)][string]$WorkingDirectory,
+        [string]$Repository = $ReleaseRepository,
+        [string]$GitDirectory,
+        [string]$SourceDirectory,
+        [TimeSpan]$MaxAge = [TimeSpan]::FromDays(7),
+        [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow,
+        [scriptblock]$ReadApi,
+        [scriptblock]$DownloadArtifact = { param($Repo, $ArtifactId, $Directory) Receive-CiArtifact $Repo $ArtifactId $Directory }
+    )
+    if ($Repository -cne $ReleaseRepository) {
+        throw "Product release rehearsal requires repository $ReleaseRepository, not $Repository."
+    }
+    $trimmedRunId = if ($null -ne $DiagnosticValidationRunId) { $DiagnosticValidationRunId.Trim() } else { '' }
+    $trimmedAttempt = if ($null -ne $DiagnosticValidationRunAttempt) { $DiagnosticValidationRunAttempt.Trim() } else { '' }
+    if ($trimmedRunId -cnotmatch '^[1-9][0-9]*\z') {
+        throw "Product release rehearsal requires an explicit completed diagnostic Main validation run ID (-DiagnosticValidationRunId) for candidate $Candidate. Run Main validation in diagnostic-manual mode for this exact candidate first; rehearsal does not run scale suites itself."
+    }
+    if ($trimmedAttempt -cnotmatch '^[1-9][0-9]*\z') {
+        throw "Product release rehearsal requires a positive integer diagnostic Main validation attempt (-DiagnosticValidationRunAttempt), not '$DiagnosticValidationRunAttempt'."
+    }
+    $runId = [long]$trimmedRunId
+    $runAttempt = [int]$trimmedAttempt
+
+    $latestRun = Invoke-MainValidationApi "repos/$Repository/actions/runs/$runId" $false $ReadApi
+    if (!$latestRun -or [long]$latestRun.id -ne $runId -or
+        $latestRun.path -cne $MainValidationWorkflowPath -or
+        $latestRun.status -cne 'completed' -or $latestRun.conclusion -cne 'success' -or
+        !(Test-ReleaseProperty $latestRun 'head_repository') -or $latestRun.head_repository.full_name -cne $Repository -or
+        ((Test-ReleaseProperty $latestRun 'repository') -and $latestRun.repository.full_name -cne $Repository)) {
+        throw "Diagnostic Main validation run $runId is missing, failed, incomplete, or untrusted for rehearsal."
+    }
+    if ([int]$latestRun.run_attempt -ne $runAttempt) {
+        throw "Diagnostic Main validation run $runId attempt $runAttempt is stale or superseded by attempt $($latestRun.run_attempt)."
+    }
+
+    $resolvedGitDir = Resolve-ReleaseGitDirectory -GitDirectory $GitDirectory -SourceDirectory $SourceDirectory
+    $readArgs = @{
+        ExpectedRevision = $Candidate
+        ValidationRunId = $runId
+        ValidationRunAttempt = $runAttempt
+        WorkingDirectory = $WorkingDirectory
+        Repository = $Repository
+        DownloadArtifact = $DownloadArtifact
+    }
+    if ($resolvedGitDir) { $readArgs.GitDirectory = $resolvedGitDir }
+    elseif ($SourceDirectory) { $readArgs.SourceDirectory = $SourceDirectory }
+    if ($ReadApi) { $readArgs.ReadApi = $ReadApi }
+
+    $proof = Read-DiagnosticValidationProof @readArgs
+
+    if (!$proof -or $proof.recordType -cne 'diagnostic-validation' -or
+        $proof.authority -cnotin @('diagnostic-nightly', 'diagnostic-manual') -or
+        $proof.authoritative -isnot [bool] -or $proof.authoritative -or
+        $proof.productionQualified -isnot [bool] -or $proof.productionQualified -or
+        $proof.referenceEligible -isnot [bool] -or $proof.referenceEligible -or
+        $proof.verdict -cne 'diagnostic-passed' -or
+        $proof.revision -cne $Candidate -or
+        $proof.higherTierGraph.outcome -cne 'success' -or
+        $proof.higherTierGraph.countedAsCohortSample -or
+        $proof.cohort.validation -cne 'success' -or
+        $proof.cohort.richScaleAcceptance -cne 'complete' -or
+        $proof.cohort.blocking) {
+        throw 'Diagnostic validation proof did not satisfy non-publishing rehearsal qualification requirements.'
+    }
+
+    $issuedAt = [DateTimeOffset]::Parse($proof.issuedAt)
+    if ($issuedAt -gt $Now.AddMinutes(5)) {
+        throw 'Diagnostic validation proof has a future issuedAt timestamp.'
+    }
+    if ($MaxAge -gt [TimeSpan]::Zero -and ($Now - $issuedAt) -gt $MaxAge) {
+        throw "Diagnostic validation proof from $($proof.issuedAt) is stale (older than $([int]$MaxAge.TotalHours) hours); run fresh diagnostic Main validation for candidate $Candidate."
+    }
+
+    return [ordered]@{
+        source = 'diagnostic-rehearsal'
+        relabeledAsMainValidation = $false
+        recordType = $proof.recordType
+        authority = $proof.authority
+        authoritative = $false
+        productionQualified = $false
+        referenceEligible = $false
+        rehearsalOnly = $true
+        candidate = $Candidate
+        validationRunId = $runId
+        validationRunAttempt = $runAttempt
+        workflowPath = $proof.higherTierValidation.workflowPath
+        issuedAt = $proof.issuedAt
+        higherTierGraphSelectionId = $proof.higherTierGraph.selectionId
+        higherTierGraphJobId = [long]$proof.higherTierGraph.jobId
+        cohortId = $proof.cohort.cohortId
+        cohortSampleCount = [int]$proof.cohort.sampleCount
+        cohortExtended = [bool]$proof.cohort.extended
+        cohortTimingHealth = $proof.cohort.timingHealth
+        cohortComparisonState = $proof.cohort.comparisonState
+        qualificationPayloadSha256 = $proof.evidenceDigests.qualificationPayloadSha256
+        proof = $proof
+    }
+}
+
 function Assert-ReleaseUpstreamQualification {
     param(
         [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ValidationRunId,
