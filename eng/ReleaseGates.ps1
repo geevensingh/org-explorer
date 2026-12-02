@@ -370,6 +370,217 @@ function Assert-ReleaseRehearsalQualification {
     }
 }
 
+function Resolve-ReleaseNonPublishingMainValidation {
+    param(
+        [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ValidationRunId,
+        [Parameter(Mandatory)][ValidateRange(1, [int]::MaxValue)][int]$ValidationRunAttempt,
+        [Parameter(Mandatory)][ValidateSet('workflow_run', 'workflow_dispatch')][string]$TriggerEvent,
+        [Collections.IDictionary]$History,
+        [string]$Repository = $ReleaseRepository,
+        [string]$HistoryRemote = "https://github.com/$ReleaseRepository.git",
+        [string]$HistoryDirectory,
+        [switch]$AllowLocalFixture,
+        [scriptblock]$ReadApi,
+        [scriptblock]$DownloadArtifact = { param($Repo, $ArtifactId, $Directory) Receive-CiArtifact $Repo $ArtifactId $Directory }
+    )
+    if ($Repository -cne $ReleaseRepository) {
+        throw "Product Release requires repository $ReleaseRepository, not $Repository."
+    }
+    $mvLatest = Invoke-MainValidationApi "repos/$Repository/actions/runs/$ValidationRunId" $false $ReadApi
+    $mvExact = Invoke-MainValidationApi "repos/$Repository/actions/runs/$ValidationRunId/attempts/$ValidationRunAttempt" $false $ReadApi
+    foreach ($check in @(@('latest', $mvLatest, $null), @('exact attempt', $mvExact, $ValidationRunAttempt))) {
+        $label = $check[0]; $run = $check[1]; $expectedAttempt = $check[2]
+        if (!$run -or $run.id -ne $ValidationRunId -or
+            ($null -ne $expectedAttempt -and $run.run_attempt -ne $expectedAttempt) -or
+            $run.path -cne $MainValidationWorkflowPath -or
+            $run.event -cne $TriggerEvent -or
+            !$run.Contains('head_branch') -or $run.head_branch -cne 'main' -or
+            $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
+            !$run.Contains('head_repository') -or $run.head_repository.full_name -cne $Repository -or
+            ($run.Contains('repository') -and $run.repository.full_name -cne $Repository)) {
+            throw "Product Release triggering Main validation run $ValidationRunId/$ValidationRunAttempt failed live event/source verification ($label)."
+        }
+    }
+    if ($mvLatest.run_attempt -lt $ValidationRunAttempt) {
+        throw 'Main validation latest attempt metadata is inconsistent with the triggering attempt.'
+    }
+
+    $ownedHistoryDir = $null
+    $workDir = Join-Path (Split-Path $PSScriptRoot -Parent) ('.artifacts\rnp-' + [guid]::NewGuid().ToString('N').Substring(0, 10))
+    try {
+        if ($null -eq $History) {
+            $targetDir = if ($HistoryDirectory) {
+                $HistoryDirectory
+            } else {
+                $ownedHistoryDir = Join-Path (Split-Path $PSScriptRoot -Parent) ('.artifacts\rnph-' + [guid]::NewGuid().ToString('N').Substring(0, 10))
+                $ownedHistoryDir
+            }
+            $History = Open-HealthHistory $targetDir $HistoryRemote -AllowLocalFixture:$AllowLocalFixture -RecordTypes (Get-LaneHealthRecordTypes)
+        }
+
+        $qualMatches = @($History.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'main-qualification' -and
+            $_.higherTierValidation -is [Collections.IDictionary] -and
+            $_.higherTierValidation.runId -ceq [string]$ValidationRunId -and
+            $_.higherTierValidation.runAttempt -ceq [string]$ValidationRunAttempt
+        })
+        if ($qualMatches.Count -gt 0) { return $null }
+
+        $mainClaims = @($History.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-claim' -and
+            $_.entryKind -ceq 'main-push' -and
+            $_.validationRunId -ceq [string]$ValidationRunId -and
+            $_.validationRunAttempt -ceq [string]$ValidationRunAttempt
+        })
+        if ($mainClaims.Count -gt 0) {
+            $skippedAlready = @($mainClaims | Where-Object {
+                $seq = [int]$_.claimSeq
+                @($History.records | Where-Object {
+                    $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-release' -and
+                    [int]$_.claimSeq -eq $seq -and $_.disposition -ceq 'skipped-already-observed'
+                }).Count -eq 1
+            })
+            if ($skippedAlready.Count -ne $mainClaims.Count) {
+                throw "Main validation run $ValidationRunId attempt $ValidationRunAttempt claimed a trusted-main-push queue slot but lacks a durable main-qualification record."
+            }
+        }
+
+        $jobPages = Invoke-MainValidationApi "repos/$Repository/actions/runs/$ValidationRunId/attempts/$ValidationRunAttempt/jobs?per_page=100" $true $ReadApi
+        $jobs = @($jobPages | ForEach-Object { $_.jobs })
+        $planJobs = @($jobs | Where-Object { $_.name -ceq 'plan' -and $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' })
+        if ($planJobs.Count -ne 1) { return $null }
+        $nonPlanExecuted = @($jobs | Where-Object { $_.name -cne 'plan' -and $_.conclusion -cne 'skipped' })
+
+        $planArtName = "main-validation-plan-$ValidationRunId-$ValidationRunAttempt"
+        $artPages = Invoke-MainValidationApi "repos/$Repository/actions/runs/$ValidationRunId/artifacts?per_page=100" $true $ReadApi
+        $artifacts = @($artPages | ForEach-Object { $_.artifacts })
+        $planArts = @($artifacts | Where-Object {
+            $_.name -ceq $planArtName -and $_.expired -is [bool] -and !$_.expired -and
+            $_.size_in_bytes -gt 0 -and $_.workflow_run.id -eq $ValidationRunId -and
+            $_.workflow_run.head_sha -ceq $mvExact.head_sha
+        })
+        if ($planArts.Count -ne 1) { return $null }
+
+        $planDir = Join-Path $workDir 'plan'
+        New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+        & $DownloadArtifact $Repository ([string]$planArts[0].id) $planDir
+        foreach ($entry in @(Get-ChildItem -LiteralPath $planDir -Recurse -Force)) {
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'Main validation plan artifact must not contain filesystem links.'
+            }
+        }
+        $planJsonPath = Join-Path $planDir 'plan.json'
+        if (!(Test-Path -LiteralPath $planJsonPath -PathType Leaf)) { return $null }
+        $plan = Get-Content -LiteralPath $planJsonPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+        if (!$plan.Contains('collect') -or $plan.collect -isnot [bool] -or !$plan.Contains('authority') -or !$plan.Contains('queueState')) {
+            return $null
+        }
+
+        if ($TriggerEvent -ceq 'workflow_dispatch') {
+            if ($plan.authority -cin @('diagnostic-manual', 'diagnostic-nightly')) {
+                if ($plan.collect) {
+                    $qualArtName = "main-validation-qualification-$ValidationRunId-$ValidationRunAttempt"
+                    $qualArts = @($artifacts | Where-Object {
+                        $_.name -ceq $qualArtName -and $_.expired -is [bool] -and !$_.expired -and
+                        $_.size_in_bytes -gt 0 -and $_.workflow_run.id -eq $ValidationRunId -and
+                        $_.workflow_run.head_sha -ceq $mvExact.head_sha
+                    })
+                    if ($qualArts.Count -ne 1) { return $null }
+                    $qualDir = Join-Path $workDir 'qual'
+                    & $DownloadArtifact $Repository ([string]$qualArts[0].id) $qualDir
+                    foreach ($entry in @(Get-ChildItem -LiteralPath $qualDir -Recurse -Force)) {
+                        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                            throw 'Diagnostic qualification artifact must not contain filesystem links.'
+                        }
+                    }
+                    $qPath = Join-Path $qualDir 'qualification.json'
+                    $dPath = Join-Path $qualDir 'diagnostic-validation.json'
+                    if (!(Test-Path -LiteralPath $qPath -PathType Leaf) -or !(Test-Path -LiteralPath $dPath -PathType Leaf) -or
+                        (Get-FileSha256Lower $qPath) -cne (Get-FileSha256Lower $dPath)) {
+                        return $null
+                    }
+                    $diagRec = Get-Content -LiteralPath $qPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
+                    if ($diagRec.recordType -cne 'diagnostic-validation' -or
+                        $diagRec.authority -cne $plan.authority -or
+                        $diagRec.authoritative -or $diagRec.productionQualified -or $diagRec.referenceEligible) {
+                        return $null
+                    }
+                } else {
+                    if ($nonPlanExecuted.Count -gt 0 -or
+                        $plan.queueState -cnotin @('status-only', 'idle', 'busy', 'queued', 'deferred-behind-main')) {
+                        return $null
+                    }
+                }
+                return [ordered]@{
+                    nonPublishing = $true
+                    kind = if ($plan.queueState -ceq 'status-only') { 'queue-status' } else { [string]$plan.authority }
+                    authority = [string]$plan.authority
+                    queueState = [string]$plan.queueState
+                    reason = "Non-publishing Main validation workflow_dispatch run $ValidationRunId/$ValidationRunAttempt (authority=$($plan.authority), queueState=$($plan.queueState)) has zero production release authority; product publication was not authorized."
+                }
+            }
+            if (!$plan.collect -and $nonPlanExecuted.Count -eq 0 -and
+                $plan.queueState -cin @('status-only', 'idle', 'busy', 'queued', 'deferred-behind-main', 'already-observed')) {
+                return [ordered]@{
+                    nonPublishing = $true
+                    kind = "workflow_dispatch-$($plan.queueState)"
+                    authority = [string]$plan.authority
+                    queueState = [string]$plan.queueState
+                    reason = "Non-collecting Main validation workflow_dispatch run $ValidationRunId/$ValidationRunAttempt (queueState=$($plan.queueState)) did not qualify a candidate; product publication was not authorized."
+                }
+            }
+            return $null
+        }
+
+        # workflow_run that did not collect (queued behind an active cohort or already durably observed).
+        if (!$plan.collect -and $nonPlanExecuted.Count -eq 0 -and $plan.Contains('candidateRevision') -and
+            $plan.candidateRevision -cmatch '^[0-9a-f]{40}\z') {
+            if ($plan.queueState -ceq 'queued') {
+                $enqMatches = @($History.records | Where-Object {
+                    $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-enqueue' -and
+                    $_.entryKind -ceq 'main-push' -and $_.authority -ceq 'trusted-main-push' -and
+                    $_.triggerEvent -ceq 'workflow_run' -and
+                    $_.triggerRunId -ceq [string]$ValidationRunId -and
+                    $_.triggerRunAttempt -ceq [string]$ValidationRunAttempt -and
+                    $_.revision -ceq $plan.candidateRevision
+                })
+                if ($enqMatches.Count -eq 1) {
+                    return [ordered]@{
+                        nonPublishing = $true
+                        kind = 'workflow_run-queued'
+                        authority = 'trusted-main-push'
+                        queueState = 'queued'
+                        candidateRevision = [string]$plan.candidateRevision
+                        reason = "Main validation workflow_run $ValidationRunId/$ValidationRunAttempt queued candidate $($plan.candidateRevision) behind an active cohort (collect=false); Product Release will evaluate when its queue-drain run qualifies."
+                    }
+                }
+            } elseif ($plan.queueState -ceq 'already-observed') {
+                $priorMatches = @($History.records | Where-Object {
+                    $_.Contains('recordType') -and
+                    (($_.recordType -ceq 'performance-cohort' -and $_.schemaVersion -eq 2 -and $_.revision -ceq $plan.candidateRevision) -or
+                     ($_.recordType -ceq 'main-qualification' -and $_.revision -ceq $plan.candidateRevision))
+                })
+                if ($priorMatches.Count -gt 0) {
+                    return [ordered]@{
+                        nonPublishing = $true
+                        kind = 'workflow_run-already-observed'
+                        authority = 'trusted-main-push'
+                        queueState = 'already-observed'
+                        candidateRevision = [string]$plan.candidateRevision
+                        reason = "Main validation workflow_run $ValidationRunId/$ValidationRunAttempt skipped re-collection for already-observed candidate $($plan.candidateRevision); no new production publication was authorized."
+                    }
+                }
+            }
+        }
+        return $null
+    } finally {
+        if (Test-Path -LiteralPath $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue }
+        if ($ownedHistoryDir -and (Test-Path -LiteralPath $ownedHistoryDir)) {
+            Remove-Item -LiteralPath $ownedHistoryDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Assert-ReleaseUpstreamQualification {
     param(
         [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ValidationRunId,
@@ -407,15 +618,15 @@ function Assert-ReleaseUpstreamQualification {
         if (!$run -or $run.id -ne $ValidationRunId -or
             ($null -ne $expectedAttempt -and $run.run_attempt -ne $expectedAttempt) -or
             $run.path -cne $MainValidationWorkflowPath -or
-            $run.event -cne 'workflow_run' -or
+            $run.event -cnotin @('workflow_run', 'workflow_dispatch') -or
             !$run.Contains('head_branch') -or $run.head_branch -cne 'main' -or
             $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
             !$run.Contains('head_repository') -or $run.head_repository.full_name -cne $Repository -or
             ($run.Contains('repository') -and $run.repository.full_name -cne $Repository)) {
-            throw "Product Release requires a completed, successful authoritative Main validation workflow_run on main ($label failed verification); lower-tier CI alone, PR, fork, nightly or manual runs cannot authorize publication."
+            throw "Product Release requires a completed, successful authoritative Main validation workflow_run or queued main-push drain on main ($label failed verification); lower-tier CI alone, PR, fork, nightly or diagnostic manual runs cannot authorize publication."
         }
     }
-    if ($mvLatest.run_attempt -lt $ValidationRunAttempt) {
+    if ($mvLatest.run_attempt -lt $ValidationRunAttempt -or $mvLatest.event -cne $mvExact.event) {
         throw 'Main validation latest attempt metadata is inconsistent with the triggering attempt.'
     }
 
@@ -438,12 +649,22 @@ function Assert-ReleaseUpstreamQualification {
             $_.higherTierValidation.runAttempt -ceq [string]$ValidationRunAttempt
         })
         if ($matches.Count -eq 0) {
-            throw "No durable authenticated Main validation qualification record exists on ci-health-data for run $ValidationRunId attempt $ValidationRunAttempt; workflow-green status alone cannot authorize Product Release."
+            throw "No durable authenticated Main validation qualification record exists on ci-health-data for run $ValidationRunId attempt $ValidationRunAttempt; workflow-green status or diagnostic runs cannot authorize Product Release."
         }
         if ($matches.Count -gt 1) {
             throw "Multiple durable qualification records exist for Main validation run $ValidationRunId attempt $ValidationRunAttempt; ambiguous qualification cannot authorize Product Release."
         }
         $durable = $matches[0]
+        if ($durable.higherTierValidation.event -cne $mvExact.event) {
+            throw "Durable Main validation qualification event ($($durable.higherTierValidation.event)) disagrees with live Main validation run event ($($mvExact.event))."
+        }
+        if ($mvExact.event -ceq 'workflow_dispatch') {
+            if (!$durable.Contains('queue') -or $null -eq $durable.queue -or
+                $durable.queue.entryKind -cne 'main-push' -or
+                $durable.queue.enqueueTriggerEvent -cne 'workflow_run') {
+                throw 'A workflow_dispatch Main validation run cannot authorize Product Release without a verified durable trusted-main-push queue claim and original workflow_run enqueue.'
+            }
+        }
         $resolvedCandidate = [string]$durable.revision
         if ($Candidate -and $resolvedCandidate -cne $Candidate) {
             throw "Durable Main validation qualification for run $ValidationRunId attempt $ValidationRunAttempt belongs to revision $resolvedCandidate, not requested candidate $Candidate."

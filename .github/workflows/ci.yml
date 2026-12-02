@@ -12,7 +12,7 @@ on:
         default: false
         type: boolean
       run_scale_verification:
-        description: Run separate scale verification at this dispatch commit
+        description: Diagnostic-only single-trial scale probe at this dispatch commit; use Main validation for unified cohorts
         required: false
         default: false
         type: boolean

@@ -19,7 +19,7 @@ concurrency:
 jobs:
   plan:
     if: >-
-      github.event.workflow_run.event == 'workflow_run' &&
+      contains(fromJSON('["workflow_run","workflow_dispatch"]'), github.event.workflow_run.event) &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.repository == 'geevensingh/org-explorer' &&
       github.event.workflow_run.conclusion == 'success' &&

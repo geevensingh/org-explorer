@@ -152,9 +152,9 @@ function Assert-TimingUnavailable($Record, [string]$Path) {
     Assert-HealthDate $Record.observedAt 'unavailable cohort observedAt'
 }
 
-function Publish-TimingUnavailable($Run, [string]$Reason, [string]$Directory, [string]$Remote, [switch]$AllowLocalFixture) {
+function Publish-TimingUnavailable($Run, [string]$Reason, [string]$Directory, [string]$Remote, [switch]$AllowLocalFixture, [switch]$AllowQueuedMainDispatch) {
     if ($Run.status -cne 'completed') { throw 'Unavailable cohort history requires an original terminal collection attempt.' }
-    Assert-TimingAutomation $Run $Run.id $Run.run_attempt -AllowLocalFixture:$AllowLocalFixture
+    Assert-TimingAutomation $Run $Run.id $Run.run_attempt -AllowLocalFixture:$AllowLocalFixture -AllowQueuedMainDispatch:$AllowQueuedMainDispatch
     $history = Open-HealthHistory $Directory $Remote -AllowLocalFixture:$AllowLocalFixture -RecordTypes (Get-LaneHealthRecordTypes)
     $history.observationWriterAuthorized = $true
     $pages = Invoke-HealthApi "actions/runs/$($Run.id)/attempts/$($Run.run_attempt)/jobs?per_page=100" @('--paginate', '--slurp')

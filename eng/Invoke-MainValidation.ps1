@@ -103,11 +103,30 @@ if ($Stage -ceq 'Observe') {
         return
     }
     $history = Open-MainValidationHistory 'observe-history.git'
+    $ctrlSha = Resolve-ControllerSha $history $run
     $reap = Resolve-MainValidationQueueStaleClaim -History $history -ObserverRunId $ValidationRunId -ObserverRunAttempt $ValidationRunAttempt `
-        -ControllerRevision (Resolve-ControllerSha $history $run) -ReadApi $readApi `
+        -ControllerRevision $ctrlSha -ReadApi $readApi `
         -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
-    if ($run.event -cne 'workflow_run') {
-        $note = if ($reap.reaped) { "Stalled claim #$($reap.release.claimSeq) was reaped visibly." } else { 'Diagnostic or non-workflow_run Main validation observed without writing canonical cohort history.' }
+    $dispatchNote = ''
+    if ($reap.reaped -and $DispatchNext -and $null -ne $reap.state.nextEntry) {
+        $dispArgs = @{
+            History = $history; RunId = $ValidationRunId; RunAttempt = $ValidationRunAttempt
+            ControllerRevision = $ctrlSha; MainCapacity = $MainCapacity; DiagnosticCapacity = $DiagnosticCapacity; Now = $Now
+        }
+        if ($DispatchWorkflow) { $dispArgs.DispatchWorkflow = $DispatchWorkflow }
+        $dispResult = Invoke-MainValidationQueueDispatch @dispArgs
+        if ($dispResult -and $dispResult.dispatched) {
+            $dispatchNote = " Dispatched queue-drain for next candidate $($dispResult.targetEntry.revision)."
+        }
+    }
+    $runMainClaims = @($history.records | Where-Object {
+        $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-claim' -and
+        $_.entryKind -ceq 'main-push' -and
+        $_.validationRunId -ceq [string]$ValidationRunId -and $_.validationRunAttempt -ceq [string]$ValidationRunAttempt
+    })
+    $isQueuedMainDrain = ($run.event -ceq 'workflow_dispatch' -and $runMainClaims.Count -gt 0)
+    if ($run.event -cne 'workflow_run' -and !$isQueuedMainDrain) {
+        $note = if ($reap.reaped) { "Stalled claim #$($reap.release.claimSeq) was reaped visibly.$dispatchNote" } else { 'Diagnostic or non-workflow_run Main validation observed without writing canonical cohort history.' }
         $summary = "### Main validation observation`n`n$note"
         $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
         if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
@@ -118,14 +137,53 @@ if ($Stage -ceq 'Observe') {
         $_.cohortRunId -ceq [string]$ValidationRunId -and $_.cohortRunAttempt -ceq [string]$ValidationRunAttempt
     })
     if ($existing.Count -gt 0) {
-        $summary = "### Main validation history retained`n`nImmutable cohort history for run $ValidationRunId/$ValidationRunAttempt is already recorded; no prior verdict was rewritten."
+        $summary = "### Main validation history retained`n`nImmutable cohort history for run $ValidationRunId/$ValidationRunAttempt is already recorded; no prior verdict was rewritten.$dispatchNote"
         $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
         if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
         return
     }
+    if ($run['conclusion'] -ceq 'success' -and $runMainClaims.Count -eq 0 -and $run.event -ceq 'workflow_run') {
+        $queuedEnq = @($history.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-enqueue' -and
+            $_.entryKind -ceq 'main-push' -and $_.triggerEvent -ceq 'workflow_run' -and
+            $_.triggerRunId -ceq [string]$ValidationRunId -and $_.triggerRunAttempt -ceq [string]$ValidationRunAttempt
+        })
+        if ($queuedEnq.Count -gt 0) {
+            $summary = "### Main validation candidate durably queued`n`nCandidate ``$($queuedEnq[0].revision)`` was durably queued behind an active cohort during run $ValidationRunId/$ValidationRunAttempt; its cohort will execute via queue-drain without rewriting history."
+            $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
+            if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+            return
+        }
+        $priorObserved = @($history.records | Where-Object {
+            $_.Contains('recordType') -and
+            (($_.recordType -ceq 'performance-cohort' -and $_.schemaVersion -eq 2 -and $_.revision -ceq $run.head_sha) -or
+             ($_.recordType -ceq 'main-qualification' -and $_.revision -ceq $run.head_sha))
+        })
+        if ($priorObserved.Count -gt 0) {
+            $summary = "### Main validation already observed`n`nCandidate ``$($run.head_sha)`` already had durable cohort history; run $ValidationRunId/$ValidationRunAttempt intentionally skipped re-collection without rewriting prior verdicts."
+            $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
+            if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+            return
+        }
+    }
+    if ($isQueuedMainDrain -and $run['conclusion'] -ceq 'success') {
+        $skippedRelease = @($runMainClaims | Where-Object {
+            $seq = [int]$_.claimSeq
+            @($history.records | Where-Object {
+                $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-release' -and
+                [int]$_.claimSeq -eq $seq -and $_.disposition -ceq 'skipped-already-observed'
+            }).Count -eq 1
+        })
+        if ($skippedRelease.Count -eq $runMainClaims.Count) {
+            $summary = "### Main validation already observed`n`nQueued main-push candidate was already durably observed; run $ValidationRunId/$ValidationRunAttempt released its claim without rewriting prior verdicts."
+            $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
+            if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+            return
+        }
+    }
     $commit = Publish-TimingUnavailable $run 'Main validation ended before qualification could seal cohort history.' `
-        (Join-Path $WorkingDirectory 'unavailable-history.git') $HistoryRemote -AllowLocalFixture:$AllowLocalFixture
-    $summary = "### Main validation incomplete`n`nBaseline-ineligible unavailable attempt retained: $commit. Candidate qualification remains unavailable."
+        (Join-Path $WorkingDirectory 'unavailable-history.git') $HistoryRemote -AllowLocalFixture:$AllowLocalFixture -AllowQueuedMainDispatch:$isQueuedMainDrain
+    $summary = "### Main validation incomplete`n`nBaseline-ineligible unavailable attempt retained: $commit. Candidate qualification remains unavailable.$dispatchNote"
     $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
     if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
     return

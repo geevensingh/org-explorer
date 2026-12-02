@@ -320,16 +320,16 @@ Write-Output 'captured-diagnostic-deadline'
         throw 'Ordinary filesystem execution must exclude only the complete performance category.'
     }
     $workflow = Get-Content "$root\.github\workflows\scale-verification.yml" -Raw
-    foreach ($required in @('schedule:', 'workflow_dispatch:', 'workflow_call:', 'timeout-minutes: 13', 'SCALE_STARTED_AT=',
+    foreach ($required in @('workflow_dispatch:', 'workflow_call:', 'timeout-minutes: 13', 'SCALE_STARTED_AT=',
         'TESTED_REVISION=', 'Run-Performance.ps1 -ExpectedRevision $env:TESTED_REVISION', 'if-no-files-found: error')) {
         if (!$workflow.Contains($required)) { throw "Separate scale workflow is missing $required" }
     }
     if ($workflow -notmatch '(?s)  workflow_call:\s+inputs:\s+revision:\s+description:[^\r\n]+\s+required: true\s+type: string') {
         throw 'Reusable scale verification must require an explicit candidate revision.'
     }
-    if ($workflow -match '(?m)^  (pull_request|push):' -or
+    if ($workflow -match '(?m)^  (pull_request|push|schedule|workflow_run):' -or
         $workflow -notmatch 'if:\s*\$\{\{\s*always\(\)\s*\}\}') {
-        throw 'Performance must be nightly/manual, with diagnostic artifacts even after failure.'
+        throw 'Legacy scale-verification.yml must be manual/diagnostic-only (nightly schedule belongs solely to main-validation.yml), with diagnostic artifacts even after failure.'
     }
     $ci = Get-Content "$root\.github\workflows\ci.yml" -Raw
     $scaleInput = [regex]::Match($ci, '(?ms)^      run_scale_verification:\r?\n(?<body>.*?)(?=^      [\w-]+:|^permissions:|\z)').Groups['body'].Value

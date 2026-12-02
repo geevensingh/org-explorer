@@ -6,23 +6,41 @@ For hosted nightly/manual dispatch, workflow registration, exact-candidate pre-p
 
 ## Nightly and manual execution
 
-`.github\workflows\scale-verification.yml` owns the independent non-UI job, the
-two isolated rich workers and their strict union collector. Separate invocations
-can overlap on the same ref; no scale concurrency group serializes or cancels
-them. Each execution job uses its own hosted Windows runner; the tail consumes
-its successful prefix's current-attempt handoff. UI scenarios are serial within
-their own worker, not parallel competing windows. Each suite records the same
-exact candidate SHA in independently named results/artifacts; artifacts upload
-even on failure, and missing artifacts fail. These are not additional required
-PR checks.
+`.github\workflows\main-validation.yml` (**Main validation**) is the single unified
+higher-tier workflow for authoritative `main`-push cohorts, the **10:23 UTC nightly**
+diagnostic schedule (against current `main` even when unchanged), and direct manual
+diagnostic dispatch (`workflow_dispatch`). It executes the moved 10,001-Person
+reporting-chain graph test once (`Higher-tier graph correctness`) and the complete
+3-5-sample non-UI and isolated rich WPF cohort (`rich-cohort-sample.yml`) with durable
+non-superseding queueing on `ci-health-data` (no workflow-level concurrency group).
+Nightly and manual runs are strictly diagnostic: they upload verifiable
+`diagnostic-validation.json` / `qualification.json` artifacts (`authoritative=false`,
+`productionQualified=false`, `referenceEligible=false`) and never gain production
+release or canonical main-push reference authority, nor cancel or displace pending
+`main` candidates.
 
-The workflow declares **10:23 UTC nightly**, direct manual dispatch and
-`workflow_call` with a required exact candidate. The nightly schedule and new
-workflow dispatch registration become active only after the file reaches the
-default branch; wiring them on integration does not activate a schedule.
+Once `main-validation.yml` is registered on the default branch, direct manual
+execution uses:
 
-Before that registration, use the existing `ci.yml` **manual-only opt-in bridge**
-from a pushed candidate branch, with the repository-authorized account:
+```powershell
+# Diagnostic manual validation for any pushed branch or exact 40-character commit SHA:
+gh workflow run main-validation.yml --repo geevensingh/org-explorer --ref main -f mode=diagnostic-manual -f target_ref=YOUR_PUSHED_BRANCH
+gh workflow run main-validation.yml --repo geevensingh/org-explorer --ref main -f mode=diagnostic-manual -f revision=FULL_40_CHARACTER_CANDIDATE_SHA
+
+# Inspect durable Main validation queue status (read-only):
+gh workflow run main-validation.yml --repo geevensingh/org-explorer --ref main -f mode=queue-status
+
+# Explicitly drain the next queued candidate on main (automatically dispatched on claim release):
+gh workflow run main-validation.yml --repo geevensingh/org-explorer --ref main -f mode=queue-drain
+```
+
+`.github\workflows\scale-verification.yml` has **no nightly schedule or automatic
+trigger**; it remains strictly manual/diagnostic (`workflow_dispatch` and
+`workflow_call` only) for single-trial diagnostic scale probes,
+`cleanup_signing_probe`, `prefix_only_diagnostic`, and `extended_observation`.
+Before `main-validation.yml` reaches the default branch (or for an explicit
+single-trial diagnostic probe), the registered `ci.yml` **manual-only opt-in bridge**
+can dispatch a diagnostic single-trial scale probe at `github.sha`:
 
 ```powershell
 gh workflow run ci.yml --repo geevensingh/org-explorer --ref YOUR_PUSHED_BRANCH -f run_scale_verification=true
@@ -31,77 +49,109 @@ gh run view YOUR_RUN_ID --repo geevensingh/org-explorer --json headSha,status,co
 gh run watch YOUR_RUN_ID --repo geevensingh/org-explorer --exit-status
 ```
 
-Verify `headSha` is the intended candidate, both scale jobs succeeded, every named
-result passed and both artifacts identify that SHA. The bridge calls the same
-local reusable workflow at `github.sha`; it duplicates no suite commands. The
-Boolean defaults to false and its guard requires manual dispatch. The ordinary
-four lanes still run on a bridge dispatch, but their independent `CI` aggregate
-does not attest to scale success: inspect non-UI performance, both rich workers,
-the strict union collector and the whole run.
-Omit the flag for ordinary focused CI only.
-
-Once GitHub registers the scale workflow, direct manual execution is:
-
-```powershell
-gh workflow run scale-verification.yml --repo geevensingh/org-explorer --ref YOUR_PUSHED_BRANCH -f revision=FULL_40_CHARACTER_CANDIDATE_SHA
-```
-
-Blank `revision` uses that workflow dispatch's commit; supplied values must be a
-full immutable SHA, not a mutable ref. All execution jobs check that checkout equals the
-requested SHA before invoking the runner with `-ExpectedRevision`.
+The Boolean defaults to false, requires `workflow_dispatch`, duplicates no suite
+commands, and never authorizes production release or rehearsal qualification.
+The ordinary four lower-tier lanes still run on a bridge dispatch, and their
+independent `CI` aggregate attests only to lower-tier CI, never higher-tier cohorts.
+Omit the flag for ordinary focused lower-tier CI only.
 
 ## Active pre-publication integration
 
-`release.yml` calls the reusable scale workflow with the exact source SHA after
-successful trusted main CI and product-impact planning. Every product publication
-uses the complete hosted workflow described above: non-UI performance, both
-isolated rich workers and their strict union. Its execution entry points are:
+`release.yml` (**Product release**) triggers on completed `Main validation` runs on
+`main` (both direct `workflow_run` completions and queued `main-push` `queue-drain`
+`workflow_dispatch` completions backed by a durable `trusted-main-push` queue claim
+and original `workflow_run` enqueue) — never from lower-tier `ci.yml` alone, never
+from retired `non-ui-cohorts.yml` or `scale-verification.yml`, and never from PRs,
+forks, or `schedule`. **Product release, scheduled metadata-only renewal, and
+diagnostic release rehearsal run zero scale or performance suites themselves.**
+
+Instead of executing scale inside release, `eng\Invoke-Release.ps1` and
+`eng\ReleaseGates.ps1` (`Assert-ReleaseUpstreamQualification`) authenticate:
+
+- Live completed passing `Main validation` run/attempt and jobs on `main`.
+- Durable authenticated `main-qualification` record on `ci-health-data` (plus durable
+  `trusted-main-push` queue claim and original `workflow_run` enqueue for queued
+  `queue-drain` completions), matching the candidate's `ci-two-tier-v2` source policies.
+- Bound lower-tier `ci-two-tier-v2` CI acceptance (including valid failed-job-only
+  retry composition), exact once-per-validation `Higher-tier graph correctness` pass,
+  and complete 3-sample (or policy-extended 5-sample) cohort verdict.
+- First-parent mainline ancestry and anti-rollback ordering against the last
+  successfully published product release.
+
+Diagnostic `workflow_dispatch` (`diagnostic-manual`, `queue-status`, idle/busy
+`queue-drain`) and deferred non-collecting queued `workflow_run` runs on `main` emit
+`publish=false` (`authorized=false`) cleanly during `plan` with zero production
+authority, while `publish` and `Assert-ReleaseUpstreamQualification` fail closed on
+every non-authoritative, missing, forged, stale, mismatched, diagnostic, or currently
+failing source.
+
+Scheduled metadata-only renewal (`renewal-plan -> renew-metadata` in `release.yml`,
+daily at 09:17 UTC) runs zero scale suites: `Assert-RenewalOriginalQualification`
+validates unchanged product binaries' durable original `main-qualification` offline
+from `ci-health-data` (surviving 30-day Actions artifact expiry), recognizes
+pre-cutover historical releases' actual original `release.yml` proof without
+relabelling them as `Main validation`, and fails closed with an actionable migration
+blocker if historic proof cannot be authenticated.
+
+Before merge, the registered `ci.yml` default-off `run_release_verification=true`
+bridge invokes `release-verification.yml` (`package` job only — zero rehearsal-time
+scale execution) and requires `diagnostic_validation_run_id` and
+`diagnostic_validation_run_attempt` from a completed passing diagnostic `Main validation`
+run for the exact candidate:
 
 ```powershell
+gh workflow run ci.yml --repo geevensingh/org-explorer --ref YOUR_PUSHED_BRANCH `
+  -f run_release_verification=true `
+  -f diagnostic_validation_run_id=DIAGNOSTIC_MAIN_VALIDATION_RUN_ID `
+  -f diagnostic_validation_run_attempt=1
+```
+
+`eng\Test-ReleaseCandidate.ps1` authenticates that diagnostic proof via
+`Assert-ReleaseRehearsalQualification` (strictly non-publishing, fresh within 7 days,
+exact candidate match, refused by production release), rejects any production signing
+secret in the environment, runs genuine ephemeral-key packaging/signing, performs a
+genuine metadata-only renewal of that fixture package with `-AllowDiagnosticRehearsal`,
+verifies production-trust isolation, and records `scaleExecutedInRehearsal=false`,
+`authoritative=false`, `productionQualified=false`. See
+[release operations](../releasing.md) for the exact release safeguards and remaining
+owner prerequisites.
+
+Standalone higher-tier commands remain available for targeted investigation:
+
+```powershell
+.\eng\Run-HigherTierGraph.ps1 -ExpectedRevision FULL_40_CHARACTER_CANDIDATE_SHA -RunId RUN_ID -RunAttempt RUN_ATTEMPT
 .\eng\Run-Performance.ps1 -ExpectedRevision FULL_40_CHARACTER_CANDIDATE_SHA
 .\eng\Run-UiScale.ps1 -Worker prefix -ExpectedRevision FULL_40_CHARACTER_CANDIDATE_SHA -RunId RUN_ID -RunAttempt RUN_ATTEMPT
 .\eng\Run-UiScale.ps1 -Worker tail -PrefixResultsDirectory PREFIX_ARTIFACTS -ExpectedRevision FULL_40_CHARACTER_CANDIDATE_SHA -RunId RUN_ID -RunAttempt RUN_ATTEMPT
 .\eng\Assert-UiScaleUnion.ps1 -PrefixDirectory PREFIX_ARTIFACTS -TailDirectory TAIL_ARTIFACTS -ExpectedRevision FULL_40_CHARACTER_CANDIDATE_SHA -RunId RUN_ID -RunAttempt RUN_ATTEMPT
 ```
 
-The two rich invocations belong on separate isolated authorized desktops, not
-this shared machine. Use the hosted workflow for artifact transfer and complete
-candidate verification, not a single rich invocation.
-Expected-revision execution refuses a different SHA, tracked changes or
-non-ignored untracked files, and rechecks after assertions. Non-UI exploratory
-execution without that argument reports modifications honestly; it is not
-candidate proof. Rich workers always require explicit candidate/run/attempt binding.
-The publisher requires both successful, complete, same-revision suite results
-from its own run/attempt, and blocks on failure, absence, required skip,
-cancellation or timeout.
-Earlier nightly/manual artifacts are diagnostic evidence, **never** reusable
-deployment approvals. Wiring is not a successful hosted execution or owner-key
-provisioning. Before merge, the registered `ci.yml` default-off
-`run_release_verification=true` bridge invokes the same fresh scale workflow,
-then genuine packaging/signing with ephemeral keys and production-trust
-isolation, with no production publication. See [release operations](../releasing.md)
-for the exact safe hosted command, required results and remaining prerequisites.
+The two rich UI invocations belong on separate isolated authorized desktops, not
+this shared machine. Expected-revision execution refuses a different SHA, tracked
+changes or non-ignored untracked files, and rechecks after assertions.
 
-Core CI also runs the non-UI `Release*.Tests.ps1` contracts: real temporary Git
-history, controlled ephemeral cryptography, exact suite evidence, archive
-isolation and fake external GitHub publication effects. They never call a real
-publication endpoint, open WPF or run an installer.
+Core CI runs the non-UI `Release*.Tests.ps1`, `HigherTierGraph.Tests.ps1`,
+`MainValidation.Tests.ps1 -CoreSmoke`, and `MainValidationQueue.Tests.ps1 -CoreSmoke`
+contracts: real temporary Git history, controlled ephemeral cryptography, durable
+`ci-health-data` qualification and queue state, live workflow-graph cutover checks,
+archive isolation and fake external GitHub publication effects. They never call a
+real publication endpoint, open WPF or run an installer.
 Publication descriptions are observed through the real `Publish-Release` draft
-body at that fake GitHub boundary. Real Git fixtures cover three accumulated
-mainline changes (including the earlier durable Workspace-save change), literal
-Unicode/Markdown subjects, a candidate older than checkout HEAD, and merged work
-without WIP duplicates. They also cover an explicit first publication, unchanged
-technical/renewal descriptions, failed/metadata publications retaining the
-original app baseline, and pre-tag refusal of missing, shallow, non-ancestor,
-off-first-parent, empty or unusable-subject history.
-The core runner-category signer interoperability test also invokes the real
-PowerShell signer with an ephemeral key and feeds its exact envelope to the real
-`UpdateChecker`, checking pinned bytes and mutation rejection without network IO.
+body at that fake GitHub boundary. Real Git fixtures cover accumulated mainline
+changes, literal Unicode/Markdown subjects, earlier qualified candidates while newer
+commits are pending or failed, passing descendants shipping despite failed ancestors,
+anti-rollback refusal, and merged work without WIP duplicates. They also cover an
+explicit first publication, unchanged technical/renewal descriptions, failed/metadata
+publications retaining the original app baseline, and pre-tag refusal of missing,
+shallow, non-ancestor, off-first-parent, empty or unusable-subject history.
+The core runner-category signer interoperability test invokes the real PowerShell
+signer with an ephemeral key and feeds its exact envelope to the real `UpdateChecker`,
+checking pinned bytes and mutation rejection without network IO.
 Metadata renewal contracts additionally cover due/no-product/no-op evaluation,
-original source/trust/provenance, copied bootstrap bytes, unchanged app versions
-and stale/failed/concurrent fake GitHub publication. The hosted release bridge
-renews its genuine fixture package with ephemeral signing and uploads named
-renewal evidence, never a production release.
+offline post-cutover durable `ci-health-data` original qualification reuse, pre-cutover
+historical provenance preservation and fail-closed migration blockers, original
+source/trust/provenance, copied bootstrap bytes, unchanged app versions, and
+stale/failed/concurrent fake GitHub publication.
 
 The trust-verifier lifetime regression compiles a minimal public-resource
 assembly, runs both real trust checks, and immediately deletes the fixture tree
@@ -111,10 +161,9 @@ all trust/controlled-effects checks without holding the package DLL mapped.
 Cleanup must finish before the hosted release result can report success; there
 is no retry, swallowed deletion error or connection to the parked note issue.
 
-Both scale fixtures save the app's ordinary startup-update opt-out before launch,
-so a production-trusted historical candidate cannot download a production update
-while being tested. The runner's file-backed regression observes both preferences
-before scenario actions and verifies update/installed-update selections remain
-untouched. No product default, public key, transport effect or scenario assertion
-is replaced. Automatic renewal refuses historical candidates predating this
-isolation instead of modifying their exact-source test checkout.
+Scale fixtures still persist an ordinary isolated `checkOnStartup: false` preference
+before launching the normal app in scale runs, keeping production updates opt-out
+during hosted scale execution without altering product defaults, public keys, or
+required update-settings/installed-update scenarios. Because metadata renewal no
+longer executes scale tests, historical renewal does not require scale-runner
+startup-update opt-out checks on old candidate checkouts.

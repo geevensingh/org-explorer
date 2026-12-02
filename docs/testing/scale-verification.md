@@ -43,27 +43,47 @@ The complete workloads are outside required PR smoke, not removed:
 
 | Command | Required selection | Evidence |
 |---|---|---|
+| `.\eng\Run-HigherTierGraph.ps1` | Moved 10,001-Person reporting-chain no-import-cap test (`Category=HigherTierGraph`, selection `higher-tier-graph-v1`), run once per `Main validation` outside statistical samples | `.ci-results\higher-tier-graph\result.json`, unique run directory, complete named TRX and logs |
 | `.\eng\Run-Performance.ps1` | Complete `Category=Performance` filesystem workload | `.ci-results\performance\result.json`, unique run directory, complete named TRX and logs |
 | `.\eng\Run-UiScale.ps1 -Worker prefix` | `scale-mutation-save-prefix` | Candidate/run/attempt-bound worker result, original rich latency/lifecycle artifacts and complete logical handoff |
 | `.\eng\Run-UiScale.ps1 -Worker tail -PrefixResultsDirectory <prefix-artifacts>` | `scale-mutation-delivery-tail`, then `scale-navigation-rendering` | Separate worker result, public Join receipt, ordinary profile samples and complete tail/navigation evidence |
 | `.\eng\Assert-UiScaleUnion.ps1` | Both workers; every scenario in `tests\UiScaleScenarios.json` and phase in `tests\UiScalePhases.json` | `.ci-results\ui-scale-union\result.json` and unique run directory containing both complete worker artifacts |
 
-### Automatic complete performance/scale cohorts
+### Unified Main validation and complete performance/scale cohorts
 
-After successful authenticated main-push required CI, the trusted collector
-plans three independent complete samples. Each owns non-UI, rich prefix,
-actual-snapshot Join/tail and strict union jobs. Samples are sequential even
-after failures; only non-UI and prefix can overlap within a sample, on distinct
-hosted workers. All original populations, selectors, size/phase matrices,
-20/42/21 rich phases, raw nearest-rank p95 series, during-typing durability and
-reopen/publication proof remain. Each worker keeps its own setup-through-cleanup
-source budget; their sum is consumption, not one660s execution.
+`.github\workflows\main-validation.yml` (**Main validation**) is the single unified
+higher-tier orchestration workflow. The legacy standalone automatic post-CI cohort
+workflow (`non-ui-cohorts.yml`) and the duplicate nightly schedule in
+`scale-verification.yml` are retired so only `Main validation` runs automatic
+main-push cohorts and the 10:23 UTC nightly schedule.
+
+`Main validation` serves three explicit modes on the same higher-tier workload
+(`Higher-tier graph correctness` once via `Run-HigherTierGraph.ps1`, followed by three
+sequential complete samples via `rich-cohort-sample.yml`, a preserved three-sample
+decision, conditional samples 4 and 5 only when policy requests extension, and
+terminal `Main validation qualification`):
+
+1. **Authoritative main-push (`workflow_run` on `Continuous integration` for `main`, plus queued `queue-drain` `workflow_dispatch` on `main` backed by a durable `trusted-main-push` queue claim):** authenticates exact `ci-two-tier-v2` lower-tier CI acceptance (including valid failed-job-only retry composition, without counting reused lower-tier workers as cohort samples), runs the moved 10,001-Person graph test once and the complete 3-5-sample cohort, persists immutable cohort/decision records, and emits a durable `main-qualification` record (`qualifications/<revision>/<runId>/<runAttempt>.json`, `qualificationVersion=main-qualification-v1`) on `ci-health-data` only when every correctness, coverage, hard-limit and serious-relative policy check passes.
+2. **Diagnostic nightly (`schedule: '23 10 * * *'` against current `main`, even when unchanged):** executes the same moved graph test and complete cohort strictly read-only on `ci-health-data` (emits only a non-publishing `diagnostic-validation` artifact with `authoritative=false`, `productionQualified=false`, `referenceEligible=false`).
+3. **Diagnostic manual (`workflow_dispatch` with `mode=diagnostic-manual`, optional `target_ref` / exact 40-character `revision`, plus `queue-status` and `queue-drain`):** validates any pushed branch or exact commit through the same unified higher-tier path without production release or canonical reference authority.
+
+`main-validation.yml` intentionally declares **no workflow-level `concurrency:` group**,
+because GitHub Actions concurrency groups retain at most one active and one pending run
+and silently drop intermediate commits. Instead, `eng/MainValidationQueue.ps1` enforces
+durable append-only non-superseding queueing and atomic single-active-cohort slot claims
+on `ci-health-data` (`validation-queue/{enqueues,claims,releases,incidents}`): every
+eligible `main` commit (including docs/test-only changes) is retained in first-parent
+mainline order, at most one cohort executes at a time (keeping permitted intra-sample
+non-UI + prefix overlap on separate runners), capacity limits and admission/stall
+incidents remain visibly recorded, diagnostic nightly/manual runs occupy a separate
+lane and never cancel or preempt pending `main` commits, and claim release dispatches
+`mode=queue-drain` for the next queued candidate.
 
 Trusted automation explicitly selects approved `ci-timing-v5`, retaining earlier
 policies. `PublishPlan` pins the verified main bootstrap once per policy before
 work; `InitializeBootstrap` is explicit, never a failed-fetch fallback. Queued
 candidates must remain in freshly fetched main ancestry. Otherwise-eligible
-three-sample uncertainty may request exactly samples4/5, stopping at five.
+three-sample uncertainty may request exactly samples 4/5, stopping at five.
 Failed, missing, skipped, cancelled, diagnostic or substituted work never
 requests replacement greens, and cleanup warnings alone never add samples.
 The original reference/history snapshot remains pinned through extension.
@@ -73,45 +93,43 @@ follows actual main order, not completion time; older cohorts cannot replace
 newer eligibility. Candidate self-reference uses its recorded predecessor.
 New compatible series begin unbaselined without routine approval.
 Application SHA is provenance, not a comparison equality key. Missing actual
-display/DPI or native configuration makes comparison inconclusive without
-discarding successful workload verification.
+display/DPI or native configuration makes comparison inconclusive (visible and
+nonblocking, never displayed as healthy or promoted as a canonical reference)
+without discarding successful workload verification.
 
 Compact complete records under `rich-scale-cohorts` retain every attempt,
 worker identity, numeric/raw series, handoff/receipt, outcome and artifact
-expiry. Legacy `performance-cohorts` are non-UI-only, not complete rich
-acceptance. Plans, decisions, bootstrap and reference events are not metric
-samples. Strict event versions and source/run/attempt/namespace validators
-reject malformed data before replay or publication. Bounded nonforce writes
-preserve immutable duplicates, pinned comparisons and concurrent attempts;
-read/write/provenance failures stay visible.
+expiry; authoritative qualification proofs live separately under `qualifications/`
+(never substituted by compact trend summaries). Legacy `performance-cohorts` are
+non-UI-only, not complete rich acceptance. Plans, decisions, bootstrap, queue and
+reference events are not metric samples. Strict event versions and
+source/run/attempt/namespace validators reject malformed data before replay or
+publication. Bounded nonforce writes preserve immutable duplicates, pinned
+comparisons and concurrent attempts; read/write/provenance failures stay visible.
 
-One noncancelling queued collection has sequential samples and at most two
-measurement workers per sample, separate from release concurrency. Only
-qualified main planning/decision jobs receive write credentials; reused
-measurements and manual/pilot controllers remain read-only. Neither release
-nor ordinary PR checks wait for this battery. The default-off pilot bridge
-runs the selected pushed workflow SHA without history authority:
-
-```powershell
-gh workflow run scale-verification.yml --repo geevensingh/org-explorer --ref YOUR_PUSHED_BRANCH -f rich_cohort_pilot=true -f cohort_ci_run_id=MAIN_CI_RUN_ID -f cohort_ci_run_attempt=1
-```
-
-The earlier `non_ui_cohort_pilot` is non-UI-only, never a full rich cohort.
-Original failed attempts and raw30-day evidence remain; no retry, diagnostic
+Only `Main validation` controller jobs (`plan`, `decision`, `qualify`) and the
+history observer receive write credentials; `higher-tier-graph`, `rich-cohort-sample.yml`,
+and non-main read-only diagnostic dispatches remain read-only on repository contents.
+Original failed attempts and raw 30-day evidence remain; no retry, diagnostic
 observation or canonical event rewrites those verdicts.
 
-The history observer distinguishes an entirely skipped automatic workflow from
-an attempted collection. It verifies trusted run/attempt/source metadata and
-fresh exact-attempt jobs: the plan and every job must be completed/skipped with
-no executed steps. Every page's numeric `total_count` must equal the complete
-collected job count; truncated or inconsistent pagination remains unavailable.
-Job IDs must be positive JSON integers; strings, booleans and fractional values
-cannot satisfy identity or distinct-job evidence.
-This produces only a visible nonexecution summary, not
-measurements, candidate qualification or references. Empty, partial or
-contradictory jobs fail closed. Actual failed/cancelled attempts and missing,
-expired or malformed exact plans still retain their original unavailable/failure
-handling; historical failures are never rewritten.
+`non-ui-cohort-history.yml` observes completed `Main validation` runs via
+`Invoke-NonUiCohortObservation.ps1` / `Invoke-MainValidation.ps1 -Stage Observe -DispatchNext`.
+It distinguishes an entirely skipped `Main validation` workflow (for example after a
+lower-tier CI failure) from an attempted collection: the plan and every job must be
+completed/skipped with zero executed steps, consistent paginated `total_count`, and
+positive integer job IDs. Entirely skipped runs emit only a visible nonexecution
+summary—zero measurements, no qualification record, and no reference baseline.
+Healthy queued `workflow_run` arrivals (`collect=false`) and already-observed skips
+are recognized cleanly without writing spurious unavailable records, while cancelled
+or interrupted attempts reap abandoned active queue claims, dispatch `queue-drain`
+for the next queued candidate, and retain baseline-ineligible unavailable history.
+
+`scale-verification.yml` remains strictly manual/diagnostic (`workflow_dispatch` and
+`workflow_call` only; no nightly schedule, push, PR or `workflow_run` trigger) for
+explicit single-trial probes, `cleanup_signing_probe`, `prefix_only_diagnostic`,
+`extended_observation`, and legacy read-only pilots (`rich_cohort_pilot`,
+`non_ui_cohort_pilot`). It has zero `ci-health-data` or production release authority.
 
 Both rich worker commands require `-ExpectedRevision`, `-RunId` and
 `-RunAttempt` (the last two default to the current GitHub Actions environment).
@@ -121,7 +139,9 @@ owns isolated execution, current-attempt artifact transfer and union verificatio
 Non-UI performance proves genuine 10,000-Person load/reopen, current/historical
 search, durable mutations, reviewed 10,000-record imports, original/latest batch
 replay, external delivery/recovery and complete retained-data comparisons.
-Targeted large-graph/no-import-cap correctness remains in required core coverage.
+The single 10,001-Person long-reporting-chain no-import-cap correctness test runs
+once per `Main validation` (`Run-HigherTierGraph.ps1`, `Category=HigherTierGraph`);
+all other graph/import cases remain in merge-required lower-tier core coverage.
 
 UI scale builds and drives the **normal WPF executable** on two isolated
 interactive Windows workers. The original mutation scenario splits only at its
@@ -181,10 +201,11 @@ raw note/profile/lifecycle artifacts and the matching validated handoff receipt
 are required by the union. A missing/failed/skipped/duplicate/substituted worker,
 stage or payload cannot pass. The tail never calls `ScaleFixture.Build`; only
 the separate original navigation scenario retains its own fresh fixture.
-The reusable manual/nightly bridge uploads both workers on failure and retains
+The reusable manual diagnostic workflow uploads both workers on failure and retains
 the existing candidate/run/attempt `ui-scale-...` artifact name for the complete
-union. Release gates revalidate both workers, freshness and the same handoff;
-they do not relabel their summed wall time as one 660-second execution.
+union. Unified `Main validation` validates every sample's non-UI worker, isolated rich
+workers, exact handoff, and union before issuing durable `main-qualification`; Product
+Release authenticates that upstream qualification rather than re-running scale suites.
 
 `--verify-ui-scale-handoff` runs a full-rich public-filesystem contract without
 showing WPF or using desktop automation. It deletes the original physical
@@ -529,8 +550,10 @@ exercise three-to-five uncertainty paths, never live calibration. Current source
 rules distinguish correctness from green/yellow/red/unavailable timing; known
 rich goal misses within1500ms are yellow without inventing a reference. Serious
 relative blockers require complete comparable evidence and both relative/
-practical floors. Release consumes an existing trustworthy reference without
-waiting for collection or substituting historical data for fresh verification.
+practical floors inside `Main validation`. Product Release and metadata renewal
+never run scale suites themselves; they consume authenticated durable
+`Main validation` qualification rather than running a second scale pass or
+substituting compact trend summaries for authenticated qualification proof.
 
 `NonUiCohort.Tests.ps1` invokes `AutomaticBaselines.Tests.ps1 -SmokeOnly`; the
 explicit full contract does not become another required matrix.
