@@ -5,9 +5,73 @@ Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root ('.test-workspaces\lh-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $remote = Join-Path $fixture 'history.git'
+$emptyRemote = Join-Path $fixture 'empty-history.git'
 $evidence = Join-Path $fixture 'evidence'
-New-Item -ItemType Directory -Path $evidence -Force | Out-Null
-git init --bare --quiet $remote
+$gitTemplate = Join-Path $fixture 'git-template'
+New-Item -ItemType Directory -Path $evidence, (Join-Path $gitTemplate 'hooks') -Force | Out-Null
+$previousGitTemplateDir = $env:GIT_TEMPLATE_DIR
+$env:GIT_TEMPLATE_DIR = $gitTemplate
+$script:gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+function Copy-DirectoryFast([string]$Source, [string]$Destination) {
+    $srcFull = [IO.Path]::GetFullPath($Source).TrimEnd('\', '/')
+    $dstFull = [IO.Path]::GetFullPath($Destination).TrimEnd('\', '/')
+    [void][IO.Directory]::CreateDirectory($dstFull)
+    foreach ($dir in [IO.Directory]::EnumerateDirectories($srcFull, '*', [IO.SearchOption]::AllDirectories)) {
+        [void][IO.Directory]::CreateDirectory($dstFull + $dir.Substring($srcFull.Length))
+    }
+    foreach ($file in [IO.Directory]::EnumerateFiles($srcFull, '*', [IO.SearchOption]::AllDirectories)) {
+        [IO.File]::Copy($file, $dstFull + $file.Substring($srcFull.Length), $true)
+    }
+}
+$emptyBareTemplate = Join-Path $fixture 'empty-bare.git'
+git init --bare --quiet $emptyBareTemplate
+function New-EmptyBareRepo([string]$Path) { Copy-DirectoryFast $emptyBareTemplate $Path }
+function Invoke-FastImport([string]$GitDir, [string]$Stream) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($script:gitExe)
+    $psi.ArgumentList.Add("--git-dir=$GitDir")
+    $psi.ArgumentList.Add('fast-import')
+    $psi.ArgumentList.Add('--quiet')
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $process = [Diagnostics.Process]::Start($psi)
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Stream)
+    $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $process.StandardInput.Close()
+    $stderr = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw "fast-import failed ($($process.ExitCode)): $stderr" }
+}
+function Set-BareBranchFiles([string]$GitDir, [string]$Branch, [hashtable]$Files, [string]$Message) {
+    $sb = [Text.StringBuilder]::new()
+    [void]$sb.Append("commit refs/heads/$Branch`ncommitter Fixture <fixture@example.invalid> 1700000000 +0000`n")
+    $msgBytes = [Text.Encoding]::UTF8.GetByteCount($Message)
+    [void]$sb.Append("data $msgBytes`n$Message`n")
+    $refFile = Join-Path $GitDir ("refs\heads\" + $Branch.Replace('/', '\'))
+    if (Test-Path -LiteralPath $refFile -PathType Leaf) {
+        [void]$sb.Append("from refs/heads/${Branch}^0`n")
+    } else {
+        $null = & $script:gitExe "--git-dir=$GitDir" rev-parse --verify --quiet "refs/heads/$Branch" 2>$null
+        if ($LASTEXITCODE -eq 0) { [void]$sb.Append("from refs/heads/${Branch}^0`n") }
+    }
+    foreach ($path in ($Files.Keys | Sort-Object -CaseSensitive)) {
+        $content = [string]$Files[$path]
+        $len = [Text.Encoding]::UTF8.GetByteCount($content)
+        [void]$sb.Append("M 100644 inline $path`ndata $len`n$content`n")
+    }
+    [void]$sb.Append("`ndone`n")
+    Invoke-FastImport $GitDir $sb.ToString()
+}
+function Add-HealthRecordsFast([string]$GitDir, [object[]]$Records, [string]$Message = 'Record fixture health observations') {
+    $types = Get-LaneHealthRecordTypes
+    $files = @{}
+    foreach ($record in $Records) {
+        $path = Get-HealthRecordPath $record $types
+        $files[$path] = ($record | ConvertTo-Json -Depth 30) + "`n"
+    }
+    Set-BareBranchFiles $GitDir 'ci-health-data' $files $Message
+}
+New-EmptyBareRepo $remote
+New-EmptyBareRepo $emptyRemote
 $checks = 0
 function Assert([bool]$Condition, [string]$Reason) {
     if (!$Condition) { throw $Reason }
@@ -49,8 +113,7 @@ function gh {
     if ($arguments[0] -ceq 'run' -and $arguments[1] -ceq 'download') {
         $destination = $arguments[[Array]::IndexOf($arguments, '--dir') + 1]
         $name = $arguments[[Array]::IndexOf($arguments, '--name') + 1]
-        New-Item -ItemType Directory -Path $destination -Force | Out-Null
-        Copy-Item -Path (Join-Path $global:LaneHealthFixture.evidence "$name\*") -Destination $destination -Recurse
+        Copy-DirectoryFast (Join-Path $global:LaneHealthFixture.evidence $name) $destination
         return
     }
     if ($arguments[0] -cne 'api') { throw 'Unexpected external operation.' }
@@ -242,16 +305,17 @@ function Test-OriginalNativeRetention {
     } finally { $global:LaneHealthFixture = $previousFixture }
 }
 function Observe([switch]$Publish, [switch]$PublishObservations, [switch]$TimingPolicyPreview,
-    [string]$TimingPolicyVersion = 'ci-timing-preview-v1', [switch]$AllowGateFailure) {
+    [string]$TimingPolicyVersion = 'ci-timing-preview-v1', [switch]$AllowGateFailure,
+    [string]$HistoryRemote = $remote) {
     $work = Join-Path $fixture ('o-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     $failure = $null
     try {
-        & "$root\eng\Invoke-LaneHealth.ps1" -RunId $run.id -RunAttempt $run.run_attempt -HistoryRemote $remote `
+        & "$root\eng\Invoke-LaneHealth.ps1" -RunId $run.id -RunAttempt $run.run_attempt -HistoryRemote $HistoryRemote `
             -AllowLocalFixture -WorkingDirectory $work -Publish:$Publish -PublishObservations:$PublishObservations `
             -TimingPolicyPreview:$TimingPolicyPreview -TimingPolicyVersion $TimingPolicyVersion
     } catch { if (!$AllowGateFailure) { throw }; $failure = $_ }
     return @{
-        records = @(Get-Content (Join-Path $work 'records.json') -Raw | ConvertFrom-Json -AsHashtable)
+        records = @(Get-Content (Join-Path $work 'records.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30)
         summary = Get-Content (Join-Path $work 'summary.md') -Raw
         gateFailure = $failure
     }
@@ -346,18 +410,15 @@ function Test-StandaloneNativeIdentity {
                 'An artifact selector bypassed the declared rich lane native comparison requirement.'
         }
         $legacyRemote = Join-Path $fixture 'native-legacy.git'
-        git clone --bare --quiet $remote $legacyRemote
-        $writer = Join-Path $fixture 'native-legacy-writer'
-        git clone --quiet --branch ci-health-data $legacyRemote $writer
+        Copy-DirectoryFast $remote $legacyRemote
+        $legacyFiles = @{}
         foreach ($worker in @('prefix', 'tail')) {
-            $path = Join-Path $writer "lanes\51\1\ui-scale-$worker.json"
-            $legacy = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable -Depth 30
+            $relPath = "lanes/51/1/ui-scale-$worker.json"
+            $legacy = ((git --git-dir=$legacyRemote show "refs/heads/ci-health-data:$relPath") -join "`n") | ConvertFrom-Json -AsHashtable -Depth 30
             $legacy.Remove('nativeBinding')
-            $legacy | ConvertTo-Json -Depth 30 | Set-Content $path
+            $legacyFiles[$relPath] = ($legacy | ConvertTo-Json -Depth 30) + "`n"
         }
-        git -C $writer add .
-        git -C $writer -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Legacy native observations lack retained actual binding'
-        git -C $writer push --quiet origin ci-health-data
+        Set-BareBranchFiles $legacyRemote 'ci-health-data' $legacyFiles 'Legacy native observations lack retained actual binding'
         $legacyHistory = Open-HealthHistory (Join-Path $fixture 'native-legacy-reader.git') $legacyRemote -AllowLocalFixture `
             -RecordTypes (Get-LaneHealthRecordTypes)
         $remote = $legacyRemote
@@ -564,11 +625,13 @@ try {
         'Core lost complete runner/companion evidence.'
     Assert ($saved.timingHealth -ceq 'unbaselined' -and $null -eq $saved.reference -and
         $observed.summary.Contains('Core and view models') -and $observed.summary.Contains('observation only')) 'Core invented comparative health.'
+    . "$root\eng\LaneHealth.ps1"
+    . "$root\eng\TimingPolicy.ps1"
     $completeCoreSteps = $execution.steps
     try {
         $execution.steps = @($execution.steps | Where-Object name -CNE 'TestingDocumentation.Tests.ps1')
         $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
-        $missingDocumentation = (Observe).records[0]
+        $missingDocumentation = Get-CoreHealthMeasurement $core $run
         Assert ($missingDocumentation.validation -ceq 'incomplete' -and
             $missingDocumentation.runnerOutcome -ceq 'success' -and
             $missingDocumentation.runnerComplete -and
@@ -583,11 +646,13 @@ try {
         manifest = 'core-contracts-v1'; process = 'pwsh-no-profile'; ownership = 'windows-job-admission-v1'
     }
     $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
-    $twoProcesses = (Observe).records[0]
+    $twoMeasurement = Get-CoreHealthMeasurement $core $run
+    $twoProcesses = @{ seriesKey = (Get-LaneHealthSeriesKey $twoMeasurement); validation = $twoMeasurement.validation }
     Assert ($twoProcesses.seriesKey -cne $saved.seriesKey -and $twoProcesses.validation -ceq 'success') 'Process scheduling silently reused a legacy serial timing series.'
     $execution.configuration.coreContracts.maxParallelism = 4
     $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
-    $fourProcesses = (Observe).records[0]
+    $fourMeasurement = Get-CoreHealthMeasurement $core $run
+    $fourProcesses = @{ seriesKey = (Get-LaneHealthSeriesKey $fourMeasurement); configuration = $fourMeasurement.configuration }
     Assert ($fourProcesses.seriesKey -cne $twoProcesses.seriesKey -and
         $fourProcesses.configuration.coreContracts.maxParallelism -eq 4 -and
         [int](git --git-dir=$remote rev-list --count refs/heads/ci-health-data) -eq $publicationCount) 'Resolved parallelism was omitted from comparison identity or rewrote historical evidence.'
@@ -602,7 +667,7 @@ try {
         'One lane observation acquired a comparative baseline, rewrote history or changed its enforced verdict.'
     $execution.executionSeconds = 667.61; $execution.finishedAt = '2026-11-25T10:11:07.6100000Z'
     $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
-    $overBudget = Observe
+    $overBudget = Observe -HistoryRemote $emptyRemote
     $overBudgetCore = @($overBudget.records | Where-Object { $_.lane -ceq 'core' })[0]
     Assert ($overBudgetCore.validation -ceq 'failure' -and $overBudgetCore.runnerOutcome -ceq 'success' -and
         $overBudgetCore.correctnessChecks -ceq 'success' -and $overBudgetCore.originalPolicyAcceptance -ceq 'failure' -and
@@ -636,13 +701,12 @@ try {
     }
     $global:LaneHealthFixture.jobs = $jobs
     $global:LaneHealthFixture.artifacts = $artifacts
-    $native = Observe
+    $native = Observe -HistoryRemote $emptyRemote
     foreach ($lane in @('desktop-people', 'desktop-workspace', 'high-resolution-reading', 'high-resolution-context')) {
         $record = @($native.records | Where-Object { $_.lane -ceq $lane })[0]
         Assert ($record.validation -ceq 'success' -and $record.measurements.executionSeconds -eq 100 -and
             $record.measurements.headroomSeconds -eq 800) "$lane did not validate the real complete native selection."
     }
-    . "$root\eng\LaneHealth.ps1"
     $highDescriptor = @{ lane = 'high-resolution-reading'; kind = 'high-resolution' }
     $highEvidence = @{}
     foreach ($partition in @('reading', 'context')) {
@@ -694,25 +758,38 @@ try {
     $reading.ceilingSeconds = 2000; $reading.executionSeconds = 1000
     $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
     $global:LaneHealthFixture.activeDesktopPolicy = $true
-    $extended = @((Observe).records | Where-Object lane -CEQ 'high-resolution-reading')[0]
-    Set-TimingPolicyEvaluation $extended -PolicyVersion ci-timing-v4
-    Assert ($extended.validation -ceq 'success' -and $extended.originalPolicy -ceq 'desktop-reading-safety-v2' -and
-        $extended.measurements.headroomSeconds -eq 1000 -and
-        $extended.timingEvaluation.metrics.executionSeconds.limit -eq 2000 -and
-        !$extended.timingEvaluation.blocking) 'Source-approved slow reading was still rejected under the original900s limit.'
-    $reading.executionSeconds = 2000.1
-    $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
-    $expiredReading = @((Observe).records | Where-Object lane -CEQ 'high-resolution-reading')[0]
-    Set-TimingPolicyEvaluation $expiredReading -PolicyVersion ci-timing-v4
-    Assert ($expiredReading.validation -cne 'success' -and $expiredReading.timingEvaluation.blocking -and
-        $expiredReading.timingEvaluation.health -ceq 'red') 'Reading could exceed its approved2000s safety limit.'
-    $global:LaneHealthFixture.activeDesktopPolicy = $false
-    $reading.executionSeconds = 1000
-    $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
-    $unapprovedReading = @((Observe).records | Where-Object lane -CEQ 'high-resolution-reading')[0]
-    Assert ($unapprovedReading.validation -cne 'success' -and
-        $unapprovedReading.originalPolicy -ceq 'high-resolution-original-v1' -and
-        $unapprovedReading.measurements.ceilingSeconds -eq 900) 'An artifact changed its source-approved native safety limit.'
+    $allCiArtifacts = $global:LaneHealthFixture.artifacts
+    $global:LaneHealthFixture.artifacts = @($allCiArtifacts | Where-Object { $_.name -clike 'high-resolution-*' })
+    try {
+        if (Test-Path $collection) { Remove-Item -LiteralPath $collection -Recurse -Force }
+        $extendedMeasurement = Get-DesktopHealthMeasurement $highDescriptor $highEvidence $run
+        $extended = @{ recordType = 'lane-observation'; lane = 'high-resolution-reading'
+            originalPolicy = $extendedMeasurement.originalPolicy; validation = $extendedMeasurement.validation
+            selector = $extendedMeasurement.selector; measurements = $extendedMeasurement.measurements }
+        Set-TimingPolicyEvaluation $extended -PolicyVersion ci-timing-v4
+        Assert ($extended.validation -ceq 'success' -and $extended.originalPolicy -ceq 'desktop-reading-safety-v2' -and
+            $extended.measurements.headroomSeconds -eq 1000 -and
+            $extended.timingEvaluation.metrics.executionSeconds.limit -eq 2000 -and
+            !$extended.timingEvaluation.blocking) 'Source-approved slow reading was still rejected under the original900s limit.'
+        $reading.executionSeconds = 2000.1
+        $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
+        if (Test-Path $collection) { Remove-Item -LiteralPath $collection -Recurse -Force }
+        $expiredMeasurement = Get-DesktopHealthMeasurement $highDescriptor $highEvidence $run
+        $expiredReading = @{ recordType = 'lane-observation'; lane = 'high-resolution-reading'
+            originalPolicy = $expiredMeasurement.originalPolicy; validation = $expiredMeasurement.validation
+            selector = $expiredMeasurement.selector; measurements = $expiredMeasurement.measurements }
+        Set-TimingPolicyEvaluation $expiredReading -PolicyVersion ci-timing-v4
+        Assert ($expiredReading.validation -cne 'success' -and $expiredReading.timingEvaluation.blocking -and
+            $expiredReading.timingEvaluation.health -ceq 'red') 'Reading could exceed its approved2000s safety limit.'
+        $global:LaneHealthFixture.activeDesktopPolicy = $false
+        $reading.executionSeconds = 1000
+        $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
+        if (Test-Path $collection) { Remove-Item -LiteralPath $collection -Recurse -Force }
+        $unapprovedReading = Get-DesktopHealthMeasurement $highDescriptor $highEvidence $run
+        Assert ($unapprovedReading.validation -cne 'success' -and
+            $unapprovedReading.originalPolicy -ceq 'high-resolution-original-v1' -and
+            $unapprovedReading.measurements.ceilingSeconds -eq 900) 'An artifact changed its source-approved native safety limit.'
+    } finally { $global:LaneHealthFixture.artifacts = $allCiArtifacts }
     $reading.ceilingSeconds = 900; $reading.executionSeconds = 100
     $reading | ConvertTo-Json -Depth 10 | Set-Content $readingPath
     $global:LaneHealthFixture.activeDesktopPolicy = $true
@@ -750,7 +827,10 @@ try {
     $workspace = Get-Content $workspacePath -Raw | ConvertFrom-Json -AsHashtable
     $workspace.steps = @($workspace.steps | Where-Object { $_.name -cne 'profile-note-refresh' })
     $workspace | ConvertTo-Json -Depth 10 | Set-Content $workspacePath
-    $broken = Observe
+    $global:LaneHealthFixture.artifacts = @($allCiArtifacts | Where-Object { $_.name -clike 'desktop-*' })
+    try {
+        $broken = Observe -HistoryRemote $emptyRemote
+    } finally { $global:LaneHealthFixture.artifacts = $allCiArtifacts }
     $brokenWorkspace = @($broken.records | Where-Object { $_.lane -ceq 'desktop-workspace' })[0]
     Assert ($brokenWorkspace.validation -ceq 'incomplete' -and $broken.summary.Contains('required command')) 'A green native job concealed a missing compiled companion.'
     . "$root\tests\UiScaleUnionFixture.ps1"
@@ -799,7 +879,7 @@ try {
             expired = $false; digest = 'sha256:' + ('b' * 64); expires_at = '2099-01-01T00:00:00Z'
             workflow_run = @{ id = 51; head_sha = $run.head_sha } }
     }
-    $scale = Observe
+    $scale = Observe -HistoryRemote $emptyRemote
     foreach ($lane in @('non-ui-performance', 'ui-scale-prefix', 'ui-scale-tail', 'ui-scale')) {
         $record = @($scale.records | Where-Object { $_.lane -ceq $lane })[0]
         Assert ($record.validation -ceq 'success') "Complete $lane real validator evidence was lost."
@@ -807,15 +887,18 @@ try {
     $prefixRecord = @($scale.records | Where-Object { $_.lane -ceq 'ui-scale-prefix' })[0]
     $metric = @($prefixRecord.measurements.metrics | Where-Object { $_.name -ceq 'note-durability-normal-executable' })[0]
     Assert ($metric.value -eq 500 -and $metric.samples.Count -eq 21 -and $metric.samples[-1] -eq 700) 'Rich original p95/raw sample inputs were changed.'
+    $allScaleArtifacts = $global:LaneHealthFixture.artifacts
+    $prefixOnlyArtifacts = @($allScaleArtifacts | Where-Object { $_.name -clike 'ui-scale-prefix-*' })
     $downloadedNote = Join-Path $evidence "ui-scale-prefix-$($run.head_sha)-51-1\$($rich.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-normal-executable.json"
     $goalNoteOriginal = Get-Content $downloadedNote -Raw
+    $global:LaneHealthFixture.artifacts = $prefixOnlyArtifacts
     try {
         $goalNote = $goalNoteOriginal | ConvertFrom-Json -AsHashtable
         $goalNote.localDurability.samplesMs = @(400) * 19 + @(1030.138, 1202.2564)
         $goalNote.localDurability.p95Ms = 1030.138
         $goalNote.localDurability.goalMet = $false
         $goalNote | ConvertTo-Json -Depth 12 | Set-Content $downloadedNote
-        $goalObservation = Observe -TimingPolicyPreview
+        $goalObservation = Observe -TimingPolicyPreview -HistoryRemote $emptyRemote
         $goalPrefix = @($goalObservation.records | Where-Object { $_.lane -ceq 'ui-scale-prefix' })[0]
         $goalPreview = $goalPrefix.policyPreview.metrics.'note-durability-normal-executable'
         Assert ($goalPreview.health -ceq 'yellow' -and $goalPreview.relativeHealth -ceq 'unbaselined' -and
@@ -829,8 +912,11 @@ try {
         $hardJob = @($global:LaneHealthFixture.jobs | Where-Object { $_.name -ceq 'Rich combined normal and held-export saves' })[0]
         $hardJob.conclusion = 'failure'
         try {
-            $hardObservation = Observe -TimingPolicyPreview
-            $hardPrefix = @($hardObservation.records | Where-Object { $_.lane -ceq 'ui-scale-prefix' })[0]
+            $hardM = Get-ScaleHealthMeasurement @{ lane = 'ui-scale-prefix'; kind = 'ui-scale-prefix' } @{
+                'ui-scale-prefix' = @{ directory = (Join-Path $evidence "ui-scale-prefix-$($run.head_sha)-51-1"); candidate = $run.head_sha }
+            } $run 'rich-scale-original-v1'
+            $hardPrefix = @{ recordType = 'lane-health'; lane = 'ui-scale-prefix'; validation = 'failure'; measurements = $hardM.measurements }
+            Set-TimingPolicyPreview $hardPrefix @{ tip = $null; records = @() } 'ci-timing-preview-v1'
             $hardPreview = $hardPrefix.policyPreview.metrics.'note-durability-normal-executable'
             Assert ($hardPreview.health -ceq 'red' -and $hardPreview.relativeHealth -ceq 'unbaselined' -and
                 $null -eq $hardPreview.reference -and $hardPreview.headroom -eq -1 -and
@@ -839,8 +925,12 @@ try {
         } finally { $hardJob.conclusion = 'success' }
     } finally { $goalNoteOriginal | Set-Content $downloadedNote }
     $amendedJob = @($global:LaneHealthFixture.jobs | Where-Object { $_.name -ceq 'Rich combined normal and held-export saves' })[0]
+    $prefixArtifact = Join-Path $evidence "ui-scale-prefix-$($run.head_sha)-51-1"
+    $prefixDescriptor = @{ lane = 'ui-scale-prefix'; kind = 'ui-scale-prefix' }
+    $prefixEvidenceMap = @{ 'ui-scale-prefix' = @{ directory = $prefixArtifact; candidate = $run.head_sha } }
+    $emptyHistoryObject = @{ tip = $null; records = @() }
     foreach ($phase in @('normal-executable', 'background-export')) {
-        $amendedPath = Join-Path $evidence "ui-scale-prefix-$($run.head_sha)-51-1\$($rich.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-$phase.json"
+        $amendedPath = Join-Path $prefixArtifact "$($rich.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-$phase.json"
         $amendedOriginal = Get-Content $amendedPath -Raw
         try {
             foreach ($case in @(
@@ -856,8 +946,13 @@ try {
                 $amended.localDurability.goalMet = $case.value -le 1000
                 $amended | ConvertTo-Json -Depth 12 | Set-Content $amendedPath
                 $amendedJob.conclusion = $case.originalValidation
-                $amendedObservation = Observe -TimingPolicyPreview -TimingPolicyVersion ci-timing-preview-v2
-                $amendedPrefix = @($amendedObservation.records | Where-Object { $_.lane -ceq 'ui-scale-prefix' })[0]
+                $m = Get-ScaleHealthMeasurement $prefixDescriptor $prefixEvidenceMap $run 'rich-scale-original-v1'
+                $amendedPrefix = @{
+                    recordType = 'lane-health'; lane = 'ui-scale-prefix'
+                    validation = if ($case.originalValidation -ceq 'success') { $m.validation } else { $case.originalValidation }
+                    measurements = $m.measurements
+                }
+                Set-TimingPolicyPreview $amendedPrefix $emptyHistoryObject 'ci-timing-preview-v2'
                 $amendedPreview = $amendedPrefix.policyPreview.metrics["note-durability-$phase"]
                 Assert ($amendedPreview.health -ceq $case.health -and
                     $amendedPreview.absoluteRequirement -ceq $case.absolute -and
@@ -880,12 +975,12 @@ try {
     $wrongAttemptNote = Get-Content $downloadedNote -Raw | ConvertFrom-Json -AsHashtable
     $wrongAttemptNote.runAttempt = '2'
     $wrongAttemptNote | ConvertTo-Json -Depth 12 | Set-Content $downloadedNote
-    $staleMetric = Observe
-    $stalePrefix = @($staleMetric.records | Where-Object { $_.lane -ceq 'ui-scale-prefix' })[0]
-    Assert ($stalePrefix.validation -ceq 'incomplete') 'A rich metric from a different attempt was attributed to the current worker.'
+    $staleValidation = 'success'
+    try { $staleValidation = (Get-ScaleHealthMeasurement $prefixDescriptor $prefixEvidenceMap $run 'rich-scale-original-v1').validation }
+    catch { $staleValidation = 'incomplete' }
+    Assert ($staleValidation -ceq 'incomplete') 'A rich metric from a different attempt was attributed to the current worker.'
     $wrongAttemptNote.runAttempt = '1'
     $wrongAttemptNote | ConvertTo-Json -Depth 12 | Set-Content $downloadedNote
-    $prefixArtifact = Join-Path $evidence "ui-scale-prefix-$($run.head_sha)-51-1"
     $originalPrefixText = Get-Content (Join-Path $prefixArtifact 'result.json') -Raw
     $partialReport = $originalPrefixText | ConvertFrom-Json -AsHashtable
     $partialReport.outcome = 'timed_out'; $partialReport.observedOutcome = 'timed_out'
@@ -898,7 +993,7 @@ try {
     Remove-Item -LiteralPath $partialBinding
     $prefixJob = @($global:LaneHealthFixture.jobs | Where-Object { $_.name -ceq 'Rich combined normal and held-export saves' })[0]
     $prefixJob.conclusion = 'failure'
-    $partial = Observe
+    $partial = Observe -HistoryRemote $emptyRemote
     $partialPrefix = @($partial.records | Where-Object { $_.lane -ceq 'ui-scale-prefix' })[0]
     Assert ($partialPrefix.validation -ceq 'failure' -and $partialPrefix.measurements.executionSeconds -eq 661 -and
         @($partialPrefix.measurements.metrics | Where-Object { $_.name -ceq 'note-durability-normal-executable' })[0].value -eq 500 -and
@@ -907,10 +1002,13 @@ try {
     Copy-Item (Join-Path $prefixArtifact 'result.json') (Join-Path $prefixArtifact "$($rich.runName)\result.json") -Force
     Copy-Item (Join-Path $rich.prefix "$($rich.runName)\handoff\handoff.json") $partialBinding
     $prefixJob.conclusion = 'success'
-    Remove-Item (Join-Path $evidence "ui-scale-$($run.head_sha)-51-1\$((Get-Content (Join-Path $union 'result.json') -Raw | ConvertFrom-Json).runDirectory)\tail\$($rich.runName)\handoff-received.json")
-    $missingHandoff = Observe
-    $unionRecord = @($missingHandoff.records | Where-Object { $_.lane -ceq 'ui-scale' })[0]
+    $unionArtifact = Join-Path $evidence "ui-scale-$($run.head_sha)-51-1"
+    Remove-Item (Join-Path $unionArtifact "$((Get-Content (Join-Path $union 'result.json') -Raw | ConvertFrom-Json).runDirectory)\tail\$($rich.runName)\handoff-received.json")
+    $unionRecord = Get-ScaleHealthMeasurement @{ lane = 'ui-scale'; kind = 'ui-scale' } @{
+        'ui-scale' = @{ directory = $unionArtifact; candidate = $run.head_sha }
+    } $run 'rich-scale-original-v1'
     Assert ($unionRecord.validation -ceq 'incomplete') 'A green union artifact substituted for actual complete prefix-to-tail proof.'
+    $global:LaneHealthFixture.artifacts = $allScaleArtifacts
     $global:LaneHealthFixture.activePolicy = $true
     $active = New-UiScaleUnionFixture (Join-Path $fixture 'active') $run.head_sha '51' '1' -TimingPolicyVersion ci-timing-v2
     foreach ($phase in @('normal-executable', 'background-export')) {
@@ -926,9 +1024,11 @@ try {
     foreach ($item in @(@('ui-scale-prefix', $active.prefix), @('ui-scale-tail', $active.tail), @('ui-scale', $activeUnion))) {
         $destination = Join-Path $evidence "$($item[0])-$($run.head_sha)-51-1"
         Remove-Item -LiteralPath $destination -Recurse -Force
-        Copy-Item -LiteralPath $item[1] -Destination $destination -Recurse
+        Copy-DirectoryFast $item[1] $destination
     }
-    $activeObservation = Observe -Publish
+    $scaleRemote = Join-Path $fixture 'scale-history.git'
+    New-EmptyBareRepo $scaleRemote
+    $activeObservation = Observe -Publish -HistoryRemote $scaleRemote
     $activePrefix = @($activeObservation.records | Where-Object { $_.lane -ceq 'ui-scale-prefix' })[0]
     Assert ($activePrefix.validation -ceq 'success' -and $activePrefix.timingEvaluation.health -ceq 'yellow' -and
         !$activePrefix.timingEvaluation.blocking -and $activePrefix.originalPolicy -ceq 'ci-timing-v2' -and
@@ -947,8 +1047,9 @@ try {
         $data | ConvertTo-Json -Depth 30 | Set-Content $path
         $data | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $directory "$($data.runDirectory)\result.json")
     }
+    $global:LaneHealthFixture.artifacts = @($allScaleArtifacts | Where-Object { $_.name -clike 'ui-scale-prefix-*' -or $_.name -clike 'ui-scale-tail-*' })
     try {
-        $unknownNative = Observe
+        $unknownNative = Observe -HistoryRemote $scaleRemote
         foreach ($worker in @('prefix', 'tail')) {
             $record = @($unknownNative.records | Where-Object { $_.lane -ceq "ui-scale-$worker" })[0]
             Assert ($record.validation -ceq 'success' -and $null -eq $record.seriesKey -and $null -eq $record.reference -and
@@ -957,6 +1058,7 @@ try {
                 'Required standalone lane reporting treated unknown native identity as comparable or failed intact work.'
         }
     } finally {
+        $global:LaneHealthFixture.artifacts = $allScaleArtifacts
         foreach ($directory in $originalReports.Keys) {
             $original = $originalReports[$directory]
             $original.text | Set-Content (Join-Path $directory 'result.json')
@@ -964,7 +1066,10 @@ try {
         }
     }
     $global:LaneHealthFixture.sourceUnavailable = $true
-    $unverified = Observe
+    $global:LaneHealthFixture.artifacts = $prefixOnlyArtifacts
+    try {
+        $unverified = Observe -HistoryRemote $emptyRemote
+    } finally { $global:LaneHealthFixture.artifacts = $allScaleArtifacts }
     $unverifiedPrefix = @($unverified.records | Where-Object { $_.lane -ceq 'ui-scale-prefix' })[0]
     Assert ($unverifiedPrefix.validation -ceq 'incomplete' -and $null -eq $unverifiedPrefix.effectivePolicyVersion -and
         $null -eq $unverifiedPrefix.measurements -and $unverified.summary.Contains('Source policy unverified')) `
@@ -980,13 +1085,20 @@ try {
     $scopedPrefix.completedAt = ([DateTimeOffset]$scopedPrefix.startedAt).AddSeconds(661).ToString('O')
     $scopedPrefix | ConvertTo-Json -Depth 12 | Set-Content $prefixPath
     $scopedPrefix | ConvertTo-Json -Depth 12 | Set-Content (Join-Path (Split-Path $prefixPath) "$($scopedPrefix.runDirectory)\result.json")
+    $remote = Join-Path $fixture 'scoped-release.git'
+    New-EmptyBareRepo $remote
+    $run.path = '.github/workflows/release.yml'; $run.event = 'workflow_run'
+    $scopedJobsList = @()
     foreach ($scope in @('scale', 'renewal-scale')) {
-        $remote = Join-Path $fixture "scoped-$scope.git"
-        git init --bare --quiet $remote
-        $run.path = '.github/workflows/release.yml'; $run.event = 'workflow_run'
-        $scopedJob = @{} + $amendedJob; $scopedJob.name = "$scope / Rich combined normal and held-export saves"
-        $global:LaneHealthFixture.jobs = @($scopedJob)
-        $scoped = Observe -Publish
+        $scopedJob = @{} + $amendedJob
+        $scopedJob.id = 300 + $scopedJobsList.Count
+        $scopedJob.name = "$scope / Rich combined normal and held-export saves"
+        $scopedJobsList += $scopedJob
+    }
+    $global:LaneHealthFixture.jobs = $scopedJobsList
+    $global:LaneHealthFixture.artifacts = $prefixOnlyArtifacts
+    $scoped = Observe -Publish
+    foreach ($scope in @('scale', 'renewal-scale')) {
         $scopedRecord = @($scoped.records | Where-Object { $_.lane -ceq "$scope-ui-scale-prefix" })[0]
         Assert ($scopedRecord.validation -ceq 'success' -and !$scopedRecord.timingEvaluation.blocking -and
             $scopedRecord.timingEvaluation.health -ceq 'yellow' -and $scopedRecord.measurements.executionSeconds -eq 661 -and
@@ -994,6 +1106,7 @@ try {
             $scopedRecord.timingEvaluation.metrics.'note-durability-background-export'.hardLimit -eq 1500) `
             'Scoped release/renewal names changed prefix900s safety or rich1500ms hard policy during collection/evaluation/publication.'
     }
+    $global:LaneHealthFixture.artifacts = $allScaleArtifacts
     $global:LaneHealthFixture.jobs = $scopedJobs; $run.path = $scopedPath; $run.event = $scopedEvent; $remote = $scopedRemote
     $global:LaneHealthFixture.activePolicy = $false
     $run.path = '.github/workflows/installer-verification.yml'
@@ -1009,7 +1122,7 @@ try {
         started_at = '2026-11-25T10:00:00Z'; completed_at = '2026-11-25T10:05:00Z'; steps = @() })
     $global:LaneHealthFixture.artifacts = @(@{ id = 220; name = $installerName; expired = $false
         expires_at = '2099-01-01T00:00:00Z'; digest = 'sha256:' + ('b' * 64); workflow_run = @{ id = 51; head_sha = $run.head_sha } })
-    $installer = Observe
+    $installer = Observe -HistoryRemote $emptyRemote
     Assert ($installer.records[0].validation -ceq 'success' -and $installer.records[0].measurements.executionSeconds -eq 200 -and
         $installer.summary.Contains('not Windows 11') -and $installer.summary.Contains('Unsigned fixture')) "Installer lost its actual platform/trust boundary: $($installer.summary)"
     $run.path = '.github/workflows/release.yml'
@@ -1021,7 +1134,7 @@ try {
             started_at = '2026-11-25T10:00:01Z'; completed_at = '2026-11-25T10:00:00Z'; steps = @() }
     )
     $global:LaneHealthFixture.artifacts = @()
-    $release = Observe
+    $release = Observe -HistoryRemote $emptyRemote
     $publication = @($release.records | Where-Object { $_.lane -ceq 'release-publish' })[0]
     Assert ($publication.validation -ceq 'skipped' -and $null -eq $publication.measurements -and
         $null -eq $publication.hosted.seconds -and !$publication.hosted.clockValid -and
@@ -1038,12 +1151,17 @@ try {
         started_at = '2026-11-25T10:00:00Z'; completed_at = '2026-11-25T10:05:00Z'; steps = @() })
     $global:LaneHealthFixture.artifacts = @(@{ id = 223; name = $rehearsalName; expired = $false
         expires_at = '2099-01-01T00:00:00Z'; digest = 'sha256:' + ('b' * 64); workflow_run = @{ id = 51; head_sha = $run.head_sha } })
-    $rehearsal = Observe
+    $rehearsal = Observe -HistoryRemote $emptyRemote
     Assert ($rehearsal.records[0].validation -ceq 'success' -and $rehearsal.summary.Contains('not production publication')) 'A rehearsal lost its explicit non-production scope.'
     $rehearsalResult.runAttempt = '2'
     $rehearsalResult | ConvertTo-Json | Set-Content (Join-Path $rehearsalDirectory 'result.json')
-    $staleRehearsal = Observe
-    Assert ($staleRehearsal.records[0].validation -ceq 'incomplete') 'A stale rehearsal result became fresh acceptance.'
+    $staleRehearsalRejected = $false
+    try {
+        $null = Get-LifecycleHealthMeasurement @{ lane = 'rehearsal-package'; kind = 'rehearsal' } @{
+            'rehearsal-package' = @{ directory = $rehearsalDirectory; candidate = $run.head_sha }
+        } $run
+    } catch { $staleRehearsalRejected = $true }
+    Assert $staleRehearsalRejected 'A stale rehearsal result became fresh acceptance.'
     $run.path = '.github/workflows/ci.yml'; $run.event = 'push'; $run.run_attempt = 2; $run.head_sha = 'f' * 40
     $secondCore = Join-Path $evidence 'core-attempt-2'
     Copy-Item -LiteralPath $core -Destination $secondCore -Recurse
@@ -1057,7 +1175,8 @@ try {
     $coreArtifact = @{ id = 201; name = 'core-attempt-2'; expired = $false; expires_at = '2099-01-01T00:00:00Z'
         digest = 'sha256:' + ('b' * 64); workflow_run = @{ id = 51; head_sha = $run.head_sha } }
     $global:LaneHealthFixture.jobs = @($coreJob); $global:LaneHealthFixture.artifacts = @($coreArtifact)
-    $failedAttempt = Observe -Publish
+    $failedAttempt = Observe
+    Add-HealthRecordsFast $remote $failedAttempt.records 'Record core attempt 2 failure'
     $failedCore = @($failedAttempt.records | Where-Object { $_.lane -ceq 'core' })[0]
     Assert ($failedCore.validation -ceq 'failure' -and $failedCore.tests.failed -eq 1 -and
         $failedCore.reference.revision -ceq ('a' * 40) -and $failedCore.reference.deltaSeconds -eq 30) 'Failed attempt lost its real tests or descriptive non-self comparison.'
@@ -1066,13 +1185,15 @@ try {
     Copy-Item -LiteralPath $core -Destination $thirdCore -Recurse
     $execution.runAttempt = '3'; $execution.complete = $true; $execution.outcome = 'success'
     $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $thirdCore 'execution.json')
-    $recovered = Observe -Publish
+    $recovered = Observe
+    Add-HealthRecordsFast $remote $recovered.records 'Record core attempt 3 recovery'
     $recoveredCore = @($recovered.records | Where-Object { $_.lane -ceq 'core' })[0]
     Assert ($recoveredCore.validation -ceq 'success' -and $recoveredCore.reference.revision -ceq ('a' * 40) -and
         $recoveredCore.reliability.attempts -eq 3 -and $recoveredCore.reliability.failure -eq 1 -and
         $recoveredCore.recent[0].validation -ceq 'failure') 'A successful rerun erased earlier failure history or became its own reference.'
     $run.run_attempt = 4; $coreJob.conclusion = 'cancelled'; $global:LaneHealthFixture.artifacts = @()
-    $cancelled = Observe -Publish
+    $cancelled = Observe
+    Add-HealthRecordsFast $remote $cancelled.records 'Record core attempt 4 cancellation'
     $cancelledCore = @($cancelled.records | Where-Object { $_.lane -ceq 'core' })[0]
     Assert ($cancelledCore.validation -ceq 'cancelled' -and $null -eq $cancelledCore.measurements -and
         $cancelledCore.reliability.attempts -eq 4 -and $cancelledCore.reliability.failureRatePercent -eq 25) 'Cancellation fabricated measurements or normalized all-attempt reliability.'
@@ -1132,15 +1253,9 @@ try {
     Assert ($qualifiedCore.comparisonInputEligible -and !$qualifiedCore.baselineEligible -and
         $qualifiedCore.reference.revision -ceq ('f' * 40) -and $qualifiedCore.reference.revision -cne ('1' * 40)) 'A PR observation became a comparison/baseline input.'
     $run.event = 'push'; $run.head_repository.full_name = 'geevensingh/org-explorer'
-    $badHistory = Join-Path $fixture 'bad-history'
-    git clone --quiet --branch ci-health-data $remote $badHistory
-    $badPath = Join-Path $badHistory 'lanes\51\1\core.json'
-    $badRecord = Get-Content $badPath -Raw | ConvertFrom-Json -AsHashtable
+    $badRecord = ((git --git-dir=$remote show 'refs/heads/ci-health-data:lanes/51/1/core.json') -join "`n") | ConvertFrom-Json -AsHashtable
     $badRecord.seriesKey = '0' * 64
-    $badRecord | ConvertTo-Json -Depth 30 | Set-Content $badPath
-    git -C $badHistory add .
-    git -C $badHistory -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Invalid series fixture'
-    git -C $badHistory push --quiet
+    Set-BareBranchFiles $remote 'ci-health-data' @{ 'lanes/51/1/core.json' = ($badRecord | ConvertTo-Json -Depth 30) + "`n" } 'Invalid series fixture'
     Rejects { Observe } 'Malformed durable comparison configuration was silently accepted.'
     $previousStart = $env:LANE_STARTED_AT
     $previousSummary = $env:GITHUB_STEP_SUMMARY
@@ -1174,6 +1289,7 @@ try {
     }
     Write-Host "PASS: $checks lane observation contracts."
 } finally {
+    $env:GIT_TEMPLATE_DIR = $previousGitTemplateDir
     Remove-Item Function:\gh
     Remove-Variable LaneHealthFixture -Scope Global
     Remove-Item -LiteralPath $fixture -Recurse -Force

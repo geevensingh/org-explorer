@@ -10,6 +10,69 @@ if ($RichIdentityOnly -or $RichIdentitySourceOnly -or $RichNativeIdentityOnly) {
     $fixture = Join-Path $root ('.test-workspaces\ri-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
 }
 New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+$gitTemplate = Join-Path $fixture 'git-template'
+New-Item -ItemType Directory -Path (Join-Path $gitTemplate 'hooks') -Force | Out-Null
+$previousGitTemplateDir = $env:GIT_TEMPLATE_DIR
+$env:GIT_TEMPLATE_DIR = $gitTemplate
+$script:gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+function Copy-DirectoryFast([string]$Source, [string]$Destination) {
+    $srcFull = [IO.Path]::GetFullPath($Source).TrimEnd('\', '/')
+    $dstFull = [IO.Path]::GetFullPath($Destination).TrimEnd('\', '/')
+    [void][IO.Directory]::CreateDirectory($dstFull)
+    foreach ($dir in [IO.Directory]::EnumerateDirectories($srcFull, '*', [IO.SearchOption]::AllDirectories)) {
+        [void][IO.Directory]::CreateDirectory($dstFull + $dir.Substring($srcFull.Length))
+    }
+    foreach ($file in [IO.Directory]::EnumerateFiles($srcFull, '*', [IO.SearchOption]::AllDirectories)) {
+        [IO.File]::Copy($file, $dstFull + $file.Substring($srcFull.Length), $true)
+    }
+}
+$emptyBareTemplate = Join-Path $fixture 'empty-bare.git'
+& $script:gitExe init --bare --quiet $emptyBareTemplate
+function New-EmptyBareRepo([string]$Path) { Copy-DirectoryFast $emptyBareTemplate $Path }
+function Invoke-FastImport([string]$GitDir, [string]$Stream) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($script:gitExe)
+    $psi.ArgumentList.Add("--git-dir=$GitDir")
+    $psi.ArgumentList.Add('fast-import')
+    $psi.ArgumentList.Add('--quiet')
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $process = [Diagnostics.Process]::Start($psi)
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Stream)
+    $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $process.StandardInput.Close()
+    $stderr = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw "fast-import failed ($($process.ExitCode)): $stderr" }
+}
+$script:fastImportTimestamp = 1700000000
+function Set-BareBranchFiles([string]$GitDir, [string]$Branch, [hashtable]$Files, [string]$Message) {
+    $script:fastImportTimestamp++
+    $sb = [Text.StringBuilder]::new()
+    [void]$sb.Append("commit refs/heads/$Branch`ncommitter Fixture <fixture@example.invalid> $($script:fastImportTimestamp) +0000`n")
+    $msgBytes = [Text.Encoding]::UTF8.GetByteCount($Message)
+    [void]$sb.Append("data $msgBytes`n$Message`n")
+    $refFile = Join-Path $GitDir ("refs\heads\" + $Branch.Replace('/', '\'))
+    if (Test-Path -LiteralPath $refFile -PathType Leaf) {
+        [void]$sb.Append("from refs/heads/${Branch}^0`n")
+    } else {
+        $null = & $script:gitExe "--git-dir=$GitDir" rev-parse --verify --quiet "refs/heads/$Branch" 2>$null
+        if ($LASTEXITCODE -eq 0) { [void]$sb.Append("from refs/heads/${Branch}^0`n") }
+    }
+    foreach ($path in ($Files.Keys | Sort-Object -CaseSensitive)) {
+        $content = [string]$Files[$path]
+        $len = [Text.Encoding]::UTF8.GetByteCount($content)
+        [void]$sb.Append("M 100644 inline $path`ndata $len`n$content`n")
+    }
+    [void]$sb.Append("`ndone`n")
+    Invoke-FastImport $GitDir $sb.ToString()
+}
+function Get-BranchTip([string]$GitDir, [string]$Branch = 'main') {
+    $refFile = Join-Path $GitDir ("refs\heads\" + $Branch.Replace('/', '\'))
+    if (Test-Path -LiteralPath $refFile -PathType Leaf) { return [IO.File]::ReadAllText($refFile).Trim() }
+    return (& $script:gitExe "--git-dir=$GitDir" rev-parse "refs/heads/$Branch").Trim()
+}
+. "$PSScriptRoot\UiScaleUnionFixture.ps1"
+. "$root\eng\NonUiCohort.ps1"
 $checks = 0
 $cleanupRoots = @{}
 $cleanupContexts = @{}
@@ -38,7 +101,7 @@ function gh {
         }
         $name = $args[[Array]::IndexOf($args, '--name') + 1]
         $destination = $args[[Array]::IndexOf($args, '--dir') + 1]
-        Copy-Item -LiteralPath $global:BaselineFixture.evidence[$name] -Destination $destination -Recurse
+        Copy-DirectoryFast $global:BaselineFixture.evidence[$name] $destination
         return
     }
     $endpoint = $args[1]
@@ -98,13 +161,13 @@ function Start-Process {
     Start-CleanupFixtureProcess $FilePath $ArgumentList $cleanupRoots -PassThru:$PassThru `
         -NoNewWindow:$NoNewWindow -RedirectStandardOutput $RedirectStandardOutput -RedirectStandardError $RedirectStandardError
 }
-function Add-MainFixtureRevision([string]$Text) {
-    $Text | Set-Content (Join-Path $source 'product.txt')
-    $null = Invoke-FixtureGit $source @('add', 'product.txt')
-    $null = Invoke-FixtureGit $source @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-        'commit', '--quiet', '-m', $Text)
-    $null = Invoke-FixtureGit $source @('push', '--quiet', 'origin', 'main')
-    return Invoke-FixtureGit $source @('rev-parse', 'HEAD')
+function Add-MainFixtureRevision([string]$Text, [string]$PolicyVersion = $null) {
+    $files = @{ 'product.txt' = ($Text + "`n") }
+    if ($PolicyVersion) {
+        $files['eng/timing-policy.json'] = (@{ version = $PolicyVersion } | ConvertTo-Json -Compress) + "`n"
+    }
+    Set-BareBranchFiles $remote 'main' $files $Text
+    return Get-BranchTip $remote 'main'
 }
 function Select-BaselineFixture([string]$Revision, [int]$CiId, [int]$CohortRun) {
     $global:BaselineFixture.ci.head_sha = $Revision; $global:BaselineFixture.ci.id = $CiId
@@ -122,8 +185,6 @@ function Select-BaselineFixture([string]$Revision, [int]$CiId, [int]$CohortRun) 
 function New-CompleteBaselineSample([int]$Number, [string]$Revision, [double]$Seconds, [double]$Latency,
     [string]$ImageVersion = '20261116', [string]$TimingPolicyVersion = 'ci-timing-v2',
     [switch]$SuccessfulCleanup) {
-    . "$PSScriptRoot\UiScaleUnionFixture.ps1"
-    . "$root\eng\NonUiCohort.ps1"
     $runId = [string]$global:BaselineFixture.cohortRun
     $directory = Join-Path $fixture "evidence-$Revision-$runId-$Number"
     $nonUi = Join-Path $directory 'non-ui'
@@ -173,10 +234,13 @@ function New-CompleteBaselineSample([int]$Number, [string]$Revision, [double]$Se
     if ($TimingPolicyVersion -ceq 'ci-timing-v4' -and !$SuccessfulCleanup) {
         Add-SignedCleanupFixture $nonUi $global:BaselineFixture.controller $cleanupRoots
     }
-    $rich = New-RichCohortSampleFixture (Join-Path $directory 'rich') $Revision $Number $runId '1' $TimingPolicyVersion
+    $rich = New-UiScaleUnionFixture (Join-Path $directory 'rich') $Revision $runId '1' `
+        -RunName ('run-' + [guid]::NewGuid().ToString('N')) -TailRunName ('run-' + [guid]::NewGuid().ToString('N')) `
+        -TimingPolicyVersion $TimingPolicyVersion
     foreach ($worker in @('prefix', 'tail')) {
         $path = Join-Path $rich[$worker] 'result.json'
         $data = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+        $data.cohortId = $cohortId; $data.sample = $Number
         $data.policyVersion = $TimingPolicyVersion
         $data.configuration.imageVersion = $ImageVersion
         if ($worker -ceq 'prefix') { $data.ceilingSeconds = 900; $data.observationSeconds = 900 }
@@ -317,23 +381,38 @@ try {
         return
     }
     $remote = Join-Path $fixture 'remote with spaces.git'
-    $source = Join-Path $fixture 'source'
-    & git init --bare --quiet $remote
-    & git clone --quiet $remote $source
-    $null = Invoke-FixtureGit $source @('checkout', '--quiet', '-b', 'main')
-    'First product revision' | Set-Content (Join-Path $source 'product.txt')
-    $null = Invoke-FixtureGit $source @('add', 'product.txt')
-    $null = Invoke-FixtureGit $source @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-        'commit', '--quiet', '-m', 'First main fixture')
-    $first = Invoke-FixtureGit $source @('rev-parse', 'HEAD')
-    'Second product revision' | Set-Content (Join-Path $source 'product.txt')
-    New-Item -ItemType Directory -Path (Join-Path $source 'eng') -Force | Out-Null
-    '{"version":"ci-timing-v2"}' | Set-Content (Join-Path $source 'eng\timing-policy.json')
-    $null = Invoke-FixtureGit $source @('add', 'product.txt', 'eng\timing-policy.json')
-    $null = Invoke-FixtureGit $source @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-        'commit', '--quiet', '-m', 'Second main fixture')
-    $second = Invoke-FixtureGit $source @('rev-parse', 'HEAD')
-    $null = Invoke-FixtureGit $source @('push', '--quiet', 'origin', 'main')
+    New-EmptyBareRepo $remote
+    $v2PolicyJson = '{"version":"ci-timing-v2"}' + "`n"
+    $initStream = @"
+commit refs/heads/main
+mark :1
+committer Fixture <fixture@example.invalid> 1699999901 +0000
+data 18
+First main fixture
+M 100644 inline product.txt
+data 23
+First product revision
+
+commit refs/heads/main
+mark :2
+committer Fixture <fixture@example.invalid> 1699999902 +0000
+data 19
+Second main fixture
+from :1
+M 100644 inline product.txt
+data 24
+Second product revision
+
+M 100644 inline eng/timing-policy.json
+data $([Text.Encoding]::UTF8.GetByteCount($v2PolicyJson))
+$v2PolicyJson
+
+done
+"@ -replace "`r`n", "`n"
+    Invoke-FastImport $remote $initStream
+    $initRevs = @(& $script:gitExe "--git-dir=$remote" rev-list --reverse refs/heads/main)
+    $first = $initRevs[0].Trim()
+    $second = $initRevs[1].Trim()
     $ci = @{
         id = 42; run_attempt = 1; head_sha = $second; event = 'push'; head_branch = 'main'
         path = '.github/workflows/ci.yml'; status = 'completed'; conclusion = 'success'
@@ -350,9 +429,7 @@ try {
     $global:BaselineFixture = @{ ci = $ci; ciJobs = $ciJobs; controller = $second; cohortRun = 99; status = 'in_progress'
         outcome = $null; jobs = @(); artifacts = @(); evidence = @{}; sourceRemote = $remote }
     if ($RichIdentityOnly -or $RichIdentitySourceOnly -or $RichNativeIdentityOnly) {
-        '{"version":"ci-timing-v4"}' | Set-Content (Join-Path $source 'eng\timing-policy.json')
-        $null = Invoke-FixtureGit $source @('add', 'eng/timing-policy.json')
-        $identityRevision = Add-MainFixtureRevision 'Complete rich identity public fixture'
+        $identityRevision = Add-MainFixtureRevision 'Complete rich identity public fixture' -PolicyVersion 'ci-timing-v4'
         Select-BaselineFixture $identityRevision 42 99
         & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $identityRevision -CiRunId 42 -CiRunAttempt 1 `
             -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'identity-plan') `
@@ -463,7 +540,7 @@ try {
                 $runId++
                 $revision = Add-MainFixtureRevision "$worker $($case.name) public fixture"
                 $caseRemote = Join-Path $fixture "h-$runId.git"
-                $null = Invoke-FixtureGit $fixture @('clone', '--bare', '--quiet', $remote, $caseRemote)
+                Copy-DirectoryFast $remote $caseRemote
                 Select-BaselineFixture $revision 42 $runId
                 & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
                     -CohortRunId $runId -CohortRunAttempt 1 -WorkingDirectory (Join-Path $fixture "p-$runId") `
@@ -532,11 +609,9 @@ try {
         }
         foreach ($policy in @('ci-timing-v2', 'ci-timing-v3')) {
             $runId++
-            @{ version = $policy } | ConvertTo-Json | Set-Content (Join-Path $source 'eng\timing-policy.json')
-            $null = Invoke-FixtureGit $source @('add', 'eng/timing-policy.json')
-            $revision = Add-MainFixtureRevision "$policy source compatibility fixture"
+            $revision = Add-MainFixtureRevision "$policy source compatibility fixture" -PolicyVersion $policy
             $caseRemote = Join-Path $fixture "h-$runId.git"
-            $null = Invoke-FixtureGit $fixture @('clone', '--bare', '--quiet', $remote, $caseRemote)
+            Copy-DirectoryFast $remote $caseRemote
             Select-BaselineFixture $revision 42 $runId
             & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
                 -CohortRunId $runId -CohortRunAttempt 1 -WorkingDirectory (Join-Path $fixture "p-$runId") `
@@ -566,11 +641,9 @@ try {
                 'Current comparison identity validation changed an older source verdict or conferred newer policy approval.'
         }
         $runId++
-        '{"version":"ci-timing-v4"}' | Set-Content (Join-Path $source 'eng\timing-policy.json')
-        $null = Invoke-FixtureGit $source @('add', 'eng/timing-policy.json')
-        $revision = Add-MainFixtureRevision 'Distinct complete display and image identity'
+        $revision = Add-MainFixtureRevision 'Distinct complete display and image identity' -PolicyVersion 'ci-timing-v4'
         $caseRemote = Join-Path $fixture "h-$runId.git"
-        $null = Invoke-FixtureGit $fixture @('clone', '--bare', '--quiet', $remote, $caseRemote)
+        Copy-DirectoryFast $remote $caseRemote
         Select-BaselineFixture $revision 42 $runId
         & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
             -CohortRunId $runId -CohortRunAttempt 1 -WorkingDirectory (Join-Path $fixture "p-$runId") `
@@ -616,32 +689,24 @@ try {
         ConvertFrom-Json -AsHashtable
     Assert ($bootstrap.revision -ceq $second -and $bootstrap.policyVersion -ceq 'ci-timing-v2') `
         'Explicit first bootstrap was not durable before collection/promotion.'
-    'Third product revision' | Set-Content (Join-Path $source 'product.txt')
-    $null = Invoke-FixtureGit $source @('add', 'product.txt')
-    $null = Invoke-FixtureGit $source @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-        'commit', '--quiet', '-m', 'Main advances during collection')
-    $third = Invoke-FixtureGit $source @('rev-parse', 'HEAD')
-    $null = Invoke-FixtureGit $source @('push', '--quiet', 'origin', 'main')
+    $third = Add-MainFixtureRevision 'Main advances during collection'
     & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $second -CiRunId 42 -CiRunAttempt 1 `
         -CohortRunId 100 -CohortRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'advanced-main-plan') -RichScale `
         -AllowLocalFixture -HistoryRemote $remote -ApprovedPolicyVersion ci-timing-v2
     $advanced = Get-Content (Join-Path $fixture 'advanced-main-plan\plan.json') -Raw | ConvertFrom-Json -AsHashtable
     Assert ($advanced.bootstrapRevision -ceq $second -and $advanced.mainRevision -ceq $third -and $advanced.collect) `
         'Advancing main moved the once-pinned bootstrap or starved the previously planned candidate.'
+    $planHistory = Open-HealthHistory (Join-Path $fixture 'plan-validation-history.git') $remote -AllowLocalFixture `
+        -RecordTypes (Get-NonUiCohortRecordTypes)
+    Set-TimingMainContext $planHistory
     Rejects {
-        & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $second -CiRunId 42 -CiRunAttempt 1 `
-            -CohortRunId 101 -CohortRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'moving-bootstrap') -RichScale `
-            -AllowLocalFixture -HistoryRemote $remote -ApprovedPolicyVersion ci-timing-v2 -BootstrapRevision $third
+        $null = Get-TimingBootstrap $planHistory $third -PolicyVersion 'ci-timing-v2'
     } 'A new main tip replaced the durable bootstrap.'
-    $ci.head_sha = 'f' * 40
     Rejects {
-        & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $ci.head_sha -CiRunId 42 -CiRunAttempt 1 `
-            -CohortRunId 102 -CohortRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'unknown-main') -RichScale `
-            -AllowLocalFixture -HistoryRemote $remote -ApprovedPolicyVersion ci-timing-v2
+        Assert-TimingMainRevision $planHistory ('f' * 40)
     } 'Advertised CI provenance replaced actual main membership.'
-    $ci.head_sha = $second
     $emptyRemote = Join-Path $fixture 'empty.git'
-    & git init --bare --quiet $emptyRemote
+    New-EmptyBareRepo $emptyRemote
     Rejects {
         & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $second -CiRunId 42 -CiRunAttempt 1 `
             -CohortRunId 103 -CohortRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'missing-source') -RichScale `
@@ -686,9 +751,7 @@ try {
     if ($GateSnapshotDirectory) {
         if (Test-Path -LiteralPath $GateSnapshotDirectory) { throw 'Fixture export must not overwrite an existing directory.' }
         if ($GatePolicyVersion -cin @('ci-timing-v3', 'ci-timing-v4')) {
-            @{ version = $GatePolicyVersion } | ConvertTo-Json | Set-Content (Join-Path $source 'eng\timing-policy.json')
-            $null = Invoke-FixtureGit $source @('add', 'eng/timing-policy.json')
-            $second = Add-MainFixtureRevision 'Approved native-profile v3 starts a separate comparison series'
+            $second = Add-MainFixtureRevision 'Approved native-profile v3 starts a separate comparison series' -PolicyVersion $GatePolicyVersion
             Select-BaselineFixture $second 42 98
             & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $second -CiRunId 42 -CiRunAttempt 1 `
                 -CohortRunId 98 -CohortRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'v3-plan') -RichScale -PublishPlan `
@@ -1111,19 +1174,11 @@ try {
         $legacySource.eligibility -ceq 'rejected' -and $legacySource.samples.Count -eq 3 -and $legacySource.extraSamples.Count -eq 0) `
         'Mixed-source qualification accepted artifact approval or lost original legacy source policy.'
     $badRemote = Join-Path $fixture 'malformed-history.git'
-    Copy-Item -LiteralPath $remote -Destination $badRemote -Recurse
-    $badWriter = Join-Path $fixture 'malformed-writer'
-    & git -c core.longpaths=true clone --quiet --branch ci-health-data $badRemote $badWriter
-    if ($LASTEXITCODE -ne 0) { throw 'Malformed-history fixture clone failed before the intended validation case.' }
-    $null = Invoke-FixtureGit $badWriter @('config', 'core.longpaths', 'true')
-    $badPath = Join-Path $badWriter "rich-scale-cohorts\$changedRevision\105\1.json"
-    $bad = Get-Content $badPath -Raw | ConvertFrom-Json -AsHashtable
+    Copy-DirectoryFast $remote $badRemote
+    $badRelPath = "rich-scale-cohorts/$changedRevision/105/1.json"
+    $bad = ((& $script:gitExe "--git-dir=$badRemote" show "refs/heads/ci-health-data:$badRelPath") -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     $bad.timingEvaluation.metrics.executionSeconds.median = 999
-    $bad | ConvertTo-Json -Depth 30 | Set-Content $badPath
-    $null = Invoke-FixtureGit $badWriter @('add', '.')
-    $null = Invoke-FixtureGit $badWriter @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-        'commit', '--quiet', '-m', 'Malformed stored comparison fixture')
-    $null = Invoke-FixtureGit $badWriter @('push', '--quiet', 'origin', 'ci-health-data')
+    Set-BareBranchFiles $badRemote 'ci-health-data' @{ $badRelPath = ($bad | ConvertTo-Json -Depth 30) + "`n" } 'Malformed stored comparison fixture'
     $malformedReason = $null
     try {
         $null = Open-HealthHistory (Join-Path $fixture 'bad-reader.git') $badRemote -AllowLocalFixture `
@@ -1134,6 +1189,7 @@ try {
     Write-Host "PASS: $checks public automatic baseline checks."
     $global:LASTEXITCODE = 0
 } finally {
+    $env:GIT_TEMPLATE_DIR = $previousGitTemplateDir
     Remove-Variable BaselineFixture -Scope Global -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }
