@@ -2225,15 +2225,19 @@ public sealed partial class OrgExportTests : IDisposable
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
-            await process.WaitForExitAsync(deadline.Token);
+            if (!process.WaitForExit(30_000))
+                throw new TimeoutException($"The OrgExport CLI process {process.Id} did not signal exit within thirty seconds.");
             return (process.ExitCode, await output, await error);
         }
         finally
         {
-            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
+            if (!process.WaitForExit(0))
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(5000);
+            }
         }
     }
     private static async Task<ExportSession.ProfileBatchResult> ProfilesAtSeam(
