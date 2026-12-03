@@ -48,10 +48,11 @@ internal static class HarnessRuntime
         Run(phase, () => { action(); return true; });
 
     internal static T Run<T>(string phase, Func<T> action, Binding? binding = null, Action<string>? write = null,
-        FailureLedger? failures = null, Action<string>? writeError = null)
+        FailureLedger? failures = null, Action<string>? writeError = null,
+        string? parentContext = null, string? parentPhase = null)
     {
         var parent = Current.Value;
-        var observation = new Phase(phase, parent?.Context ?? phase, parent?.Name,
+        var observation = new Phase(phase, parent?.Context ?? parentContext ?? phase, parent?.Name ?? parentPhase,
             binding ?? parent?.Binding ?? new(Environment.GetEnvironmentVariable("GITHUB_SHA"),
                 Environment.GetEnvironmentVariable("GITHUB_RUN_ID"), Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT")),
             write ?? parent?.Write ?? Console.WriteLine, failures ?? parent?.Failures ?? ProcessFailures,

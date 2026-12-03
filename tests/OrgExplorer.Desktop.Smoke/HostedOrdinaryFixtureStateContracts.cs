@@ -188,7 +188,8 @@ internal static partial class Program
         {
             fixture.Click("SaveProfileButton");
             PumpUntil(() => fixture.Model.LocalSave.Phase == LocalSavePhase.Failed &&
-                !fixture.Control<TextBox>("Department").IsEnabled);
+                !fixture.Control<TextBox>("Department").IsEnabled &&
+                fixture.Control<Button>("OpenWorkspaceButton").IsEnabled);
             var failure = fixture.Model.LocalSaveError;
             fixture.Select("avery@example.com");
             fixture.Select("morgan@example.com");
@@ -267,7 +268,8 @@ internal static partial class Program
             {
                 fixture.Note<TextBox>(scope, "MarkdownEditor").Text = $"Retained failed {scope} body\nSecond line";
                 PumpUntil(() => fixture.Model.LocalSave.Phase == LocalSavePhase.Failed &&
-                    fixture.Model.GetRetainedNoteDraft(scope, id) is { IsSaving: false, Error: not null });
+                    fixture.Model.GetRetainedNoteDraft(scope, id) is { IsSaving: false, Error: not null } &&
+                    !fixture.Note<TextBox>(scope, "MarkdownEditor").IsEnabled);
                 fixture.Capture("sqlite-failed-edit", scope);
                 var retained = fixture.Model.GetRetainedNoteDraft(scope, id)!;
                 var error = fixture.Model.LocalSaveError;

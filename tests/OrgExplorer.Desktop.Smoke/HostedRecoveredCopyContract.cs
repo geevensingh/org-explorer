@@ -12,10 +12,15 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static partial class Program
 {
-    private static void VerifyLocalRecoveryCleanup(Type windowType, string root)
+    private static void VerifyLocalRecoveryCleanup(Type windowType, string root) =>
+        VerifyLocalRecoveryWithCleanup(windowType, root);
+
+    private static void VerifyLocalRecoveryWithCleanup(Type windowType, string root,
+        Action<Window, WorkspaceViewModel, Guid>? observeLateCommit = null,
+        Action<string, Window, WorkspaceViewModel>? observeAttention = null)
     {
         var before = Application.Current.Windows.Cast<Window>().ToHashSet();
-        VerifyCompiledLocalSaveRecovery(windowType, root);
+        VerifyCompiledLocalSaveRecovery(windowType, root, observeLateCommit, observeAttention);
         var remaining = Application.Current.Windows.Cast<Window>().Where(window => !before.Contains(window)).ToArray();
         if (remaining.Length != 0)
             throw new InvalidOperationException("The owning compiled recovery fixture returned with a live normal-close intent: " +
@@ -38,12 +43,13 @@ internal static partial class Program
             """).Id)) throw new InvalidOperationException(store.Status);
         var copied = "";
         var failCopy = true;
+        var copyClock = new SnapshotClock();
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
             null, [store, (Func<Window, string?>)(_ => path), (Action<string>)(value =>
             {
                 if (failCopy) throw new System.Runtime.InteropServices.ExternalException("Controlled clipboard refusal.");
                 copied = value;
-            })], null)!;
+            }), TimeProvider.System, TimeProvider.System, copyClock], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
@@ -73,7 +79,9 @@ internal static partial class Program
             throw new InvalidOperationException("The actual recovered clipboard refusal was not visible as a dismissible single-line notice.");
         failCopy = false;
         copy.Invoke();
-        PumpUntil(() => copied == "owner@example.com");
+        PumpUntil(() => copied == "owner@example.com" &&
+            Control<TextBlock>("ProfileCopyFeedback").Visibility == Visibility.Visible);
+        copyClock.Advance(TimeSpan.FromSeconds(2));
         PumpUntil(() => Control<TextBlock>("ProfileCopyFeedback").Visibility == Visibility.Collapsed);
         AssertWorkspaceBytes(path, before);
         if (Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible ||

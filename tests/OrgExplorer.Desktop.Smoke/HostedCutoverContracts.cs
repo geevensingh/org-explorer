@@ -25,13 +25,10 @@ internal static partial class Program
         var previousContext = SynchronizationContext.Current;
         Application? application = null;
         Exception? primary = null;
-        Directory.CreateDirectory(root);
-        var settings = Path.Combine(root, "settings");
-        Directory.CreateDirectory(settings);
-        File.WriteAllText(Path.Combine(settings, "update-settings.json"),
-            """{"schemaVersion":1,"checkOnStartup":false}""");
+        var settingsDirectory = Path.Combine(root, "settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settingsDirectory);
         AssemblyLoadContext.Default.Resolving += Resolve;
-        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settings);
+        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settingsDirectory);
         try
         {
             application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

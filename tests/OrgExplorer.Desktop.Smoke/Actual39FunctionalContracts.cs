@@ -190,6 +190,7 @@ internal static partial class Program
     private static void VerifyActual39DiscardReading(Type windowType, string root, bool archived, List<string> failures)
     {
         var settings = Path.Combine(root, archived ? "archived-settings" : "history-settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settings);
         var previousSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
         Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settings);
         try
