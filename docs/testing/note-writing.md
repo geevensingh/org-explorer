@@ -77,6 +77,16 @@ proves its latch remains usable, then permits that same worker to return and
 awaits deferred disposal. Neither early cleanup exit nor setup failure transfers
 resource ownership to an outer latch `using`; the original assertion and
 secondary cleanup failures remain distinct.
+Diagnostic output refusal is recorded separately on the original failure and
+in the eventual disposal result; it cannot settle disposal before the backend
+and every owned resource have had their disposal attempt. A controlled
+fixture-local reporter proves that the original public save is still released,
+its latch stays alive while active, and the disposal result reports the output
+failure only after exactly-once disposal. No process-wide output replacement is used.
+The two-scope Stalled/Unknown fixture also owns both events around an unopened
+view model before Workspace/import setup. Real invalid-import setup controls
+in both scopes preserve the setup assertion and dispose the idle backend and
+both events without admitting a save.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,
