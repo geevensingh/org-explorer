@@ -1,3 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\OrgExplorer.Desktop.Smoke\BoundedProcessRunner.cs" Link="BoundedProcessRunner.cs" />
+  </ItemGroup>
 </Project>

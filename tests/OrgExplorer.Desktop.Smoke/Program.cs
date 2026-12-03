@@ -15,6 +15,9 @@ internal static partial class Program
     {
         try
         {
+            BoundedProcessRunner.WaitForAdmissionGateIfPresent();
+            if (args.Length == 3 && args[0] == "--profile-refresh-shard")
+                return RunProfileRefreshShard(Path.GetFullPath(args[2]), args[1]);
             if (args.Length > 0 && args[0] == "--local-save-recovery-fixture")
                 return RunLocalSaveRecoveryFixture(args);
             if (args.Length > 0 && args[0] is "--automatic-snapshot-fixture" or "--rich-scale-snapshot-fixture")
@@ -115,7 +118,7 @@ internal static partial class Program
                     () => VerifyCompiledXaml(executable, verifyProfileNoteRefresh: true));
             if (args.Length == 2 && args[1] == "--verify-profile-refresh")
                 return HarnessRuntime.Run("compiled-profile-refresh",
-                    () => VerifyCompiledXaml(executable, verifyProfileRefresh: true));
+                    () => RunCompiledProfileRefresh(executable));
             if (args.Length == 2 && args[1] == "--verify-tree-presentation")
                 return HarnessRuntime.Run("compiled-tree-presentation",
                     () => VerifyCompiledXaml(executable, verifyTreePresentation: true));

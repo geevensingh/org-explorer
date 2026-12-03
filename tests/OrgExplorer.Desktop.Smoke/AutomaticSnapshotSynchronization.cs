@@ -117,6 +117,7 @@ internal static partial class Program
                 !seed.ConfigureSynchronizationFolder(incoming, true) || !seed.SyncNow())
                 throw new InvalidOperationException(seed.Status);
         var settings = Path.Combine(root, "automatic-settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settings);
         var preferences = new WorkspaceSettings(Path.Combine(settings, "workspace-settings.json"));
         using (var seed = ApplicationWorkflow.CreateFileBacked())
             if (!preferences.OpenWorkspace(seed, target, WorkspaceOpenMode.ExistingOnly) ||

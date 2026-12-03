@@ -49,7 +49,8 @@ internal sealed class LocalReleaseServer : IDisposable
                     if (header.Count >= 4 && header.TakeLast(4).SequenceEqual("\r\n\r\n"u8.ToArray())) break;
                 }
                 if (!Encoding.ASCII.GetString(header.ToArray()).StartsWith("GET /manifest HTTP/1.1\r\n", StringComparison.Ordinal))
-                    throw new InvalidOperationException("The product requested an unexpected endpoint; no package downloads are authorized in these tests.");
+                    throw new InvalidOperationException(
+                        $"The product requested an unexpected endpoint; no package downloads are authorized in these tests. (receivedBytes={header.Count})");
                 Interlocked.Increment(ref requests);
                 RequestArrived.TrySetResult();
                 if (HoldResponse is { } held) await held.WaitAsync(lifetime.Token);
