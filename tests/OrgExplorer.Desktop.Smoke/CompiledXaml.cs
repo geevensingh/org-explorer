@@ -103,6 +103,7 @@ internal static partial class Program
                 {
                     var start = new ProcessStartInfo("dotnet");
                     start.Environment.Remove(BoundedProcessRunner.AdmissionGateVariable);
+                    if (shard != "profile-core") start.Environment.Remove("ORG_EXPLORER_UPDATE_FIXTURE");
                     foreach (var argument in new[] { typeof(Program).Assembly.Location, "--profile-refresh-shard", shard, executable })
                         start.ArgumentList.Add(argument);
                     return start;

@@ -127,6 +127,7 @@ internal static partial class Program
     {
         var previousSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
         var settings = Path.Combine(root, "review-settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settings);
         Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settings);
         try
         {

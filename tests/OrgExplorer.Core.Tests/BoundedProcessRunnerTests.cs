@@ -55,6 +55,80 @@ public sealed class BoundedProcessRunnerTests
 
     [Fact]
     [Trait("Category", "Runner")]
+    public async Task Run_allows_up_to_parallelism_limit_concurrently_and_blocks_excess_workers_until_slot_releases()
+    {
+        var root = Path.GetFullPath(Path.Combine(".test-workspaces", "bounded-barrier-" + Guid.NewGuid().ToString("N")));
+        var token = Guid.NewGuid().ToString("N");
+        var names = new[] { "first", "second", "third" };
+        var installations = new string[3];
+        var pids = new string[3];
+        var startedNames = new string[3];
+        var releaseNames = new string[3];
+        var started = new EventWaitHandle[3];
+        var release = new EventWaitHandle[3];
+        for (var i = 0; i < 3; i++)
+        {
+            installations[i] = Path.Combine(root, names[i], "Application");
+            pids[i] = Path.Combine(root, names[i] + ".pid");
+            startedNames[i] = $@"Local\OrgExplorer-bounded-bar-started-{i}-{token}";
+            releaseNames[i] = $@"Local\OrgExplorer-bounded-bar-release-{i}-{token}";
+            started[i] = new EventWaitHandle(false, EventResetMode.ManualReset, startedNames[i]);
+            release[i] = new EventWaitHandle(false, EventResetMode.ManualReset, releaseNames[i]);
+            Directory.CreateDirectory(Path.Combine(installations[i], "current"));
+            File.WriteAllText(Path.Combine(installations[i], "current", "app.txt"), "Fictitious file");
+        }
+
+        Task<IReadOnlyList<BoundedProcessRunner.WorkResult>>? run = null;
+        try
+        {
+            var items = Enumerable.Range(0, 3).Select(i => new BoundedProcessRunner.WorkItem(
+                names[i],
+                () => DeferredUninstallStart(root, installations[i], startedNames[i], releaseNames[i], pids[i]),
+                TimeSpan.FromSeconds(15))).ToArray();
+
+            run = Task.Factory.StartNew(
+                () => BoundedProcessRunner.Run(items, maxParallelism: 2, useAdmissionGate: false),
+                TaskCreationOptions.LongRunning);
+
+            // Lower bound: two workers must become simultaneously active before either is released (fails if serial).
+            Assert.True(WaitHandle.WaitAll([started[0], started[1]], TimeSpan.FromSeconds(10)),
+                "Expected two workers to become simultaneously active under maxParallelism=2.");
+            // Upper bound: the third worker must not start while both slots are occupied (fails if unbounded).
+            Assert.False(started[2].WaitOne(TimeSpan.FromMilliseconds(400)),
+                "Third worker started while two workers were still occupying both slots.");
+
+            // Releasing one slot must allow the third worker to start while the second remains held.
+            release[0].Set();
+            Assert.True(started[2].WaitOne(TimeSpan.FromSeconds(10)),
+                "Third worker did not start after the first worker released its slot.");
+
+            release[1].Set();
+            release[2].Set();
+            var results = await run.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(names, results.Select(result => result.Name).ToArray());
+            Assert.All(results, result =>
+            {
+                Assert.Equal(0, result.ExitCode);
+                Assert.False(result.TimedOut);
+                Assert.Null(result.Failure);
+            });
+        }
+        finally
+        {
+            foreach (var handle in release) handle.Set();
+            if (run is not null)
+            {
+                try { await run.WaitAsync(TimeSpan.FromSeconds(10)); }
+                catch (Exception) { /* Primary assertion failure already captured. */ }
+            }
+            foreach (var handle in started) handle.Dispose();
+            foreach (var handle in release) handle.Dispose();
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
     public void Run_stops_remaining_workers_on_failure_and_preserves_root_failure()
     {
         var root = Path.GetFullPath(Path.Combine(".test-workspaces", "bounded-failfast-" + Guid.NewGuid().ToString("N")));
