@@ -313,9 +313,11 @@ internal static partial class Program
                     $"Actual bounded host stages before cleanup: {ReadExitHostObservation(root)}; " +
                     $"bounded asynchronous stderr (possibly incomplete): {boundedError}");
             }
-            if (result.ExitCode != 0 || !File.Exists(Path.Combine(root, "decision.json")) ||
+            if (result.ExitCode != 0 || result.Failure is not null || !File.Exists(Path.Combine(root, "decision.json")) ||
                 File.Exists(Path.Combine(root, "force-returned")) || File.Exists(Path.Combine(root, "closed")))
-                throw new InvalidOperationException($"Owned {mode} did not terminate through the compiled force action: {result.ExitCode}; {boundedError}");
+                throw new InvalidOperationException(
+                    $"Owned {mode} did not terminate through the compiled force action: {result.ExitCode}; {boundedError}",
+                    result.Failure);
         }
         var rootFailure = results.FirstOrDefault(result =>
             result.TimedOut || (result.Failure is not null and not OperationCanceledException) ||
