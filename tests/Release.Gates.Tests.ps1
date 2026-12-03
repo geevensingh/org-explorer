@@ -353,6 +353,71 @@ try {
     }
     $checks++
 
+    # Select-PendingQualifiedMainCandidate returns ALL ordered qualified candidates newest-first alongside selected!
+    $multiHistory = @{
+        directory = $openedUpHistory.directory; tip = $openedUpHistory.tip
+        records = @($qualA.qualificationRecord, $qualQueuedB.qualificationRecord, $qualC.qualificationRecord)
+    }
+    $pendingAll = Select-PendingQualifiedMainCandidate -Root $upSource -History $multiHistory -MainRevision $revC
+    if ($null -eq $pendingAll -or !$pendingAll.Contains('candidates') -or !$pendingAll.Contains('selected') -or
+        @($pendingAll.candidates).Count -ne 3 -or
+        ($pendingAll.candidates[0].candidate -cne $revC) -or ($pendingAll.candidates[1].candidate -cne $revB) -or ($pendingAll.candidates[2].candidate -cne $revA) -or
+        $pendingAll.selected.candidate -cne $revC -or $pendingAll.candidate -cne $revC) {
+        throw 'Select-PendingQualifiedMainCandidate did not return all ordered candidates newest-first alongside selected.'
+    }
+    $pendingAheadOfA = Select-PendingQualifiedMainCandidate -Root $upSource -History $multiHistory -MainRevision $revC `
+        -LastRelease @{ sourceSha = $revA; tag = 'v0.1.0' }
+    if ($null -eq $pendingAheadOfA -or @($pendingAheadOfA.candidates).Count -ne 2 -or
+        $pendingAheadOfA.candidates[0].candidate -cne $revC -or $pendingAheadOfA.candidates[1].candidate -cne $revB) {
+        throw 'Select-PendingQualifiedMainCandidate failed to filter strictly ahead of last published product release.'
+    }
+    $checks++
+
+    # Live non-passing source CI or Main validation errors are distinguished from policy/auth/tamper errors for sweep fallback!
+    $liveFailMut = @{
+        ciRunId = $qualA.ciRunId; ciConsumingAttempt = $qualA.ciConsumingAttempt
+        validationRunId = $qualA.validationRunId; validationRunAttempt = $qualA.validationRunAttempt
+        ciLatest = $qualA.ciLatest.Clone(); ciExact = $qualA.ciExact.Clone(); ciJobs = @($qualA.ciJobs | ForEach-Object { $_.Clone() })
+        mvLatest = $qualA.mvLatest.Clone(); mvExact = $qualA.mvExact.Clone(); mvJobs = @($qualA.mvJobs | ForEach-Object { $_.Clone() })
+    }
+    $liveFailMut.mvLatest.run_attempt = 2; $liveFailMut.mvLatest.conclusion = 'failure'
+    $liveFailTagged = $false
+    try {
+        $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+            -History $openedUpHistory -ReadApi (New-UpstreamReadApi $liveFailMut)
+    } catch { $liveFailTagged = ($null -ne $_.Exception.Data -and $_.Exception.Data['ReleaseLiveSourceNonPassing'] -eq $true) }
+    if (!$liveFailTagged) { throw 'Live non-passing Main validation failure was not tagged for sweep fallback.' }
+
+    $ciLiveFailMut = @{
+        ciRunId = $qualA.ciRunId; ciConsumingAttempt = $qualA.ciConsumingAttempt
+        validationRunId = $qualA.validationRunId; validationRunAttempt = $qualA.validationRunAttempt
+        ciLatest = $qualA.ciLatest.Clone(); ciExact = $qualA.ciExact.Clone(); ciJobs = @($qualA.ciJobs | ForEach-Object { $_.Clone() })
+        mvLatest = $qualA.mvLatest.Clone(); mvExact = $qualA.mvExact.Clone(); mvJobs = @($qualA.mvJobs | ForEach-Object { $_.Clone() })
+    }
+    $ciLiveFailMut.ciLatest.run_attempt = 3; $ciLiveFailMut.ciLatest.conclusion = 'cancelled'
+    $ciLiveFailTagged = $false
+    try {
+        $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+            -History $openedUpHistory -ReadApi (New-UpstreamReadApi $ciLiveFailMut)
+    } catch { $ciLiveFailTagged = ($null -ne $_.Exception.Data -and $_.Exception.Data['ReleaseLiveSourceNonPassing'] -eq $true) }
+    if (!$ciLiveFailTagged) { throw 'Live non-passing lower-tier CI failure was not tagged for sweep fallback.' }
+
+    $forkMut = @{
+        ciRunId = $qualA.ciRunId; ciConsumingAttempt = $qualA.ciConsumingAttempt
+        validationRunId = $qualA.validationRunId; validationRunAttempt = $qualA.validationRunAttempt
+        ciLatest = $qualA.ciLatest.Clone(); ciExact = $qualA.ciExact.Clone(); ciJobs = @($qualA.ciJobs | ForEach-Object { $_.Clone() })
+        mvLatest = $qualA.mvLatest.Clone(); mvExact = $qualA.mvExact.Clone(); mvJobs = @($qualA.mvJobs | ForEach-Object { $_.Clone() })
+    }
+    $forkMut.mvLatest.head_repository = @{ id = 99; full_name = 'attacker/org-explorer' }
+    $forkMut.mvExact.head_repository = @{ id = 99; full_name = 'attacker/org-explorer' }
+    $forkTagged = $true
+    try {
+        $null = Assert-ReleaseUpstreamQualification -Candidate $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+            -History $openedUpHistory -ReadApi (New-UpstreamReadApi $forkMut)
+    } catch { $forkTagged = ($null -ne $_.Exception.Data -and $_.Exception.Data['ReleaseLiveSourceNonPassing'] -eq $true) }
+    if ($forkTagged) { throw 'Policy/auth fork failure must NEVER be tagged as skippable live-source non-passing.' }
+    $checks++
+
     # Fail closed: workflow_dispatch without matching durable main-push queue claim (or with tampered non-main branch / legacy workflow paths)!
     foreach ($legacyPath in @('.github/workflows/non-ui-cohorts.yml', '.github/workflows/scale-verification.yml')) {
         $legacyMut = @{

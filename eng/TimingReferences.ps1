@@ -126,6 +126,9 @@ function Assert-TimingAutomation($Collection, [long]$RunId, [int]$RunAttempt, [s
         $writerEventOk = $writer.event -ceq 'workflow_run' -or
             ($AllowQueuedMainDispatch -and $writer.path -ceq '.github/workflows/main-validation.yml' -and
                 $writer.event -ceq 'workflow_dispatch' -and
+                (!$writer.Contains('head_branch') -or $writer.head_branch -ceq 'main')) -or
+            ($writer.path -ceq '.github/workflows/non-ui-cohort-history.yml' -and
+                $writer.event -ceq 'schedule' -and
                 (!$writer.Contains('head_branch') -or $writer.head_branch -ceq 'main'))
         if ($writer.id -ne [long]$env:GITHUB_RUN_ID -or $writer.run_attempt -ne [int]$env:GITHUB_RUN_ATTEMPT -or
             $writer.head_sha -cne $head -or !$writerEventOk -or

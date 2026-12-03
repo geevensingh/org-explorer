@@ -4,7 +4,8 @@
 in `geevensingh/org-explorer`: either directly via `workflow_run` strictly filtered to
 `github.event.workflow_run.event == 'workflow_run'` on `main` (so human `diagnostic-manual`
 and `queue-status` dispatches on `main` never invoke `Product release`), or via the
-trusted `main` periodic `schedule` pending-qualification sweep (`*/30 * * * *`) that
+trusted `main` 2-hourly `schedule` pending-qualification sweep and renewal check
+(`17 1,3,5,7,9,11,13,15,17,19,21,23 * * *`) that
 discovers durable `ci-health-data` `main-qualification` records strictly ahead of the
 last published product release (including queued `main-push` `queue-drain` completions
 where `GITHUB_TOKEN`-initiated dispatches do not fire `workflow_run`). **Product release

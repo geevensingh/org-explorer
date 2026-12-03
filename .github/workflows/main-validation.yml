@@ -356,12 +356,19 @@ jobs:
         run: |
           .\eng\Invoke-MainValidation.ps1 -Stage Release -ClaimSeq ([int]$env:CLAIM_SEQ) -QualifyStepOutcome $env:QUALIFY_OUTCOME -ControllerRevision $env:CONTROLLER_SHA -ValidationRunId ([long]$env:GITHUB_RUN_ID) -ValidationRunAttempt ([int]$env:GITHUB_RUN_ATTEMPT) -WorkingDirectory .ci-results\main-validation-release -DispatchNext
 
+  # Prefer dispatching diagnostic-manual via `--ref main -f mode=diagnostic-manual -f target_ref=<branch>`
+  # so the trusted main coordinator enforces atomic CAS queue admission on ci-health-data while keeping
+  # candidate worker jobs strictly read-only (`contents: read`). Direct non-main branch dispatches stay
+  # strictly read-only and serialized on the shared job-level `org-explorer-diagnostic-bridge` group.
   diagnostic:
     name: Diagnostic validation
     if: >-
       github.repository == 'geevensingh/org-explorer' &&
       github.event_name == 'workflow_dispatch' &&
       github.ref != 'refs/heads/main'
+    concurrency:
+      group: org-explorer-diagnostic-bridge
+      cancel-in-progress: false
     permissions:
       contents: read
       actions: read

@@ -9,13 +9,14 @@ foreach ($required in @(
     "github.event.workflow_run.event == 'workflow_run'", 'github.event.workflow_run.head_repository.full_name == github.repository',
     'github.repository == ''geevensingh/org-explorer''',
     'github.event.workflow_run.conclusion == ''success''', 'github.event.workflow_run.head_branch == ''main''',
-    "github.event_name == 'schedule'", "cron: '*/30 * * * *'", "cron: '17 9 * * *'",
-    "github.event.schedule == '17 9 * * *'",
+    "github.event_name == 'schedule'", "cron: '17 1,3,5,7,9,11,13,15,17,19,21,23 * * *'",
+    "needs.plan.outputs.publish != 'true'",
     'ref: ${{ github.workflow_sha }}', 'ref: ${{ needs.plan.outputs.candidate }}', 'fetch-depth: 0', 'persist-credentials: false',
+    'path: controller', 'path: candidate',
     'needs: [plan]', 'needs.plan.result == ''success''', 'needs.plan.outputs.publish == ''true''',
     'needs.plan.outputs.validation-run-id', 'needs.plan.outputs.validation-run-attempt',
     'secrets.ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', 'vars.ORG_EXPLORER_UPDATE_KEY_ID',
-    'Invoke-Release.ps1 -Mode Plan', 'Invoke-Release.ps1 -Mode Publish', 'actions: read', 'contents: write'
+    'Invoke-Release.ps1 -Mode Plan', '.\controller\eng\Invoke-Release.ps1 -Mode Publish -CandidateRoot candidate', 'actions: read', 'contents: write'
 )) {
     if (!$release.Contains($required)) { throw "Production release contract missing: $required" }
 }
@@ -30,6 +31,14 @@ if ($release -match '(?m)^  scale:' -or $release.Contains('needs: [plan, scale]'
 }
 $productReleaseBlock = [regex]::Match($release, '(?ms)^  plan:.*?(?=^  renewal-plan:|\z)').Value
 if (!$productReleaseBlock) { throw 'Could not isolate Product release jobs block in release.yml.' }
+$publishJobBlock = [regex]::Match($release, '(?ms)^  publish:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+if (!$publishJobBlock.Contains('ref: ${{ github.workflow_sha }}') -or
+    !$publishJobBlock.Contains('path: controller') -or
+    !$publishJobBlock.Contains('ref: ${{ needs.plan.outputs.candidate }}') -or
+    !$publishJobBlock.Contains('path: candidate') -or
+    !$publishJobBlock.Contains('.\controller\eng\Invoke-Release.ps1 -Mode Publish -CandidateRoot candidate')) {
+    throw 'release.yml publish job must check out both trusted controller (workflow_sha) and candidate (fetch-depth: 0) and run publication gates from controller.'
+}
 foreach ($forbidden in @('scale-verification.yml', 'actions/download-artifact', 'non-ui-performance', 'ui-scale',
     'Run-Performance', 'Run-UiScale', 'Assert-UiScaleUnion', 'release-gates', 'renewal-scale')) {
     if ($release.Contains($forbidden)) {
@@ -95,15 +104,56 @@ foreach ($forbidden in @('Assert-ReleaseVerification', 'GatesDirectory', 'non-ui
         throw "Test-ReleaseCandidate.ps1 must consume unified diagnostic Main validation rather than legacy scale gates: $forbidden"
     }
 }
-foreach ($required in @('Assert-ReleaseRehearsalQualification', 'AllowDiagnosticRehearsal', 'ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', 'scaleExecutedInRehearsal')) {
+foreach ($required in @('Assert-ReleaseRehearsalQualification', 'AllowDiagnosticRehearsal', 'ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', 'scaleExecutedInRehearsal',
+    'Diagnostic rehearsal qualification cannot authorize production metadata renewal.')) {
     if (!$testCandidate.Contains($required)) {
         throw "Test-ReleaseCandidate.ps1 missing rehearsal isolation/diagnostic contract: $required"
     }
 }
-foreach ($required in @('schedule:', "cron: '17 9 * * *'", 'renewal-plan:', 'renew-metadata:',
+# Regression (PRRT_kwDOVlqEMs6-8c6-): Test-ReleaseCandidate.ps1's Assert-RenewalArtifacts negative check must accept ONLY
+# the exact diagnostic-qualification refusal and rethrow any unrelated exception!
+$tcTokens = $null; $tcErrors = $null
+$tcAst = [Management.Automation.Language.Parser]::ParseFile("$root\eng\Test-ReleaseCandidate.ps1", [ref]$tcTokens, [ref]$tcErrors)
+if ($tcErrors.Count -gt 0) { throw "Parse errors in Test-ReleaseCandidate.ps1: $($tcErrors -join '; ')" }
+$negTry = $tcAst.Find({
+    param($n)
+    $n -is [Management.Automation.Language.TryStatementAst] -and
+    $n.Body.Extent.Text.Contains('Assert-RenewalArtifacts') -and
+    $n.CatchClauses.Count -eq 1
+}, $true)
+if ($null -eq $negTry) { throw 'Could not locate Assert-RenewalArtifacts negative try/catch in Test-ReleaseCandidate.ps1.' }
+$negHarness = [scriptblock]::Create(@"
+param([scriptblock]`$Stub)
+function Assert-RenewalArtifacts { & `$Stub }
+`$release = ''; `$renewalDirectory = ''; `$renewalPlan = `$null; `$signer = `$null; `$trustFile = ''
+`$prodUpgradeRejected = `$false
+$($negTry.Extent.Text)
+return `$prodUpgradeRejected
+"@)
+if (!(& $negHarness { throw 'Diagnostic rehearsal qualification cannot authorize production metadata renewal.' })) {
+    throw 'Test-ReleaseCandidate.ps1 negative check did not accept the exact diagnostic-qualification refusal.'
+}
+$unrelatedRethrown = $false
+try {
+    $null = & $negHarness { throw 'Simulated unrelated I/O or tamper failure during Assert-RenewalArtifacts.' }
+} catch {
+    $unrelatedRethrown = ($_.Exception.Message -ceq 'Simulated unrelated I/O or tamper failure during Assert-RenewalArtifacts.')
+}
+if (!$unrelatedRethrown) {
+    throw 'Test-ReleaseCandidate.ps1 swallowed an unrelated exception in its Assert-RenewalArtifacts negative check instead of rethrowing it.'
+}
+foreach ($required in @('schedule:', "cron: '17 1,3,5,7,9,11,13,15,17,19,21,23 * * *'", 'renewal-plan:', 'renew-metadata:',
     'needs: [renewal-plan]', "needs.renewal-plan.result == 'success' && needs.renewal-plan.outputs.renew == 'true'",
     'Invoke-MetadataRenewal.ps1 -Mode Plan', 'Invoke-MetadataRenewal.ps1 -Mode Publish')) {
     if (!$release.Contains($required)) { throw "Automatic immutable metadata renewal contract missing: $required" }
+}
+if ($release.Contains('*/30 * * * *') -or $release.Contains("cron: '17 9 * * *'") -or $release.Contains("github.event.schedule == '17 9 * * *'")) {
+    throw 'release.yml must use a single 2-hourly schedule cron (including 09:17 UTC) without duplicate cron triggers or schedule-string gating on renewal-plan.'
+}
+$renewalPlanJob = [regex]::Match($release, '(?ms)^  renewal-plan:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+if ($renewalPlanJob.Contains("needs.plan.result == 'success'") -or $renewalPlanJob.Contains("needs.plan.result == 'skipped'") -or
+    !$renewalPlanJob.Contains("always()") -or !$renewalPlanJob.Contains("needs.plan.outputs.publish != 'true'")) {
+    throw 'renewal-plan must run on any main schedule whenever needs.plan.outputs.publish != ''true'' (including after a failed product-release sweep).'
 }
 if (!$verification.Contains('.\tests\Release.Renewal.Tests.ps1') -or !$verification.Contains('ephemeral-renewal-manifest.json')) {
     throw 'Safe hosted candidate proof must include renewal contracts and genuine original-package renewal evidence.'
@@ -127,8 +177,11 @@ if (($scheduledWorkflows -join ',') -cne 'main-validation.yml,non-ui-cohort-hist
     throw "Only main-validation.yml, non-ui-cohort-history.yml, and release.yml may declare schedule triggers; found: $($scheduledWorkflows -join ', ')"
 }
 if ($allWorkflows['scale-verification.yml'] -match '(?m)^  (schedule|push|pull_request|workflow_run|workflow_call):' -or
+    $allWorkflows['scale-verification.yml'] -match '(?m)^  non-ui-performance:' -or
+    !$allWorkflows['scale-verification.yml'].Contains('probe-guard:') -or
+    !$allWorkflows['scale-verification.yml'].Contains('!inputs.cleanup_signing_probe && !inputs.prefix_only_diagnostic && !inputs.extended_observation') -or
     $allWorkflows['scale-verification.yml'] -match 'non-ui-cohort-pilot|non_ui_cohort_pilot|rich_cohort_pilot') {
-    throw 'scale-verification.yml must have zero automatic triggers, zero workflow_call, and zero duplicated cohort pilots.'
+    throw 'scale-verification.yml must have zero automatic triggers, zero workflow_call, zero un-gated default workloads, fail-closed probe-guard, and zero duplicated cohort pilots.'
 }
 # 2. Only main-validation.yml (higher-tier) and lane-health.yml (read-only lane observer) trigger on Continuous integration completion.
 $ciTriggered = @($allWorkflows.Keys | Where-Object { $allWorkflows[$_] -match 'workflows:\s*\[[^\]]*Continuous integration' } | Sort-Object)
@@ -148,18 +201,17 @@ foreach ($wfName in $allWorkflows.Keys) {
         }
     }
 }
-# 4. non-ui-cohort-history.yml observes ONLY Main validation AND runs a periodic schedule sweep on main for queue recovery.
+# 4. non-ui-cohort-history.yml observes Main validation (and keeps Performance scale cohorts during cutover for any in-flight legacy run while non-ui-cohorts.yml stays deleted) AND runs a periodic schedule sweep on main for queue recovery.
 $cohortHistoryWf = $allWorkflows['non-ui-cohort-history.yml']
 if (!$cohortHistoryWf -or
-    !$cohortHistoryWf.Contains('workflows: [Main validation]') -or
+    !$cohortHistoryWf.Contains('workflows: [Main validation, Performance scale cohorts]') -or
     !$cohortHistoryWf.Contains('schedule:') -or
     !$cohortHistoryWf.Contains("github.event_name == 'schedule' && github.ref == 'refs/heads/main'") -or
     !$cohortHistoryWf.Contains('Invoke-MainValidation.ps1 -Stage Observe -TriggerEvent schedule') -or
     $cohortHistoryWf.Contains('Non-UI performance cohorts') -or
-    $cohortHistoryWf.Contains('Performance scale cohorts') -or
     !$cohortHistoryWf.Contains('Invoke-NonUiCohortObservation.ps1') -or
     !$cohortHistoryWf.Contains('-DispatchNext')) {
-    throw 'non-ui-cohort-history.yml must observe only Main validation AND run a periodic main schedule sweep calling Invoke-MainValidation.ps1 -Stage Observe -DispatchNext.'
+    throw 'non-ui-cohort-history.yml must observe Main validation + in-flight Performance scale cohorts during cutover AND run a periodic main schedule sweep calling Invoke-MainValidation.ps1 -Stage Observe -DispatchNext.'
 }
 # 5. main-validation.yml has NO workflow-level concurrency group and owns authoritative main-push, nightly schedule, and manual diagnostic/drain modes.
 $mainValWf = $allWorkflows['main-validation.yml']
@@ -197,6 +249,7 @@ $repo = Join-Path $work 'r'
 $remA = Join-Path $work 'a.git'
 $remD = Join-Path $work 'd.git'
 $remQ = Join-Path $work 'q.git'
+$remAB = Join-Path $work 'ab.git'
 $remEmpty = Join-Path $work 'empty.git'
 New-Item -ItemType Directory -Path "$repo\src\OrgExplorer.Desktop" -Force | Out-Null
 & git -C $repo init --quiet -b main
@@ -204,6 +257,7 @@ New-Item -ItemType Directory -Path "$repo\src\OrgExplorer.Desktop" -Force | Out-
 Copy-Item -LiteralPath $remEmpty -Destination $remA -Recurse
 Copy-Item -LiteralPath $remEmpty -Destination $remD -Recurse
 Copy-Item -LiteralPath $remEmpty -Destination $remQ -Recurse
+Copy-Item -LiteralPath $remEmpty -Destination $remAB -Recurse
 $savedEnv = @{}
 foreach ($name in @('GITHUB_EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REF', 'GITHUB_EVENT_PATH', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY', 'GITHUB_WORKFLOW_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')) {
     $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -248,6 +302,14 @@ try {
         -BootstrapRevision $revL -MainRevision $revB -ControllerHeadSha $revB `
         -CiRunId 425 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
         -ValidationRunId 905 -ValidationRunAttempt 1 -QueuedMainDispatch -ClaimSeq 1 -EnqueueRunId 885 -EnqueueRunAttempt 1
+    $null = Add-ReleaseQualificationToHistory -WorkRoot $work -HistoryRemote $remAB -Revision $revA `
+        -BootstrapRevision $revL -MainRevision $revB -ControllerHeadSha $revB `
+        -CiRunId 425 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
+        -ValidationRunId 905 -ValidationRunAttempt 1 -QueuedMainDispatch -ClaimSeq 1 -EnqueueRunId 885 -EnqueueRunAttempt 1
+    $qualB = Add-ReleaseQualificationToHistory -WorkRoot $work -HistoryRemote $remAB -Revision $revB `
+        -BootstrapRevision $revL -MainRevision $revB -ControllerHeadSha $revB `
+        -CiRunId 426 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
+        -ValidationRunId 906 -ValidationRunAttempt 1 -QueuedMainDispatch -ClaimSeq 2 -EnqueueRunId 886 -EnqueueRunAttempt 1
 
     # Also build non-publishing Main validation workflow_dispatch fixtures on main:
     # - Run 910: diagnostic-manual executed on main (plan.json authority=diagnostic-manual + diagnostic-validation.json)
@@ -270,7 +332,7 @@ try {
         ConvertTo-Json -Depth 5 | Set-Content (Join-Path $queuedPlanDir912 'plan.json') -Encoding utf8NoBOM
 
     $global:ReleaseWorkflowFixture = @{
-        stateMap = @{ 900 = $qualA; 901 = $qualD; 905 = $qualQ }
+        stateMap = @{ 900 = $qualA; 901 = $qualD; 905 = $qualQ; 906 = $qualB }
         nonPubRuns = @{
             910 = @{
                 run = @{ id = 910; run_attempt = 1; head_sha = $revB; head_branch = 'main'; event = 'workflow_dispatch'
@@ -326,6 +388,7 @@ try {
         provByAssetId = @{
             '7' = (@{ schemaVersion = 1; sourceSha = $revL; tag = 'v0.1.0'; version = '0.1.0'; ciRunId = 400; verificationRunId = 401 } | ConvertTo-Json -Compress)
             '8' = (@{ schemaVersion = 1; sourceSha = $revB; tag = 'v0.1.1'; version = '0.1.1'; ciRunId = 422; verificationRunId = 902 } | ConvertTo-Json -Compress)
+            '9' = (@{ schemaVersion = 1; sourceSha = $revA; tag = 'v0.1.1'; version = '0.1.1'; ciRunId = 420; verificationRunId = 900 } | ConvertTo-Json -Compress)
         }
         tagTargets = @{ 'v0.1.0' = $revL; 'v0.1.1' = $revB }
         liveMain = $revB
@@ -350,8 +413,54 @@ try {
     function gh {
         $fx = $global:ReleaseWorkflowFixture
         $global:LASTEXITCODE = 0
+        if ($args[0] -ceq 'release' -and $args[1] -ceq 'upload') {
+            $tag = [string]$args[2]
+            $uploaded = @()
+            for ($i = 3; $i -lt $args.Count; $i++) {
+                if ($args[$i] -ceq '--repo') { $i++; continue }
+                $item = Get-Item -LiteralPath $args[$i]
+                $uploaded += @{
+                    name = $item.Name
+                    size = $item.Length
+                    digest = 'sha256:' + (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                }
+            }
+            $fx.publishState.uploadedAssets = $uploaded
+            return
+        }
         if ($args[0] -cne 'api') { throw "Unexpected gh command: $($args[0])" }
         $ep = [string]$args[1]
+        $method = 'GET'
+        $inputFile = $null
+        for ($i = 2; $i -lt $args.Count; $i++) {
+            if ($args[$i] -ceq '--method' -and ($i + 1) -lt $args.Count) { $method = [string]$args[$i + 1]; $i++ }
+            elseif ($args[$i] -ceq '--input' -and ($i + 1) -lt $args.Count) { $inputFile = [string]$args[$i + 1]; $i++ }
+        }
+        if ($method -cne 'GET') {
+            $body = if ($inputFile) { Get-Content -LiteralPath $inputFile -Raw | ConvertFrom-Json } else { $null }
+            if ($method -ceq 'POST' -and $ep -ceq 'repos/geevensingh/org-explorer/git/refs') {
+                $tName = $body.ref -creplace '^refs/tags/', ''
+                $fx.tagTargets[$tName] = $body.sha
+                $fx.publishState.createdTag = $tName
+                $fx.publishState.createdSha = $body.sha
+                @{ ref = $body.ref; object = @{ type = 'commit'; sha = $body.sha } } | ConvertTo-Json -Depth 5 -Compress; return
+            }
+            if ($method -ceq 'POST' -and $ep -ceq 'repos/geevensingh/org-explorer/releases') {
+                $fx.publishState.draft = @{ id = 555; draft = $true; prerelease = $false; tag_name = $body.tag_name; body = $body.body; assets = @() }
+                $fx.publishState.draft | ConvertTo-Json -Depth 6 -Compress; return
+            }
+            if ($method -ceq 'PATCH' -and $ep -ceq 'repos/geevensingh/org-explorer/releases/555') {
+                $fx.publishState.draft.draft = [bool]$body.draft
+                $fx.publishState.published = $true
+                $fx.publishState.draft | ConvertTo-Json -Depth 6 -Compress; return
+            }
+            throw "Unexpected workflow test write gh api call: $method $ep"
+        }
+        if ($ep -ceq 'repos/geevensingh/org-explorer/releases/555') {
+            $d = $fx.publishState.draft.Clone()
+            $d.assets = $fx.publishState.uploadedAssets
+            $d | ConvertTo-Json -Depth 8 -Compress; return
+        }
         if ($ep -ceq 'repos/geevensingh/org-explorer/actions/runs/999' -or $ep -ceq 'repos/geevensingh/org-explorer/actions/runs/999/attempts/1') {
             $fx.greenOnlyRun999 | ConvertTo-Json -Depth 10 -Compress; return
         }
@@ -445,7 +554,7 @@ try {
         $remD = $qualD.history
     }
     function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowLocalFixture, [hashtable]$RecordTypes = @{}) {
-        if ($AllowLocalFixture -and $Remote -cin @($remA, $remD, $remQ, $remEmpty)) {
+        if ($AllowLocalFixture -and $Remote -cin @($remA, $remD, $remQ, $remAB, $remEmpty)) {
             if (!$openedWorkflowCache.ContainsKey($Remote)) {
                 $cacheDir = Join-Path $work ('opened-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.git')
                 $openedWorkflowCache[$Remote] = & $realOpenHealthHistory $cacheDir $Remote -AllowLocalFixture -RecordTypes $RecordTypes
@@ -512,6 +621,46 @@ try {
     }
     $global:ReleaseWorkflowFixture.publishedReleases = @($global:ReleaseWorkflowFixture.publishedReleases[0])
 
+    # Scheduled sweep fallback: when newest candidate B's live Main validation or live CI is confirmed non-passing,
+    # visibly skip B and fall back to earlier qualified candidate A!
+    $savedMvLatestB = $qualB.mvLatest.Clone()
+    $savedCiLatestB = $qualB.ciLatest.Clone()
+    try {
+        $qualB.mvLatest.run_attempt = 2; $qualB.mvLatest.conclusion = 'failure'
+        $outFallbackMv = Join-Path $work 'out-fb-mv.txt'; $sumFallbackMv = Join-Path $work 'sum-fb-mv.md'
+        $env:GITHUB_OUTPUT = $outFallbackMv; $env:GITHUB_STEP_SUMMARY = $sumFallbackMv
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; RepositoryRoot = $repo; HistoryRemote = $remAB; AllowLocalFixture = $true; DownloadArtifact = $downloadStub }
+        $outFbMvText = Get-Content -LiteralPath $outFallbackMv -Raw
+        $sumFbMvText = Get-Content -LiteralPath $sumFallbackMv -Raw
+        if (!$outFbMvText.Contains('publish=true') -or !$outFbMvText.Contains("candidate=$revA") -or
+            !$outFbMvText.Contains('validation-run-id=905') -or !$sumFbMvText.Contains($revB)) {
+            throw "Scheduled sweep failed to skip live-failing B and fall back to earlier qualified A.`nOutputs:`n$outFbMvText`nSummary:`n$sumFbMvText"
+        }
+
+        $qualB.mvLatest = $savedMvLatestB.Clone()
+        $qualB.ciLatest.run_attempt = 2; $qualB.ciLatest.conclusion = 'timed_out'
+        $outFallbackCi = Join-Path $work 'out-fb-ci.txt'; $sumFallbackCi = Join-Path $work 'sum-fb-ci.md'
+        $env:GITHUB_OUTPUT = $outFallbackCi; $env:GITHUB_STEP_SUMMARY = $sumFallbackCi
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; RepositoryRoot = $repo; HistoryRemote = $remAB; AllowLocalFixture = $true; DownloadArtifact = $downloadStub }
+        $outFbCiText = Get-Content -LiteralPath $outFallbackCi -Raw
+        if (!$outFbCiText.Contains('publish=true') -or !$outFbCiText.Contains("candidate=$revA") -or
+            !$outFbCiText.Contains('validation-run-id=905')) {
+            throw "Scheduled sweep failed to skip live-CI-failing B and fall back to earlier qualified A.`nOutputs:`n$outFbCiText"
+        }
+
+        # Policy/auth failure on newest candidate B MUST fail closed immediately and NEVER fall back to A!
+        $qualB.ciLatest = $savedCiLatestB.Clone()
+        $qualB.mvLatest.head_repository = @{ id = 99; full_name = 'attacker/org-explorer' }
+        $policyFailClosed = $false
+        try {
+            Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; RepositoryRoot = $repo; HistoryRemote = $remAB; AllowLocalFixture = $true; DownloadArtifact = $downloadStub }
+        } catch { $policyFailClosed = $true }
+        if (!$policyFailClosed) { throw 'Scheduled sweep fell back past a policy/auth error on newest candidate B instead of failing closed.' }
+    } finally {
+        $qualB.mvLatest = $savedMvLatestB
+        $qualB.ciLatest = $savedCiLatestB
+    }
+
     # Scheduled Publish mode also rejects candidate HEAD mismatch (checkout is $revB, candidate is $revA)!
     $schedPubRejected = $false
     try {
@@ -563,18 +712,52 @@ try {
         throw "Invoke-Release Plan mishandled docs-only qualified no-op.`nOutputs:`n$outDText`nSummary:`n$sumDText"
     }
 
-    # 3. Anti-rollback in Plan: once newer B is published as v0.1.1, late-finishing older A fails closed!
+    # 3. workflow_run Plan no-op for already-published or superseded first-parent main candidates,
+    #    while preserving strict anti-rollback throwing in Publish mode!
+    # (a) Candidate A is ALREADY published as v0.1.1 -> clean publish=false no-op!
+    $global:ReleaseWorkflowFixture.tagTargets['v0.1.1'] = $revA
+    $global:ReleaseWorkflowFixture.publishedReleases = @(
+        @{ id = 1; draft = $false; prerelease = $false; published_at = '2026-11-20T00:00:00Z'; tag_name = 'v0.1.0'; assets = @(@{ id = 7; name = 'release-provenance.json' }) },
+        @{ id = 2; draft = $false; prerelease = $false; published_at = '2026-12-01T12:00:00Z'; tag_name = 'v0.1.1'; assets = @(@{ id = 9; name = 'release-provenance.json' }) }
+    )
+    $outAlreadyPub = Join-Path $work 'out-alreadypub.txt'; $sumAlreadyPub = Join-Path $work 'sum-alreadypub.md'
+    $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId 900 -Attempt 1
+    $env:GITHUB_OUTPUT = $outAlreadyPub; $env:GITHUB_STEP_SUMMARY = $sumAlreadyPub
+    Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; ValidationRunId = 900; ValidationRunAttempt = 1; RepositoryRoot = $repo; HistoryRemote = $remA; AllowLocalFixture = $true }
+    $outAlreadyPubText = Get-Content -LiteralPath $outAlreadyPub -Raw
+    $sumAlreadyPubText = Get-Content -LiteralPath $sumAlreadyPub -Raw
+    if (!$outAlreadyPubText.Contains('publish=false') -or $outAlreadyPubText.Contains('publish=true') -or
+        !$sumAlreadyPubText.Contains('Already published or superseded by a newer published release on main')) {
+        throw "workflow_run Plan did not emit clean publish=false no-op for already-published candidate A.`nOutputs:`n$outAlreadyPubText`nSummary:`n$sumAlreadyPubText"
+    }
+
+    # (b) Newer B is ALREADY published as v0.1.1 -> late-finishing older first-parent main candidate A emits clean publish=false no-op in Plan!
+    $global:ReleaseWorkflowFixture.tagTargets['v0.1.1'] = $revB
     $global:ReleaseWorkflowFixture.publishedReleases = @(
         @{ id = 1; draft = $false; prerelease = $false; published_at = '2026-11-20T00:00:00Z'; tag_name = 'v0.1.0'; assets = @(@{ id = 7; name = 'release-provenance.json' }) },
         @{ id = 2; draft = $false; prerelease = $false; published_at = '2026-12-01T12:00:00Z'; tag_name = 'v0.1.1'; assets = @(@{ id = 8; name = 'release-provenance.json' }) }
     )
+    $outSuperseded = Join-Path $work 'out-superseded.txt'; $sumSuperseded = Join-Path $work 'sum-superseded.md'
     $env:GITHUB_EVENT_PATH = Write-TriggerEvent -RunId 900 -Attempt 1
+    $env:GITHUB_OUTPUT = $outSuperseded; $env:GITHUB_STEP_SUMMARY = $sumSuperseded
+    Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; ValidationRunId = 900; ValidationRunAttempt = 1; RepositoryRoot = $repo; HistoryRemote = $remA; AllowLocalFixture = $true }
+    $outSupText = Get-Content -LiteralPath $outSuperseded -Raw
+    $sumSupText = Get-Content -LiteralPath $sumSuperseded -Raw
+    if (!$outSupText.Contains('publish=false') -or $outSupText.Contains('publish=true') -or
+        !$sumSupText.Contains('Already published or superseded by a newer published release on main')) {
+        throw "workflow_run Plan did not emit clean publish=false no-op for superseded candidate A.`nOutputs:`n$outSupText`nSummary:`n$sumSupText"
+    }
+
+    # (c) Publish mode MUST STILL fail closed with strict anti-rollback error when newer B is published and checkout is at older A!
+    $repoAtA = Join-Path $work 'repo-at-a'
+    & git clone --quiet $repo $repoAtA
+    & git -C $repoAtA checkout --quiet $revA
     $rollbackCaught = $null
     try {
-        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; ValidationRunId = 900; ValidationRunAttempt = 1; RepositoryRoot = $repo; HistoryRemote = $remA; AllowLocalFixture = $true }
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Publish'; Candidate = $revA; ValidationRunId = 900; ValidationRunAttempt = 1; ExpectedVersion = '0.1.2'; RepositoryRoot = $repoAtA; HistoryRemote = $remA; AllowLocalFixture = $true }
     } catch { $rollbackCaught = $_.Exception.Message }
     if (!$rollbackCaught -or $rollbackCaught -notmatch 'roll back') {
-        throw "Invoke-Release Plan failed to reject rollback of newer published B by older A: $rollbackCaught"
+        throw "Invoke-Release Publish failed to reject rollback of newer published B by older A: $rollbackCaught"
     }
     $global:ReleaseWorkflowFixture.publishedReleases = @($global:ReleaseWorkflowFixture.publishedReleases[0])
 
@@ -605,6 +788,96 @@ try {
         Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Publish'; Candidate = $revA; ValidationRunId = 900; ValidationRunAttempt = 1; ExpectedVersion = '0.1.1'; RepositoryRoot = $repo; HistoryRemote = $remA; AllowLocalFixture = $true }
     } catch { $headMismatchRejected = $true }
     if (!$headMismatchRejected) { throw 'Invoke-Release Publish accepted checkout HEAD differing from exact qualified candidate.' }
+
+    # 4b. Separate trusted controller checkout (shallow at $revB == GITHUB_WORKFLOW_SHA) + candidate checkout (full at $revA)
+    #     via -CandidateRoot runs all release gates from controller while verifying and packaging <candidateDir>!
+    $ctrlDir = Join-Path $work 'pub-controller'
+    $candDir = Join-Path $work 'pub-candidate'
+    & git clone --quiet --depth 1 "file:///$($repo.Replace('\', '/'))" $ctrlDir
+    & git clone --quiet $repo $candDir
+    & git -C $candDir checkout --quiet $revA
+    $ctrlTrustMarker = Join-Path $work 'ctrl-trust-verified.txt'
+    $candPkgMarker = Join-Path $work 'cand-packaged.txt'
+    # Commit trusted trust-verifier stub in a separate controller checkout is NOT needed because we can place it on a dedicated controller commit OR copy into clean controller commit!
+    New-Item -ItemType Directory -Path "$ctrlDir\tests" -Force | Out-Null
+    @"
+param([Parameter(Mandatory)][string]`$Assembly, [Parameter(Mandatory)][string]`$Configuration)
+@(`$Assembly, `$Configuration) -join "`n" | Set-Content -LiteralPath '$ctrlTrustMarker' -Encoding utf8NoBOM
+"@ | Set-Content -LiteralPath "$ctrlDir\tests\Update.Trust.Tests.ps1" -Encoding utf8NoBOM
+    & git -C $ctrlDir add --all
+    & git -C $ctrlDir -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Controller trust verifier stub'
+    $ctrlHead = (& git -C $ctrlDir rev-parse HEAD).Trim()
+
+    # Add Package-Windows.ps1 stub onto $candDir without dirtying git status (put it in .git/info/exclude so candidate stays clean at exact $revA!).
+    New-Item -ItemType Directory -Path "$candDir\eng" -Force | Out-Null
+    'eng/Package-Windows.ps1' | Add-Content -LiteralPath (Join-Path $candDir '.git\info\exclude')
+    @"
+param([Parameter(Mandatory)][string]`$Version)
+`$ErrorActionPreference = 'Stop'
+`$candRoot = (Resolve-Path (Join-Path `$PSScriptRoot '..')).Path
+`$pub = Join-Path `$candRoot ".artifacts\installer\`$Version\publish"
+`$rel = Join-Path `$candRoot ".artifacts\installer\`$Version\releases"
+New-Item -ItemType Directory -Path `$pub, `$rel -Force | Out-Null
+[IO.File]::WriteAllBytes((Join-Path `$pub 'OrgExplorer.Desktop.dll'), [Text.Encoding]::UTF8.GetBytes('dll'))
+foreach (`$fn in @('geevensingh.OrgExplorer-win-Setup.exe', "geevensingh.OrgExplorer-`$Version-full.nupkg", 'geevensingh.OrgExplorer-win-Portable.zip')) {
+    [IO.File]::WriteAllBytes((Join-Path `$rel `$fn), [Text.Encoding]::UTF8.GetBytes('pkg'))
+}
+`$pkg = Get-Item (Join-Path `$rel "geevensingh.OrgExplorer-`$Version-full.nupkg")
+`$sha256 = (Get-FileHash `$pkg.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+`$sha1 = (Get-FileHash `$pkg.FullName -Algorithm SHA1).Hash
+@{ Assets = @(@{ PackageId = 'geevensingh.OrgExplorer'; Version = `$Version; Type = 'Full'; FileName = `$pkg.Name; SHA1 = `$sha1; SHA256 = `$sha256; Size = `$pkg.Length }) } |
+    ConvertTo-Json -Depth 5 | Set-Content (Join-Path `$rel 'releases.win.json') -Encoding utf8NoBOM
+@(
+    @{ Type = 'Installer'; RelativeFileName = 'geevensingh.OrgExplorer-win-Setup.exe' },
+    @{ Type = 'Full'; RelativeFileName = `$pkg.Name },
+    @{ Type = 'Portable'; RelativeFileName = 'geevensingh.OrgExplorer-win-Portable.zip' }
+) | ConvertTo-Json -Depth 5 | Set-Content (Join-Path `$rel 'assets.win.json') -Encoding utf8NoBOM
+"`$sha1 `$(`$pkg.Name) `$(`$pkg.Length)" | Set-Content (Join-Path `$rel 'RELEASES') -Encoding utf8NoBOM
+`$metaArtifacts = @(Get-ChildItem `$rel -File | Sort-Object Name | ForEach-Object {
+    [ordered]@{ fileName = `$_.Name; size = `$_.Length; sha256 = (Get-FileHash `$_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+})
+@{ schemaVersion = 1; appId = 'geevensingh.OrgExplorer'; version = `$Version; platform = 'win-x64'; channel = 'win'; artifacts = `$metaArtifacts } |
+    ConvertTo-Json -Depth 6 | Set-Content (Join-Path `$rel 'package-metadata.json') -Encoding utf8NoBOM
+`$candRoot | Set-Content -LiteralPath '$candPkgMarker' -Encoding utf8NoBOM
+"@ | Set-Content -LiteralPath "$candDir\eng\Package-Windows.ps1" -Encoding utf8NoBOM
+
+    $global:ReleaseWorkflowFixture.publishState = @{ uploadedAssets = @(); draft = $null; published = $false; createdTag = ''; createdSha = '' }
+    $savedKeyId = [Environment]::GetEnvironmentVariable('ORG_EXPLORER_UPDATE_KEY_ID')
+    $savedPrivKey = [Environment]::GetEnvironmentVariable('ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8')
+    try {
+        $env:GITHUB_WORKFLOW_SHA = $ctrlHead
+        $env:ORG_EXPLORER_UPDATE_KEY_ID = 'wf-ren-key'
+        $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 = [Convert]::ToBase64String($renTrustKey.ExportPkcs8PrivateKey())
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{
+            Mode = 'Publish'; Candidate = $revA; ValidationRunId = 900; ValidationRunAttempt = 1; ExpectedVersion = '0.1.1'
+            RepositoryRoot = $ctrlDir; CandidateRoot = $candDir; HistoryRemote = $remA; AllowLocalFixture = $true
+        }
+        $packagedRoot = (Get-Content -LiteralPath $candPkgMarker -Raw).Trim()
+        $trustLines = @(Get-Content -LiteralPath $ctrlTrustMarker)
+        if (!$global:ReleaseWorkflowFixture.publishState.published -or
+            $global:ReleaseWorkflowFixture.publishState.createdTag -cne 'v0.1.1' -or
+            $global:ReleaseWorkflowFixture.publishState.createdSha -cne $revA -or
+            $packagedRoot -cne (Resolve-Path -LiteralPath $candDir).Path -or
+            $trustLines.Count -ne 2 -or
+            !$trustLines[0].StartsWith((Resolve-Path -LiteralPath $candDir).Path, [StringComparison]::OrdinalIgnoreCase) -or
+            !$trustLines[1].StartsWith((Resolve-Path -LiteralPath $candDir).Path, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Invoke-Release -Mode Publish -CandidateRoot failed to execute gates from controller while verifying and packaging candidateDir."
+        }
+        # Controller SHA mismatch must fail closed when -CandidateRoot is supplied!
+        $env:GITHUB_WORKFLOW_SHA = $revB
+        $ctrlMismatchRejected = $false
+        try {
+            Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{
+                Mode = 'Publish'; Candidate = $revA; ValidationRunId = 900; ValidationRunAttempt = 1; ExpectedVersion = '0.1.1'
+                RepositoryRoot = $ctrlDir; CandidateRoot = $candDir; HistoryRemote = $remA; AllowLocalFixture = $true
+            }
+        } catch { $ctrlMismatchRejected = $true }
+        if (!$ctrlMismatchRejected) { throw 'Invoke-Release -Mode Publish -CandidateRoot accepted controller checkout differing from GITHUB_WORKFLOW_SHA.' }
+    } finally {
+        $env:GITHUB_WORKFLOW_SHA = $revB
+        [Environment]::SetEnvironmentVariable('ORG_EXPLORER_UPDATE_KEY_ID', $savedKeyId)
+        [Environment]::SetEnvironmentVariable('ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', $savedPrivKey)
+    }
 
     # 5. End-to-end Invoke-MetadataRenewal.ps1 Plan: trusted scheduled main controller ($revB) renews older post-cutover product ($revA) using durable ci-health-data offline without touching Actions artifacts!
     $renPkgDir = Join-Path $work 'ren-pkg'

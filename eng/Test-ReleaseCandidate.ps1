@@ -90,7 +90,12 @@ try {
     $prodUpgradeRejected = $false
     try {
         Assert-RenewalArtifacts -OriginalDirectory $release -RenewalDirectory $renewalDirectory -Plan $renewalPlan -Key $signer -KeyId ephemeral-candidate-verification -TrustFile $trustFile
-    } catch { $prodUpgradeRejected = $true }
+    } catch {
+        if ($_.Exception.Message -cne 'Diagnostic rehearsal qualification cannot authorize production metadata renewal.') {
+            throw
+        }
+        $prodUpgradeRejected = $true
+    }
     if (!$prodUpgradeRejected) { throw 'Diagnostic rehearsal renewal artifacts must never be accepted as production renewal.' }
     $renewed = Join-Path $renewalDirectory 'org-explorer-update.win-x64.json'
     $renewedAuthorization = Read-ReleaseAuthorization -Text (Get-Content $renewed -Raw) -TrustFile $trustFile -Product $originalProvenance

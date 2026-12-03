@@ -116,6 +116,29 @@ function Test-QualifiedHealthSource([string]$Event, [string]$Branch, [string]$Re
         $Repository -ceq $FilesystemHealthRepository
 }
 
+function Test-NoOpScheduledReleaseSweep($Run, $Jobs) {
+    if ($null -eq $Run -or
+        $Run.event -cne 'schedule' -or
+        $Run.path -cne '.github/workflows/release.yml' -or
+        !$Run.Contains('conclusion') -or $Run.conclusion -cne 'success') {
+        return $false
+    }
+    $jobList = @($Jobs)
+    if ($jobList.Count -eq 0) { return $false }
+    $hasSucceededPlan = $false
+    foreach ($job in $jobList) {
+        if ($job.status -cne 'completed' -or $job.conclusion -cnotin @('success', 'skipped')) {
+            return $false
+        }
+        if ($job.name -cin @('plan', 'renewal-plan')) {
+            if ($job.conclusion -ceq 'success') { $hasSucceededPlan = $true }
+        } elseif ($job.conclusion -cne 'skipped') {
+            return $false
+        }
+    }
+    return $hasSucceededPlan
+}
+
 function Assert-HealthObservationController([switch]$AllowLocalFixture) {
     if ($AllowLocalFixture) { return }
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne $FilesystemHealthRepository -or

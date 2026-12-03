@@ -385,7 +385,19 @@ try {
         $diagPlan = Get-MetadataRenewalPlan -State $postState -Authorization $dueAuth -ControllerRevision $revC -RunId 503 -Attempt 1 -OriginalQualification $diagOrigQual -AllowDiagnosticRehearsal
         New-MetadataRenewalArtifacts -OriginalDirectory $origPostDir -Destination $outDiagDir -Plan $diagPlan -Key $renKey -KeyId 'ren-key' `
             -VerificationRunId 503 -ControllerCiRunId 777 -AllowDiagnosticRehearsal
-        Rejects { Assert-RenewalArtifacts -OriginalDirectory $origPostDir -RenewalDirectory $outDiagDir -Plan $diagPlan -Key $renKey -KeyId 'ren-key' } 'diagnostic-rehearsal renewal accepted as production renewal'
+        $diagProdErr = $null
+        try {
+            Assert-RenewalArtifacts -OriginalDirectory $origPostDir -RenewalDirectory $outDiagDir -Plan $diagPlan -Key $renKey -KeyId 'ren-key'
+        } catch { $diagProdErr = $_.Exception.Message }
+        Assert ($diagProdErr -ceq 'Diagnostic rehearsal qualification cannot authorize production metadata renewal.') `
+            "Expected exact diagnostic-qualification refusal message from Assert-RenewalArtifacts, got: $diagProdErr"
+        # An unrelated failure (e.g. missing original directory) must throw a distinct error, not the diagnostic-qualification refusal!
+        $unrelatedErr = $null
+        try {
+            Assert-RenewalArtifacts -OriginalDirectory (Join-Path $renWork 'missing-orig') -RenewalDirectory $outDiagDir -Plan $diagPlan -Key $renKey -KeyId 'ren-key'
+        } catch { $unrelatedErr = $_.Exception.Message }
+        Assert ($null -ne $unrelatedErr -and $unrelatedErr -cne 'Diagnostic rehearsal qualification cannot authorize production metadata renewal.') `
+            "Expected distinct unrelated exception message, got: $unrelatedErr"
         Rejects { Publish-MetadataRenewal -Plan $diagPlan -OriginalDirectory $origPostDir -RenewalDirectory $outDiagDir -ControllerCiRunId 777 -Key $renKey -KeyId 'ren-key' } 'diagnostic-rehearsal renewal published to production'
     } finally { $renKey.Dispose() }
 } finally {

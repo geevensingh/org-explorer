@@ -290,6 +290,38 @@ try {
         !$verifiedGraph.countedAsCohortSample) `
         'Valid higher-tier graph evidence lost required provenance or became counted as a cohort sample.'
 
+    # Regression (PRRT_kwDOVlqEMs6-8z3z): In a non-main branch diagnostic dispatch of main-validation.yml,
+    # GitHub emits BOTH a skipped top-level 'Higher-tier graph correctness' job AND a succeeded nested
+    # 'Diagnostic validation / Higher-tier graph correctness' job. Controller-scoped lookup must succeed
+    # without reporting "Missing or duplicate higher-tier graph job", while genuine duplicate executed graph jobs still fail closed!
+    $branchDiagColl = $collection.Clone(); $branchDiagColl.event = 'workflow_dispatch'; $branchDiagColl.head_branch = 'feature/diag'
+    $skippedTopGraphJob = @{ id = 8099; runner_id = 0; name = 'Higher-tier graph correctness'; status = 'completed'; conclusion = 'skipped'; steps = @() }
+    $nestedDiagGraphJob = @{ id = 8100; runner_id = 9100; name = 'Diagnostic validation / Higher-tier graph correctness'; status = 'completed'; conclusion = 'success'; steps = @() }
+    $nestedDiagPlanJob = @{ id = 8098; runner_id = 9098; name = 'Diagnostic validation / plan-diagnostic'; status = 'completed'; conclusion = 'success'; steps = @() }
+    $branchDiagJobs = @($skippedTopGraphJob, $nestedDiagPlanJob, $nestedDiagGraphJob)
+    $branchCtrlSpec = Get-MainValidationControllerJobSpec -Run $branchDiagColl -Jobs $branchDiagJobs -IsDiagnostic $true
+    Assert ($branchCtrlSpec.graphJob -ceq 'Diagnostic validation / Higher-tier graph correctness') `
+        'Controller job spec did not resolve exact nested diagnostic graph job name.'
+    $verifiedBranchGraph = Read-HigherTierGraphEvidence -Revision $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+        -Jobs $branchDiagJobs -Artifacts @($graphArtifact) -Collection $branchDiagColl `
+        -WorkingDirectory (Join-Path $fixture 'graph-read-branch-diag') -GitDirectory $remote -DownloadArtifact $graphDownload `
+        -ExpectedJobName $branchCtrlSpec.graphJob -AllowPrefixedJobName
+    Assert ($verifiedBranchGraph.outcome -ceq 'success' -and $verifiedBranchGraph.jobId -eq 8100) `
+        'Controller-scoped Read-HigherTierGraphEvidence failed when skipped top-level graph job coexisted with succeeded nested diagnostic graph job.'
+    $verifiedBranchGraphPrefixed = Read-HigherTierGraphEvidence -Revision $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+        -Jobs $branchDiagJobs -Artifacts @($graphArtifact) -Collection $branchDiagColl `
+        -WorkingDirectory (Join-Path $fixture 'graph-read-branch-diag-prefixed') -GitDirectory $remote -DownloadArtifact $graphDownload `
+        -AllowPrefixedJobName
+    Assert ($verifiedBranchGraphPrefixed.outcome -ceq 'success' -and $verifiedBranchGraphPrefixed.jobId -eq 8100) `
+        'AllowPrefixedJobName Read-HigherTierGraphEvidence failed to ignore skipped top-level graph job alongside succeeded nested diagnostic graph job.'
+    Assert-Rejected {
+        $dupNestedJob = @{ id = 8101; runner_id = 9101; name = 'Diagnostic validation / Higher-tier graph correctness'; status = 'completed'; conclusion = 'success'; steps = @() }
+        $null = Read-HigherTierGraphEvidence -Revision $revA -ValidationRunId 900 -ValidationRunAttempt 1 `
+            -Jobs @($skippedTopGraphJob, $nestedDiagGraphJob, $dupNestedJob) -Artifacts @($graphArtifact) -Collection $branchDiagColl `
+            -WorkingDirectory (Join-Path $fixture 'graph-read-branch-dup') -GitDirectory $remote -DownloadArtifact $graphDownload `
+            -ExpectedJobName $branchCtrlSpec.graphJob -AllowPrefixedJobName
+    } 'duplicate executed nested diagnostic graph jobs'
+
     # Reject failed/missing/expired/tampered graph job or artifact.
     foreach ($badCase in @(
         @{ name = 'failed-graph-job'; jobs = @(@{ id = 8100; runner_id = 9100; name = 'Higher-tier graph correctness'; status = 'completed'; conclusion = 'failure' }); arts = @($graphArtifact) },

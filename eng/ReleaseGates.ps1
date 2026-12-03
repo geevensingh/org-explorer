@@ -618,14 +618,26 @@ function Select-PendingQualifiedMainCandidate {
         @{ Expression = { [int]$_.higherTierValidation.runAttempt }; Descending = $true })
 
     if ($eligible.Count -eq 0) { return $null }
-    $selected = $eligible[0]
+    $candidates = @($eligible | ForEach-Object {
+        [ordered]@{
+            candidate = [string]$_.revision
+            validationRunId = [long]$_.higherTierValidation.runId
+            validationRunAttempt = [int]$_.higherTierValidation.runAttempt
+            qualification = $_
+            mainlineIndex = $mainline.order[$_.revision]
+            lastIndex = $lastIndex
+        }
+    })
+    $selected = $candidates[0]
     return [ordered]@{
-        candidate = [string]$selected.revision
-        validationRunId = [long]$selected.higherTierValidation.runId
-        validationRunAttempt = [int]$selected.higherTierValidation.runAttempt
-        qualification = $selected
-        mainlineIndex = $mainline.order[$selected.revision]
-        lastIndex = $lastIndex
+        candidate = $selected.candidate
+        validationRunId = $selected.validationRunId
+        validationRunAttempt = $selected.validationRunAttempt
+        qualification = $selected.qualification
+        mainlineIndex = $selected.mainlineIndex
+        lastIndex = $selected.lastIndex
+        selected = $selected
+        candidates = $candidates
     }
 }
 
@@ -668,14 +680,19 @@ function Assert-ReleaseUpstreamQualification {
             $run.path -cne $MainValidationWorkflowPath -or
             $run.event -cnotin @('workflow_run', 'workflow_dispatch') -or
             !$run.Contains('head_branch') -or $run.head_branch -cne 'main' -or
-            $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
             !$run.Contains('head_repository') -or $run.head_repository.full_name -cne $Repository -or
             ($run.Contains('repository') -and $run.repository.full_name -cne $Repository)) {
-            throw "Product Release requires a completed, successful authoritative Main validation workflow_run or queued main-push drain on main ($label failed verification); lower-tier CI alone, PR, fork, nightly or diagnostic manual runs cannot authorize publication."
+            throw "Product Release requires an authoritative Main validation workflow_run or queued main-push drain on main ($label failed identity/policy verification); lower-tier CI alone, PR, fork, nightly or diagnostic manual runs cannot authorize publication."
         }
     }
     if ($mvLatest.run_attempt -lt $ValidationRunAttempt -or $mvLatest.event -cne $mvExact.event) {
         throw 'Main validation latest attempt metadata is inconsistent with the triggering attempt.'
+    }
+    foreach ($check in @(@('latest', $mvLatest), @('exact attempt', $mvExact))) {
+        $label = $check[0]; $run = $check[1]
+        if ($run.status -cne 'completed' -or $run.conclusion -cne 'success') {
+            throw (New-ReleaseLiveSourceNonPassingException "Product Release requires a completed, successful authoritative Main validation workflow_run or queued main-push drain on main ($label status=$($run.status), conclusion=$($run.conclusion)).")
+        }
     }
 
     $ownedHistoryDir = $null

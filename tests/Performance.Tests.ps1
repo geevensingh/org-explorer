@@ -346,15 +346,25 @@ Write-Output 'captured-diagnostic-deadline'
         throw 'Ordinary filesystem execution must exclude only the complete performance category.'
     }
     $workflow = Get-Content "$root\.github\workflows\scale-verification.yml" -Raw
-    foreach ($required in @('workflow_dispatch:', 'timeout-minutes: 13', 'SCALE_STARTED_AT=',
-        'TESTED_REVISION=', 'Run-Performance.ps1 -ExpectedRevision $env:TESTED_REVISION', 'if-no-files-found: error')) {
-        if (!$workflow.Contains($required)) { throw "Separate scale workflow is missing $required" }
+    foreach ($required in @('workflow_dispatch:', 'probe-guard:',
+        '!inputs.cleanup_signing_probe && !inputs.prefix_only_diagnostic && !inputs.extended_observation',
+        'main-validation.yml', 'timeout-minutes: 13', 'SCALE_STARTED_AT=',
+        'TESTED_REVISION=', 'if-no-files-found: error')) {
+        if (!$workflow.Contains($required)) { throw "Specialized scale probe workflow is missing $required" }
+    }
+    if ($workflow -match '(?m)^  non-ui-performance:') {
+        throw 'scale-verification.yml must not expose an un-gated default non-ui-performance workload; full validation lives in main-validation.yml.'
     }
     if ($workflow -match '(?m)^  (pull_request|push|schedule|workflow_run|workflow_call):' -or
         $workflow.Contains('non-ui-cohort-pilot') -or $workflow.Contains('non_ui_cohort_pilot') -or
         $workflow.Contains('rich_cohort_pilot') -or
         $workflow -notmatch 'if:\s*\$\{\{\s*always\(\)\s*\}\}') {
         throw 'scale-verification.yml must be strictly manual workflow_dispatch for specialized diagnostic probes only (no workflow_call, automatic triggers, or duplicated cohort pilots), with diagnostic artifacts even after failure.'
+    }
+    $richSampleWf = Get-Content "$root\.github\workflows\rich-cohort-sample.yml" -Raw
+    foreach ($required in @('timeout-minutes: 13', 'SCALE_STARTED_AT=', 'if-no-files-found: error',
+        'Invoke-ScaleWorker.ps1 -Stage Start -Worker non-ui-performance')) {
+        if (!$richSampleWf.Contains($required)) { throw "Unified cohort sample workflow is missing $required" }
     }
     $ci = Get-Content "$root\.github\workflows\ci.yml" -Raw
     $scaleInput = [regex]::Match($ci, '(?ms)^      run_scale_verification:\r?\n(?<body>.*?)(?=^      [\w-]+:|^permissions:|\z)').Groups['body'].Value

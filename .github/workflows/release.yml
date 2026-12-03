@@ -6,11 +6,10 @@ on:
     types: [completed]
     branches: [main]
   schedule:
-    # Periodic pending-qualification sweep on main so queued main-push drains publish reliably
-    # even when GITHUB_TOKEN-initiated queue-drain runs do not trigger downstream workflow_run.
-    - cron: '*/30 * * * *'
-    # Daily metadata-only renewal check on main.
-    - cron: '17 9 * * *'
+    # Periodic 2-hourly pending-qualification sweep and metadata-renewal check on main
+    # (includes 09:17 UTC without duplicate cron triggers; publishes queued main-push drains
+    # and recovers any missed/evicted renewal while staying serialized inside org-explorer-production-release).
+    - cron: '17 1,3,5,7,9,11,13,15,17,19,21,23 * * *'
 
 permissions:
   contents: read
@@ -73,14 +72,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          path: controller
+      - uses: actions/checkout@v4
+        with:
           ref: ${{ needs.plan.outputs.candidate }}
           fetch-depth: 0
           persist-credentials: false
+          path: candidate
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
           cache: true
-          cache-dependency-path: '**/packages.lock.json'
+          cache-dependency-path: 'candidate/**/packages.lock.json'
       - name: Re-authenticate upstream qualification, validate owner signer, package, sign, verify and publish complete draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,17 +95,16 @@ jobs:
           EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
           ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8: ${{ secrets.ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 }}
           ORG_EXPLORER_UPDATE_KEY_ID: ${{ vars.ORG_EXPLORER_UPDATE_KEY_ID }}
-        run: .\eng\Invoke-Release.ps1 -Mode Publish -Candidate $env:CANDIDATE -ValidationRunId ([long]$env:VALIDATION_RUN_ID) -ValidationRunAttempt ([int]$env:VALIDATION_RUN_ATTEMPT) -ExpectedVersion $env:EXPECTED_VERSION
+        run: .\controller\eng\Invoke-Release.ps1 -Mode Publish -CandidateRoot candidate -Candidate $env:CANDIDATE -ValidationRunId ([long]$env:VALIDATION_RUN_ID) -ValidationRunAttempt ([int]$env:VALIDATION_RUN_ATTEMPT) -ExpectedVersion $env:EXPECTED_VERSION
 
   renewal-plan:
     needs: [plan, publish]
     if: >-
       always() &&
       github.event_name == 'schedule' &&
-      github.event.schedule == '17 9 * * *' &&
       github.repository == 'geevensingh/org-explorer' &&
       github.ref == 'refs/heads/main' &&
-      (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.publish != 'true'))
+      needs.plan.outputs.publish != 'true'
     runs-on: windows-latest
     timeout-minutes: 5
     outputs:

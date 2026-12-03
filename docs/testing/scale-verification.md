@@ -140,10 +140,14 @@ or interrupted attempts reap abandoned active queue claims, dispatch `queue-drai
 for the next queued candidate, and retain baseline-ineligible unavailable history.
 
 `scale-verification.yml` remains strictly manual `workflow_dispatch`-only (no
-`workflow_call`, no nightly schedule, push, PR or `workflow_run` trigger, and no
-duplicated cohort pilots — `non-ui-cohort-execution.yml` is retired) for specialized
-single-job diagnostic probes (`cleanup_signing_probe`, `prefix_only_diagnostic`,
-`extended_observation`). It has zero `ci-health-data` or production release authority.
+`workflow_call`, no nightly schedule, push, PR or `workflow_run` trigger, no un-gated
+default full workload, and no duplicated cohort pilots — `non-ui-cohort-execution.yml`
+is retired) for explicitly requested specialized diagnostic probes
+(`cleanup_signing_probe`, `prefix_only_diagnostic`, `extended_observation`).
+Dispatching it with all probe flags false fails closed via `probe-guard` and directs
+callers to `main-validation.yml`. All remaining UI jobs run strictly nonaccepting
+diagnostic-only under explicit probe flags (`diagnostic-ui-scale-*` artifacts), and it
+has zero `ci-health-data` or production release authority.
 
 Both rich worker commands require `-ExpectedRevision`, `-RunId` and
 `-RunAttempt` (the last two default to the current GitHub Actions environment).

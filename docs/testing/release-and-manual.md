@@ -19,8 +19,10 @@ Nightly and manual runs are strictly diagnostic: they upload verifiable
 release or canonical main-push reference authority, nor cancel or displace pending
 `main` candidates.
 
-Once `main-validation.yml` is registered on the default branch, direct manual
-execution uses:
+Once `main-validation.yml` is registered on the default branch, prefer direct manual
+dispatch through `--ref main` so the trusted coordinator enforces atomic CAS queue
+admission on `ci-health-data` while candidate worker jobs remain strictly read-only
+(`contents: read`):
 
 ```powershell
 # Diagnostic manual validation for any pushed branch or exact 40-character commit SHA:
@@ -36,14 +38,17 @@ gh workflow run main-validation.yml --repo geevensingh/org-explorer --ref main -
 
 `.github\workflows\scale-verification.yml` has **no nightly schedule, `workflow_call`,
 or automatic trigger**; it remains strictly manual `workflow_dispatch`-only for
-specialized single-job diagnostic probes (`cleanup_signing_probe`,
-`prefix_only_diagnostic`, and `extended_observation`), with duplicated cohort pilots
+explicitly requested specialized diagnostic probes (`cleanup_signing_probe`,
+`prefix_only_diagnostic`, and `extended_observation`), failing closed via `probe-guard`
+if dispatched with all probe flags false, with duplicated cohort pilots
 and `non-ui-cohort-execution.yml` removed.
 Before `main-validation.yml` reaches the default branch (or for read-only manual
-branch validation), the registered `ci.yml` **manual-only opt-in bridge** delegates
-directly to `.github\workflows\main-validation-diagnostic.yml` (`mode=diagnostic-manual`,
-`revision=${{ github.sha }}`, strictly read-only with zero `contents: write` or
-`actions: write` permissions):
+non-main branch validation), the registered `ci.yml` **manual-only opt-in bridge**
+delegates directly to `.github\workflows\main-validation-diagnostic.yml`
+(`mode=diagnostic-manual`, `revision=${{ github.sha }}`, strictly read-only with zero
+`contents: write` or `actions: write` permissions, serialized on the shared job-level
+`org-explorer-diagnostic-bridge` concurrency group, and refusing `refs/heads/main`
+dispatches so `main` cannot bypass atomic queue admission):
 
 ```powershell
 gh workflow run ci.yml --repo geevensingh/org-explorer --ref YOUR_PUSHED_BRANCH -f run_scale_verification=true
@@ -70,7 +75,9 @@ and never from PRs, forks, or human `workflow_dispatch` runs:
 1. Direct `workflow_run` completions of `Main validation` on `main` strictly restricted
    to `github.event.workflow_run.event == 'workflow_run'` (so human `diagnostic-manual`
    or `queue-status` dispatches on `main` never trigger `Product release`).
-2. A periodic `schedule` pending-qualification sweep (`*/30 * * * *`) on `main` that
+2. A 2-hourly `schedule` pending-qualification sweep and metadata-renewal check
+   (`17 1,3,5,7,9,11,13,15,17,19,21,23 * * *`, including 09:17 UTC without duplicate
+   cron triggers) on `main` that
    inspects durable `ci-health-data` `main-qualification` records (`authority=trusted-main-push`),
    selects the newest first-parent `main` commit strictly ahead of the last published
    product release (covering queued `main-push` `queue-drain` completions where
@@ -101,7 +108,8 @@ every non-authoritative, missing, forged, stale, mismatched, diagnostic, or curr
 failing source.
 
 Scheduled metadata-only renewal (`renewal-plan -> renew-metadata` in `release.yml`,
-daily on `17 9 * * *` when no newer product publication is pending) runs zero scale
+evaluated on each scheduled main sweep whenever `needs.plan.outputs.publish != 'true'`,
+including after a failed product-release sweep) runs zero scale
 suites: `Assert-RenewalOriginalQualification`
 validates unchanged product binaries' durable original `main-qualification` offline
 from `ci-health-data` (surviving 30-day Actions artifact expiry), recognizes

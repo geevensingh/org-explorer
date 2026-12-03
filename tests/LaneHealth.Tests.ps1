@@ -1139,6 +1139,65 @@ try {
     Assert ($publication.validation -ceq 'skipped' -and $null -eq $publication.measurements -and
         $null -eq $publication.hosted.seconds -and !$publication.hosted.clockValid -and
         $release.summary.Contains('no-ops are not executed scale')) 'Release no-op or invalid skip clocks fabricated verification.'
+
+    # Scheduled release.yml pure no-op sweep must skip durable ci-health-data publication,
+    # while executed publish / renew-metadata or any failing/cancelled job still publishes durable records!
+    $sweepRemote = Join-Path $fixture 'release-sweep-health.git'
+    New-EmptyBareRepo $sweepRemote
+    $savedRunConclusion = if ($run.ContainsKey('conclusion')) { $run.conclusion } else { $null }
+    try {
+        $run.path = '.github/workflows/release.yml'
+        $run.event = 'schedule'
+        $run.conclusion = 'success'
+        $run.run_attempt = 1
+        $global:LaneHealthFixture.artifacts = @()
+        $global:LaneHealthFixture.jobs = @(
+            @{ id = 131; name = 'plan'; status = 'completed'; conclusion = 'success'
+                started_at = '2026-11-25T09:17:00Z'; completed_at = '2026-11-25T09:17:10Z'; steps = @() },
+            @{ id = 132; name = 'publish'; status = 'completed'; conclusion = 'skipped'
+                started_at = '2026-11-25T09:17:11Z'; completed_at = '2026-11-25T09:17:10Z'; steps = @() },
+            @{ id = 133; name = 'renewal-plan'; status = 'completed'; conclusion = 'success'
+                started_at = '2026-11-25T09:17:12Z'; completed_at = '2026-11-25T09:17:20Z'; steps = @() },
+            @{ id = 134; name = 'renew-metadata'; status = 'completed'; conclusion = 'skipped'
+                started_at = '2026-11-25T09:17:21Z'; completed_at = '2026-11-25T09:17:20Z'; steps = @() }
+        )
+        $noopSweep = Observe -Publish -HistoryRemote $sweepRemote
+        $noopRef = (& git --git-dir=$sweepRemote show-ref --heads refs/heads/ci-health-data 2>$null)
+        Assert (!$noopRef -and $noopSweep.summary.Contains('no-op scheduled release.yml sweep')) `
+            "Pure no-op scheduled release.yml sweep must skip durable ci-health-data publication and record an explicit summary note.`nSummary:`n$($noopSweep.summary)"
+
+        # When renew-metadata executes, durable lane-health records MUST still be published!
+        $run.run_attempt = 2
+        $global:LaneHealthFixture.jobs[3].conclusion = 'success'
+        $global:LaneHealthFixture.jobs[3].completed_at = '2026-11-25T09:18:00Z'
+        $null = Observe -Publish -HistoryRemote $sweepRemote
+        $afterRenewCount = [int](git --git-dir=$sweepRemote rev-list --count refs/heads/ci-health-data)
+        Assert ($afterRenewCount -eq 1) 'Scheduled release.yml sweep executing renew-metadata failed to publish durable lane-health records.'
+
+        # When publish executes, durable lane-health records MUST still be published!
+        $run.run_attempt = 3
+        $global:LaneHealthFixture.jobs[1].conclusion = 'success'
+        $global:LaneHealthFixture.jobs[1].completed_at = '2026-11-25T09:18:30Z'
+        $global:LaneHealthFixture.jobs[2].conclusion = 'skipped'
+        $global:LaneHealthFixture.jobs[3].conclusion = 'skipped'
+        $null = Observe -Publish -HistoryRemote $sweepRemote
+        $afterPublishCount = [int](git --git-dir=$sweepRemote rev-list --count refs/heads/ci-health-data)
+        Assert ($afterPublishCount -eq 2) 'Scheduled release.yml sweep executing publish failed to publish durable lane-health records.'
+
+        # When plan fails (even with publish/renew-metadata skipped), durable lane-health records MUST still be published!
+        $run.run_attempt = 4
+        $run.conclusion = 'failure'
+        $global:LaneHealthFixture.jobs[0].conclusion = 'failure'
+        $global:LaneHealthFixture.jobs[1].conclusion = 'skipped'
+        $global:LaneHealthFixture.jobs[2].conclusion = 'success'
+        $global:LaneHealthFixture.jobs[3].conclusion = 'skipped'
+        $null = Observe -Publish -HistoryRemote $sweepRemote
+        $afterFailureCount = [int](git --git-dir=$sweepRemote rev-list --count refs/heads/ci-health-data)
+        Assert ($afterFailureCount -eq 3) 'Failed scheduled release.yml sweep failed to publish durable lane-health records.'
+    } finally {
+        $run.run_attempt = 1
+        if ($null -eq $savedRunConclusion) { $run.Remove('conclusion') } else { $run.conclusion = $savedRunConclusion }
+    }
     $run.path = '.github/workflows/release-verification.yml'; $run.event = 'workflow_dispatch'
     $rehearsalName = "secret-free-release-evidence-$($run.head_sha)-51-1"
     $rehearsalDirectory = Join-Path $evidence $rehearsalName

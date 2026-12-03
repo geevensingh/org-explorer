@@ -2,7 +2,7 @@ name: Non-UI cohort history
 
 on:
   workflow_run:
-    workflows: [Main validation]
+    workflows: [Main validation, Performance scale cohorts]
     types: [completed]
   schedule:
     # Periodic sweep on main to reap stalled/abandoned claims and drain queued entries

@@ -308,7 +308,8 @@ for ($number = 1; $number -le $ExpectedSamples; $number++) {
             url = "https://github.com/$FilesystemHealthRepository/actions/runs/$CohortRunId/attempts/$CohortRunAttempt" }
     }
     if ($matches.Count -eq 1) {
-        $sample.jobId = $matches[0].id; $sample.runnerId = $matches[0].runner_id
+        $sample.jobId = $matches[0].id
+        $sample.runnerId = if ($matches[0].Contains('runner_id')) { $matches[0].runner_id } else { $null }
         $sample.jobOutcome = $matches[0].conclusion
         $sample.validation = switch -CaseSensitive ($matches[0].conclusion) {
             'failure' { 'failure' }; 'cancelled' { 'cancelled' }; 'skipped' { 'skipped' }; default { 'incomplete' }

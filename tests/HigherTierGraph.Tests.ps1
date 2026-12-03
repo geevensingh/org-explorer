@@ -395,7 +395,10 @@ public class ReportingImportTests {
         ),
         @(
             @{ kind = 'tamper'; field = 'trackedChanges'; value = $true },
-            @{ kind = 'tamper'; field = 'outcome'; value = 'failure' }
+            @{ kind = 'tamper'; field = 'outcome'; value = 'failure' },
+            @{ kind = 'tamperMulti'; label = 'inflated-ceiling-and-duration'; fields = @{ executionSeconds = 700; ceilingSeconds = 900 } },
+            @{ kind = 'tamperMulti'; label = 'inflated-ceiling-only'; fields = @{ ceilingSeconds = 900 } },
+            @{ kind = 'tamperMulti'; label = 'wall-clock-over-660'; fields = @{ startedAt = '2026-12-01T10:00:00Z'; completedAt = '2026-12-01T10:11:30Z' } }
         )
     )
     $prevNoSys = $env:GIT_CONFIG_NOSYSTEM
@@ -430,14 +433,20 @@ foreach ($item in $items) {
             Copy-Item -LiteralPath $v2ResultsPath -Destination $copyDir -Recurse
         }
         $tampered = $origText | ConvertFrom-Json -AsHashtable -Depth 20
-        $tampered[$item.field] = $item.value
+        if ($item.kind -ceq 'tamperMulti') {
+            foreach ($kv in $item.fields.GetEnumerator()) { $tampered[$kv.Key] = $kv.Value }
+            $tamperLabel = $item.label
+        } else {
+            $tampered[$item.field] = $item.value
+            $tamperLabel = $item.field
+        }
         $json = $tampered | ConvertTo-Json -Depth 20
         $json | Set-Content -LiteralPath (Join-Path $copyDir 'result.json')
         $json | Set-Content -LiteralPath (Join-Path (Join-Path $copyDir $runRelPath) 'result.json')
         $rejected = $false
         try { $null = Assert-HigherTierGraphSuiteResult -Directory $copyDir -ExpectedRevision $v2ShaVal -RunId '77' -RunAttempt '1' -SourceDirectory $fixturePath }
         catch { $rejected = $true }
-        if (!$rejected) { throw "Higher-tier graph contract accepted tampered $($item.field)." }
+        if (!$rejected) { throw "Higher-tier graph contract accepted tampered $tamperLabel." }
     }
     $checked++
 }
@@ -458,7 +467,7 @@ return $checked
                 foreach ($v in $out) { $refusalCount += [int]$v }
             } finally { $job.ps.Dispose() }
         }
-        Assert ($refusalCount -eq 11) "Expected 11 higher-tier graph provenance refusal checks, got $refusalCount."
+        Assert ($refusalCount -eq 14) "Expected 14 higher-tier graph provenance refusal checks, got $refusalCount."
     } finally {
         $pool.Close()
         $pool.Dispose()

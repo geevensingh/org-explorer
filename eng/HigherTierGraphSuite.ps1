@@ -105,7 +105,8 @@ function Assert-HigherTierGraphSuiteResult {
     if (!(Test-Path -LiteralPath $runReportPath -PathType Leaf)) { throw 'Missing higher-tier graph run result.json.' }
     $runReport = Get-Content -LiteralPath $runReportPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
     foreach ($field in @('suite', 'tier', 'contractVersion', 'selectionId', 'filter', 'excludedFromLowerTierFilter',
-        'workload', 'revision', 'expectedRevision', 'runId', 'runAttempt', 'outcome', 'observedOutcome', 'phase', 'runDirectory')) {
+        'workload', 'revision', 'expectedRevision', 'runId', 'runAttempt', 'outcome', 'observedOutcome', 'phase', 'runDirectory',
+        'startedAt', 'completedAt')) {
         if (!$report.Contains($field) -or !$runReport.Contains($field) -or $report[$field] -cne $runReport[$field]) {
             throw "Higher-tier graph root and run reports disagree on '$field'."
         }
@@ -140,8 +141,19 @@ function Assert-HigherTierGraphSuiteResult {
     if (($report.executionSeconds -isnot [double] -and $report.executionSeconds -isnot [int] -and $report.executionSeconds -isnot [long] -and $report.executionSeconds -isnot [decimal]) -or
         ![double]::IsFinite([double]$report.executionSeconds) -or $report.executionSeconds -lt 0 -or
         ($report.ceilingSeconds -isnot [double] -and $report.ceilingSeconds -isnot [int] -and $report.ceilingSeconds -isnot [long] -and $report.ceilingSeconds -isnot [decimal]) -or
-        $report.ceilingSeconds -le 0 -or $report.executionSeconds -gt $report.ceilingSeconds) {
-        throw 'Higher-tier graph execution duration is invalid or exceeded its budget.'
+        $report.ceilingSeconds -ne 660 -or $report.executionSeconds -gt 660 -or
+        !$runReport.Contains('executionSeconds') -or !$runReport.Contains('ceilingSeconds') -or
+        $runReport.executionSeconds -ne $report.executionSeconds -or $runReport.ceilingSeconds -ne 660) {
+        throw 'Higher-tier graph execution duration is invalid or exceeded the approved 660-second ceiling.'
+    }
+    $startedAt = [DateTimeOffset]::MinValue
+    $completedAt = [DateTimeOffset]::MinValue
+    if ($report.startedAt -isnot [string] -or $report.completedAt -isnot [string] -or
+        ![DateTimeOffset]::TryParse($report.startedAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$startedAt) -or
+        ![DateTimeOffset]::TryParse($report.completedAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$completedAt) -or
+        $completedAt -lt $startedAt -or
+        ($completedAt - $startedAt).TotalSeconds -gt 660) {
+        throw 'Higher-tier graph wall-clock duration is invalid or exceeded the approved 660-second ceiling.'
     }
     $steps = @($report.steps)
     if ($steps.Count -ne 2 -or $steps[0].name -cne 'restore' -or $steps[0].exitCode -ne 0 -or

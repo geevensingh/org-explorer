@@ -181,10 +181,91 @@ function Invoke-MainValidationPlanClaimedMainPush {
     Write-MainValidationQueueOutputs $plan $queueStateForOutput
 }
 
+function Seal-CompletedClaimObservationBeforeReap {
+    param(
+        [Parameter(Mandatory)][Collections.IDictionary]$History
+    )
+    $stateBefore = Get-MainValidationQueueState -History $History -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
+    if ($null -eq $stateBefore.activeClaim -or $stateBefore.activeClaim.entryKind -cne 'main-push') {
+        return [ordered]@{ sealed = $false; history = $History; note = $null }
+    }
+    $claim = $stateBefore.activeClaim
+    $runIdStr = [string]$claim.validationRunId
+    $runAttStr = [string]$claim.validationRunAttempt
+    $liveRun = $null
+    try {
+        $liveRun = & $readApi "repos/$FilesystemHealthRepository/actions/runs/$runIdStr/attempts/$runAttStr" $false
+    } catch {
+        return [ordered]@{ sealed = $false; history = $History; note = $null }
+    }
+    if (!$liveRun -or !$liveRun.Contains('status') -or $liveRun.status -cne 'completed') {
+        return [ordered]@{ sealed = $false; history = $History; note = $null }
+    }
+    $hasObservation = {
+        param($HistObj)
+        @($HistObj.records | Where-Object {
+            $_.Contains('recordType') -and
+            $_.recordType -cin @('performance-cohort', 'cohort-observation') -and
+            $_.cohortRunId -ceq $runIdStr -and $_.cohortRunAttempt -ceq $runAttStr
+        }).Count -gt 0
+    }
+    if (& $hasObservation $History) {
+        return [ordered]@{ sealed = $false; history = $History; note = $null }
+    }
+
+    $isQueuedDispatch = ($liveRun.Contains('event') -and $liveRun.event -ceq 'workflow_dispatch')
+    $hasPlan = @($History.records | Where-Object {
+        $_.Contains('recordType') -and $_.recordType -ceq 'timing-plan' -and
+        $_.collect -and $_.revision -ceq $claim.revision -and
+        $_.cohortRunId -ceq $runIdStr -and $_.cohortRunAttempt -ceq $runAttStr
+    }).Count -eq 1
+
+    $updatedHistory = $History
+    $sealedKind = $null
+    if ($hasPlan) {
+        $sealDir = Join-Path $WorkingDirectory "sealed-cohort-$runIdStr-$runAttStr"
+        try {
+            & "$PSScriptRoot\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $claim.revision `
+                -CiRunId ([long]$claim.ciRunId) -CiRunAttempt ([int]$claim.ciRunAttempt) `
+                -CohortRunId ([long]$runIdStr) -CohortRunAttempt ([int]$runAttStr) `
+                -WorkingDirectory $sealDir -RichScale -ApprovedPolicyVersion $ApprovedPolicyVersion `
+                -Publish -SuppressReferencePromotion -AllowQueuedMainDispatch:$isQueuedDispatch `
+                -HistoryRemote $HistoryRemote -AllowLocalFixture:$AllowLocalFixture
+        } catch {
+            Write-Warning "Sealing partial cohort for ended run $runIdStr/$runAttStr exited non-zero (expected for rejected/cancelled cohorts): $($_.Exception.Message)"
+        }
+        $updatedHistory = Open-MainValidationHistory "observe-post-seal-$runIdStr-$runAttStr.git"
+        if (& $hasObservation $updatedHistory) {
+            $sealedKind = 'performance-cohort'
+        }
+    }
+    if (!$sealedKind) {
+        $liveConclusion = if ($liveRun.Contains('conclusion') -and $null -ne $liveRun.conclusion) { [string]$liveRun.conclusion } else { 'unavailable' }
+        $unavailDir = Join-Path $WorkingDirectory "sealed-unavailable-$runIdStr-$runAttStr.git"
+        $null = Publish-TimingUnavailable $liveRun "Main validation run $runIdStr/$runAttStr ended ($liveConclusion) before qualification could seal cohort history." `
+            $unavailDir $HistoryRemote -AllowLocalFixture:$AllowLocalFixture -AllowQueuedMainDispatch:$isQueuedDispatch
+        $updatedHistory = Open-MainValidationHistory "observe-post-unavail-$runIdStr-$runAttStr.git"
+        if (& $hasObservation $updatedHistory) {
+            $sealedKind = 'cohort-observation'
+        }
+    }
+    if (!$sealedKind) {
+        throw "Failed to seal immutable nonqualifying observation record for ended Main validation run $runIdStr/$runAttStr before reaping claim #$($claim.claimSeq)."
+    }
+    return [ordered]@{
+        sealed = $true
+        kind = $sealedKind
+        history = $updatedHistory
+        note = "Sealed immutable nonqualifying $sealedKind observation for ended run $runIdStr/$runAttStr before reaping claim #$($claim.claimSeq)."
+    }
+}
+
 function Invoke-MainValidationObserve {
     if ($TriggerEvent -ceq 'schedule') {
         $history = Open-MainValidationHistory 'observe-history.git'
         $ctrlSha = Resolve-ControllerSha $history $null
+        $sealResult = Seal-CompletedClaimObservationBeforeReap -History $history
+        $history = $sealResult.history
         $reap = Resolve-MainValidationQueueStaleClaim -History $history -ObserverRunId $ValidationRunId -ObserverRunAttempt $ValidationRunAttempt `
             -ControllerRevision $ctrlSha -ReadApi $readApi `
             -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
@@ -192,7 +273,9 @@ function Invoke-MainValidationObserve {
         $stateAfter = Get-MainValidationQueueState -History $history -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
         $stateAfter | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'queue-status.json') -Encoding utf8NoBOM
         $notes = [Collections.Generic.List[string]]::new()
+        if ($sealResult.sealed -and $sealResult.note) { $notes.Add($sealResult.note) }
         if ($reap.reaped) { $notes.Add("Stalled claim #$($reap.release.claimSeq) was reaped visibly.") }
+        elseif ($reap.stalled) { $notes.Add("Stalled active claim remains live; slot retained until run is confirmed terminal.") }
         if ($dispResult -and $dispResult.dispatched) {
             $notes.Add("Dispatched queue-drain for next candidate $($dispResult.targetEntry.revision).")
         }
@@ -219,13 +302,16 @@ function Invoke-MainValidationObserve {
     }
     $history = Open-MainValidationHistory 'observe-history.git'
     $ctrlSha = Resolve-ControllerSha $history $run
+    $sealResult = Seal-CompletedClaimObservationBeforeReap -History $history
+    $history = $sealResult.history
     $reap = Resolve-MainValidationQueueStaleClaim -History $history -ObserverRunId $ValidationRunId -ObserverRunAttempt $ValidationRunAttempt `
         -ControllerRevision $ctrlSha -ReadApi $readApi `
         -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
     $dispatchNote = ''
+    if ($sealResult.sealed -and $sealResult.note) { $dispatchNote += " $($sealResult.note)" }
     $dispResult = Invoke-MainValidationDispatchIfRequested -History $history -ControllerSha $ctrlSha -CheckLiveDiagnostic
     if ($dispResult -and $dispResult.dispatched) {
-        $dispatchNote = " Dispatched queue-drain for next candidate $($dispResult.targetEntry.revision)."
+        $dispatchNote += " Dispatched queue-drain for next candidate $($dispResult.targetEntry.revision)."
     }
     $runMainClaims = @($history.records | Where-Object {
         $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-claim' -and
@@ -241,7 +327,7 @@ function Invoke-MainValidationObserve {
         return
     }
     $existing = @($history.records | Where-Object {
-        $_.Contains('recordType') -and $_.recordType -ceq 'performance-cohort' -and
+        $_.Contains('recordType') -and $_.recordType -cin @('performance-cohort', 'cohort-observation') -and
         $_.cohortRunId -ceq [string]$ValidationRunId -and $_.cohortRunAttempt -ceq [string]$ValidationRunAttempt
     })
     if ($existing.Count -gt 0) {
@@ -522,6 +608,17 @@ if ($Stage -ceq 'Plan') {
         }
 
         # Non-main branch / workflow_call read-only diagnostic: NEVER writes to ci-health-data, NEVER overlaps/preempts main queue!
+        if ($isTrustedMainController) {
+            $bypassReason = "Read-only diagnostic validation on refs/heads/main (such as ci.yml run_scale_verification=true on main) cannot bypass Main validation's atomic queue; dispatch 'gh workflow run main-validation.yml --ref main -f mode=diagnostic-manual' instead for atomic admission."
+            $planOut = [ordered]@{
+                collect = $false; authority = $effAuthority; candidateRevision = $target.revision; sourceBranch = $target.sourceBranch
+                ciRunId = ''; ciRunAttempt = ''; claimSeq = $null; queueState = 'main-bypass-refused'
+                reason = $bypassReason
+            }
+            Write-MainValidationQueueOutputs $planOut $null "### Read-only diagnostic bypass on main refused`n`n$([Net.WebUtility]::HtmlEncode($bypassReason))"
+            $planOutputsWritten = $true
+            throw $bypassReason
+        }
         $roHistory = Open-MainValidationHistory 'plan-diag-ro-history.git' -SkipMainContext
         $roState = Get-MainValidationQueueState -History $roHistory -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
         if ($null -ne $roState.activeClaim -or $roState.mainBacklogDepth -gt 0) {
@@ -774,14 +871,24 @@ if ($isDiagQualify) {
 
 $blockingErrors = [Collections.Generic.List[string]]::new()
 
+# Resolve controller job scope FIRST so higher-tier graph lookup matches only the active controller's
+# exact graph job (ignoring skipped top-level graph jobs from unselected controller branches).
+$ctrlSpec = Get-MainValidationControllerJobSpec -Run $collection -Jobs $jobs -IsDiagnostic $isDiagQualify
+$checkedJobs = @(if ($ctrlSpec.scopePrefix) {
+    $jobs | Where-Object { $_.name.StartsWith($ctrlSpec.scopePrefix, [StringComparison]::Ordinal) }
+} else {
+    $jobs
+})
+
 # 1. Verify higher-tier 10,001-Person graph test ran once and passed.
 $higherTierGraph = $null
 try {
     $htgArgs = @{
         Revision = $Revision; ValidationRunId = $ValidationRunId; ValidationRunAttempt = $ValidationRunAttempt
-        Jobs = $jobs; Artifacts = $artifacts; Collection = $collection
+        Jobs = $checkedJobs; Artifacts = $artifacts; Collection = $collection
         WorkingDirectory = (Join-Path $WorkingDirectory 'higher-tier-graph')
         ReadApi = $readApi; DownloadArtifact = $DownloadArtifact
+        ExpectedJobName = $ctrlSpec.graphJob
         AllowPrefixedJobName = $isDiagQualify
     }
     if ($SourceGitDirectory) { $htgArgs.GitDirectory = $SourceGitDirectory }
@@ -824,12 +931,6 @@ if ($isDiagQualify) {
 
 # 3. Verify controller jobs and absence of unexpected non-terminal failures BEFORE cohort publication
 #    so any pre-cohort graph or controller failure suppresses canonical reference promotion while preserving raw history.
-$ctrlSpec = Get-MainValidationControllerJobSpec -Run $collection -Jobs $jobs -IsDiagnostic $isDiagQualify
-$checkedJobs = @(if ($ctrlSpec.scopePrefix) {
-    $jobs | Where-Object { $_.name.StartsWith($ctrlSpec.scopePrefix, [StringComparison]::Ordinal) }
-} else {
-    $jobs
-})
 foreach ($requiredController in @($ctrlSpec.planJob, $ctrlSpec.decisionJob)) {
     $matched = @($checkedJobs | Where-Object { $_.name -ceq $requiredController })
     if ($matched.Count -ne 1 -or $matched[0].status -cne 'completed' -or $matched[0].conclusion -cne 'success') {

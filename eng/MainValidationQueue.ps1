@@ -661,56 +661,75 @@ function Resolve-MainValidationQueueStaleClaim {
         return [ordered]@{ stalled = $false; reaped = $false; incident = $null; release = $null; state = $state }
     }
     $claim = $state.activeClaim
-    $stallReason = $null
-    $observedStatus = $null
-    $observedConclusion = $null
-
-    if ($ReadApi -or $CheckLiveRun) {
-        $endpoint = "repos/$FilesystemHealthRepository/actions/runs/$($claim.validationRunId)/attempts/$($claim.validationRunAttempt)"
+    $endpoint = "repos/$FilesystemHealthRepository/actions/runs/$($claim.validationRunId)/attempts/$($claim.validationRunAttempt)"
+    $run = $null
+    try {
         $run = if ($ReadApi) { & $ReadApi $endpoint $false } else { Invoke-HealthApi "actions/runs/$($claim.validationRunId)/attempts/$($claim.validationRunAttempt)" }
-        if ($run -and $run.Contains('status')) {
-            $observedStatus = [string]$run.status
-            $observedConclusion = if ($run.Contains('conclusion') -and $null -ne $run.conclusion) { [string]$run.conclusion } else { 'unavailable' }
-            if ($observedStatus -ceq 'completed') {
-                $stallReason = "Active claim #$($claim.claimSeq) ($($claim.entryKind) $($claim.revision)) workflow run $($claim.validationRunId)/$($claim.validationRunAttempt) already completed ($observedConclusion) without releasing the cohort slot."
+    } catch {
+        Write-Warning "Unable to query live run status for active claim #$($claim.claimSeq) (run $($claim.validationRunId)/$($claim.validationRunAttempt)): $($_.Exception.Message). Failing closed and retaining cohort slot."
+        return [ordered]@{ stalled = $state.activeClaimStalled; reaped = $false; apiUnavailable = $true; incident = $null; release = $null; state = $state }
+    }
+    if (!$run -or !$run.Contains('status')) {
+        Write-Warning "Live run status missing for active claim #$($claim.claimSeq) (run $($claim.validationRunId)/$($claim.validationRunAttempt)). Failing closed and retaining cohort slot."
+        return [ordered]@{ stalled = $state.activeClaimStalled; reaped = $false; apiUnavailable = $true; incident = $null; release = $null; state = $state }
+    }
+    $observedStatus = [string]$run.status
+    $observedConclusion = if ($run.Contains('conclusion') -and $null -ne $run.conclusion) { [string]$run.conclusion } else { 'unavailable' }
+
+    $existingStall = @($History.records | Where-Object {
+        $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-incident' -and
+        $_.incidentKind -ceq 'claim-stalled' -and
+        $_.Contains('details') -and $_.details -is [Collections.IDictionary] -and
+        $_.details.Contains('claimSeq') -and [int]$_.details.claimSeq -eq [int]$claim.claimSeq
+    })
+
+    # ONLY reap/release when the active claim's live run is confirmed terminal (status == 'completed').
+    if ($observedStatus -cne 'completed') {
+        if (!$state.activeClaimStalled) {
+            return [ordered]@{ stalled = $false; reaped = $false; incident = $null; release = $null; state = $state }
+        }
+        if ($existingStall.Count -gt 0) {
+            return [ordered]@{ stalled = $true; reaped = $false; incidentRecorded = $false; incident = $existingStall[0]; release = $null; state = $state }
+        }
+        $History.observationWriterAuthorized = $true
+        $retainReason = "Active claim #$($claim.claimSeq) ($($claim.entryKind) $($claim.revision)) workflow run $($claim.validationRunId)/$($claim.validationRunAttempt) is still $observedStatus past stale deadline ($($claim.staleAfterAt)); retaining cohort slot until run is confirmed terminal."
+        $incident = [ordered]@{
+            schemaVersion = 1
+            recordType = 'main-validation-queue-incident'
+            queueVersion = $MainValidationQueueVersion
+            repository = $FilesystemHealthRepository
+            authority = 'trusted-controller-observation'
+            incidentId = "claim-stalled-$($claim.claimSeq)"
+            incidentKind = 'claim-stalled'
+            entryKind = $claim.entryKind
+            revision = $claim.revision
+            runId = [string]$ObserverRunId
+            runAttempt = [string]$ObserverRunAttempt
+            controllerRevision = $ControllerRevision
+            observedAt = $Now.ToString('O')
+            reason = $retainReason
+            details = [ordered]@{
+                claimSeq = [int]$claim.claimSeq
+                stalledRunId = $claim.validationRunId
+                stalledRunAttempt = $claim.validationRunAttempt
+                claimedAt = $claim.claimedAt
+                staleAfterAt = $claim.staleAfterAt
+                ageSeconds = $state.activeClaimAgeSeconds
+                observedStatus = $observedStatus
+                observedConclusion = $observedConclusion
+                slotRetained = $true
             }
         }
-    }
-    if (!$stallReason -and $state.activeClaimStalled) {
-        $stallReason = $state.activeClaimStallReason
-    }
-    if (!$stallReason) {
-        return [ordered]@{ stalled = $false; reaped = $false; incident = $null; release = $null; state = $state }
-    }
-
-    $History.observationWriterAuthorized = $true
-    $suffix = [guid]::NewGuid().ToString('N').Substring(0, 12)
-    $incident = [ordered]@{
-        schemaVersion = 1
-        recordType = 'main-validation-queue-incident'
-        queueVersion = $MainValidationQueueVersion
-        repository = $FilesystemHealthRepository
-        authority = 'trusted-controller-observation'
-        incidentId = "claim-stalled-$($claim.claimSeq)-$ObserverRunId-$ObserverRunAttempt-$suffix"
-        incidentKind = 'claim-stalled'
-        entryKind = $claim.entryKind
-        revision = $claim.revision
-        runId = [string]$ObserverRunId
-        runAttempt = [string]$ObserverRunAttempt
-        controllerRevision = $ControllerRevision
-        observedAt = $Now.ToString('O')
-        reason = $stallReason
-        details = [ordered]@{
-            claimSeq = [int]$claim.claimSeq
-            stalledRunId = $claim.validationRunId
-            stalledRunAttempt = $claim.validationRunAttempt
-            claimedAt = $claim.claimedAt
-            staleAfterAt = $claim.staleAfterAt
-            ageSeconds = $state.activeClaimAgeSeconds
-            observedStatus = $observedStatus
-            observedConclusion = $observedConclusion
+        $commit = Publish-HealthRecord $History $incident
+        $stateAfter = Get-MainValidationQueueState -History $History -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
+        return [ordered]@{
+            stalled = $true; reaped = $false; incidentRecorded = $true; commit = $commit
+            incident = $incident; release = $null; state = $stateAfter
         }
     }
+
+    $stallReason = "Active claim #$($claim.claimSeq) ($($claim.entryKind) $($claim.revision)) workflow run $($claim.validationRunId)/$($claim.validationRunAttempt) already completed ($observedConclusion) without releasing the cohort slot."
+    $History.observationWriterAuthorized = $true
     $release = [ordered]@{
         schemaVersion = 1
         recordType = 'main-validation-queue-release'
@@ -730,7 +749,39 @@ function Resolve-MainValidationQueueStaleClaim {
         controllerRevision = $ControllerRevision
         releasedAt = $Now.ToString('O')
     }
-    $commit = Publish-HealthRecords $History @($incident, $release)
+    if ($existingStall.Count -gt 0) {
+        $incident = $existingStall[0]
+        $commit = Publish-HealthRecord $History $release
+    } else {
+        $incident = [ordered]@{
+            schemaVersion = 1
+            recordType = 'main-validation-queue-incident'
+            queueVersion = $MainValidationQueueVersion
+            repository = $FilesystemHealthRepository
+            authority = 'trusted-controller-observation'
+            incidentId = "claim-stalled-$($claim.claimSeq)"
+            incidentKind = 'claim-stalled'
+            entryKind = $claim.entryKind
+            revision = $claim.revision
+            runId = [string]$ObserverRunId
+            runAttempt = [string]$ObserverRunAttempt
+            controllerRevision = $ControllerRevision
+            observedAt = $Now.ToString('O')
+            reason = $stallReason
+            details = [ordered]@{
+                claimSeq = [int]$claim.claimSeq
+                stalledRunId = $claim.validationRunId
+                stalledRunAttempt = $claim.validationRunAttempt
+                claimedAt = $claim.claimedAt
+                staleAfterAt = $claim.staleAfterAt
+                ageSeconds = $state.activeClaimAgeSeconds
+                observedStatus = $observedStatus
+                observedConclusion = $observedConclusion
+                slotRetained = $false
+            }
+        }
+        $commit = Publish-HealthRecords $History @($incident, $release)
+    }
     $stateAfter = Get-MainValidationQueueState -History $History -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
     return [ordered]@{
         stalled = $true; reaped = $true; commit = $commit
@@ -757,8 +808,11 @@ function Get-LiveDiagnosticMainValidationRun {
     foreach ($run in $runs) {
         if (!$run -or !$run.Contains('id') -or ($CurrentRunId -gt 0 -and [long]$run.id -eq $CurrentRunId)) { continue }
         if ($run.status -cne 'in_progress' -or $run.event -cne 'workflow_dispatch') { continue }
-        if ($run.Contains('path') -and $run.path -cnotin @('.github/workflows/main-validation.yml', '.github/workflows/ci.yml')) { continue }
-        if ($run.Contains('head_branch') -and $run.head_branch -ceq 'main') { continue }
+        $runPath = if ($run.Contains('path')) { [string]$run.path } else { '' }
+        if ($runPath -and $runPath -cnotin @('.github/workflows/main-validation.yml', '.github/workflows/ci.yml')) { continue }
+        # Skip main-branch main-validation.yml runs (which coordinate via ci-health-data claims),
+        # but NEVER skip ci.yml workflow_dispatch runs on main.
+        if ($runPath -cne '.github/workflows/ci.yml' -and $run.Contains('head_branch') -and $run.head_branch -ceq 'main') { continue }
         $runId = [long]$run.id
         $runAttempt = if ($run.Contains('run_attempt') -and [int]$run.run_attempt -gt 0) { [int]$run.run_attempt } else { 1 }
         $jobsEndpoint = "repos/$Repository/actions/runs/$runId/attempts/$runAttempt/jobs?per_page=100"

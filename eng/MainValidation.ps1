@@ -12,6 +12,12 @@ $HigherTierGraphJobName = 'Higher-tier graph correctness'
 $MainValidationQualifyJobName = 'Main validation qualification'
 $MainValidationDiagnosticQualifyJobName = 'Main validation diagnostic qualification'
 
+function New-ReleaseLiveSourceNonPassingException([string]$Message) {
+    $ex = [InvalidOperationException]::new($Message)
+    $ex.Data['ReleaseLiveSourceNonPassing'] = $true
+    return $ex
+}
+
 function Test-MainValidationDiagnosticRun {
     param(
         [Parameter(Mandatory)][Collections.IDictionary]$Run,
@@ -464,13 +470,18 @@ function Read-HigherTierGraphEvidence {
         [string]$SourceDirectory,
         [scriptblock]$ReadApi,
         [scriptblock]$DownloadArtifact = { param($Repo, $ArtifactId, $Directory) Receive-CiArtifact $Repo $ArtifactId $Directory },
+        [string]$ExpectedJobName,
         [switch]$AllowPrefixedJobName
     )
     if ($Revision -cnotmatch '^[0-9a-f]{40}\z') {
         throw 'Higher-tier graph verification requires an exact 40-character candidate revision.'
     }
-    $matchedJobs = @(if ($AllowPrefixedJobName) {
-        $Jobs | Where-Object { $_.name -cmatch ('(^| / )' + [regex]::Escape($HigherTierGraphJobName) + '$') }
+    $matchedJobs = @(if ($ExpectedJobName) {
+        $Jobs | Where-Object { $_.name -ceq $ExpectedJobName }
+    } elseif ($AllowPrefixedJobName) {
+        $prefixed = @($Jobs | Where-Object { $_.name -cmatch ('(^| / )' + [regex]::Escape($HigherTierGraphJobName) + '$') })
+        $executed = @($prefixed | Where-Object { $_.conclusion -cne 'skipped' })
+        if ($executed.Count -gt 0) { $executed } else { $prefixed }
     } else {
         $Jobs | Where-Object { $_.name -ceq $HigherTierGraphJobName }
     })
@@ -1274,8 +1285,8 @@ function Assert-MainQualificationRecord {
     }
     Assert-HealthNumber $htg.executionSeconds 'higherTierGraph.executionSeconds'
     Assert-HealthNumber $htg.ceilingSeconds 'higherTierGraph.ceilingSeconds'
-    if ($htg.ceilingSeconds -le 0 -or $htg.executionSeconds -gt $htg.ceilingSeconds) {
-        throw 'Higher-tier graph execution exceeded its budget.'
+    if ($htg.ceilingSeconds -ne 660 -or $htg.executionSeconds -gt 660) {
+        throw 'Higher-tier graph execution exceeded the approved 660-second ceiling.'
     }
     Add-UniqueIdentity $seenJobs ([string]$htg.jobId) 'higher-tier graph jobId'
     Add-UniqueIdentity $seenRunners ([string]$htg.runnerId) 'higher-tier graph runnerId'
@@ -1584,9 +1595,11 @@ function Assert-MainQualificationProof {
                 if (!$r -or $r.id -ne $ciRunId -or ($null -ne $expAtt -and $r.run_attempt -ne $expAtt) -or
                     $r.event -cne 'push' -or $r.head_branch -cne 'main' -or
                     $r.head_sha -cne $ExpectedRevision -or $r.path -cne '.github/workflows/ci.yml' -or
-                    $r.status -cne 'completed' -or $r.conclusion -cne 'success' -or
-                    $r.head_repository.full_name -cne $Repository) {
-                    throw "Qualification is contradicted by its lower-tier CI $lbl state; an earlier passing receipt cannot override a currently failing execution."
+                    !$r.Contains('head_repository') -or $r.head_repository.full_name -cne $Repository) {
+                    throw "Qualification is contradicted by its lower-tier CI $lbl identity; untrusted or mismatched CI cannot authorize publication."
+                }
+                if ($r.status -cne 'completed' -or $r.conclusion -cne 'success') {
+                    throw (New-ReleaseLiveSourceNonPassingException "Qualification is contradicted by its lower-tier CI $lbl state (status=$($r.status), conclusion=$($r.conclusion)); an earlier passing receipt cannot override a currently non-passing execution.")
                 }
             }
             $ciJobPages = Invoke-MainValidationApi "repos/$Repository/actions/runs/$ciRunId/attempts/$ciAttempt/jobs?per_page=100" $true $ReadApi
@@ -1594,15 +1607,19 @@ function Assert-MainQualificationProof {
             foreach ($def in $MainValidationLowerTierWorkers) {
                 $wRow = @($record.lowerTierCi.workers | Where-Object { $_.worker -ceq $def.worker })[0]
                 $matched = @($ciJobs | Where-Object { $_.name -ceq $def.job })
-                if ($matched.Count -ne 1 -or $matched[0].status -cne 'completed' -or $matched[0].conclusion -cne 'success' -or
-                    $matched[0].id -ne $wRow.effectiveJobId) {
-                    throw "Qualification is contradicted by lower-tier CI worker job '$($def.job)'."
+                if ($matched.Count -ne 1 -or $matched[0].id -ne $wRow.effectiveJobId) {
+                    throw "Qualification is contradicted by lower-tier CI worker job '$($def.job)' identity."
+                }
+                if ($matched[0].status -cne 'completed' -or $matched[0].conclusion -cne 'success') {
+                    throw (New-ReleaseLiveSourceNonPassingException "Qualification is contradicted by non-passing lower-tier CI worker job '$($def.job)' ($($matched[0].status)/$($matched[0].conclusion)).")
                 }
             }
             $ciGateMatched = @($ciJobs | Where-Object { $_.name -ceq 'CI' })
-            if ($ciGateMatched.Count -ne 1 -or $ciGateMatched[0].status -cne 'completed' -or $ciGateMatched[0].conclusion -cne 'success' -or
-                $ciGateMatched[0].id -ne $record.lowerTierCi.ciGateJobId) {
-                throw 'Qualification is contradicted by the lower-tier CI aggregate job.'
+            if ($ciGateMatched.Count -ne 1 -or $ciGateMatched[0].id -ne $record.lowerTierCi.ciGateJobId) {
+                throw 'Qualification is contradicted by the lower-tier CI aggregate job identity.'
+            }
+            if ($ciGateMatched[0].status -cne 'completed' -or $ciGateMatched[0].conclusion -cne 'success') {
+                throw (New-ReleaseLiveSourceNonPassingException "Qualification is contradicted by non-passing lower-tier CI aggregate job ($($ciGateMatched[0].status)/$($ciGateMatched[0].conclusion)).")
             }
         }
 
@@ -1621,9 +1638,11 @@ function Assert-MainQualificationProof {
             }
             if (!$r -or $r.id -ne $mvRunId -or ($null -ne $expAtt -and $r.run_attempt -ne $expAtt) -or
                 !$pathOk -or $r.event -cne $record.higherTierValidation.event -or
-                $r.status -cne 'completed' -or $r.conclusion -cne 'success' -or
-                $r.head_repository.full_name -cne $Repository) {
-                throw "Qualification is contradicted by its higher-tier Main validation $lbl execution."
+                !$r.Contains('head_repository') -or $r.head_repository.full_name -cne $Repository) {
+                throw "Qualification is contradicted by its higher-tier Main validation $lbl execution identity."
+            }
+            if ($r.status -cne 'completed' -or $r.conclusion -cne 'success') {
+                throw (New-ReleaseLiveSourceNonPassingException "Qualification is contradicted by its higher-tier Main validation $lbl execution (status=$($r.status), conclusion=$($r.conclusion)).")
             }
         }
         $mvJobPages = Invoke-MainValidationApi "repos/$Repository/actions/runs/$mvRunId/attempts/$mvAttempt/jobs?per_page=100" $true $ReadApi
@@ -1636,7 +1655,7 @@ function Assert-MainQualificationProof {
         })
         foreach ($job in $checkedJobs) {
             if ($job.status -cne 'completed' -or $job.conclusion -cnotin @('success', 'skipped')) {
-                throw "Qualification is contradicted by non-passing Main validation job '$($job.name)' ($($job.status)/$($job.conclusion))."
+                throw (New-ReleaseLiveSourceNonPassingException "Qualification is contradicted by non-passing Main validation job '$($job.name)' ($($job.status)/$($job.conclusion)).")
             }
         }
         $graphJobs = @($checkedJobs | Where-Object { $_.name -ceq $ctrlSpec.graphJob })

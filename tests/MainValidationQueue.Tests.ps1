@@ -129,8 +129,15 @@ try {
         $diagCallerBlock = [regex]::Match($wfText, '(?ms)^  diagnostic:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
         Assert ($diagCallerBlock -and $diagCallerBlock.Contains("github.ref != 'refs/heads/main'") -and
             !$diagCallerBlock.Contains('contents: write') -and !$diagCallerBlock.Contains('actions: write') -and
+            $diagCallerBlock.Contains('group: org-explorer-diagnostic-bridge') -and
+            $diagCallerBlock.Contains('cancel-in-progress: false') -and
             $diagCallerBlock.Contains('uses: ./.github/workflows/main-validation-diagnostic.yml')) `
-            'main-validation.yml non-main diagnostic job must delegate read-only to main-validation-diagnostic.yml without write credentials.'
+            'main-validation.yml non-main diagnostic job must delegate read-only to main-validation-diagnostic.yml with job-level org-explorer-diagnostic-bridge concurrency and zero write credentials.'
+        $ciWfText = Get-Content -LiteralPath (Join-Path $root '.github\workflows\ci.yml') -Raw
+        $ciScaleBlock = [regex]::Match($ciWfText, '(?ms)^  scale-verification:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+        Assert ($ciScaleBlock -and $ciScaleBlock.Contains('group: org-explorer-diagnostic-bridge') -and
+            $ciScaleBlock.Contains('cancel-in-progress: false')) `
+            'ci.yml scale-verification diagnostic bridge must declare job-level org-explorer-diagnostic-bridge concurrency (cancel-in-progress: false).'
         $diagWfPath = Join-Path $root '.github\workflows\main-validation-diagnostic.yml'
         Assert (Test-Path -LiteralPath $diagWfPath -PathType Leaf) 'Missing strictly read-only .github/workflows/main-validation-diagnostic.yml workflow.'
         $diagWfText = Get-Content -LiteralPath $diagWfPath -Raw
@@ -193,10 +200,15 @@ try {
         Assert-Rejected {
             $null = Add-MainValidationQueueEntry -History $hs -EntryKind 'main-push' -Revision $revA -SourceBranch 'main' -TriggerEvent 'workflow_run' -TriggerRunId 1009 -TriggerRunAttempt 1 -CiRunId 409 -CiRunAttempt 1 -ControllerRevision $revC -MainCapacity 2 -DiagnosticCapacity 1 -Now ($t0.AddMinutes(4))
         } 'main queue capacity exceeded' 'capacity.*2/2'
-        # Stalled active claim reaped -> unblocks B, diagnostic STILL cannot preempt B!
-        $reap = Resolve-MainValidationQueueStaleClaim -History $hs -ObserverRunId 1099 -ObserverRunAttempt 1 -ControllerRevision $revC -MainCapacity 2 -DiagnosticCapacity 1 -Now ($t0.AddMinutes(65))
+        # Stalled active claim: still in_progress past deadline retains slot + emits one idempotent incident; confirmed completed reaps and unblocks B!
+        $smokeLiveInProg = { param($ep, $pag) return @{ id = 1001; run_attempt = 1; status = 'in_progress'; conclusion = $null } }
+        $retainedSmoke = Resolve-MainValidationQueueStaleClaim -History $hs -ObserverRunId 1098 -ObserverRunAttempt 1 -ControllerRevision $revC -ReadApi $smokeLiveInProg -MainCapacity 2 -DiagnosticCapacity 1 -Now ($t0.AddMinutes(65))
+        Assert ($retainedSmoke.stalled -and !$retainedSmoke.reaped -and $null -ne $retainedSmoke.state.activeClaim -and $retainedSmoke.incident.incidentKind -ceq 'claim-stalled') `
+            'Smoke stalled in_progress claim must retain slot and record claim-stalled incident.'
+        $smokeTerminal = { param($ep, $pag) return @{ id = 1001; run_attempt = 1; status = 'completed'; conclusion = 'cancelled' } }
+        $reap = Resolve-MainValidationQueueStaleClaim -History $hs -ObserverRunId 1099 -ObserverRunAttempt 1 -ControllerRevision $revC -ReadApi $smokeTerminal -MainCapacity 2 -DiagnosticCapacity 1 -Now ($t0.AddMinutes(66))
         Assert ($reap.reaped -and $reap.release.disposition -ceq 'stalled-reaped' -and $reap.state.unfinishedValidations.Count -eq 1 -and $reap.state.nextEntry.revision -ceq $revB) `
-            'Smoke stale claim reap did not surface unfinished validation or unblock B.'
+            'Smoke confirmed-terminal claim reap did not surface unfinished validation or unblock B.'
         $diagPre = Request-MainValidationQueueClaim -History $hs -ValidationRunId 1004 -ValidationRunAttempt 1 -ValidationEvent 'schedule' -ControllerRevision $revC -ExpectedEntryId $sN.record.entryId -MainCapacity 2 -DiagnosticCapacity 1 -Now ($t0.AddMinutes(66))
         Assert (!$diagPre.claimed -and $diagPre.deferredBehindMain) 'Smoke diagnostic preempted pending main candidate B.'
         $dispLog = [Collections.Generic.List[object]]::new()
@@ -423,15 +435,58 @@ try {
         -ControllerRevision $revD -ReadApi $liveApi -MainCapacity 2 -DiagnosticCapacity 1 -Now ($s2t0.AddMinutes(60))
     Assert (!$notStale.reaped -and !$notStale.stalled) 'Live active claim within stale deadline was prematurely reaped.'
 
-    # Stale claim check after 120m timeout -> visibly reaped as stalled-reaped + claim-stalled incident, unblocking B!
-    $reapedTimeout = Resolve-MainValidationQueueStaleClaim -History $h2 -ObserverRunId 2091 -ObserverRunAttempt 1 `
+    # Regression (PRRT_kwDOVlqEMs6-8c4r): When live run is STILL in_progress past 120m/240m stale deadline,
+    # MUST retain slot (stalled=$true, reaped=$false, NO overlapping dispatch!) and emit ONE idempotent
+    # claim-stalled incident per claimSeq (repeated sweeps must NOT flood ci-health-data)!
+    $retainedStalled1 = Resolve-MainValidationQueueStaleClaim -History $h2 -ObserverRunId 2091 -ObserverRunAttempt 1 `
         -ControllerRevision $revD -ReadApi $liveApi -MainCapacity 2 -DiagnosticCapacity 1 -Now ($s2t0.AddMinutes(125))
+    $tipAfterFirstStall = $h2.tip
+    Assert ($retainedStalled1.stalled -and !$retainedStalled1.reaped -and
+        $null -eq $retainedStalled1.release -and
+        $retainedStalled1.incident.incidentKind -ceq 'claim-stalled' -and
+        $null -ne $retainedStalled1.state.activeClaim -and
+        $retainedStalled1.state.activeClaim.claimSeq -eq 1 -and
+        $null -eq $retainedStalled1.state.nextEntry) `
+        'Live in_progress claim past stale deadline must retain slot and record claim-stalled incident without reaping.'
+
+    $retainedStalled2 = Resolve-MainValidationQueueStaleClaim -History $h2 -ObserverRunId 2091 -ObserverRunAttempt 2 `
+        -ControllerRevision $revD -ReadApi $liveApi -MainCapacity 2 -DiagnosticCapacity 1 -Now ($s2t0.AddMinutes(155))
+    $stalledForClaim1 = @($h2.records | Where-Object {
+        $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-incident' -and
+        $_.incidentKind -ceq 'claim-stalled' -and [int]$_.details.claimSeq -eq 1
+    })
+    Assert ($retainedStalled2.stalled -and !$retainedStalled2.reaped -and
+        $h2.tip -ceq $tipAfterFirstStall -and $stalledForClaim1.Count -eq 1) `
+        'Repeated sweep while claim is still in_progress must NOT write duplicate claim-stalled incidents.'
+
+    # API read failure must fail closed and retain the active slot!
+    $failingApi = { param($Endpoint, $Paginate) throw 'Simulated GitHub API 503' }
+    $apiFailRetained = Resolve-MainValidationQueueStaleClaim -History $h2 -ObserverRunId 2091 -ObserverRunAttempt 3 `
+        -ControllerRevision $revD -ReadApi $failingApi -MainCapacity 2 -DiagnosticCapacity 1 -Now ($s2t0.AddMinutes(160))
+    Assert (!$apiFailRetained.reaped -and $null -ne $apiFailRetained.state.activeClaim -and $apiFailRetained.state.activeClaim.claimSeq -eq 1) `
+        'API failure while checking live run status must fail closed and retain the active slot.'
+
+    # Once run 2001 is confirmed terminal (status=completed, conclusion=timed_out), reap cleanly without duplicating claim-stalled incident!
+    $terminalTimeoutApi = {
+        param($Endpoint, $Paginate)
+        if ($Endpoint -ceq 'repos/geevensingh/org-explorer/actions/runs/2001/attempts/1') {
+            return @{ id = 2001; run_attempt = 1; status = 'completed'; conclusion = 'timed_out' }
+        }
+        throw "Unexpected Slice 2 terminal API call: $Endpoint"
+    }
+    $reapedTimeout = Resolve-MainValidationQueueStaleClaim -History $h2 -ObserverRunId 2091 -ObserverRunAttempt 4 `
+        -ControllerRevision $revD -ReadApi $terminalTimeoutApi -MainCapacity 2 -DiagnosticCapacity 1 -Now ($s2t0.AddMinutes(165))
+    $stalledForClaim1AfterReap = @($h2.records | Where-Object {
+        $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-incident' -and
+        $_.incidentKind -ceq 'claim-stalled' -and [int]$_.details.claimSeq -eq 1
+    })
     Assert ($reapedTimeout.reaped -and $reapedTimeout.stalled -and
         $reapedTimeout.release.disposition -ceq 'stalled-reaped' -and
         $reapedTimeout.incident.incidentKind -ceq 'claim-stalled' -and
+        $stalledForClaim1AfterReap.Count -eq 1 -and
         $reapedTimeout.state.unfinishedValidations.Count -eq 1 -and
         $reapedTimeout.state.nextEntry.revision -ceq $revB) `
-        'Timed-out active claim was not visibly reaped and surfaced in unfinishedValidations.'
+        'Confirmed-terminal timed-out active claim was not visibly reaped and surfaced in unfinishedValidations without duplicating claim-stalled incident.'
 
     # Claim B; now simulate run 2002 dying/cancelling on GitHub BEFORE timeout -> live run inspection reaps immediately!
     $claimB2 = Request-MainValidationQueueClaim -History $h2 -ValidationRunId 2010 -ValidationRunAttempt 1 `
@@ -977,6 +1032,8 @@ try {
             'Manual branch diagnostic did not plan feature/diag in read-only mode.'
 
         Add-FullQueueGraphAndControllers -Revision $revF -ValRunId 3008 -DiagnosticReadOnly -JobPrefix 'Diagnostic validation / '
+        # Simulate real GitHub branch-dispatch job list: skipped top-level 'Higher-tier graph correctness' alongside succeeded nested diagnostic graph job!
+        $global:MvQueueE2e.mvRuns['3008-1'].jobs = @(@{ id = 3008000; runner_id = 0; name = 'Higher-tier graph correctness'; status = 'completed'; conclusion = 'skipped'; steps = @() }) + $global:MvQueueE2e.mvRuns['3008-1'].jobs
         foreach ($n in 1..3) { Add-FullQueueSample -Revision $revF -ValRunId 3008 -Number $n }
         $decDirM = Join-Path $fixture 's3-manual-dec'
         & "$root\eng\Invoke-MainValidation.ps1" -Stage Decision -Authority diagnostic-manual `
@@ -1003,7 +1060,9 @@ try {
         # Verify downstream #197 rehearsal consumer interface Read-DiagnosticValidationProof!
         $global:MvQueueE2e.mvRuns['3008-1'].run.status = 'completed'; $global:MvQueueE2e.mvRuns['3008-1'].run.conclusion = 'success'
         $global:MvQueueE2e.mvRuns['3008-1'].latestRun = $global:MvQueueE2e.mvRuns['3008-1'].run.Clone()
-        $global:MvQueueE2e.mvRuns['3008-1'].jobs[3].status = 'completed'; $global:MvQueueE2e.mvRuns['3008-1'].jobs[3].conclusion = 'success'
+        foreach ($j in $global:MvQueueE2e.mvRuns['3008-1'].jobs) {
+            if ($j.name -ceq 'Diagnostic validation / Main validation diagnostic qualification') { $j.status = 'completed'; $j.conclusion = 'success' }
+        }
         $qualArtIdM = 3008902
         $global:MvQueueE2e.evidenceById[[string]$qualArtIdM] = $qualDirM
         $global:MvQueueE2e.mvRuns['3008-1'].artifacts += @{
@@ -1201,6 +1260,118 @@ try {
         Assert ($pDrainAfterDiag.collect -eq $true -and $pDrainAfterDiag.candidateRevision -ceq $revD -and $pDrainAfterDiag.claimSeq -gt 0) `
             'Main queue-drain was blocked by a non-cohort plan-diagnostic-only run or failed to claim D after diagnostic finished.'
         $global:MvQueueE2e.liveRuns = @()
+
+        # (6) Live diagnostic scan MUST NOT skip head_branch == 'main' for ci.yml workflow_dispatch runs
+        #     (while still skipping head_branch == 'main' for main-validation.yml runs which already use ci-health-data claims)!
+        $liveCiMainApi = {
+            param($Endpoint, $Paginate)
+            if ($Endpoint -cmatch 'actions/runs\?status=in_progress') {
+                return @{ workflow_runs = @(
+                    @{ id = 4101; run_attempt = 1; status = 'in_progress'; event = 'workflow_dispatch'; path = '.github/workflows/main-validation.yml'; head_branch = 'main'; head_sha = $revD },
+                    @{ id = 4102; run_attempt = 1; status = 'in_progress'; event = 'workflow_dispatch'; path = '.github/workflows/ci.yml'; head_branch = 'main'; head_sha = $revD }
+                ) }
+            }
+            if ($Endpoint -ceq 'repos/geevensingh/org-explorer/actions/runs/4102/attempts/1/jobs?per_page=100') {
+                return @(@{ total_count = 1; jobs = @(@{ id = 41021; name = 'Optional manual scale verification / Higher-tier graph correctness'; status = 'in_progress'; conclusion = $null }) })
+            }
+            throw "Unexpected live ci.yml main scan API call: $Endpoint"
+        }
+        $foundCiMain = Get-LiveDiagnosticMainValidationRun -CurrentRunId 9999 -ReadApi $liveCiMainApi
+        Assert ($null -ne $foundCiMain -and $foundCiMain.runId -ceq '4102' -and $foundCiMain.headBranch -ceq 'main') `
+            'Get-LiveDiagnosticMainValidationRun skipped an in_progress ci.yml workflow_dispatch run on main.'
+
+        # (7) Read-only diagnostic plan (without -UseQueue, e.g. ci.yml run_scale_verification on refs/heads/main) MUST fail cleanly
+        #     directing operators to main-validation.yml --ref main -f mode=diagnostic-manual for atomic admission!
+        Assert-Rejected {
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_dispatch -DispatchMode diagnostic-manual `
+                -Authority diagnostic-manual -ControllerRef 'refs/heads/main' -Revision $revD `
+                -ValidationRunId 3160 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-ci-main-bypass') `
+                -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteIdle -SourceGitDirectory $remoteIdle
+        } 'read-only diagnostic plan bypassing atomic queue on refs/heads/main' 'main-validation\.yml --ref main -f mode=diagnostic-manual'
+
+        # (8) Regression (PRRT_kwDOVlqEMs6-8c6N): Scheduled Observe sweep on a cancelled queued queue-drain run MUST seal an immutable
+        #     nonqualifying observation record (preserving any completed sample measurements and suppressing canonical reference promotion)
+        #     BEFORE reaping the claim and dispatching the next queued candidate!
+        #     At this point on $remoteReg, D is actively claimed on run 3153/1 (workflow_dispatch queue-drain with durable timing-plan!).
+        #     Enqueue a waiting diagnostic-nightly entry behind D, add 1 completed sample on run 3153/1, then mark run 3153/1 completed/cancelled!
+        $hSealPre = Open-QueueHistory 's5-seal-pre' $remoteReg
+        $null = Add-MainValidationQueueEntry -History $hSealPre -EntryKind 'diagnostic-nightly' -Revision $revD `
+            -SourceBranch 'main' -TriggerEvent 'schedule' -TriggerRunId 3165 -TriggerRunAttempt 1 -ControllerRevision $revD
+        $refCountBeforeSeal = @($hSealPre.records | Where-Object { $_.Contains('recordType') -and $_.recordType -ceq 'timing-reference' }).Count
+        Add-FullQueueSample -Revision $revD -ValRunId 3153 -Number 1
+        $global:MvQueueE2e.mvRuns['3153-1'].jobs += @(
+            @{ id = 3153901; name = 'rich-sample-2 / Non-UI cohort sample (2)'; status = 'completed'; conclusion = 'cancelled' },
+            @{ id = 3153902; name = 'rich-sample-3 / Non-UI cohort sample (3)'; status = 'completed'; conclusion = 'cancelled' }
+        )
+        $global:MvQueueE2e.mvRuns['3153-1'].run.status = 'completed'
+        $global:MvQueueE2e.mvRuns['3153-1'].run.conclusion = 'cancelled'
+        $global:MvQueueE2e.mvRuns['3153-1'].latestRun = $global:MvQueueE2e.mvRuns['3153-1'].run.Clone()
+        $global:MvQueueE2e.dispatches.Clear()
+
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent schedule -ControllerRevision $revD `
+            -ValidationRunId 3198 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-obs-seal-cancelled') `
+            -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteReg `
+            -DispatchNext -DispatchWorkflow $q3Dispatch
+
+        $hSealPost = Open-QueueHistory 's5-seal-post' $remoteReg
+        $stSealPost = Get-MainValidationQueueState -History $hSealPost
+        $sealedCohorts3153 = @($hSealPost.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'performance-cohort' -and
+            $_.cohortRunId -ceq '3153' -and $_.cohortRunAttempt -ceq '1'
+        })
+        $reapRel3153 = @($hSealPost.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-release' -and
+            $_.validationRunId -ceq '3153' -and $_.validationRunAttempt -ceq '1' -and $_.disposition -ceq 'stalled-reaped'
+        })
+        $refCountAfterSeal = @($hSealPost.records | Where-Object { $_.Contains('recordType') -and $_.recordType -ceq 'timing-reference' }).Count
+        Assert ($sealedCohorts3153.Count -eq 1 -and
+            $sealedCohorts3153[0].validation -ceq 'rejected' -and
+            $sealedCohorts3153[0].collectionOutcome -ceq 'cancelled' -and
+            $sealedCohorts3153[0].samples[0].validation -ceq 'success' -and
+            $sealedCohorts3153[0].samples[0].measurements.executionSeconds -eq 150.0 -and
+            $refCountAfterSeal -eq $refCountBeforeSeal -and
+            $reapRel3153.Count -eq 1 -and
+            $null -eq $stSealPost.activeClaim -and
+            $global:MvQueueE2e.dispatches.Count -eq 1 -and
+            $global:MvQueueE2e.dispatches[0].inputs.mode -ceq 'queue-drain') `
+            "Scheduled Observe on cancelled queued run 3153/1 did not seal partial measurements as nonqualifying history before reaping and dispatching next (sealed=$($sealedCohorts3153.Count), reaped=$($reapRel3153.Count), dispatches=$($global:MvQueueE2e.dispatches.Count))."
+        # Confirm sealing commit is strictly an ancestor of the stalled-reaped release commit!
+        $sealPath = Get-NonUiCohortPath $sealedCohorts3153[0]
+        $relPath = Get-MainValidationQueuePath $reapRel3153[0]
+        $sealCommit = (& git "--git-dir=$remoteReg" log -n 1 --format=%H refs/heads/ci-health-data -- $sealPath).Trim()
+        $relCommit = (& git "--git-dir=$remoteReg" log -n 1 --format=%H refs/heads/ci-health-data -- $relPath).Trim()
+        & git "--git-dir=$remoteReg" merge-base --is-ancestor $sealCommit $relCommit
+        Assert ($LASTEXITCODE -eq 0 -and $sealCommit -cne $relCommit) `
+            'Immutable observation record was not sealed BEFORE reaping the cancelled claim.'
+
+        # Also test cancelled queued main-push claim with NO timing-plan yet -> seals immutable cohort-observation BEFORE reaping!
+        $fC3 = New-QueueCiFixture -Revision $revC -CiRunId 615 -CiAttempt 1
+        $global:MvQueueE2e.ciRuns['615-1'] = $fC3
+        $global:MvQueueE2e.evidenceById[$fC3.selectionArtifactId] = $fC3.selectionDir
+        $enqNoPlan = Add-MainValidationQueueEntry -History $hSealPost -EntryKind 'main-push' -Revision $revC `
+            -SourceBranch 'main' -TriggerEvent 'workflow_run' -TriggerRunId 3170 -TriggerRunAttempt 1 `
+            -CiRunId 615 -CiRunAttempt 1 -ControllerRevision $revD
+        $claimNoPlan = Request-MainValidationQueueClaim -History $hSealPost -ValidationRunId 3171 -ValidationRunAttempt 1 `
+            -ValidationEvent 'workflow_dispatch' -ControllerRevision $revD -ExpectedEntryId $enqNoPlan.record.entryId
+        Register-MvRun 3171 'workflow_dispatch' 'main' $revD -Status 'completed' -Conclusion 'cancelled'
+        $global:MvQueueE2e.mvRuns['3171-1'].jobs = @(@{ id = 317101; name = 'plan'; status = 'completed'; conclusion = 'cancelled' })
+        $global:MvQueueE2e.dispatches.Clear()
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent schedule -ControllerRevision $revD `
+            -ValidationRunId 3197 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-obs-seal-noplan') `
+            -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteReg `
+            -DispatchNext -DispatchWorkflow $q3Dispatch
+        $hSealNoPlan = Open-QueueHistory 's5-seal-noplan-post' $remoteReg
+        $obs3171 = @($hSealNoPlan.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'cohort-observation' -and
+            $_.cohortRunId -ceq '3171' -and $_.cohortRunAttempt -ceq '1'
+        })
+        $rel3171 = @($hSealNoPlan.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-release' -and
+            $_.validationRunId -ceq '3171' -and $_.validationRunAttempt -ceq '1' -and $_.disposition -ceq 'stalled-reaped'
+        })
+        Assert ($obs3171.Count -eq 1 -and $obs3171[0].collectionOutcome -ceq 'cancelled' -and !$obs3171[0].baselineEligible -and
+            $rel3171.Count -eq 1 -and $global:MvQueueE2e.dispatches.Count -eq 1) `
+            'Cancelled queued run without timing-plan did not seal immutable cohort-observation before reaping and dispatching next.'
 
         Write-Host "PASS: Main validation queue Slice 3 & 5 full e2e ($checks checks)."
     } finally {
