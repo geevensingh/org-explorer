@@ -278,6 +278,7 @@ public sealed partial class WorkspaceViewModel
                 LayoutPreferenceFeedback = settings.PreferenceError;
                 return false;
             }
+            LayoutPreferenceFeedback = null;
             ClearSharedPreferenceWriteFeedback();
         }
         else

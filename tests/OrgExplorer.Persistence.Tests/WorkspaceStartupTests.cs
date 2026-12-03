@@ -981,12 +981,16 @@ public sealed class WorkspaceStartupTests : IDisposable
         Assert.Null(app.LayoutPreferenceFeedback);
         Assert.Null(app.ViewPreferenceFeedback);
 
-        // 3. Independent validation failure on SavePaneProportions is NOT suppressed by a later successful SetLastView.
+        // 3. Independent validation failure on SavePaneProportions is NOT suppressed by a later successful SetLastView,
+        //    but IS cleared by a subsequent valid SavePaneProportions.
         Assert.False(app.SavePaneProportions(double.NaN, 40));
         Assert.Contains("NOT saved", app.LayoutPreferenceFeedback);
         Assert.True(app.NavigatePerson("casey@example.com"));
         Assert.Null(app.ViewPreferenceFeedback);
         Assert.Contains("NOT saved", app.LayoutPreferenceFeedback);
+        Assert.True(app.SavePaneProportions(36, 40));
+        Assert.Null(app.LayoutPreferenceFeedback);
+        Assert.Null(app.ViewPreferenceFeedback);
     }
 
     [Fact]
