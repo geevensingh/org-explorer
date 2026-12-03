@@ -26,8 +26,12 @@ internal static partial class Program
         Application? application = null;
         Exception? primary = null;
         Directory.CreateDirectory(root);
+        var settings = Path.Combine(root, "settings");
+        Directory.CreateDirectory(settings);
+        File.WriteAllText(Path.Combine(settings, "update-settings.json"),
+            """{"schemaVersion":1,"checkOnStartup":false}""");
         AssemblyLoadContext.Default.Resolving += Resolve;
-        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", Path.Combine(root, "settings"));
+        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settings);
         try
         {
             application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

@@ -131,6 +131,38 @@ internal static partial class Program
         }
         finally { StopApplication(reopened); }
 
+        using (var rateLimitedFeed = new LocalReleaseServer(() => fixture.Sign(fixture.Manifest("9999.0.0")), endpoint.Port) { StatusCode = 429 })
+        using (var rateLimitedStartup = Launch(executable))
+        {
+            try
+            {
+                var window = Window(rateLimitedStartup);
+                Await(() => rateLimitedFeed.RequestArrived.Task.IsCompleted);
+                ShowTechnicalSettings(window);
+                AwaitUpdateFailure(window, "rate limited", expectInfobar: false);
+                SetSettingsVisible(window, false);
+                if (IsVisible(window, "OperationalNotice"))
+                    throw new InvalidOperationException("Automatic startup RateLimited must keep OperationalNotice absent with Settings closed.");
+                ClosePublishedWorkspace(rateLimitedStartup, workspace);
+            }
+            finally { StopApplication(rateLimitedStartup); }
+        }
+
+        using (var offlineStartup = Launch(executable))
+        {
+            try
+            {
+                var window = Window(offlineStartup);
+                ShowTechnicalSettings(window);
+                AwaitUpdateFailure(window, "offline", expectInfobar: false);
+                SetSettingsVisible(window, false);
+                if (IsVisible(window, "OperationalNotice"))
+                    throw new InvalidOperationException("Automatic startup Offline must keep OperationalNotice absent with Settings closed.");
+                ClosePublishedWorkspace(offlineStartup, workspace);
+            }
+            finally { StopApplication(offlineStartup); }
+        }
+
         using var attacker = new SignedReleaseFixture();
         using var startupFeed = new LocalReleaseServer(() => attacker.Sign(attacker.Manifest("9999.0.0")), endpoint.Port);
         using var rejectedStartup = Launch(executable);
@@ -194,6 +226,8 @@ internal static partial class Program
             Click(window, "CheckForUpdates");
             Await(() => Find(window, "UpdateGuidance").Current.Name.Contains("Automatic update paused"));
             SetSettingsVisible(window, false);
+            Await(() => IsVisible(window, "OperationalNotice") &&
+                Find(window, "NoticeSummary").Current.Name.Contains("Automatic update paused"));
             AssertValue(window, "PersonNoteMarkdown", "Retained failing update draft");
             if (File.Exists(handoff))
                 throw new InvalidOperationException("An unsaved real WPF draft reached the installer boundary.");
@@ -232,6 +266,9 @@ internal static partial class Program
                 $"durable note: {durable}; handoff present: {File.Exists(handoff)}.", error);
         }
         SetSettingsVisible(window, false);
+        Await(() => IsVisible(window, "OperationalNotice") &&
+            IsVisible(window, "DismissNotice") &&
+            Find(window, "NoticeSummary").Current.Name.Contains("Controlled installer process boundary"));
         AssertValue(window, "PersonNoteMarkdown", "Final private writing flushed before update");
         using var request = JsonDocument.Parse(File.ReadAllText(handoff));
         if (request.RootElement.GetProperty("workspace").GetString() != workspace ||

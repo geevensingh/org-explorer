@@ -253,6 +253,11 @@ internal static partial class Program
             Await(() => Find(window, "SynchronizationStatus").Current.Name.Contains("failed", StringComparison.OrdinalIgnoreCase));
             SetSettingsVisible(window, false);
             Await(() => IsVisible(window, "OperationalNotice") && IsVisible(window, "DismissNotice"));
+            var saveStatus = Find(window, "WorkspaceSaveStatus");
+            if (saveStatus.Current.ItemStatus != "Saved" ||
+                saveStatus.Current.Name.Contains("Warning", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    $"WorkspaceSaveStatus must remain healthy ('Saved') during non-diverged sync failure, got state='{saveStatus.Current.ItemStatus}', name='{saveStatus.Current.Name}'.");
             if (IsVisible(window, "NoticeRecovery") || IsVisible(window, "NoticeReviewVersions") || IsVisible(window, "NoticeRetry"))
                 throw new InvalidOperationException("Non-diverged sync failure must show DismissNotice without NoticeRecovery, NoticeRetry or NoticeReviewVersions.");
             Click(window, "DismissNotice");

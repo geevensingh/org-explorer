@@ -2,9 +2,11 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Microsoft.Data.Sqlite;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
 
@@ -70,6 +72,10 @@ internal static partial class Program
             VerifyProblemOnlyNoticeAdmission(windowType, root);
             UseIsolatedSettings("quiet-notes");
             VerifyQuietNoteEditorsAndFailureDeDuplication(windowType, root);
+            UseIsolatedSettings("recovered-clean-draft");
+            VerifyRecoveredCleanRetainedNoteDraft(windowType, root);
+            UseIsolatedSettings("readonly-validated-workspace");
+            VerifyReadOnlyValidatedWorkspaceNoticeAndTooltip(windowType, root);
             Console.WriteLine("PASS: fixed-footprint Workspace save-status icon states, tooltips, accessible names, problem-only infobar admission, quiet zero-shift note editors and failure deduplication verified without a native window.");
         }
         finally { Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettings); }
@@ -699,6 +705,264 @@ internal static partial class Program
         finally
         {
             observer.ClearHold();
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+
+    private sealed class UnknownCommitAfterWriteObserver(string workspace) : IWorkspaceFileObserver, IDisposable
+    {
+        private int armed;
+        private FileStream? readLock;
+        public ManualResetEventSlim Entered { get; } = new();
+        public ManualResetEventSlim Release { get; } = new();
+
+        public void Arm()
+        {
+            ReleaseReadLock();
+            Entered.Reset();
+            Release.Reset();
+            Interlocked.Exchange(ref armed, 1);
+        }
+
+        public void ReleaseReadLock()
+        {
+            readLock?.Dispose();
+            readLock = null;
+        }
+
+        public void Observe(WorkspaceFileEffect effect) { }
+
+        public void ObservePhase(WorkspaceStoragePhase phase)
+        {
+            if (phase.Name != "local-sqlite-commit" || Volatile.Read(ref armed) == 0) return;
+            if (phase.Kind == WorkspaceStoragePhaseKind.Begin)
+            {
+                Entered.Set();
+                if (!Release.Wait(TimeSpan.FromSeconds(15)))
+                    throw new TimeoutException("Unknown-commit test did not release held commit.");
+            }
+            else if (phase.Kind == WorkspaceStoragePhaseKind.End && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                readLock = new FileStream(Path.Combine(workspace, "workspace.sqlite"),
+                    FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+                readLock.Lock(0, 100);
+                throw new IOException("Simulated post-commit acknowledgment drop.");
+            }
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref armed, 0);
+            Release.Set();
+            ReleaseReadLock();
+            Entered.Dispose();
+            Release.Dispose();
+        }
+    }
+
+    private static void VerifyRecoveredCleanRetainedNoteDraft(Type windowType, string root)
+    {
+        var workspace = Path.Combine(root, "recovered-clean-draft");
+        Guid personNoteId, teamNoteId;
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(workspace) || !seed.ApplyImport(seed.PreviewImport("""
+                {"schemaVersion":1,"batchId":"97000000-0000-4000-8000-000000000008",
+                 "observedAt":"2026-11-01T17:00:00Z","people":[
+                 {"email":"morgan@example.com","displayName":"Morgan Example","managerEmail":null}]}
+                """).Id))
+                throw new InvalidOperationException("Seed failed: " + seed.Status);
+            personNoteId = seed.CreatePersonNote("morgan@example.com", "Personal draft", "Initial body")!.Id;
+            teamNoteId = seed.CreateTeamNote("morgan@example.com", "Team draft", "Initial team body")!.Id;
+        }
+
+        using var observer = new UnknownCommitAfterWriteObserver(workspace);
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: observer), (Func<Window, string?>)(_ => workspace),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
+            ?? throw new InvalidOperationException("Missing control: " + name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        T Note<T>(UserControl surface, string name) where T : FrameworkElement => (T)surface.FindName(name);
+
+        void VerifyScope(NoteScope scope, UserControl surface, Guid noteId, bool retry)
+        {
+            Note<TabControl>(surface, "Views").SelectedItem = Note<TabItem>(surface, "EditTab");
+            observer.Arm();
+            var firstCommitted = $"Committed first {scope} generation";
+            var newerRetained = $"Newer unsaved {scope} generation after unknown commit";
+            Note<TextBox>(surface, "MarkdownEditor").Text = firstCommitted;
+            PumpUntil(() => observer.Entered.IsSet);
+            Note<TextBox>(surface, "MarkdownEditor").Text = newerRetained;
+            observer.Release.Set();
+            PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Indeterminate &&
+                Control<Button>("NoticeRetryButton").IsEnabled);
+            observer.ReleaseReadLock();
+            Invoke("NoticeRetryButton");
+            PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Recovered &&
+                Control<Button>("OpenWorkspaceButton").IsEnabled);
+
+            var retained = model.GetRetainedNoteDraft(scope, noteId)
+                ?? throw new InvalidOperationException($"{scope}: newer draft was not retained after reconciling unknown commit.");
+            if (retained.Error is not null || retained.IsSaving || retained.Markdown != newerRetained || model.CanSafelyClose)
+                throw new InvalidOperationException($"{scope}: expected clean retained draft with !CanSafelyClose; error='{retained.Error}', saving={retained.IsSaving}, canClose={model.CanSafelyClose}.");
+
+            var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+            if (AutomationProperties.GetItemStatus(saveIcon) != "Warning" ||
+                saveIcon.ToolTip is not string tooltip || string.IsNullOrWhiteSpace(tooltip))
+                throw new InvalidOperationException($"{scope}: recovered clean retained draft must show Warning icon with tooltip (got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}').");
+
+            var notice = Control<GroupBox>("OperationalNotice");
+            var noticeBg = (notice.Background as SolidColorBrush)?.Color;
+            var summary = Control<TextBlock>("NoticeSummary").Text;
+            if (notice.Visibility != Visibility.Visible ||
+                noticeBg != Color.FromRgb(0xFF, 0xF4, 0xDC) ||
+                Control<Button>("DismissNoticeButton").Visibility != Visibility.Collapsed ||
+                !summary.Contains("Local saving recovered", StringComparison.Ordinal) ||
+                !summary.Contains("retained drafts", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"{scope}: recovered clean retained draft must show non-dismissible warm-amber OperationalNotice (visible={notice.Visibility}, bg={noticeBg}, dismiss={Control<Button>("DismissNoticeButton").Visibility}, summary='{summary}').");
+
+            if (Note<TextBlock>(surface, "NoteStatus").Visibility != Visibility.Visible ||
+                Note<Button>(surface, "RetryButton").Visibility != Visibility.Visible ||
+                !Note<Button>(surface, "RetryButton").IsEnabled ||
+                Note<Button>(surface, "DiscardButton").Visibility != Visibility.Visible ||
+                !Note<Button>(surface, "DiscardButton").IsEnabled)
+                throw new InvalidOperationException($"{scope}: note editor must expose NoteStatus and enabled Retry/Discard for recovered clean retained draft.");
+
+            Note<Button>(surface, retry ? "RetryButton" : "DiscardButton")
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed ||
+                AutomationProperties.GetItemStatus(saveIcon) != "Saved" ||
+                saveIcon.ToolTip is not null ||
+                Note<TextBlock>(surface, "NoteStatus").Visibility != Visibility.Collapsed ||
+                Note<Button>(surface, "RetryButton").Visibility != Visibility.Collapsed ||
+                Note<Button>(surface, "DiscardButton").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException($"{scope}: {(retry ? "Retry" : "Discard")} did not clear recovered draft blocker and restore quiet Saved state.");
+
+            using var reopened = ApplicationWorkflow.CreateFileBacked();
+            if (!reopened.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly))
+                throw new InvalidOperationException(reopened.Status);
+            var durableMarkdown = scope == NoteScope.Person
+                ? reopened.GetPersonNotes("morgan@example.com").Single(n => n.Id == noteId).Markdown
+                : reopened.GetTeamNotes("morgan@example.com").Single(n => n.Id == noteId).Markdown;
+            var expectedMarkdown = retry ? newerRetained : firstCommitted;
+            if (durableMarkdown != expectedMarkdown)
+                throw new InvalidOperationException($"{scope}: expected durable markdown '{expectedMarkdown}', got '{durableMarkdown}'.");
+        }
+
+        try
+        {
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            var morgan = model.ReportingRoots.Single();
+            Control<TreeView>("PeopleList").RaiseEvent(
+                new RoutedPropertyChangedEventArgs<object>(null!, morgan, TreeView.SelectedItemChangedEvent));
+
+            VerifyScope(NoteScope.Person, Control<UserControl>("PersonNotes"), personNoteId, retry: true);
+
+            // After recovery has cleared, an ordinary unsubmitted explicit edit must still show Blank (never false Warning/infobar).
+            Invoke("EditProfileButton");
+            Control<TextBox>("Department").Text = "Post-recovery explicit draft";
+            if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Blank" ||
+                Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Healthy unsubmitted profile edit after past recovery must show Blank icon and keep OperationalNotice Collapsed.");
+            Invoke("CancelProfileButton");
+            if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saved")
+                throw new InvalidOperationException("Cancelling post-recovery explicit profile edit did not return to Saved.");
+
+            VerifyScope(NoteScope.Team, Control<UserControl>("TeamNotes"), teamNoteId, retry: false);
+        }
+        finally
+        {
+            observer.Dispose();
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+
+    private static void VerifyReadOnlyValidatedWorkspaceNoticeAndTooltip(Type windowType, string root)
+    {
+        var workspace = Path.Combine(root, "readonly-validated");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(workspace) || !seed.ApplyImport(seed.PreviewImport("""
+                {"schemaVersion":1,"batchId":"97000000-0000-4000-8000-000000000009",
+                 "observedAt":"2026-11-01T17:00:00Z","people":[
+                 {"email":"morgan@example.com","displayName":"Morgan Example","managerEmail":null},
+                 {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"morgan@example.com"}]}
+                """).Id))
+                throw new InvalidOperationException("Seed failed: " + seed.Status);
+        }
+
+        using var external = new SqliteConnection($"Data Source={Path.Combine(workspace, "workspace.sqlite")};Pooling=False");
+        external.Open();
+        using var command = external.CreateCommand();
+        command.CommandText = "PRAGMA journal_mode=DELETE;";
+        if (!string.Equals(command.ExecuteScalar() as string, "delete", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Could not switch seeded Workspace to DELETE journal mode.");
+        SqliteTransaction? reader = external.BeginTransaction(deferred: true);
+        command.Transaction = reader;
+        command.CommandText = "PRAGMA schema_version;";
+        command.ExecuteScalar();
+
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
+            ?? throw new InvalidOperationException("Missing control: " + name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        try
+        {
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent &&
+                Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<Button>("OpenWorkspaceButton").IsEnabled);
+
+            if (Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Collapsed ||
+                Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Visible ||
+                model.CanEditLocalWorkspace)
+                throw new InvalidOperationException("Validated read-only Workspace must enter normal Explorer with edits paused.");
+
+            var summary = Control<TextBlock>("NoticeSummary").Text;
+            var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+            var tooltip = saveIcon.ToolTip as string ?? "";
+            var helpText = UIElementAutomationPeer.CreatePeerForElement(saveIcon)!.GetHelpText();
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
+                Control<Button>("DismissNoticeButton").Visibility != Visibility.Collapsed ||
+                Control<Button>("NoticeRetryButton").Visibility != Visibility.Visible ||
+                !Control<Button>("NoticeRetryButton").IsEnabled ||
+                Control<Expander>("OperationalDetails").Visibility != Visibility.Visible ||
+                !summary.Contains("read-only", StringComparison.OrdinalIgnoreCase) ||
+                summary.Contains("Local save failed", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    $"Read-only validated Workspace must indicate its read-only access limitation without mislabelling it as a failed local save: summary='{summary}'.");
+
+            if (AutomationProperties.GetItemStatus(saveIcon) != "Warning" ||
+                !tooltip.Contains("read-only", StringComparison.OrdinalIgnoreCase) ||
+                tooltip.Contains("Local save failed", StringComparison.OrdinalIgnoreCase) ||
+                !helpText.Contains("read-only", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    $"Read-only validated Workspace save-status tooltip/HelpText must indicate read-only limitation: state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{tooltip}', helpText='{helpText}'.");
+
+            reader.Rollback();
+            reader.Dispose();
+            reader = null;
+            external.Dispose();
+
+            Invoke("NoticeRetryButton");
+            PumpUntil(() => model.CanEditLocalWorkspace &&
+                Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Collapsed);
+            if (AutomationProperties.GetItemStatus(saveIcon) != "Saved" ||
+                saveIcon.ToolTip is not null ||
+                !string.IsNullOrEmpty(UIElementAutomationPeer.CreatePeerForElement(saveIcon)!.GetHelpText()))
+                throw new InvalidOperationException("Reconciling read-only Workspace after releasing external reader did not restore Saved status.");
+        }
+        finally
+        {
+            reader?.Dispose();
             ClosePublishedCompiledWindow(window);
         }
     }

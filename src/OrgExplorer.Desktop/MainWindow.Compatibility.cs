@@ -19,8 +19,7 @@ internal enum OperationalNoticeCategory
     PreferenceError,
     RememberedViewRecovery,
     UpdateError,
-    UpdateProgress,
-    Informational
+    UpdateProgress
 }
 
 internal sealed record OperationalNoticeItem(
@@ -32,6 +31,50 @@ internal sealed record OperationalNoticeItem(
 
 public partial class MainWindow
 {
+    private static class NoticeKeys
+    {
+        public const string SynchronizationError = "sync-error";
+        public const string OperationError = "operation-error";
+        public const string ViewRecovery = "view-recovery";
+        public const string ViewPreference = "view-preference";
+        public const string LayoutPreference = "layout-preference";
+        public const string WorkspacePreference = "workspace-preference";
+        public const string UpdatePreference = "update-preference";
+        public const string UpdateConfig = "update-config";
+        public const string UpdateRecovery = "update-recovery";
+        public const string UpdateJournal = "update-journal";
+        public const string UpdateInstall = "update-install";
+        public const string UpdateCheck = "update-check";
+    }
+
+    private sealed class NoticeDismissals
+    {
+        private readonly Dictionary<string, (long Generation, string Message)> entries = [];
+
+        public bool IsDismissed(string key, long generation, string? message)
+        {
+            if (string.IsNullOrEmpty(message))
+            {
+                entries.Remove(key);
+                return false;
+            }
+            return entries.TryGetValue(key, out var dismissed) &&
+                dismissed.Generation == generation &&
+                string.Equals(dismissed.Message, message, StringComparison.Ordinal);
+        }
+
+        public void Dismiss(string key, long generation, string? message)
+        {
+            if (!string.IsNullOrEmpty(message))
+                entries[key] = (generation, message);
+        }
+
+        public void Clear(params string[] keys)
+        {
+            foreach (var key in keys) entries.Remove(key);
+        }
+    }
+
     private static readonly SolidColorBrush WarningNoticeBackground = FreezeNoticeBrush(0xFF, 0xF4, 0xDC);
     private static readonly SolidColorBrush WarningNoticeBorder = FreezeNoticeBrush(0xE6, 0xD3, 0xAB);
     private static readonly SolidColorBrush InfoNoticeBackground = FreezeNoticeBrush(0xEA, 0xF3, 0xFF);
@@ -39,21 +82,11 @@ public partial class MainWindow
 
     private sealed record TransientActionNotice(string Message, OperationalNoticeCategory Category,
         long? AssociatedOperationErrorGeneration);
-    private sealed record InformationalNoticeState(string Summary, bool Dismissible, string? Details);
 
     private string? retainedWritingNavigationFeedback;
     private TransientActionNotice? transientActionNotice;
-    private InformationalNoticeState? informationalNotice;
-    private (long Generation, string Error)? dismissedSynchronizationError;
-    private (long Generation, string Error)? dismissedOperationError;
-    private (long Generation, string Message)? dismissedViewRecovery;
-    private (long Generation, string Error)? dismissedViewPreferenceError;
-    private (long Generation, string Error)? dismissedLayoutPreferenceError;
-    private (long Generation, string Error)? dismissedWorkspacePreferenceError;
-    private (long Generation, string Error)? dismissedUpdatePreferenceError;
+    private readonly NoticeDismissals dismissedNotices = new();
     private string? importInlineReadError;
-
-    internal OperationalNoticeSeverity? ActiveOperationalNoticeTone { get; private set; }
 
     private static SolidColorBrush FreezeNoticeBrush(byte r, byte g, byte b)
     {
@@ -77,7 +110,7 @@ public partial class MainWindow
         ShowOperationalNotice();
     }
 
-    internal void ShowActionNotice(string? message, OperationalNoticeCategory category = OperationalNoticeCategory.OneOffAction)
+    private void ShowActionNotice(string? message, OperationalNoticeCategory category = OperationalNoticeCategory.OneOffAction)
     {
         if (string.IsNullOrEmpty(message)) return;
         long? associatedOpGen = null;
@@ -93,28 +126,17 @@ public partial class MainWindow
         ShowOperationalNotice();
     }
 
-    internal void SetInformationalNotice(string? summary, bool dismissible = true, string? details = null)
-    {
-        informationalNotice = string.IsNullOrWhiteSpace(summary) ? null : new(summary, dismissible, details);
-        ShowOperationalNotice();
-    }
-
     private void ClearTransientNotice(params OperationalNoticeCategory[] categories)
     {
         var changed = false;
         foreach (var category in categories)
         {
-            if (category == OperationalNoticeCategory.ClipboardCopy && profileCopyError is not null)
-            {
-                profileCopyError = null;
-                changed = true;
-            }
             if (transientActionNotice is { } active && active.Category == category)
             {
                 if (active.AssociatedOperationErrorGeneration is { } gen &&
                     workflow.OperationError is { } opError &&
                     workflow.OperationErrorGeneration == gen)
-                    dismissedOperationError = (gen, opError);
+                    dismissedNotices.Dismiss(NoticeKeys.OperationError, gen, opError);
                 transientActionNotice = null;
                 if (category is OperationalNoticeCategory.NavigationOrTarget or OperationalNoticeCategory.BlockedAction)
                     retainedWritingNavigationFeedback = null;
@@ -129,97 +151,19 @@ public partial class MainWindow
         transientActionNotice = null;
         retainedWritingNavigationFeedback = null;
         profileCopyError = null;
-        informationalNotice = null;
-        dismissedSynchronizationError = null;
-        dismissedOperationError = null;
-        dismissedViewRecovery = null;
-        dismissedViewPreferenceError = null;
-        dismissedLayoutPreferenceError = null;
-        dismissedWorkspacePreferenceError = null;
+        dismissedNotices.Clear(
+            NoticeKeys.SynchronizationError,
+            NoticeKeys.OperationError,
+            NoticeKeys.ViewRecovery,
+            NoticeKeys.ViewPreference,
+            NoticeKeys.LayoutPreference,
+            NoticeKeys.WorkspacePreference);
     }
 
     private bool SettingsDisplaysOpeningRecovery =>
         SettingsPanel.Visibility == Visibility.Visible &&
         WorkspaceStartupPanel.Visibility == Visibility.Visible &&
         failedWorkspaceOpen is not null;
-
-    private bool HasRetainedLocalFailure =>
-        workflow.LocalSaveError is not null ||
-        workflow.HasFailedLocalNoteDrafts ||
-        workflow.HasFailedPersonTextDrafts ||
-        HasUnsavedRelationship ||
-        workflow.HasFailedImport ||
-        preferredNameSaveError is not null;
-
-    private bool HasUnsubmittedExplicitEdit =>
-        workflow.HasUnsavedProfileEdits ||
-        workflow.HasUnsubmittedPersonTextDrafts ||
-        (preferredNameEditing && preferredNameDirty);
-
-    private void UpdateWorkspaceSaveStatus()
-    {
-        var phase = workflow.LocalSave.Phase;
-        var hasOpenWorkspace = workflow.Compatibility.WorkspacePath is not null &&
-            workflow.Compatibility.State != Workflow.WorkspaceCompatibilityState.NotOpened;
-        var unavailableOpenWorkspace = !workflow.IsWorkspaceCurrent &&
-            workflow.Compatibility.State != Workflow.WorkspaceCompatibilityState.NotOpened;
-
-        // Priority 1: Warning / error icon (with concise hover ToolTip).
-        string? warningCause = null;
-        if (phase == Workflow.LocalSavePhase.Stalled)
-            warningCause = "Local save stalled after 3 seconds. Edits are paused.";
-        else if (!recoveryWorkPending && phase == Workflow.LocalSavePhase.Failed)
-            warningCause = "Local save failed. Edits are paused until reconciled.";
-        else if (!recoveryWorkPending && phase == Workflow.LocalSavePhase.Indeterminate)
-            warningCause = "Local save outcome is unknown. Edits are paused until reconciled.";
-        else if (!validationWorkPending && unavailableOpenWorkspace)
-            warningCause = workflow.Compatibility.State == Workflow.WorkspaceCompatibilityState.Unsupported
-                ? "Workspace format is unsupported."
-                : "Workspace is unavailable.";
-        else if (workflow.Synchronization.Diverged)
-            warningCause = "Workspace versions diverged. Edits are paused.";
-        else if (!recoveryWorkPending && HasRetainedLocalFailure)
-            warningCause = phase == Workflow.LocalSavePhase.Recovered
-                ? "Local saving recovered; retained drafts are not yet saved."
-                : "Unsaved local changes failed to save.";
-
-        if (warningCause is not null)
-        {
-            WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Warning,
-                "Workspace save status: Warning — " + warningCause, warningCause);
-            return;
-        }
-
-        // Priority 2: Subtle animated spinner (no visual hover ToolTip).
-        if (saveSpinnerWorkPending || phase == Workflow.LocalSavePhase.Pending ||
-            workflow.LocalSave.OutstandingRequests > 0 || workflow.HasPendingLocalNoteDrafts)
-        {
-            var activityName = recoveryWorkPending ? "Workspace save status: Reconciling local saves"
-                : validationWorkPending ? "Workspace save status: Validating local Workspace"
-                : localImportPending ? "Workspace save status: Applying reviewed Import"
-                : "Workspace save status: Saving locally";
-            WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Saving, activityName, tooltip: null);
-            return;
-        }
-
-        // Priority 3: Blank reserved slot (no Workspace open or unsubmitted explicit edit).
-        if (!hasOpenWorkspace)
-        {
-            WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Blank,
-                "Workspace save status: No Workspace open", tooltip: null);
-            return;
-        }
-        if (HasUnsubmittedExplicitEdit)
-        {
-            WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Blank,
-                "Workspace save status: Unsubmitted edits waiting to be saved", tooltip: null);
-            return;
-        }
-
-        // Priority 4: Quiet muted checkmark (healthy and locally saved, even during non-diverged sync errors).
-        WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Saved,
-            "Workspace save status: All local changes saved", tooltip: null);
-    }
 
     private List<OperationalNoticeItem> CollectOperationalNoticeItems()
     {
@@ -229,14 +173,6 @@ public partial class MainWindow
         var retainedErrors = error?.Split('\n', StringSplitOptions.RemoveEmptyEntries) ?? [];
         var settingsOwnsOpeningRecovery = SettingsDisplaysOpeningRecovery;
 
-        if (workflow.Synchronization.Error is null) dismissedSynchronizationError = null;
-        if (workflow.OperationError is null) dismissedOperationError = null;
-        if (workflow.ViewRecoveryFeedback is null) dismissedViewRecovery = null;
-        if (workflow.ViewPreferenceFeedback is null) dismissedViewPreferenceError = null;
-        if (workflow.LayoutPreferenceFeedback is null) dismissedLayoutPreferenceError = null;
-        if (workspaceSettings.PreferenceError is null) dismissedWorkspacePreferenceError = null;
-        if (updates?.PreferenceError is null) dismissedUpdatePreferenceError = null;
-
         // 1. Persistent local-save blockers (non-dismissible).
         if (localSave.EditsPaused)
         {
@@ -244,6 +180,8 @@ public partial class MainWindow
             {
                 Workflow.LocalSavePhase.Stalled =>
                     "Local save stalled after 3 seconds. Changes are NOT confirmed saved; editing is paused while browsing remains available.",
+                Workflow.LocalSavePhase.Failed when localSave.IsReadOnly =>
+                    "Validated local Workspace is read-only: WAL mode is unavailable. Browsing remains available; reconcile local storage before editing.",
                 Workflow.LocalSavePhase.Failed when localSave.Outcome == Workflow.LocalSaveOutcome.Committed =>
                     "Local revision committed, but evidence cleanup failed. Editing is paused; reconcile before retrying.",
                 Workflow.LocalSavePhase.Failed =>
@@ -255,9 +193,9 @@ public partial class MainWindow
                 OperationalNoticeCategory.PersistentBlocker,
                 Details: localSave.Error ?? error ?? localSave.Message));
         }
-        else if (localSave.Phase == Workflow.LocalSavePhase.Recovered && HasRetainedLocalFailure)
+        else if (HasRecoveredRetainedDrafts)
         {
-            items.Add(new("Local saving recovered; retained drafts are NOT saved until retried or discarded.",
+            items.Add(new("Local saving recovered; retained drafts remain unsaved until committed.",
                 OperationalNoticeSeverity.Warning, Dismissible: false,
                 OperationalNoticeCategory.PersistentBlocker,
                 Details: error ?? preferredNameSaveError ?? localSave.Message));
@@ -304,23 +242,19 @@ public partial class MainWindow
         var sync = workflow.Synchronization;
         if (sync.Diverged)
         {
+            dismissedNotices.Clear(NoticeKeys.SynchronizationError);
             var summary = sync.Error ?? "Workspace versions diverged. New edits are paused until you review and choose a complete version.";
             items.Add(new(summary, OperationalNoticeSeverity.Warning, Dismissible: false,
                 OperationalNoticeCategory.PersistentBlocker, Details: sync.Summary));
         }
-        else if (sync.Error is { } synchronizationError)
+        else if (!dismissedNotices.IsDismissed(NoticeKeys.SynchronizationError, sync.ErrorGeneration, sync.Error) &&
+            sync.Error is { } synchronizationError)
         {
-            var dismissed = dismissedSynchronizationError is { } ds &&
-                ds.Generation == sync.ErrorGeneration &&
-                string.Equals(ds.Error, synchronizationError, StringComparison.Ordinal);
-            if (!dismissed)
-            {
-                var lines = synchronizationError.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-                var summary = lines.FirstOrDefault() ?? synchronizationError;
-                items.Add(new(summary, OperationalNoticeSeverity.Warning, Dismissible: true,
-                    OperationalNoticeCategory.SynchronizationError,
-                    Details: lines.Length > 1 ? synchronizationError : null));
-            }
+            var lines = synchronizationError.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var summary = lines.FirstOrDefault() ?? synchronizationError;
+            items.Add(new(summary, OperationalNoticeSeverity.Warning, Dismissible: true,
+                OperationalNoticeCategory.SynchronizationError,
+                Details: lines.Length > 1 ? synchronizationError : null));
         }
 
         // 4. Dismissible transient action notices (blocked actions, unavailable targets, unrevealable People row, external links).
@@ -338,11 +272,9 @@ public partial class MainWindow
         }
 
         // 5. Workflow operation errors (never healthy work, inline unreadable Import files, or duplicates).
-        if (workflow.OperationError is { } opError)
+        if (!dismissedNotices.IsDismissed(NoticeKeys.OperationError, workflow.OperationErrorGeneration, workflow.OperationError) &&
+            workflow.OperationError is { } opError)
         {
-            var dismissed = dismissedOperationError is { } dop &&
-                dop.Generation == workflow.OperationErrorGeneration &&
-                string.Equals(dop.Error, opError, StringComparison.Ordinal);
             var suppressedOpeningFailure = settingsOwnsOpeningRecovery &&
                 (!workflow.IsWorkspaceCurrent || opError == openingPreflightError);
             var suppressedInlineImportRead = workflow.IsImportOpen && importInlineReadError is not null &&
@@ -357,7 +289,7 @@ public partial class MainWindow
                  string.Equals(activeAction.Message, opError, StringComparison.Ordinal));
             var lines = opError.Split('\n', StringSplitOptions.RemoveEmptyEntries);
             var feedbackLine = lines.FirstOrDefault();
-            if (!dismissed && !suppressedOpeningFailure && !suppressedInlineImportRead &&
+            if (!suppressedOpeningFailure && !suppressedInlineImportRead &&
                 !suppressedDuplicateLocalSave && !suppressedDuplicateSync && !suppressedByActionNotice &&
                 !string.IsNullOrEmpty(feedbackLine) &&
                 !retainedErrors.Contains(feedbackLine, StringComparer.Ordinal) &&
@@ -378,55 +310,36 @@ public partial class MainWindow
         }
 
         // 7. Preference read/write failures (Workspace, view, pane, and update preferences: warm amber, dismissible, auto-cleared on successful write).
-        static void AddPreferenceFailure(List<OperationalNoticeItem> target, string? message, long generation,
-            (long Generation, string Error)? dismissed)
+        void AddPreferenceFailure(string key, string? message, long generation)
         {
-            if (string.IsNullOrEmpty(message)) return;
-            if (dismissed is { } d && d.Generation == generation && string.Equals(d.Error, message, StringComparison.Ordinal))
-                return;
+            if (dismissedNotices.IsDismissed(key, generation, message) || string.IsNullOrEmpty(message)) return;
             var lines = message.Split('\n', StringSplitOptions.RemoveEmptyEntries);
             var summary = lines.FirstOrDefault() ?? message;
-            target.Add(new(summary, OperationalNoticeSeverity.Warning, Dismissible: true,
+            items.Add(new(summary, OperationalNoticeSeverity.Warning, Dismissible: true,
                 OperationalNoticeCategory.PreferenceError, Details: lines.Length > 1 ? message : null));
         }
 
-        AddPreferenceFailure(items, workflow.ViewPreferenceFeedback, workflow.ViewPreferenceFeedbackGeneration,
-            dismissedViewPreferenceError);
-        AddPreferenceFailure(items, workflow.LayoutPreferenceFeedback, workflow.LayoutPreferenceFeedbackGeneration,
-            dismissedLayoutPreferenceError);
+        AddPreferenceFailure(NoticeKeys.ViewPreference, workflow.ViewPreferenceFeedback, workflow.ViewPreferenceFeedbackGeneration);
+        AddPreferenceFailure(NoticeKeys.LayoutPreference, workflow.LayoutPreferenceFeedback, workflow.LayoutPreferenceFeedbackGeneration);
         var standaloneWorkspacePrefError = workspaceSettings.PreferenceError is { } wsPref &&
             !string.Equals(wsPref, workflow.ViewPreferenceFeedback, StringComparison.Ordinal) &&
             !string.Equals(wsPref, workflow.LayoutPreferenceFeedback, StringComparison.Ordinal)
             ? wsPref : null;
-        AddPreferenceFailure(items, standaloneWorkspacePrefError, workspaceSettings.PreferenceErrorGeneration,
-            dismissedWorkspacePreferenceError);
-        AddPreferenceFailure(items, updates?.PreferenceError, updates?.PreferenceErrorGeneration ?? 0,
-            dismissedUpdatePreferenceError);
+        AddPreferenceFailure(NoticeKeys.WorkspacePreference, standaloneWorkspacePrefError, workspaceSettings.PreferenceErrorGeneration);
+        AddPreferenceFailure(NoticeKeys.UpdatePreference, updates?.PreferenceError, updates?.PreferenceErrorGeneration ?? 0);
 
         // 8. Actionable/trust update failures (warm amber, dismissible) and active update install progress (soft blue, non-dismissible).
         CollectUpdateNoticeItems(items);
 
         // 9. Remembered Person/note unavailable recovery (soft blue informational, dismissible, auto-cleared on deliberate navigation).
-        if (workflow.ViewRecoveryFeedback is { } viewRecovery)
+        if (!dismissedNotices.IsDismissed(NoticeKeys.ViewRecovery, workflow.ViewRecoveryFeedbackGeneration, workflow.ViewRecoveryFeedback) &&
+            workflow.ViewRecoveryFeedback is { } viewRecovery)
         {
-            var dismissed = dismissedViewRecovery is { } d &&
-                d.Generation == workflow.ViewRecoveryFeedbackGeneration &&
-                string.Equals(d.Message, viewRecovery, StringComparison.Ordinal);
-            if (!dismissed)
-            {
-                var lines = viewRecovery.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-                var summary = lines.FirstOrDefault() ?? viewRecovery;
-                items.Add(new(summary, OperationalNoticeSeverity.Info, Dismissible: true,
-                    OperationalNoticeCategory.RememberedViewRecovery,
-                    Details: lines.Length > 1 ? viewRecovery : null));
-            }
-        }
-
-        // 10. Informational notices (soft blue when only informational notices are active).
-        if (informationalNotice is { } info)
-        {
-            items.Add(new(info.Summary, OperationalNoticeSeverity.Info, info.Dismissible,
-                OperationalNoticeCategory.Informational, Details: info.Details));
+            var lines = viewRecovery.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var summary = lines.FirstOrDefault() ?? viewRecovery;
+            items.Add(new(summary, OperationalNoticeSeverity.Info, Dismissible: true,
+                OperationalNoticeCategory.RememberedViewRecovery,
+                Details: lines.Length > 1 ? viewRecovery : null));
         }
 
         return items;
@@ -445,20 +358,19 @@ public partial class MainWindow
         if (visible)
         {
             var warning = items.Any(item => item.Severity == OperationalNoticeSeverity.Warning);
-            ActiveOperationalNoticeTone = warning ? OperationalNoticeSeverity.Warning : OperationalNoticeSeverity.Info;
             OperationalNotice.Background = warning ? WarningNoticeBackground : InfoNoticeBackground;
             OperationalNotice.BorderBrush = warning ? WarningNoticeBorder : InfoNoticeBorder;
         }
         else
         {
-            ActiveOperationalNoticeTone = null;
             OperationalNotice.Background = WarningNoticeBackground;
             OperationalNotice.BorderBrush = WarningNoticeBorder;
         }
 
         // Contextual direct actions only.
-        var unavailableOrFailedOpen = !SettingsDisplaysOpeningRecovery && (failedWorkspaceOpen is not null ||
-            !workflow.IsWorkspaceCurrent && workflow.Compatibility.State != Workflow.WorkspaceCompatibilityState.NotOpened);
+        var unavailableOrFailedOpen = !SettingsDisplaysOpeningRecovery &&
+            ((failedWorkspaceOpen is not null && !workspaceOpenCancelled) ||
+             !workflow.IsWorkspaceCurrent && workflow.Compatibility.State != Workflow.WorkspaceCompatibilityState.NotOpened);
         NoticeRetryButton.Visibility = unavailableOrFailedOpen || workflow.LocalSave.EditsPaused
             ? Visibility.Visible : Visibility.Collapsed;
         NoticeRetryButton.IsEnabled = RetryWorkspaceButton.IsEnabled = !workPending && !updateHandoffPending &&
@@ -516,22 +428,14 @@ public partial class MainWindow
         transientActionNotice = null;
         retainedWritingNavigationFeedback = null;
         profileCopyError = null;
-        if (informationalNotice is { Dismissible: true })
-            informationalNotice = null;
-        if (workflow.Synchronization is { Diverged: false, Error: { } syncError } sync)
-            dismissedSynchronizationError = (sync.ErrorGeneration, syncError);
-        if (workflow.OperationError is { } opError)
-            dismissedOperationError = (workflow.OperationErrorGeneration, opError);
-        if (workflow.ViewRecoveryFeedback is { } viewRecovery)
-            dismissedViewRecovery = (workflow.ViewRecoveryFeedbackGeneration, viewRecovery);
-        if (workflow.ViewPreferenceFeedback is { } viewPrefError)
-            dismissedViewPreferenceError = (workflow.ViewPreferenceFeedbackGeneration, viewPrefError);
-        if (workflow.LayoutPreferenceFeedback is { } layoutPrefError)
-            dismissedLayoutPreferenceError = (workflow.LayoutPreferenceFeedbackGeneration, layoutPrefError);
-        if (workspaceSettings.PreferenceError is { } wsPrefError)
-            dismissedWorkspacePreferenceError = (workspaceSettings.PreferenceErrorGeneration, wsPrefError);
-        if (updates?.PreferenceError is { } updatePrefError)
-            dismissedUpdatePreferenceError = (updates.PreferenceErrorGeneration, updatePrefError);
+        if (workflow.Synchronization is { Diverged: false } sync)
+            dismissedNotices.Dismiss(NoticeKeys.SynchronizationError, sync.ErrorGeneration, sync.Error);
+        dismissedNotices.Dismiss(NoticeKeys.OperationError, workflow.OperationErrorGeneration, workflow.OperationError);
+        dismissedNotices.Dismiss(NoticeKeys.ViewRecovery, workflow.ViewRecoveryFeedbackGeneration, workflow.ViewRecoveryFeedback);
+        dismissedNotices.Dismiss(NoticeKeys.ViewPreference, workflow.ViewPreferenceFeedbackGeneration, workflow.ViewPreferenceFeedback);
+        dismissedNotices.Dismiss(NoticeKeys.LayoutPreference, workflow.LayoutPreferenceFeedbackGeneration, workflow.LayoutPreferenceFeedback);
+        dismissedNotices.Dismiss(NoticeKeys.WorkspacePreference, workspaceSettings.PreferenceErrorGeneration, workspaceSettings.PreferenceError);
+        dismissedNotices.Dismiss(NoticeKeys.UpdatePreference, updates?.PreferenceErrorGeneration ?? 0, updates?.PreferenceError);
         DismissUpdateNotices();
         ShowOperationalNotice();
     }

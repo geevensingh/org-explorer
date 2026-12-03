@@ -36,16 +36,10 @@ public partial class MainWindow : Window
 
     internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
         Action<string> writeClipboard, TimeProvider synchronizationClock, TimeProvider openingClock)
-        : this(application, chooseWorkspaceFolder, writeClipboard, synchronizationClock, openingClock, updateBoundary: null) { }
-
-    internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
-        Action<string> writeClipboard, TimeProvider synchronizationClock, TimeProvider openingClock,
-        UpdateBoundary? updateBoundary)
     {
         this.chooseWorkspaceFolder = chooseWorkspaceFolder;
         this.writeClipboard = writeClipboard;
         this.openingClock = openingClock;
-        this.updateBoundary = updateBoundary;
         workflow = new(application, workspaceSettings, synchronizationTimeProvider: synchronizationClock,
             openingTimeProvider: openingClock);
         InitializeComponent();
@@ -254,9 +248,7 @@ public partial class MainWindow : Window
                 isImport: true, ordinarySave: false, browseSafeRecovery: false,
                 showsSaveSpinner: false, validatingWorkspace: false);
             ShowImportReview(result);
-            importInlineReadError = !result.CanApply &&
-                result.Errors.Any(error => error.StartsWith("Import file could not be read:", StringComparison.Ordinal))
-                ? workflow.OperationError : null;
+            importInlineReadError = result.IsFileReadError ? workflow.OperationError : null;
             preview = result.CanApply ? result.Id : null;
             ApplyButton.IsEnabled = result.CanApply;
             ShowStatus();
@@ -703,7 +695,7 @@ public partial class MainWindow : Window
         return false;
     }
 
-    internal void ShowNavigationBlocked(string message, bool retainedFailure = false,
+    private void ShowNavigationBlocked(string message, bool retainedFailure = false,
         OperationalNoticeCategory category = OperationalNoticeCategory.NavigationOrTarget)
     {
         retainedWritingNavigationFeedback = retainedFailure ? message : null;

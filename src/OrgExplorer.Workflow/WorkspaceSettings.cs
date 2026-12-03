@@ -44,6 +44,7 @@ public sealed class WorkspaceSettings
     private Preference? preference;
     private string? preferenceErrorField;
     private long preferenceErrorGeneration;
+    private long nextPreferenceErrorGeneration;
 
     public string? LastWorkspacePath { get; private set; }
     public string? PreferenceError
@@ -52,7 +53,7 @@ public sealed class WorkspaceSettings
         private set
         {
             preferenceErrorField = value;
-            preferenceErrorGeneration = value is null ? 0 : ApplicationWorkflow.NextOperationErrorGeneration();
+            preferenceErrorGeneration = value is null ? 0 : Interlocked.Increment(ref nextPreferenceErrorGeneration);
         }
     }
     public long PreferenceErrorGeneration => preferenceErrorField is null ? 0 : preferenceErrorGeneration;

@@ -5,6 +5,7 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using OrgExplorer.TestFixtures;
@@ -29,6 +30,8 @@ internal static partial class Program
             }
             UseIsolatedSettings("contextual-actions");
             VerifyContextualActionsAndDetailsVisibility(windowType, root);
+            UseIsolatedSettings("cancelled-open-no-leak");
+            VerifyCancelledOpeningDoesNotLeakNoticeButtons(windowType, root);
             UseIsolatedSettings("tones-dismissal-autoclear");
             VerifyTwoTonesDismissalAndAutoClear(windowType, root);
             Console.WriteLine("PASS: contextual infobar actions, Details visibility, two-tone styling, dismissal/re-surfacing, auto-clearing and persistent-blocker protection verified without a native window.");
@@ -256,19 +259,90 @@ internal static partial class Program
         }
     }
 
+    private static void VerifyCancelledOpeningDoesNotLeakNoticeButtons(Type windowType, string root)
+    {
+        var workspace = Path.Combine(root, "cancelled-open-workspace");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+            if (!seed.OpenWorkspace(workspace))
+                throw new InvalidOperationException("Could not seed cancelled-open workspace: " + seed.Status);
+
+        using var held = new OpeningHeldRead();
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: held), (Func<Window, string?>)(_ => workspace),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
+            ?? throw new InvalidOperationException("Missing control: " + name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        try
+        {
+            window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            PumpUntil(() => Control<Button>("OpenWorkspaceButton").IsEnabled &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => held.Entered.Task.IsCompleted && Control<Button>("CancelWorkspaceOpeningButton").IsEnabled);
+            Invoke("CancelWorkspaceOpeningButton");
+            held.Release.Set();
+            PumpUntil(() => Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            if (model.Opening?.Outcome != WorkspaceOpeningOutcome.Cancelled ||
+                Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible ||
+                !Control<TextBlock>("WorkspaceStartupStatus").Text.Contains("Opening cancelled", StringComparison.Ordinal))
+                throw new InvalidOperationException("Workspace opening did not finish in the expected cancelled state.");
+
+            // Trigger an unrelated transient notice (locked update preference write) and close Settings:
+            // cancelled Workspace opening must NEVER leak Retry or Choose another folder… onto unrelated notices!
+            var updatePrefsPath = Path.Combine(Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")!, "update-settings.json");
+            using (File.Open(updatePrefsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Control<CheckBox>("StartupUpdateChecks").IsChecked = true;
+            Invoke("OpenSettingsButton");
+            PumpUntil(() => Control<FrameworkElement>("SettingsPanel").Visibility == Visibility.Collapsed &&
+                Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible &&
+                Control<TextBlock>("NoticeSummary").Text.Contains("Update preference was not saved", StringComparison.Ordinal));
+            if (Control<Button>("DismissNoticeButton").Visibility != Visibility.Visible ||
+                Control<Button>("NoticeRetryButton").Visibility != Visibility.Collapsed ||
+                Control<Button>("NoticeChooseWorkspaceButton").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException(
+                    "Cancelled Workspace opening leaked Retry or Choose another folder… onto an unrelated notice: " +
+                    $"retry={Control<Button>("NoticeRetryButton").Visibility}, " +
+                    $"choose={Control<Button>("NoticeChooseWorkspaceButton").Visibility}, " +
+                    $"dismiss={Control<Button>("DismissNoticeButton").Visibility}, " +
+                    $"summary='{Control<TextBlock>("NoticeSummary").Text}'.");
+            Invoke("DismissNoticeButton");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Dismissing unrelated notice after cancelled opening did not collapse OperationalNotice.");
+        }
+        finally
+        {
+            held.Release.Set();
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+
     private static void VerifyTwoTonesDismissalAndAutoClear(Type windowType, string root)
     {
         var workspace = Path.Combine(root, "tones-dismissal");
+        var settingsDir = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")!;
+        var preferencesPath = Path.Combine(settingsDir, "workspace-settings.json");
+        Guid archivedNoteId;
         using (var seed = ApplicationWorkflow.CreateFileBacked())
         {
             if (!seed.OpenWorkspace(workspace) || !seed.ApplyImport(seed.PreviewImport("""
                 {"schemaVersion":1,"batchId":"98000000-0000-4000-8000-000000000010",
                  "observedAt":"2026-11-01T17:00:00Z","people":[
                  {"email":"casey@example.com","displayName":"Casey Example","managerEmail":null},
-                 {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"casey@example.com"}]}
+                 {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"casey@example.com"},
+                 {"email":"morgan@example.com","displayName":"Morgan Example","managerEmail":"casey@example.com"}]}
                 """).Id) ||
                 seed.CreatePersonNote("avery@example.com", "Daily note", "Saved body") is null)
                 throw new InvalidOperationException("Could not seed tones-dismissal workspace: " + seed.Status);
+            archivedNoteId = seed.CreatePersonNote("avery@example.com", "Archived remembered note", "Archived body")!.Id;
+            if (!seed.ArchivePersonNote(archivedNoteId))
+                throw new InvalidOperationException("Could not archive remembered note: " + seed.Status);
+            var seededPrefs = new WorkspaceSettings(preferencesPath);
+            if (!seededPrefs.OpenWorkspace(seed, workspace, WorkspaceOpenMode.ExistingOnly) ||
+                !seededPrefs.SetLastView(workspace, new RememberedView("avery@example.com", SearchSource.PersonNote, archivedNoteId, "avery@example.com")))
+                throw new InvalidOperationException(seededPrefs.PreferenceError ?? seed.Status);
         }
 
         using var observer = new SaveStatusObserver();
@@ -286,11 +360,6 @@ internal static partial class Program
             ?? throw new InvalidOperationException("Missing control: " + name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
-        var setInfoNotice = windowType.GetMethod("SetInformationalNotice", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var showActionNotice = windowType.GetMethod("ShowActionNotice", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var showNavigationBlocked = windowType.GetMethod("ShowNavigationBlocked", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var categoryType = windowType.Assembly.GetType("OrgExplorer.Desktop.OperationalNoticeCategory", throwOnError: true)!;
-        object Category(string name) => Enum.Parse(categoryType, name);
 
         void AssertTone(string stage, Color expectedBg, Color expectedBorder, bool expectDismiss, bool expectDetails)
         {
@@ -316,36 +385,24 @@ internal static partial class Program
 
         try
         {
-            Invoke("OpenWorkspaceButton");
+            // 1. Real remembered archived-note recovery opens OperationalNotice in soft blue (dismissible, no extra Details).
+            window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
             PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
                 Control<TextBlock>("WorkflowActivity").Text == "Ready");
-            var casey = model.ReportingRoots.Single();
-            var avery = casey.Reports.Single();
-            void SelectPersonNode(ReportingNode node) =>
-                Control<TreeView>("PeopleList").RaiseEvent(
-                    new RoutedPropertyChangedEventArgs<object>(null!, node, TreeView.SelectedItemChangedEvent));
-            SelectPersonNode(avery);
-            var copyPeer = (IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(Control<TextBlock>("Email"))!
-                .GetPattern(PatternInterface.Invoke)!;
-
-            // 1. Two restrained visual tones: pure Info (soft blue), mixed Info+Warning (warm amber), return to Info (soft blue).
-            setInfoNotice.Invoke(window, ["Remembered Person is unavailable; showing start view.", true, null]);
             AssertTone("info-dismissible-no-details", blueBg, blueBorder, expectDismiss: true, expectDetails: false);
             Invoke("DismissNoticeButton");
             if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("Dismissing a dismissible Info notice must collapse OperationalNotice.");
 
-            setInfoNotice.Invoke(window, ["Downloading project-authorized update…", false, "Step 1: verifying payload"]);
-            AssertTone("info-nondismissible-with-details", blueBg, blueBorder, expectDismiss: false, expectDetails: true);
-            if (!Control<TextBlock>("NoticeExtraDetails").Text.Contains("Step 1: verifying payload", StringComparison.Ordinal))
-                throw new InvalidOperationException("Informational notice extra details were not populated inside OperationalDetails.");
-            setInfoNotice.Invoke(window, [null, true, null]);
-            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Clearing Info notice must collapse OperationalNotice.");
-
-            // Info + dismissible Warning -> warm amber (still dismissible); clearing Warning restores soft blue!
-            setInfoNotice.Invoke(window, ["Remembered note was archived; showing current Person.", true, null]);
+            // Reopen Workspace to re-surface real soft-blue Info notice, then mix Info + dismissible Warning -> warm amber;
+            // clearing Warning restores soft blue!
+            Invoke("OpenSettingsButton");
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
             AssertTone("info-before-warning", blueBg, blueBorder, expectDismiss: true, expectDetails: false);
+            var copyPeer = (IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(Control<TextBlock>("Email"))!
+                .GetPattern(PatternInterface.Invoke)!;
             failCopy = true;
             copyPeer.Invoke();
             PumpUntil(() => Control<TextBlock>("NoticeSummary").Text.Contains("Copy failed", StringComparison.Ordinal));
@@ -356,11 +413,60 @@ internal static partial class Program
             PumpUntil(() => copied == "avery@example.com" &&
                 !Control<TextBlock>("NoticeSummary").Text.Contains("Copy failed", StringComparison.Ordinal));
             AssertTone("info-after-copy-cleared", blueBg, blueBorder, expectDismiss: true, expectDetails: false);
+
+            // 2. Persistent blocker protection while real soft-blue Info notice is active (without deliberate navigation):
+            // locked profile save failure overrides tone to warm amber & non-dismissible, coexisting copy failure/success never hides it,
+            // Recovered-with-retained-profile-failure stays warm amber & non-dismissible, and resolving restores soft-blue dismissible Info!
+            Invoke("EditProfileButton");
+            Control<TextBox>("Department").Text = "Locked profile blocker";
+            using (WorkspaceFixtures.LockLocalStore(workspace))
+            {
+                Invoke("SaveProfileButton");
+                PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Failed &&
+                    Control<Button>("NoticeRetryButton").IsEnabled &&
+                    Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible);
+                AssertTone("persistent-failed-local-save", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
+                // Coexisting transient copy error still keeps Dismiss hidden!
+                failCopy = true;
+                copyPeer.Invoke();
+                PumpUntil(() => Control<TextBlock>("NoticeSummary").Text.Contains("Copy failed", StringComparison.Ordinal));
+                AssertTone("persistent-plus-copy-error", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
+                // Programmatic Dismiss attempt refuses to hide persistent blocker!
+                Invoke("DismissNoticeButton");
+                AssertTone("persistent-refuses-dismiss", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
+                // Successful copy clears ONLY the copy error, NEVER hiding the persistent blocker!
+                failCopy = false;
+                copied = "";
+                copyPeer.Invoke();
+                PumpUntil(() => copied == "avery@example.com" &&
+                    !Control<TextBlock>("NoticeSummary").Text.Contains("Copy failed", StringComparison.Ordinal));
+                AssertTone("persistent-survives-copy-success", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
+            }
+            // Reconcile while failed profile draft remains -> Recovered-with-drafts stays warm amber & non-dismissible (overriding Info)!
+            Invoke("NoticeRetryButton");
+            PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Recovered &&
+                Control<Button>("RetryProfileButton").IsEnabled);
+            AssertTone("persistent-recovered-with-retained-draft", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
+            Invoke("RetryProfileButton");
+            PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            // Once persistent blocker resolves, the real remembered-view Info notice returns to soft blue & dismissible!
+            AssertTone("info-restored-after-blocker-resolved", blueBg, blueBorder, expectDismiss: true, expectDetails: false);
             Invoke("DismissNoticeButton");
             if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Dismissing restored Info notice must collapse OperationalNotice.");
+                throw new InvalidOperationException("Dismissing Info notice after blocker resolution failed.");
 
-            // 2. Non-diverged sync failure: amber, dismissible, non-mutating, fresh identical error re-surfaces, next sync auto-clears!
+            var personNotes = Control<UserControl>("PersonNotes");
+            ((ListBox)personNotes.FindName("NotesList")).SelectedItem =
+                ((ListBox)personNotes.FindName("NotesList")).Items.Cast<OwnedNote>().Single(n => n.Title == "Daily note");
+            ((TabControl)personNotes.FindName("Views")).SelectedItem = personNotes.FindName("EditTab");
+
+            var casey = model.ReportingRoots.Single();
+            var avery = casey.Reports.Single(node => node.Person.Email == "avery@example.com");
+            void SelectPersonNode(ReportingNode node) =>
+                Control<TreeView>("PeopleList").RaiseEvent(
+                    new RoutedPropertyChangedEventArgs<object>(null!, node, TreeView.SelectedItemChangedEvent));
+
+            // 3. Non-diverged sync failure: amber, dismissible, non-mutating, fresh identical error re-surfaces, next sync auto-clears!
             var syncFolder = Path.Combine(root, "tones-sync");
             Directory.CreateDirectory(syncFolder);
             if (!model.ConfigureSynchronizationFolder(syncFolder) || !model.SyncNow())
@@ -398,7 +504,7 @@ internal static partial class Program
             PumpUntil(() => model.Synchronization.Error is null &&
                 Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Collapsed);
 
-            // 3. Clipboard copy failure: dismissible, fresh identical failure re-surfaces, unrelated navigation does NOT clear it, successful copy auto-clears!
+            // 4. Clipboard copy failure: dismissible, fresh identical failure re-surfaces, unrelated navigation does NOT clear it, successful copy auto-clears!
             var bytesBeforeCopy = WorkspaceFixtures.Bytes(workspace);
             failCopy = true;
             copyPeer.Invoke();
@@ -424,81 +530,54 @@ internal static partial class Program
                 Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Collapsed);
             SelectPersonNode(avery);
 
-            // 4. Navigation-blocked / unavailable-target notice: dismissible without discarding dirty profile draft,
-            // fresh occurrence re-surfaces, and successful Person navigation auto-clears BOTH transient notice and linked Stay OperationError!
-            Invoke("EditProfileButton");
-            Control<TextBox>("Department").Text = "Retained dirty department";
-            if (model.TryLeaveProfileEdit(ProfileLeaveDecision.Stay))
-                throw new InvalidOperationException("Stay decision should reject leaving.");
-            showNavigationBlocked.Invoke(window, ["Navigation blocked: " + model.Status, false, Category("NavigationOrTarget")]);
-            AssertTone("stay-navigation-blocked", amberBg, amberBorder, expectDismiss: true, expectDetails: false);
+            // 5. Real navigation-blocked notice (dirty Preferred name + OpenImportButton): dismissible without discarding draft,
+            // fresh occurrence re-surfaces, and deliberate Person navigation auto-clears the blocked-navigation notice!
+            Invoke("EditPreferredNameButton");
+            Control<TextBox>("PreferredName").Text = "Retained dirty preferred name";
+            Invoke("OpenImportButton");
+            PumpUntil(() => Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible &&
+                Control<TextBlock>("NoticeSummary").Text.Contains("Navigation blocked", StringComparison.Ordinal));
+            AssertTone("preferred-name-navigation-blocked", amberBg, amberBorder, expectDismiss: true, expectDetails: false);
             Invoke("DismissNoticeButton");
             if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed ||
-                model.ProfileEdit is not { IsDirty: true } || Control<TextBox>("Department").Text != "Retained dirty department")
-                throw new InvalidOperationException("Dismissing Navigation blocked must collapse notice without discarding dirty profile draft.");
-            if (model.TryLeaveProfileEdit(ProfileLeaveDecision.Stay))
-                throw new InvalidOperationException("Second Stay decision should also reject leaving.");
-            showNavigationBlocked.Invoke(window, ["Navigation blocked: " + model.Status, false, Category("NavigationOrTarget")]);
-            AssertTone("stay-navigation-blocked-resurfaced", amberBg, amberBorder, expectDismiss: true, expectDetails: false);
+                Control<TextBox>("PreferredName").Text != "Retained dirty preferred name")
+                throw new InvalidOperationException("Dismissing Navigation blocked must collapse notice without discarding Preferred-name draft.");
+            Invoke("OpenImportButton");
+            PumpUntil(() => Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible &&
+                Control<TextBlock>("NoticeSummary").Text.Contains("Navigation blocked", StringComparison.Ordinal));
+            AssertTone("preferred-name-navigation-blocked-resurfaced", amberBg, amberBorder, expectDismiss: true, expectDetails: false);
             SelectPersonNode(casey);
-            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed ||
-                !model.HasUnsavedProfileEdits)
-                throw new InvalidOperationException("Successful Person navigation must auto-clear navigation-blocked notice (and linked Stay OperationError) while retaining the dirty draft.");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Successful Person navigation must auto-clear navigation-blocked notice.");
             SelectPersonNode(avery);
-            if (model.ProfileEdit is not { IsDirty: true } || Control<TextBox>("Department").Text != "Retained dirty department")
-                throw new InvalidOperationException("Returning to Avery lost the retained dirty profile draft.");
-            Invoke("CancelProfileButton");
+            if (Control<TextBox>("PreferredName").Text != "Retained dirty preferred name")
+                throw new InvalidOperationException("Returning to Avery lost the retained dirty Preferred-name draft.");
+            Invoke("CancelPreferredNameButton");
 
-            // Unavailable search match notice: dismissible, re-surfaces, auto-cleared by successful Person navigation!
-            showActionNotice.Invoke(window, ["That search match is no longer available in the validated Workspace.", Category("NavigationOrTarget")]);
+            // 6. Real unavailable search match notice: match Morgan via a Person note, edit the note body so the
+            // stale SearchResults item no longer matches, press Enter -> amber, dismissible, auto-cleared by Person navigation!
+            var morganNote = model.CreatePersonNote("morgan@example.com", "Search probe", "ZirconUnique note body")
+                ?? throw new InvalidOperationException("Could not create Morgan note for search-match test: " + model.Status);
+            var searchBox = Control<TextBox>("SearchQuery");
+            var searchResults = Control<ListBox>("SearchResults");
+            searchBox.Text = "ZirconUnique";
+            PumpUntil(() => searchResults.Items.Cast<PersonSearchResult>().Any(r => r.Person.Email == "morgan@example.com"));
+            searchResults.SelectedItem = searchResults.Items.Cast<PersonSearchResult>().Single(r => r.Person.Email == "morgan@example.com");
+            if (!model.EditPersonNote(morganNote.Id, "Search probe", "Replaced body"))
+                throw new InvalidOperationException("Could not update Morgan note for stale-search-match test: " + model.Status);
+            searchResults.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+                new UnshownInputSource { RootVisual = (Visual)window.Content }, 0, Key.Enter)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            PumpUntil(() => Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible &&
+                Control<TextBlock>("NoticeSummary").Text.Contains("search match is no longer available", StringComparison.Ordinal));
             AssertTone("unavailable-search-match", amberBg, amberBorder, expectDismiss: true, expectDetails: false);
+            searchBox.Clear();
             SelectPersonNode(casey);
             if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("Successful Person navigation must auto-clear unavailable search match notice.");
             SelectPersonNode(avery);
 
-            // 5. Persistent blocker protection (alone AND alongside a transient notice): Dismiss is hidden AND unrelated success NEVER hides persistent blocker!
-            var personNotes = Control<UserControl>("PersonNotes");
-            ((TabControl)personNotes.FindName("Views")).SelectedItem = personNotes.FindName("EditTab");
-            using (WorkspaceFixtures.LockLocalStore(workspace))
-            {
-                ((TextBox)personNotes.FindName("MarkdownEditor")).Text = "Locked note blocker";
-                PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Failed && model.HasFailedLocalNoteDrafts &&
-                    Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible);
-                AssertTone("persistent-failed-local-save", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
-                // Coexisting transient copy error still keeps Dismiss hidden!
-                failCopy = true;
-                copyPeer.Invoke();
-                PumpUntil(() => Control<TextBlock>("NoticeSummary").Text.Contains("Copy failed", StringComparison.Ordinal));
-                AssertTone("persistent-plus-copy-error", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
-                // Programmatic Dismiss attempt refuses to hide persistent blocker!
-                Invoke("DismissNoticeButton");
-                AssertTone("persistent-refuses-dismiss", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
-                // Successful copy clears ONLY the copy error, NEVER hiding the persistent blocker!
-                failCopy = false;
-                copied = "";
-                copyPeer.Invoke();
-                PumpUntil(() => copied == "avery@example.com" &&
-                    !Control<TextBlock>("NoticeSummary").Text.Contains("Copy failed", StringComparison.Ordinal));
-                AssertTone("persistent-survives-copy-success", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
-            }
-            // Reconcile while failed note draft remains -> Recovered-with-drafts is STILL a non-dismissible persistent blocker!
-            Invoke("NoticeRetryButton");
-            PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Recovered &&
-                ((Button)personNotes.FindName("RetryButton")).IsEnabled);
-            AssertTone("persistent-recovered-with-retained-draft", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
-            // Coexisting dismissible Info notice stays amber & non-dismissible until persistent blocker is resolved!
-            setInfoNotice.Invoke(window, ["Remembered view recovered.", true, null]);
-            AssertTone("persistent-overrides-info-tone-and-dismiss", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
-            ((Button)personNotes.FindName("RetryButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready");
-            // Once persistent blocker resolves, the Info notice returns to soft blue & dismissible!
-            AssertTone("info-restored-after-blocker-resolved", blueBg, blueBorder, expectDismiss: true, expectDetails: false);
-            Invoke("DismissNoticeButton");
-            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Dismissing Info notice after blocker resolution failed.");
-
-            // Stalled (>3 s) local save: amber, non-dismissible, collapsed Details!
+            // 7. Stalled (>3 s) local save: amber, non-dismissible, collapsed Details!
             observer.Hold("local-sqlite-commit");
             try
             {
@@ -512,7 +591,8 @@ internal static partial class Program
             PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
                 Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Collapsed);
 
-            // Synchronization diverged + transient navigation notice: Dismiss hidden, navigating clears transient notice while keeping diverged blocker!
+            // 8. Synchronization diverged + coexisting real clipboard copy failure:
+            // Dismiss hidden, successful copy clears ONLY copy failure while keeping diverged blocker!
             var peerWorkspace = Path.Combine(root, "tones-diverged-peer");
             using (var peer = ApplicationWorkflow.CreateFileBacked())
             {
@@ -527,12 +607,16 @@ internal static partial class Program
             PumpUntil(() => model.Synchronization.Diverged &&
                 Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible);
             AssertTone("persistent-diverged", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
-            showActionNotice.Invoke(window, ["That search match is no longer available in the validated Workspace.", Category("NavigationOrTarget")]);
+            failCopy = true;
+            copyPeer.Invoke();
+            PumpUntil(() => Control<TextBlock>("NoticeSummary").Text.Contains("Copy failed", StringComparison.Ordinal));
             AssertTone("persistent-diverged-plus-transient", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
-            SelectPersonNode(casey);
-            AssertTone("persistent-diverged-survives-navigation", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
-            if (Control<TextBlock>("NoticeSummary").Text.Contains("search match", StringComparison.Ordinal))
-                throw new InvalidOperationException("Successful navigation did not clear the coexisting search-match notice.");
+            failCopy = false;
+            copied = "";
+            copyPeer.Invoke();
+            PumpUntil(() => copied == "avery@example.com" &&
+                !Control<TextBlock>("NoticeSummary").Text.Contains("Copy failed", StringComparison.Ordinal));
+            AssertTone("persistent-diverged-survives-copy-success", amberBg, amberBorder, expectDismiss: false, expectDetails: true);
             var review = model.GetWorkspaceVersionReview()!;
             if (!model.ChooseWorkspaceVersion(review.Id, review.Versions.First(v => v.IsLocal).Revision))
                 throw new InvalidOperationException("Failed to resolve divergence: " + model.Status);

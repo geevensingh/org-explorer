@@ -11,6 +11,7 @@ public sealed class UpdateSettings
     private Task? inFlight;
     private string? preferenceErrorField;
     private long preferenceErrorGeneration;
+    private long nextPreferenceErrorGeneration;
     public bool CheckOnStartup { get; private set; } = true;
     public string StartupPreferenceGuidance => CheckOnStartup
         ? "Startup update checks are enabled." : "Startup update checks are disabled.";
@@ -20,7 +21,7 @@ public sealed class UpdateSettings
         private set
         {
             preferenceErrorField = value;
-            preferenceErrorGeneration = value is null ? 0 : ApplicationWorkflow.NextOperationErrorGeneration();
+            preferenceErrorGeneration = value is null ? 0 : Interlocked.Increment(ref nextPreferenceErrorGeneration);
         }
     }
     public long PreferenceErrorGeneration => preferenceErrorField is null ? 0 : preferenceErrorGeneration;

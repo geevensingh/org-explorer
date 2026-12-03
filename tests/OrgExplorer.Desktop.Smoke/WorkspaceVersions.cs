@@ -37,6 +37,13 @@ internal static partial class Program
             !Control<Button>("NoticeReviewVersionsButton").IsEnabled ||
             Control<Button>("DismissNoticeButton").Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Diverged conflict infobar did not expose non-dismissible Review versions action.");
+        var compiledSaveStatus = Control<FrameworkElement>("WorkspaceSaveStatus");
+        if (AutomationProperties.GetItemStatus(compiledSaveStatus) != "Warning" ||
+            compiledSaveStatus.ToolTip is not string divergedTooltip ||
+            !divergedTooltip.Contains("diverged", StringComparison.OrdinalIgnoreCase) ||
+            !AutomationProperties.GetHelpText(compiledSaveStatus).Contains("diverged", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(
+                $"Compiled diverged Workspace must show Warning icon with divergence tooltip/HelpText, got state='{AutomationProperties.GetItemStatus(compiledSaveStatus)}', tooltip='{compiledSaveStatus.ToolTip}'.");
         Invoke("NoticeReviewVersionsButton");
         PumpUntil(() => Control<FrameworkElement>("SettingsPanel").Visibility == Visibility.Visible &&
             Control<FrameworkElement>("WorkspaceVersionsPanel").Visibility == Visibility.Visible &&
@@ -48,6 +55,8 @@ internal static partial class Program
         choices.SelectedItem = choices.Items.Cast<WorkspaceVersion>().Single(item => item.Revision == incoming);
         Invoke("ChooseWorkspaceVersionButton");
         PumpUntil(() => !workflow.Synchronization.Diverged && Control<Button>("ReviewWorkspaceVersionsButton").IsEnabled);
+        if (AutomationProperties.GetItemStatus(compiledSaveStatus) != "Saved" || compiledSaveStatus.ToolTip is not null)
+            throw new InvalidOperationException("Resolving compiled Workspace divergence did not return WorkspaceSaveStatus to Saved.");
         select("avery@example.com");
         if (workflow.GetRelationships("avery@example.com")!.Person.PreferredName != "Compiled deliberate incoming" ||
             workflow.GetWorkspaceVersionReview() is not { } retained ||
@@ -103,6 +112,12 @@ internal static partial class Program
         CaptureVisualEvidence(window, "sqlite-conflict-browsing-paused");
         Await(() => IsVisible(window, "OperationalNotice") && IsVisible(window, "NoticeReviewVersions") &&
             Find(window, "NoticeReviewVersions").Current.IsEnabled);
+        var saveStatus = Find(window, "WorkspaceSaveStatus");
+        if (saveStatus.Current.ItemStatus != "Warning" ||
+            !saveStatus.Current.Name.Contains("Warning", StringComparison.Ordinal) ||
+            !saveStatus.Current.HelpText.Contains("diverged", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(
+                $"WorkspaceSaveStatus must show Warning with divergence explanation while diverged, got state='{saveStatus.Current.ItemStatus}', name='{saveStatus.Current.Name}', helpText='{saveStatus.Current.HelpText}'.");
         if (IsVisible(window, "DismissNotice") || IsVisible(window, "NoticeRecovery"))
             throw new InvalidOperationException("Diverged conflict infobar must hide DismissNotice and never render removed NoticeRecovery.");
         Click(window, "NoticeReviewVersions");
@@ -124,7 +139,8 @@ internal static partial class Program
             !Find(window, "SynchronizationStatus").Current.Name.Contains("Synchronization failed"));
         SetSettingsVisible(window, false);
         SelectTreePerson(window, "avery@example.com", expectNavigation: false);
-        Await(() => CurrentPersonEmail(window) == "avery@example.com" && Find(window, "EditProfile").Current.IsEnabled);
+        Await(() => CurrentPersonEmail(window) == "avery@example.com" && Find(window, "EditProfile").Current.IsEnabled &&
+            Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Saved");
         AssertProfileValue(window, "OfficeNumber", "009D");
         AssertPhotoVisible(window);
         CaptureVisualEvidence(window, "sqlite-conflict-selected-complete");

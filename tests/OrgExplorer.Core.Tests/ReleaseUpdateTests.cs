@@ -223,6 +223,34 @@ public sealed class ReleaseUpdateTests
         Assert.Equal(ReleaseCheckStatus.Available, (await startup).Status);
     }
 
+    [Theory]
+    [InlineData(ReleaseCheckStatus.NotChecked, UpdateNoticeKind.None)]
+    [InlineData(ReleaseCheckStatus.Checking, UpdateNoticeKind.None)]
+    [InlineData(ReleaseCheckStatus.Available, UpdateNoticeKind.None)]
+    [InlineData(ReleaseCheckStatus.UpToDate, UpdateNoticeKind.None)]
+    [InlineData(ReleaseCheckStatus.Offline, UpdateNoticeKind.None)]
+    [InlineData(ReleaseCheckStatus.RateLimited, UpdateNoticeKind.None)]
+    [InlineData(ReleaseCheckStatus.VerificationFailed, UpdateNoticeKind.Failure)]
+    [InlineData(ReleaseCheckStatus.NotConfigured, UpdateNoticeKind.Failure)]
+    [InlineData(ReleaseCheckStatus.Failed, UpdateNoticeKind.Failure)]
+    public void Release_check_notice_classification_keeps_routine_offline_and_rate_limited_quiet_and_surfaces_failures(
+        ReleaseCheckStatus status, UpdateNoticeKind expected) =>
+        Assert.Equal(expected, UpdateNoticeClassifier.Classify(status));
+
+    [Theory]
+    [InlineData(UpdateInstallStatus.Idle, UpdateNoticeKind.None)]
+    [InlineData(UpdateInstallStatus.Downloading, UpdateNoticeKind.Progress)]
+    [InlineData(UpdateInstallStatus.Verifying, UpdateNoticeKind.Progress)]
+    [InlineData(UpdateInstallStatus.WaitingForLocalWork, UpdateNoticeKind.Progress)]
+    [InlineData(UpdateInstallStatus.Restarting, UpdateNoticeKind.Progress)]
+    [InlineData(UpdateInstallStatus.DownloadFailed, UpdateNoticeKind.Failure)]
+    [InlineData(UpdateInstallStatus.VerificationFailed, UpdateNoticeKind.Failure)]
+    [InlineData(UpdateInstallStatus.LocalWorkBlocked, UpdateNoticeKind.Failure)]
+    [InlineData(UpdateInstallStatus.InstallFailed, UpdateNoticeKind.Failure)]
+    public void Update_install_notice_classification_separates_active_progress_from_actionable_failures(
+        UpdateInstallStatus status, UpdateNoticeKind expected) =>
+        Assert.Equal(expected, UpdateNoticeClassifier.Classify(status));
+
     private sealed class MustNotReadFeed : IReleaseFeed
     {
         public Task<byte[]> ReadManifestAsync(CancellationToken cancellationToken) =>

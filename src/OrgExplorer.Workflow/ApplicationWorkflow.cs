@@ -30,6 +30,7 @@ public sealed record ImportPreview(Guid Id, bool CanApply, IReadOnlyList<string>
     public IReadOnlyList<ImportPersonPreview> People { get; init; } = [];
     public IReadOnlyList<string> Messages { get; init; } = [];
     public bool IsReplay { get; init; }
+    public bool IsFileReadError { get; init; }
     public ImportBatchImpact? Impact => !CanApply || IsReplay ? null : new(
         People.Count(p => p.IsNew),
         People.Count(p => !p.IsNew && p.Changes.Count > 0),
@@ -620,7 +621,7 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
         {
             pending = null;
             Fail("Import file could not be read: " + ex.Message);
-            return new ImportPreview(Guid.NewGuid(), false, [], [Status]);
+            return new ImportPreview(Guid.NewGuid(), false, [], [Status]) { IsFileReadError = true };
         }
     }
     private static bool StorageError(Exception ex) => ex is IOException or UnauthorizedAccessException or JsonException or FormatException or ArgumentException or Microsoft.Data.Sqlite.SqliteException;

@@ -38,6 +38,7 @@ public partial class WorkspaceSaveStatusIndicator : UserControl
         ToolTip = state == WorkspaceSaveStatusState.Warning ? tooltip : null;
         AutomationProperties.SetName(this, accessibleName);
         AutomationProperties.SetItemStatus(this, state.ToString());
+        AutomationProperties.SetHelpText(this, state == WorkspaceSaveStatusState.Warning ? tooltip ?? "" : "");
     }
 
     private void StartSpinner()

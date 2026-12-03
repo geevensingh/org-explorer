@@ -1,5 +1,4 @@
 using System.IO;
-using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
 using System.Windows;
@@ -9,7 +8,6 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
-using OrgExplorer.Workflow.Updates;
 
 namespace OrgExplorer.Desktop.Smoke;
 
@@ -39,8 +37,8 @@ internal static partial class Program
             VerifyRow0EliminationAndRememberedViewRecovery(windowType, root);
             UseIsolatedSettings("preference-failures", writeDisabledUpdates: false);
             VerifyPreferenceFailureNotices(windowType, root);
-            VerifyUpdateNoticeRouting(windowType, root);
-            Console.WriteLine("PASS: unified Row-0 notice elimination, remembered-view recovery, preference failures, and update notice routing verified without a native window.");
+            VerifyUpdateRestartJournalNotices(windowType, root);
+            Console.WriteLine("PASS: unified Row-0 notice elimination, remembered-view recovery, preference failures, and restart-journal update notices verified without a native window.");
         }
         finally { Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettings); }
     }
@@ -417,41 +415,12 @@ internal static partial class Program
         finally { ClosePublishedCompiledWindow(corruptWindow); }
     }
 
-    private sealed class ControlledReleaseFeed(Func<CancellationToken, Task<byte[]>> handler) : IReleaseFeed
+    private static void VerifyUpdateRestartJournalNotices(Type windowType, string root)
     {
-        public Func<CancellationToken, Task<byte[]>> Handler { get; set; } = handler;
-        public Task<byte[]> ReadManifestAsync(CancellationToken cancellationToken) => Handler(cancellationToken);
-    }
+        if (windowType.Assembly.GetType("OrgExplorer.Desktop.UpdateBoundary") is not null)
+            throw new InvalidOperationException("Production OrgExplorer.Desktop.dll must not define runtime UpdateBoundary overrides.");
 
-    private sealed class ControlledPackageTransport(Func<AuthorizedRelease, CancellationToken, Task<Stream>> handler) : IReleasePackageTransport
-    {
-        public Func<AuthorizedRelease, CancellationToken, Task<Stream>> Handler { get; set; } = handler;
-        public Task<Stream> OpenPackageAsync(AuthorizedRelease release, CancellationToken cancellationToken) =>
-            Handler(release, cancellationToken);
-    }
-
-    private sealed class ControlledUpdateRestart(Action<AuthorizedRelease, string, string?> handler) : IUpdateRestart
-    {
-        public Action<AuthorizedRelease, string, string?> Handler { get; set; } = handler;
-        public void ApplyAndRestart(AuthorizedRelease release, string packagePath, string? workspace) =>
-            Handler(release, packagePath, workspace);
-    }
-
-    private static Window CreateWindowWithUpdateBoundary(Type windowType, string? workspaceFolder,
-        Func<UpdateTrust> readTrust, Func<UpdateTrust, IReleaseFeed> createFeed,
-        IReleasePackageTransport? transport = null, IUpdateRestart? restart = null, Version? installedVersion = null)
-    {
-        var boundaryType = windowType.Assembly.GetType("OrgExplorer.Desktop.UpdateBoundary", throwOnError: true)!;
-        var boundary = Activator.CreateInstance(boundaryType,
-            [readTrust, createFeed, transport, restart, installedVersion])!;
-        return (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
-            [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspaceFolder),
-                (Action<string>)(_ => { }), new SnapshotClock(), TimeProvider.System, boundary], null)!;
-    }
-
-    private static void VerifyUpdateNoticeRouting(Type windowType, string root)
-    {
-        var workspace = Path.Combine(root, "updates-workspace");
+        var workspace = Path.Combine(root, "restart-journal-workspace");
         using (var seed = ApplicationWorkflow.CreateFileBacked())
         {
             if (!seed.OpenWorkspace(workspace) || !seed.ApplyImport(seed.PreviewImport("""
@@ -463,328 +432,22 @@ internal static partial class Program
                 throw new InvalidOperationException("Seed failed: " + seed.Status);
         }
 
-        string PrepareSettings(string name, bool rememberWorkspace = true, bool? checkOnStartup = true)
+        string PrepareSettings(string name)
         {
             var dir = Path.Combine(root, "settings-upd-" + name);
             Directory.CreateDirectory(dir);
-            if (checkOnStartup is { } enabled)
-                File.WriteAllText(Path.Combine(dir, "update-settings.json"),
-                    $$"""{"schemaVersion":1,"checkOnStartup":{{(enabled ? "true" : "false")}}}""");
-            if (rememberWorkspace)
-            {
-                var wsSettings = new WorkspaceSettings(Path.Combine(dir, "workspace-settings.json"));
-                using var prep = ApplicationWorkflow.CreateFileBacked();
-                if (!wsSettings.OpenWorkspace(prep, workspace, WorkspaceOpenMode.ExistingOnly))
-                    throw new InvalidOperationException(wsSettings.PreferenceError ?? prep.Status);
-            }
+            File.WriteAllText(Path.Combine(dir, "update-settings.json"),
+                """{"schemaVersion":1,"checkOnStartup":false}""");
             Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", dir);
             return dir;
         }
 
-        using var fixture = new SignedReleaseFixture();
-        var validTrustJson = fixture.Configuration("https://github.com/geevensingh/org-explorer/releases/latest/download/org-explorer-update.win-x64.json");
-        var emptyTrustJson = """{"schemaVersion":1,"manifestUrl":"https://github.com/geevensingh/org-explorer/releases/latest/download/org-explorer-update.win-x64.json","keys":[]}""";
-        var installed = new Version(1, 0, 0);
+        var installedVersion = windowType.Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!
+            .InformationalVersion.Split('+')[0];
 
-        // 1. Invalid embedded verification config -> warm amber, dismissible, even with Settings closed; UpdateGuidance stays explicit!
-        PrepareSettings("invalid-config");
-        var badConfigWindow = CreateWindowWithUpdateBoundary(windowType, workspace,
-            readTrust: () => throw new UpdateVerificationException("Malformed embedded public key."),
-            createFeed: _ => new ControlledReleaseFeed(_ => Task.FromResult(Array.Empty<byte>())),
-            installedVersion: installed);
-        try
-        {
-            badConfigWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
-            PumpUntil(() => ((WorkspaceViewModel)((TreeView)badConfigWindow.FindName("PeopleList")).DataContext).IsWorkspaceCurrent &&
-                ((FrameworkElement)badConfigWindow.FindName("OpeningPanel")).Visibility == Visibility.Collapsed);
-            if (((FrameworkElement)badConfigWindow.FindName("SettingsPanel")).Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("SettingsPanel must be closed after automatic Workspace reopen.");
-            AssertUnifiedNoticeState(badConfigWindow, "invalid-update-config",
-                UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: false,
-                "Update verification configuration is invalid");
-            ((Button)badConfigWindow.FindName("DismissNoticeButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            if (((FrameworkElement)badConfigWindow.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Dismissing invalid-update-config notice must collapse OperationalNotice.");
-            if (!((TextBlock)badConfigWindow.FindName("UpdateGuidance")).Text.Contains("Update verification configuration is invalid", StringComparison.Ordinal))
-                throw new InvalidOperationException("UpdateGuidance must stay explicit after dismissing OperationalNotice.");
-        }
-        finally { ClosePublishedCompiledWindow(badConfigWindow); }
-
-        // 2. Empty embedded trust (NotConfigured) on startup with Settings closed -> warm amber, dismissible!
-        PrepareSettings("not-configured");
-        var notConfigWindow = CreateWindowWithUpdateBoundary(windowType, workspace,
-            readTrust: () => UpdateTrust.Parse(emptyTrustJson),
-            createFeed: _ => new ControlledReleaseFeed(_ => throw new InvalidOperationException("NotConfigured must not hit feed.")),
-            installedVersion: installed);
-        try
-        {
-            notConfigWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
-            PumpUntil(() => ((WorkspaceViewModel)((TreeView)notConfigWindow.FindName("PeopleList")).DataContext).IsWorkspaceCurrent &&
-                ((FrameworkElement)notConfigWindow.FindName("OpeningPanel")).Visibility == Visibility.Collapsed &&
-                ((Button)notConfigWindow.FindName("CheckForUpdatesButton")).IsEnabled &&
-                ((TextBlock)notConfigWindow.FindName("UpdateGuidance")).Text.Contains("not configured", StringComparison.Ordinal));
-            AssertUnifiedNoticeState(notConfigWindow, "update-not-configured-startup",
-                UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: false, "not configured");
-        }
-        finally { ClosePublishedCompiledWindow(notConfigWindow); }
-
-        // 3. Routine startup Checking... and UpToDate stay explicit in UpdateGuidance while keeping OperationalNotice Collapsed!
-        PrepareSettings("checking-and-uptodate");
-        var feedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseFeed = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var checkingFeed = new ControlledReleaseFeed(async ct =>
-        {
-            feedStarted.TrySetResult();
-            return await releaseFeed.Task.WaitAsync(ct);
-        });
-        var quietWindow = CreateWindowWithUpdateBoundary(windowType, workspace,
-            readTrust: () => UpdateTrust.Parse(validTrustJson),
-            createFeed: _ => checkingFeed,
-            installedVersion: installed);
-        try
-        {
-            quietWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
-            PumpUntil(() => ((WorkspaceViewModel)((TreeView)quietWindow.FindName("PeopleList")).DataContext).IsWorkspaceCurrent &&
-                ((FrameworkElement)quietWindow.FindName("OpeningPanel")).Visibility == Visibility.Collapsed &&
-                feedStarted.Task.IsCompleted &&
-                ((TextBlock)quietWindow.FindName("UpdateGuidance")).Text.Contains("Checking", StringComparison.Ordinal));
-            if (((FrameworkElement)quietWindow.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Routine startup update Checking... must NOT open OperationalNotice.");
-            releaseFeed.SetResult(fixture.Sign(fixture.Manifest("1.0.0")));
-            PumpUntil(() => ((Button)quietWindow.FindName("CheckForUpdatesButton")).IsEnabled &&
-                ((TextBlock)quietWindow.FindName("UpdateGuidance")).Text.Contains("up to date", StringComparison.Ordinal));
-            if (((FrameworkElement)quietWindow.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("UpToDate check result must NOT open OperationalNotice.");
-
-            // Manual RateLimited and Offline inside Settings stay explicit in UpdateGuidance and keep OperationalNotice Collapsed!
-            checkingFeed.Handler = _ => throw new ReleaseFeedException(ReleaseCheckStatus.RateLimited,
-                "Update checks are rate limited by the release host. Retry later.");
-            ((Button)quietWindow.FindName("CheckForUpdatesButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            PumpUntil(() => ((Button)quietWindow.FindName("CheckForUpdatesButton")).IsEnabled &&
-                ((TextBlock)quietWindow.FindName("UpdateGuidance")).Text.Contains("rate limited", StringComparison.OrdinalIgnoreCase));
-            if (((TextBlock)quietWindow.FindName("UpdateGuidance")).Text.Contains("up to date", StringComparison.OrdinalIgnoreCase) ||
-                ((FrameworkElement)quietWindow.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Manual RateLimited check must stay explicit in UpdateGuidance and keep OperationalNotice Collapsed.");
-
-            checkingFeed.Handler = _ => throw new HttpRequestException("Simulated offline network.");
-            ((Button)quietWindow.FindName("CheckForUpdatesButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            PumpUntil(() => ((Button)quietWindow.FindName("CheckForUpdatesButton")).IsEnabled &&
-                ((TextBlock)quietWindow.FindName("UpdateGuidance")).Text.Contains("offline", StringComparison.OrdinalIgnoreCase));
-            if (((TextBlock)quietWindow.FindName("UpdateGuidance")).Text.Contains("up to date", StringComparison.OrdinalIgnoreCase) ||
-                ((FrameworkElement)quietWindow.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Manual Offline check must stay explicit in UpdateGuidance and keep OperationalNotice Collapsed.");
-        }
-        finally
-        {
-            releaseFeed.TrySetCanceled();
-            ClosePublishedCompiledWindow(quietWindow);
-        }
-
-        // 4. Automatic startup Offline and RateLimited keep OperationalNotice Collapsed while staying explicit in UpdateGuidance!
-        foreach (var (name, exceptionFactory, expectedWord) in new (string, Func<Exception>, string)[]
-        {
-            ("startup-offline", () => new HttpRequestException("Offline at launch."), "offline"),
-            ("startup-ratelimited", () => new ReleaseFeedException(ReleaseCheckStatus.RateLimited,
-                "Update checks are rate limited by the release host. Retry later."), "rate limited")
-        })
-        {
-            PrepareSettings(name);
-            var startupQuiet = CreateWindowWithUpdateBoundary(windowType, workspace,
-                readTrust: () => UpdateTrust.Parse(validTrustJson),
-                createFeed: _ => new ControlledReleaseFeed(_ => throw exceptionFactory()),
-                installedVersion: installed);
-            try
-            {
-                startupQuiet.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
-                PumpUntil(() => ((WorkspaceViewModel)((TreeView)startupQuiet.FindName("PeopleList")).DataContext).IsWorkspaceCurrent &&
-                    ((FrameworkElement)startupQuiet.FindName("OpeningPanel")).Visibility == Visibility.Collapsed &&
-                    ((Button)startupQuiet.FindName("CheckForUpdatesButton")).IsEnabled &&
-                    ((TextBlock)startupQuiet.FindName("UpdateGuidance")).Text.Contains(expectedWord, StringComparison.OrdinalIgnoreCase));
-                var guidance = ((TextBlock)startupQuiet.FindName("UpdateGuidance")).Text;
-                if (!guidance.Contains("unknown", StringComparison.OrdinalIgnoreCase) ||
-                    guidance.Contains("up to date", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException($"{name}: UpdateGuidance must stay explicit and never claim up to date: {guidance}");
-                if (((FrameworkElement)startupQuiet.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
-                    throw new InvalidOperationException($"{name}: automatic startup {expectedWord} must NOT open OperationalNotice.");
-            }
-            finally { ClosePublishedCompiledWindow(startupQuiet); }
-        }
-
-        // 5. Startup VerificationFailed (invalid signature) surfaces in warm amber with Settings closed, dismisses cleanly,
-        // re-surfaces on fresh identical failure, surfaces HTTP 500 Failed, and auto-clears on UpToDate!
-        PrepareSettings("verification-and-http-failures");
-        using var attacker = new SignedReleaseFixture();
-        var dynamicFeed = new ControlledReleaseFeed(_ => Task.FromResult(attacker.Sign(attacker.Manifest("9999.0.0"))));
-        var verifyWindow = CreateWindowWithUpdateBoundary(windowType, workspace,
-            readTrust: () => UpdateTrust.Parse(validTrustJson),
-            createFeed: _ => dynamicFeed,
-            installedVersion: installed);
-        try
-        {
-            verifyWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
-            PumpUntil(() => ((WorkspaceViewModel)((TreeView)verifyWindow.FindName("PeopleList")).DataContext).IsWorkspaceCurrent &&
-                ((FrameworkElement)verifyWindow.FindName("OpeningPanel")).Visibility == Visibility.Collapsed &&
-                ((Button)verifyWindow.FindName("CheckForUpdatesButton")).IsEnabled &&
-                ((TextBlock)verifyWindow.FindName("UpdateGuidance")).Text.Contains("project signature is invalid", StringComparison.Ordinal));
-            if (((FrameworkElement)verifyWindow.FindName("SettingsPanel")).Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("SettingsPanel must stay closed after automatic Workspace reopen.");
-            AssertUnifiedNoticeState(verifyWindow, "startup-verification-failed",
-                UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: false,
-                "project signature is invalid");
-
-            // Dismiss hides OperationalNotice while UpdateGuidance remains explicit; fresh identical check re-surfaces!
-            ((Button)verifyWindow.FindName("DismissNoticeButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            if (((FrameworkElement)verifyWindow.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Dismissing VerificationFailed must collapse OperationalNotice.");
-            if (!((TextBlock)verifyWindow.FindName("UpdateGuidance")).Text.Contains("project signature is invalid", StringComparison.Ordinal))
-                throw new InvalidOperationException("Dismissing OperationalNotice must not clear UpdateGuidance.");
-
-            ((Button)verifyWindow.FindName("CheckForUpdatesButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            PumpUntil(() => ((Button)verifyWindow.FindName("CheckForUpdatesButton")).IsEnabled &&
-                ((FrameworkElement)verifyWindow.FindName("OperationalNotice")).Visibility == Visibility.Visible);
-            AssertUnifiedNoticeState(verifyWindow, "manual-verification-failed-resurfaced",
-                UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: false,
-                "project signature is invalid");
-
-            // Unexpected HTTP 500 (ReleaseCheckStatus.Failed) surfaces in warm amber; multiline error exposes collapsed Details!
-            dynamicFeed.Handler = _ => throw new ReleaseFeedException(ReleaseCheckStatus.Failed,
-                "Update feed returned HTTP 500. Retry later.\nDiagnostic detail: gateway timeout trace.");
-            ((Button)verifyWindow.FindName("CheckForUpdatesButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            PumpUntil(() => ((Button)verifyWindow.FindName("CheckForUpdatesButton")).IsEnabled &&
-                ((TextBlock)verifyWindow.FindName("NoticeSummary")).Text.Contains("HTTP 500", StringComparison.Ordinal));
-            AssertUnifiedNoticeState(verifyWindow, "http-500-failed",
-                UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: true, "HTTP 500");
-            if (((TextBlock)verifyWindow.FindName("NoticeSummary")).Text.Contains('\n') ||
-                !((TextBlock)verifyWindow.FindName("NoticeExtraDetails")).Text.Contains("gateway timeout trace", StringComparison.Ordinal))
-                throw new InvalidOperationException("Multiline update error must keep NoticeSummary single-line and place full detail inside OperationalDetails.");
-
-            // Subsequent UpToDate check auto-clears prior update failure!
-            dynamicFeed.Handler = _ => Task.FromResult(fixture.Sign(fixture.Manifest("1.0.0")));
-            ((Button)verifyWindow.FindName("CheckForUpdatesButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            PumpUntil(() => ((Button)verifyWindow.FindName("CheckForUpdatesButton")).IsEnabled &&
-                ((TextBlock)verifyWindow.FindName("UpdateGuidance")).Text.Contains("up to date", StringComparison.Ordinal));
-            if (((FrameworkElement)verifyWindow.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Subsequent UpToDate check must auto-clear prior update failure from OperationalNotice.");
-        }
-        finally { ClosePublishedCompiledWindow(verifyWindow); }
-
-        // 6. Active update install progress (soft blue, non-dismissible) & install failures (DownloadFailed, VerificationFailed, LocalWorkBlocked, InstallFailed)!
-        PrepareSettings("install-progress-and-failures", checkOnStartup: false);
-        fixture.Package = ControlledFullPackage("9999.0.0");
-        var installFeed = new ControlledReleaseFeed(_ => Task.FromResult(fixture.Sign(fixture.Manifest("9999.0.0"))));
-        var downloadEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var downloadGate = new TaskCompletionSource<Stream>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var transport = new ControlledPackageTransport(async (_, ct) =>
-        {
-            downloadEntered.TrySetResult();
-            return await downloadGate.Task.WaitAsync(ct);
-        });
-        var restart = new ControlledUpdateRestart((_, _, _) =>
-            throw new IOException("Controlled install failure."));
-        var installWindow = CreateWindowWithUpdateBoundary(windowType, workspace,
-            readTrust: () => UpdateTrust.Parse(validTrustJson),
-            createFeed: _ => installFeed,
-            transport: transport,
-            restart: restart,
-            installedVersion: installed);
-        T Ctrl<T>(string name) where T : FrameworkElement => (T)installWindow.FindName(name);
-        void ClickBtn(string name) => Ctrl<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        try
-        {
-            installWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
-            PumpUntil(() => ((WorkspaceViewModel)Ctrl<TreeView>("PeopleList").DataContext).IsWorkspaceCurrent &&
-                Ctrl<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
-                Ctrl<TextBlock>("WorkflowActivity").Text == "Ready");
-            if (Ctrl<FrameworkElement>("SettingsPanel").Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("SettingsPanel must be closed.");
-
-            // Downloading -> soft blue, non-dismissible, even with Settings closed!
-            ClickBtn("CheckForUpdatesButton");
-            PumpUntil(() => downloadEntered.Task.IsCompleted &&
-                Ctrl<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible);
-            AssertUnifiedNoticeState(installWindow, "install-downloading-soft-blue",
-                UnifiedBlueBackground, UnifiedBlueBorder, expectDismiss: false, expectDetails: false,
-                "Downloading project-authorized update");
-
-            // DownloadFailed -> switches from soft blue to warm amber, dismissible!
-            downloadGate.SetException(new HttpRequestException("Simulated dropped package connection."));
-            PumpUntil(() => Ctrl<Button>("CheckForUpdatesButton").IsEnabled &&
-                Ctrl<TextBlock>("NoticeSummary").Text.Contains("DownloadFailed", StringComparison.Ordinal));
-            AssertUnifiedNoticeState(installWindow, "install-download-failed",
-                UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: false,
-                "DownloadFailed");
-
-            // Dismiss & re-surface on fresh identical DownloadFailed!
-            ClickBtn("DismissNoticeButton");
-            if (Ctrl<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Dismissing DownloadFailed must collapse OperationalNotice.");
-            transport.Handler = (_, _) => Task.FromException<Stream>(new HttpRequestException("Simulated dropped package connection."));
-            ClickBtn("CheckForUpdatesButton");
-            PumpUntil(() => Ctrl<Button>("CheckForUpdatesButton").IsEnabled &&
-                Ctrl<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible);
-            AssertUnifiedNoticeState(installWindow, "install-download-failed-resurfaced",
-                UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: false,
-                "DownloadFailed");
-
-            // Package VerificationFailed (mismatched package bytes) -> warm amber, dismissible!
-            transport.Handler = (_, _) => Task.FromResult<Stream>(new MemoryStream("tampered bytes"u8.ToArray()));
-            ClickBtn("CheckForUpdatesButton");
-            PumpUntil(() => Ctrl<Button>("CheckForUpdatesButton").IsEnabled &&
-                Ctrl<TextBlock>("NoticeSummary").Text.Contains("VerificationFailed", StringComparison.Ordinal));
-            AssertUnifiedNoticeState(installWindow, "install-package-verification-failed",
-                UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: false,
-                "VerificationFailed");
-
-            // LocalWorkBlocked (unsubmitted Preferred-name draft with Settings closed) -> warm amber, dismissible!
-            transport.Handler = (_, _) => Task.FromResult<Stream>(new MemoryStream(fixture.Package));
-            ClickBtn("EditPreferredNameButton");
-            Ctrl<TextBox>("PreferredName").Text = "Blocking update draft";
-            ClickBtn("CheckForUpdatesButton");
-            PumpUntil(() => Ctrl<Button>("CheckForUpdatesButton").IsEnabled &&
-                Ctrl<TextBlock>("NoticeSummary").Text.Contains("Automatic update paused", StringComparison.Ordinal));
-            AssertUnifiedNoticeState(installWindow, "install-local-work-blocked",
-                UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: false,
-                "Automatic update paused");
-            ClickBtn("CancelPreferredNameButton");
-
-            // WaitingForLocalWork (while restart holds) -> soft blue non-dismissible, then InstallFailed -> warm amber dismissible!
-            var restartEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var restartGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            restart.Handler = (_, _, _) =>
-            {
-                restartEntered.TrySetResult();
-                restartGate.Task.GetAwaiter().GetResult();
-                throw new IOException("Controlled install failure.");
-            };
-            ClickBtn("CheckForUpdatesButton");
-            PumpUntil(() => restartEntered.Task.IsCompleted &&
-                Ctrl<TextBlock>("NoticeSummary").Text.Contains("Waiting for pending local saves", StringComparison.Ordinal));
-            AssertUnifiedNoticeState(installWindow, "install-waiting-for-local-work-soft-blue",
-                UnifiedBlueBackground, UnifiedBlueBorder, expectDismiss: false, expectDetails: false,
-                "Waiting for pending local saves");
-            restartGate.SetResult();
-            PumpUntil(() => Ctrl<Button>("CheckForUpdatesButton").IsEnabled &&
-                Ctrl<TextBlock>("NoticeSummary").Text.Contains("InstallFailed", StringComparison.Ordinal));
-            AssertUnifiedNoticeState(installWindow, "install-failed-amber",
-                UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: false,
-                "InstallFailed");
-
-            // Subsequent UpToDate check clears InstallFailed!
-            installFeed.Handler = _ => Task.FromResult(fixture.Sign(fixture.Manifest("1.0.0")));
-            ClickBtn("CheckForUpdatesButton");
-            PumpUntil(() => Ctrl<Button>("CheckForUpdatesButton").IsEnabled &&
-                Ctrl<TextBlock>("UpdateGuidance").Text.Contains("up to date", StringComparison.Ordinal));
-            if (Ctrl<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Subsequent UpToDate check must clear prior InstallFailed notice.");
-        }
-        finally
-        {
-            downloadGate.TrySetCanceled();
-            ClosePublishedCompiledWindow(installWindow);
-        }
-
-        // 7. Failed update restart recovery (unconfirmed old-version journal -> warm amber, dismissible) vs confirmed restart (quiet)!
-        var unconfirmedDir = PrepareSettings("unconfirmed-restart", rememberWorkspace: false, checkOnStartup: false);
+        // 1. Failed update restart recovery (unconfirmed old-version journal -> warm amber, dismissible) while UpdateGuidance remains explicit!
+        var unconfirmedDir = PrepareSettings("unconfirmed-restart");
         File.WriteAllText(Path.Combine(unconfirmedDir, "update-attempt.json"), JsonSerializer.Serialize(new
         {
             Version = "9999.0.0",
@@ -793,10 +456,9 @@ internal static partial class Program
             Failed = false,
             Message = "Pending restart"
         }));
-        var unconfirmedWindow = CreateWindowWithUpdateBoundary(windowType, workspace,
-            readTrust: () => UpdateTrust.Parse(validTrustJson),
-            createFeed: _ => new ControlledReleaseFeed(_ => Task.FromResult(fixture.Sign(fixture.Manifest("1.0.0")))),
-            installedVersion: installed);
+        var unconfirmedWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
         try
         {
             unconfirmedWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
@@ -813,27 +475,25 @@ internal static partial class Program
         }
         finally { ClosePublishedCompiledWindow(unconfirmedWindow); }
 
-        // updateRecoveryError (invalid non-independent workspace in pending update receipt) -> warm amber, dismissible!
-        var recoveryErrDir = PrepareSettings("recovery-error", rememberWorkspace: false, checkOnStartup: false);
+        // 2. updateRecoveryError (invalid non-independent workspace in pending update receipt) -> warm amber, dismissible!
+        var recoveryErrDir = PrepareSettings("recovery-error");
         var insideApp = Path.Combine(AppContext.BaseDirectory, "non-independent-workspace");
         File.WriteAllText(Path.Combine(recoveryErrDir, "update-attempt.json"), JsonSerializer.Serialize(new
         {
-            Version = "1.0.0",
+            Version = installedVersion,
             Workspace = insideApp,
             Pending = true,
             Failed = false,
             Message = "Pending restart"
         }));
-        var recoveryErrWindow = CreateWindowWithUpdateBoundary(windowType, workspace,
-            readTrust: () => UpdateTrust.Parse(validTrustJson),
-            createFeed: _ => new ControlledReleaseFeed(_ => Task.FromResult(fixture.Sign(fixture.Manifest("1.0.0")))),
-            installedVersion: installed);
+        var recoveryErrWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
         try
         {
             recoveryErrWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
             PumpUntil(() => ((FrameworkElement)recoveryErrWindow.FindName("OpeningPanel")).Visibility == Visibility.Collapsed &&
                 ((TextBlock)recoveryErrWindow.FindName("UpdateGuidance")).Text.Contains("Update restart/Workspace recovery failed", StringComparison.Ordinal));
-            // Close Settings if open so we verify recoveryError surfaces clearly without duplicating failed opening!
             if (((FrameworkElement)recoveryErrWindow.FindName("SettingsPanel")).Visibility == Visibility.Visible)
                 ((Button)recoveryErrWindow.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             if (((FrameworkElement)recoveryErrWindow.FindName("OperationalNotice")).Visibility != Visibility.Visible ||
@@ -842,26 +502,25 @@ internal static partial class Program
         }
         finally { ClosePublishedCompiledWindow(recoveryErrWindow); }
 
-        // Confirmed update restart (running version >= target version, workspace reopened) -> explicit in UpdateGuidance, OperationalNotice Collapsed!
-        var confirmedDir = PrepareSettings("confirmed-restart", rememberWorkspace: false, checkOnStartup: false);
+        // 3. Confirmed update restart (running version >= target version, workspace reopened) -> explicit in UpdateGuidance, OperationalNotice Collapsed!
+        var confirmedDir = PrepareSettings("confirmed-restart");
         File.WriteAllText(Path.Combine(confirmedDir, "update-attempt.json"), JsonSerializer.Serialize(new
         {
-            Version = "1.0.0",
+            Version = installedVersion,
             Workspace = workspace,
             Pending = true,
             Failed = false,
             Message = "Pending restart"
         }));
-        var confirmedWindow = CreateWindowWithUpdateBoundary(windowType, workspace,
-            readTrust: () => UpdateTrust.Parse(validTrustJson),
-            createFeed: _ => new ControlledReleaseFeed(_ => Task.FromResult(fixture.Sign(fixture.Manifest("1.0.0")))),
-            installedVersion: installed);
+        var confirmedWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
         try
         {
             confirmedWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
             PumpUntil(() => ((WorkspaceViewModel)((TreeView)confirmedWindow.FindName("PeopleList")).DataContext).IsWorkspaceCurrent &&
                 ((FrameworkElement)confirmedWindow.FindName("OpeningPanel")).Visibility == Visibility.Collapsed &&
-                ((TextBlock)confirmedWindow.FindName("UpdateGuidance")).Text.Contains("installation confirmed by running version 1.0.0", StringComparison.Ordinal));
+                ((TextBlock)confirmedWindow.FindName("UpdateGuidance")).Text.Contains($"installation confirmed by running version {installedVersion}", StringComparison.Ordinal));
             if (((FrameworkElement)confirmedWindow.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("Confirmed update restart must stay in UpdateGuidance without opening OperationalNotice.");
         }
