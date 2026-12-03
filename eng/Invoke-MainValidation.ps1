@@ -260,6 +260,100 @@ function Seal-CompletedClaimObservationBeforeReap {
     }
 }
 
+function Restore-MissedMainCiAdmissions {
+    param(
+        [Parameter(Mandatory)][Collections.IDictionary]$History,
+        [Parameter(Mandatory)][string]$ControllerSha
+    )
+    $reconciled = [Collections.Generic.List[object]]::new()
+    $errors = [Collections.Generic.List[string]]::new()
+    if (!$History.Contains('mainRevision') -or !$History.mainRevision) {
+        return [ordered]@{ enqueued = @(); errors = @() }
+    }
+    $ciRunsResp = $null
+    try {
+        $ciRunsResp = & $readApi "repos/$FilesystemHealthRepository/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=20" $false
+    } catch {
+        $errors.Add("Unable to inspect recent successful main CI runs for missed admissions: $($_.Exception.Message)")
+        return [ordered]@{ enqueued = @(); errors = @($errors) }
+    }
+    $ciRuns = if ($ciRunsResp -and $ciRunsResp.Contains('workflow_runs')) { @($ciRunsResp.workflow_runs) } else { @() }
+    if ($ciRuns.Count -eq 0) {
+        return [ordered]@{ enqueued = @(); errors = @() }
+    }
+    $firstParentList = @(& git "--git-dir=$($History.directory)" rev-list --first-parent $History.mainRevision 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $firstParentList.Count -eq 0) {
+        return [ordered]@{ enqueued = @(); errors = @() }
+    }
+    $orderIndex = @{}
+    for ($i = 0; $i -lt $firstParentList.Count; $i++) {
+        $sha = $firstParentList[$i].Trim()
+        if ($sha) { $orderIndex[$sha] = $i }
+    }
+    $alreadyHandled = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($rec in $History.records) {
+        if (!$rec.Contains('recordType') -or !$rec.Contains('revision') -or !$rec.revision) { continue }
+        $rt = [string]$rec.recordType
+        if (($rt -ceq 'main-validation-queue-enqueue' -and $rec.entryKind -ceq 'main-push') -or
+            $rt -ceq 'main-qualification' -or
+            ($rt -ceq 'performance-cohort' -and $rec.schemaVersion -eq 2) -or
+            $rt -ceq 'cohort-observation') {
+            $null = $alreadyHandled.Add([string]$rec.revision)
+        }
+    }
+    $latestBySha = @{}
+    foreach ($cr in $ciRuns) {
+        if (!$cr -or !$cr.Contains('head_sha') -or !$cr.Contains('id')) { continue }
+        if ($cr.event -cne 'push' -or $cr.head_branch -cne 'main' -or
+            $cr.status -cne 'completed' -or $cr.conclusion -cne 'success' -or
+            !$cr.Contains('head_repository') -or $cr.head_repository.full_name -cne $FilesystemHealthRepository) {
+            continue
+        }
+        $sha = [string]$cr.head_sha
+        if (!$orderIndex.ContainsKey($sha) -or $alreadyHandled.Contains($sha)) { continue }
+        if (!$latestBySha.ContainsKey($sha) -or [long]$cr.id -gt [long]$latestBySha[$sha].id) {
+            $latestBySha[$sha] = $cr
+        }
+    }
+    if ($latestBySha.Count -eq 0) {
+        return [ordered]@{ enqueued = @(); errors = @() }
+    }
+    # Order oldest-first in first-parent mainline ancestry (largest distance from main tip first).
+    $orderedCandidates = @($latestBySha.Keys | Sort-Object { -$orderIndex[$_] })
+    foreach ($sha in $orderedCandidates) {
+        $cr = $latestBySha[$sha]
+        $accVer = $null
+        try {
+            $accVer = Get-SourceCiAcceptanceVersion -Revision $sha -GitDirectory $History.directory
+        } catch { continue }
+        if ($accVer -cne 'ci-two-tier-v2') { continue }
+        $ciId = [long]$cr.id
+        $ciAtt = if ($cr.Contains('run_attempt') -and [int]$cr.run_attempt -gt 0) { [int]$cr.run_attempt } else { 1 }
+        try {
+            $lciArgs = Get-LowerTierCheckArgs $sha $ciId $ciAtt "reconcile-ci-$ciId-$ciAtt"
+            $null = Assert-LowerTierCiAcceptance @lciArgs
+            $enq = Add-MainValidationQueueEntry -History $History -EntryKind 'main-push' -Revision $sha `
+                -SourceBranch 'main' -TriggerEvent 'schedule' -TriggerRunId $ValidationRunId -TriggerRunAttempt $ValidationRunAttempt `
+                -CiRunId $ciId -CiRunAttempt $ciAtt -ControllerRevision $ControllerSha `
+                -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
+            if ($enq.enqueued) {
+                $reconciled.Add([ordered]@{ revision = $sha; ciRunId = [string]$ciId; ciRunAttempt = [string]$ciAtt; entryId = $enq.record.entryId })
+            }
+        } catch {
+            $errText = "Scheduled reconciliation failed to re-enqueue eligible main commit $sha (CI $ciId/$ciAtt): $($_.Exception.Message)"
+            $errors.Add($errText)
+            try {
+                $null = Add-MainValidationQueueIncident -History $History -IncidentKind 'admission-failed' -EntryKind 'main-push' `
+                    -Revision $sha -RunId $ValidationRunId -RunAttempt $ValidationRunAttempt -ControllerRevision $ControllerSha `
+                    -Reason $errText -Now $Now
+            } catch {
+                Write-Warning "Failed recording reconciliation admission incident for $($sha): $($_.Exception.Message)"
+            }
+        }
+    }
+    return [ordered]@{ enqueued = @($reconciled); errors = @($errors) }
+}
+
 function Invoke-MainValidationObserve {
     if ($TriggerEvent -ceq 'schedule') {
         $history = Open-MainValidationHistory 'observe-history.git'
@@ -269,6 +363,7 @@ function Invoke-MainValidationObserve {
         $reap = Resolve-MainValidationQueueStaleClaim -History $history -ObserverRunId $ValidationRunId -ObserverRunAttempt $ValidationRunAttempt `
             -ControllerRevision $ctrlSha -ReadApi $readApi `
             -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
+        $reconcile = Restore-MissedMainCiAdmissions -History $history -ControllerSha $ctrlSha
         $dispResult = Invoke-MainValidationDispatchIfRequested -History $history -ControllerSha $ctrlSha -CheckLiveDiagnostic
         $stateAfter = Get-MainValidationQueueState -History $history -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
         $stateAfter | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'queue-status.json') -Encoding utf8NoBOM
@@ -276,6 +371,13 @@ function Invoke-MainValidationObserve {
         if ($sealResult.sealed -and $sealResult.note) { $notes.Add($sealResult.note) }
         if ($reap.reaped) { $notes.Add("Stalled claim #$($reap.release.claimSeq) was reaped visibly.") }
         elseif ($reap.stalled) { $notes.Add("Stalled active claim remains live; slot retained until run is confirmed terminal.") }
+        if ($reconcile.enqueued.Count -gt 0) {
+            $revs = ($reconcile.enqueued | ForEach-Object { $_.revision }) -join ', '
+            $notes.Add("Re-enqueued $($reconcile.enqueued.Count) eligible main commit(s) missed during prior admission: $revs.")
+        }
+        if ($reconcile.errors.Count -gt 0) {
+            $notes.Add("Missed-admission reconciliation warnings: $($reconcile.errors -join '; ')")
+        }
         if ($dispResult -and $dispResult.dispatched) {
             $notes.Add("Dispatched queue-drain for next candidate $($dispResult.targetEntry.revision).")
         }
@@ -339,7 +441,7 @@ function Invoke-MainValidationObserve {
     if ($run['conclusion'] -ceq 'success' -and $runMainClaims.Count -eq 0 -and $run.event -ceq 'workflow_run') {
         $queuedEnq = @($history.records | Where-Object {
             $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-enqueue' -and
-            $_.entryKind -ceq 'main-push' -and $_.triggerEvent -ceq 'workflow_run' -and
+            $_.entryKind -ceq 'main-push' -and $_.triggerEvent -cin @('workflow_run', 'schedule') -and
             $_.triggerRunId -ceq [string]$ValidationRunId -and $_.triggerRunAttempt -ceq [string]$ValidationRunAttempt
         })
         if ($queuedEnq.Count -gt 0) {
@@ -859,10 +961,10 @@ if ($isDiagQualify) {
         $queueClaim = $matchedClaims[0]
         $matchedEnqueues = @($qHist.records | Where-Object {
             $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-enqueue' -and
-            (Get-MainValidationQueuePath $_) -ceq $queueClaim.enqueuePath -and $_.triggerEvent -ceq 'workflow_run'
+            (Get-MainValidationQueuePath $_) -ceq $queueClaim.enqueuePath -and $_.triggerEvent -cin @('workflow_run', 'schedule')
         })
         if ($matchedEnqueues.Count -ne 1) {
-            throw 'Queued authoritative qualification lacks its original workflow_run enqueue record on ci-health-data.'
+            throw 'Queued authoritative qualification lacks its durable trusted-main enqueue record on ci-health-data.'
         }
         $queueEnqueue = $matchedEnqueues[0]
     }

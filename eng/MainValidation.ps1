@@ -1147,14 +1147,14 @@ function Assert-MainQualificationRecord {
     if ($hasQueue) {
         $qMeta = $Record.queue
         $expectedEntryKind = if ($isAuthoritative) { 'main-push' } else { $Record.authority }
-        $expectedEnqueueEvent = if ($isAuthoritative) { 'workflow_run' } elseif ($Record.authority -ceq 'diagnostic-nightly') { 'schedule' } else { 'workflow_dispatch' }
+        $allowedEnqueueEvents = if ($isAuthoritative) { @('workflow_run', 'schedule') } elseif ($Record.authority -ceq 'diagnostic-nightly') { @('schedule') } else { @('workflow_dispatch') }
         if ($qMeta -isnot [Collections.IDictionary] -or
             $qMeta.queueVersion -cne $MainValidationQueueVersion -or
             ($qMeta.claimSeq -isnot [int] -and $qMeta.claimSeq -isnot [long]) -or $qMeta.claimSeq -le 0 -or
             $qMeta.entryKind -cne $expectedEntryKind -or
             $qMeta.entryId -isnot [string] -or $qMeta.entryId -cnotmatch '^[a-z0-9][a-z0-9-]*\z' -or
             $qMeta.enqueuePath -cne "validation-queue/enqueues/$expectedEntryKind/$($qMeta.entryId).json" -or
-            $qMeta.enqueueTriggerEvent -cne $expectedEnqueueEvent -or
+            $qMeta.enqueueTriggerEvent -cnotin $allowedEnqueueEvents -or
             $qMeta.enqueueRunId -isnot [string] -or $qMeta.enqueueRunId -cnotmatch '^[1-9][0-9]*\z' -or
             $qMeta.enqueueRunAttempt -isnot [string] -or $qMeta.enqueueRunAttempt -cnotmatch '^[1-9][0-9]*\z') {
             throw 'Qualification queue provenance is malformed or mismatched to its authority.'
@@ -1478,7 +1478,8 @@ function Assert-SingleMainQualificationInHistory {
             $qc.validationRunId -cne $runId -or $qc.validationRunAttempt -cne $runAttempt -or
             $qc.validationEvent -cne $q.higherTierValidation.event -or
             $qe.entryKind -cne 'main-push' -or $qe.authority -cne 'trusted-main-push' -or
-            $qe.triggerEvent -cne 'workflow_run' -or $qe.revision -cne $rev -or
+            $qe.triggerEvent -cnotin @('workflow_run', 'schedule') -or
+            $qMeta.enqueueTriggerEvent -cne $qe.triggerEvent -or $qe.revision -cne $rev -or
             $qe.ciRunId -cne $q.lowerTierCi.runId -or $qe.ciRunAttempt -cne $q.lowerTierCi.consumingAttempt) {
             throw "Durable qualification for $rev ($runId/$runAttempt) disagrees with its durable main-push queue claim/enqueue."
         }

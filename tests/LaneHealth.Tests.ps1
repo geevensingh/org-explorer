@@ -1221,6 +1221,37 @@ try {
         } $run
     } catch { $staleRehearsalRejected = $true }
     Assert $staleRehearsalRejected 'A stale rehearsal result became fresh acceptance.'
+    # Two-tier rehearsal schema: rehearsalRunId/rehearsalRunAttempt bind the rehearsal run while
+    # verificationRunId/verificationRunAttempt identify the separate upstream diagnostic Main validation run.
+    $twoTierRehearsal = @{
+        outcome = 'success'; revision = $run.head_sha
+        rehearsalRunId = 51; rehearsalRunAttempt = 1
+        verificationRunId = 905; verificationRunAttempt = 1
+        scaleExecutedInRehearsal = $false; authoritative = $false; productionQualified = $false
+        productionPublication = $false; installationExecuted = $false; ephemeralSigningOnly = $true
+        productionTrustIsolation = $true; metadataRenewalVerified = $true
+    }
+    $twoTierRehearsal | ConvertTo-Json | Set-Content (Join-Path $rehearsalDirectory 'result.json')
+    $twoTierObserved = Observe -HistoryRemote $emptyRemote
+    Assert ($twoTierObserved.records[0].validation -ceq 'success' -and $twoTierObserved.summary.Contains('not production publication')) `
+        'Two-tier rehearsal result with rehearsalRunId/rehearsalRunAttempt and distinct upstream verificationRunId was rejected by lane health.'
+    foreach ($badCase in @(
+        @{ field = 'rehearsalRunId'; val = 52; msg = 'wrong rehearsalRunId' },
+        @{ field = 'rehearsalRunAttempt'; val = 2; msg = 'stale rehearsalRunAttempt' },
+        @{ field = 'verificationRunId'; val = 0; msg = 'missing/zero upstream verificationRunId' },
+        @{ field = 'scaleExecutedInRehearsal'; val = $true; msg = 'rehearsal reporting scale execution' }
+    )) {
+        $mut = $twoTierRehearsal.Clone()
+        $mut[$badCase.field] = $badCase.val
+        $mut | ConvertTo-Json | Set-Content (Join-Path $rehearsalDirectory 'result.json')
+        $badRejected = $false
+        try {
+            $null = Get-LifecycleHealthMeasurement @{ lane = 'rehearsal-package'; kind = 'rehearsal' } @{
+                'rehearsal-package' = @{ directory = $rehearsalDirectory; candidate = $run.head_sha }
+            } $run
+        } catch { $badRejected = $true }
+        Assert $badRejected "Two-tier rehearsal accepted $($badCase.msg)."
+    }
     $run.path = '.github/workflows/ci.yml'; $run.event = 'push'; $run.run_attempt = 2; $run.head_sha = 'f' * 40
     $secondCore = Join-Path $evidence 'core-attempt-2'
     Copy-Item -LiteralPath $core -Destination $secondCore -Recurse

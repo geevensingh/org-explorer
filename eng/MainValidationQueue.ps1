@@ -41,11 +41,11 @@ function Assert-MainValidationQueueEnqueue([Collections.IDictionary]$Record, [st
     if ($Record.entryKind -ceq 'main-push') {
         if ($Record.authority -cne 'trusted-main-push' -or
             $Record.sourceBranch -cne 'main' -or
-            $Record.triggerEvent -cne 'workflow_run' -or
+            $Record.triggerEvent -cnotin @('workflow_run', 'schedule') -or
             $Record.ciRunId -isnot [string] -or $Record.ciRunId -cnotmatch '^[1-9][0-9]*\z' -or
             $Record.ciRunAttempt -isnot [string] -or $Record.ciRunAttempt -cnotmatch '^[1-9][0-9]*\z' -or
             $Record.entryId -cne "$($Record.revision)-$($Record.ciRunId)-$($Record.ciRunAttempt)") {
-            throw 'Main-push queue enqueue requires trusted-main-push authority, workflow_run trigger, main branch and exact lower-tier CI identity.'
+            throw 'Main-push queue enqueue requires trusted-main-push authority, workflow_run or schedule trigger, main branch and exact lower-tier CI identity.'
         }
     } else {
         $expectedEvent = if ($Record.entryKind -ceq 'diagnostic-nightly') { 'schedule' } else { 'workflow_dispatch' }

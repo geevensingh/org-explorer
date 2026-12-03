@@ -685,6 +685,10 @@ try {
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs\?status=in_progress(&per_page=100)?$') {
             @{ total_count = @($global:MvQueueE2e.liveRuns).Count; workflow_runs = @($global:MvQueueE2e.liveRuns) } | ConvertTo-Json -Depth 15; return
         }
+        if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/workflows/ci\.yml/runs\?branch=main&event=push&status=success(&per_page=20)?$') {
+            $list = if ($global:MvQueueE2e.ContainsKey('mainCiRuns')) { @($global:MvQueueE2e.mainCiRuns) } else { @() }
+            @{ total_count = $list.Count; workflow_runs = $list } | ConvertTo-Json -Depth 15; return
+        }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs/(?<id>[0-9]+)/attempts/(?<att>[0-9]+)/jobs\?per_page=100$') {
             $k = "$($Matches.id)-$($Matches.att)"
             $jobs = if ($global:MvQueueE2e.ciRuns.ContainsKey($k)) { $global:MvQueueE2e.ciRuns[$k].jobs } else { $global:MvQueueE2e.mvRuns[$k].jobs }
@@ -1343,6 +1347,52 @@ try {
         & git "--git-dir=$remoteReg" merge-base --is-ancestor $sealCommit $relCommit
         Assert ($LASTEXITCODE -eq 0 -and $sealCommit -cne $relCommit) `
             'Immutable observation record was not sealed BEFORE reaping the cancelled claim.'
+
+        # (9) Regression (PRRT_kwDOVlqEMs6_YUic): Scheduled Observe sweep reconciles an eligible main commit whose
+        #     ci.yml push run succeeded but whose initial Main validation admission failed BEFORE Add-MainValidationQueueEntry,
+        #     authenticating its CI, re-enqueueing it, and dispatching queue-drain!
+        $remoteMiss = Join-Path $fixture 'remote-missed-admission.git'
+        Copy-Item -LiteralPath $remote3 -Destination $remoteMiss -Recurse
+        $null = & git "--git-dir=$remoteMiss" update-ref refs/heads/main $revD
+        $null = & git "--git-dir=$remoteMiss" update-ref -d refs/heads/ci-health-data 2>$null
+        $prevRemoteMiss = $global:MvQueueE2e.remote
+        $global:MvQueueE2e.remote = $remoteMiss
+        try {
+            $global:MvQueueE2e.mainCiRuns = @($global:MvQueueE2e.ciRuns['614-1'].run)
+            $global:MvQueueE2e.dispatches.Clear()
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent schedule -ControllerRevision $revD `
+                -ValidationRunId 3199 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-obs-reconcile-missed') `
+                -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteMiss `
+                -DownloadArtifact $q3DownloadById -DispatchNext -DispatchWorkflow $q3Dispatch
+            $global:MvQueueE2e.mainCiRuns = @()
+            $hMissAfter = Open-QueueHistory 's5-miss-after' $remoteMiss
+            $stMissAfter = Get-MainValidationQueueState -History $hMissAfter
+            $reEnqD = @($hMissAfter.records | Where-Object {
+                $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-enqueue' -and
+                $_.entryKind -ceq 'main-push' -and $_.revision -ceq $revD -and $_.ciRunId -ceq '614' -and $_.triggerEvent -ceq 'schedule'
+            })
+            Assert ($reEnqD.Count -eq 1 -and $stMissAfter.mainBacklogDepth -eq 1 -and
+                $stMissAfter.nextEntry.revision -ceq $revD -and
+                $global:MvQueueE2e.dispatches.Count -eq 1 -and
+                $global:MvQueueE2e.dispatches[0].inputs.mode -ceq 'queue-drain') `
+                'Scheduled Observe did not reconcile, re-enqueue, and dispatch an eligible main commit missed during prior admission.'
+            # Idempotency: a second sweep does not duplicate the enqueue or re-fail on already-queued D.
+            $global:MvQueueE2e.mainCiRuns = @($global:MvQueueE2e.ciRuns['614-1'].run)
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent schedule -ControllerRevision $revD `
+                -ValidationRunId 3200 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-obs-reconcile-idem') `
+                -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteMiss `
+                -DownloadArtifact $q3DownloadById
+            $global:MvQueueE2e.mainCiRuns = @()
+            $hMissIdem = Open-QueueHistory 's5-miss-idem' $remoteMiss
+            $reEnqD2 = @($hMissIdem.records | Where-Object {
+                $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-enqueue' -and
+                $_.entryKind -ceq 'main-push' -and $_.revision -ceq $revD
+            })
+            Assert ($reEnqD2.Count -eq 1) 'Repeated scheduled Observe created duplicate enqueues for an already reconciled main commit.'
+        } finally {
+            $global:MvQueueE2e.mainCiRuns = @()
+            $global:MvQueueE2e.remote = $prevRemoteMiss
+        }
 
         # Also test cancelled queued main-push claim with NO timing-plan yet -> seals immutable cohort-observation BEFORE reaping!
         $fC3 = New-QueueCiFixture -Revision $revC -CiRunId 615 -CiAttempt 1

@@ -546,14 +546,32 @@ function Get-LifecycleHealthMeasurement($Descriptor, $Evidence, $Run) {
         $diagnostics += @($result.os.coverageLimit, $result.trustLimitations,
             'Installer process seconds exclude outer restore, packaging and post/upload. Hosted Server success is not Windows publisher or Windows 11 client certification.')
     } else {
-        if ($result.revision -cne $Evidence[$Descriptor.lane].candidate -or
-            $result.verificationRunId -ne $Run.id -or $result.runAttempt -cne [string]$Run.run_attempt -or
-            $result.productionPublication -isnot [bool] -or $result.productionPublication -or
-            $result.installationExecuted -isnot [bool] -or $result.installationExecuted -or
-            $result.ephemeralSigningOnly -isnot [bool] -or !$result.ephemeralSigningOnly -or
-            $result.productionTrustIsolation -isnot [bool] -or !$result.productionTrustIsolation -or
-            $result.metadataRenewalVerified -isnot [bool] -or !$result.metadataRenewalVerified -or
-            $result.outcome -cne 'success') { throw 'Incomplete or unbound release rehearsal result.' }
+        $hasRehearsalIdentity = $result.ContainsKey('rehearsalRunId') -or $result.ContainsKey('rehearsalRunAttempt')
+        if ($hasRehearsalIdentity) {
+            if ($result.revision -cne $Evidence[$Descriptor.lane].candidate -or
+                !$result.ContainsKey('rehearsalRunId') -or [string]$result.rehearsalRunId -cne [string]$Run.id -or
+                !$result.ContainsKey('rehearsalRunAttempt') -or [string]$result.rehearsalRunAttempt -cne [string]$Run.run_attempt -or
+                !$result.ContainsKey('verificationRunId') -or [string]$result.verificationRunId -cnotmatch '^[1-9][0-9]*\z' -or
+                !$result.ContainsKey('verificationRunAttempt') -or [string]$result.verificationRunAttempt -cnotmatch '^[1-9][0-9]*\z' -or
+                ($result.ContainsKey('scaleExecutedInRehearsal') -and ($result.scaleExecutedInRehearsal -isnot [bool] -or $result.scaleExecutedInRehearsal)) -or
+                ($result.ContainsKey('authoritative') -and ($result.authoritative -isnot [bool] -or $result.authoritative)) -or
+                ($result.ContainsKey('productionQualified') -and ($result.productionQualified -isnot [bool] -or $result.productionQualified)) -or
+                $result.productionPublication -isnot [bool] -or $result.productionPublication -or
+                $result.installationExecuted -isnot [bool] -or $result.installationExecuted -or
+                $result.ephemeralSigningOnly -isnot [bool] -or !$result.ephemeralSigningOnly -or
+                $result.productionTrustIsolation -isnot [bool] -or !$result.productionTrustIsolation -or
+                $result.metadataRenewalVerified -isnot [bool] -or !$result.metadataRenewalVerified -or
+                $result.outcome -cne 'success') { throw 'Incomplete or unbound release rehearsal result.' }
+        } else {
+            if ($result.revision -cne $Evidence[$Descriptor.lane].candidate -or
+                $result.verificationRunId -ne $Run.id -or $result.runAttempt -cne [string]$Run.run_attempt -or
+                $result.productionPublication -isnot [bool] -or $result.productionPublication -or
+                $result.installationExecuted -isnot [bool] -or $result.installationExecuted -or
+                $result.ephemeralSigningOnly -isnot [bool] -or !$result.ephemeralSigningOnly -or
+                $result.productionTrustIsolation -isnot [bool] -or !$result.productionTrustIsolation -or
+                $result.metadataRenewalVerified -isnot [bool] -or !$result.metadataRenewalVerified -or
+                $result.outcome -cne 'success') { throw 'Incomplete or unbound release rehearsal result.' }
+        }
         $validation = 'success'
         $diagnostics += 'Rehearsal verifies reported ephemeral packaging/metadata renewal, not production publication, production signing-key provisioning or installer execution.'
     }
