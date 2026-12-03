@@ -237,6 +237,146 @@ public sealed class BoundedProcessRunnerTests
     }
 
     [Fact]
+    [Trait("Category", "Runner")]
+    public void Run_default_admission_gate_admits_child_and_clears_gate_variable_before_spawning_descendants()
+    {
+        var runtimeConfig = Path.ChangeExtension(typeof(BoundedProcessRunnerTests).Assembly.Location, ".runtimeconfig.json");
+        var items = new[]
+        {
+            new BoundedProcessRunner.WorkItem(
+                "gated-child",
+                () => AdmissionFixtureStart("spawn-descendant", runtimeConfig),
+                TimeSpan.FromSeconds(15))
+        };
+
+        var results = BoundedProcessRunner.Run(items, maxParallelism: 1);
+
+        var result = Assert.Single(results);
+        Assert.True(result.ExitCode == 0,
+            $"exit={result.ExitCode}; timedOut={result.TimedOut}; stdout={result.StandardOutput}; stderr={result.StandardError}");
+        Assert.False(result.TimedOut);
+        Assert.Null(result.Failure);
+        Assert.Contains("ADMISSION-OK gateBefore=present;gateAfter=cleared", result.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("DESCENDANT-GATE=cleared", result.StandardOutput, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void WaitForAdmissionGateIfPresent_blocks_child_until_gate_is_signaled()
+    {
+        var runtimeConfig = Path.ChangeExtension(typeof(BoundedProcessRunnerTests).Assembly.Location, ".runtimeconfig.json");
+        var gateName = @"Local\OrgExplorer-admission-block-" + Guid.NewGuid().ToString("N");
+        using var gate = new EventWaitHandle(false, EventResetMode.AutoReset, gateName);
+        var start = AdmissionFixtureStart("wait-only", runtimeConfig);
+        start.UseShellExecute = false;
+        start.CreateNoWindow = true;
+        start.RedirectStandardOutput = true;
+        start.RedirectStandardError = true;
+        start.Environment[BoundedProcessRunner.AdmissionGateVariable] = gateName;
+
+        using var process = Process.Start(start)!;
+        try
+        {
+            Assert.False(process.WaitForExit(350), "Child process did not block on the unsignaled admission gate.");
+            gate.Set();
+            Assert.True(process.WaitForExit(10000), "Child process did not resume after signaling the admission gate.");
+            Assert.Equal(0, process.ExitCode);
+            Assert.Contains("ADMISSION-OK gateBefore=present;gateAfter=cleared",
+                process.StandardOutput.ReadToEnd(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (!process.HasExited) { process.Kill(true); process.WaitForExit(5000); }
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public async Task Run_default_admission_gate_terminates_admitted_descendants_on_timeout()
+    {
+        var root = Path.GetFullPath(Path.Combine(".test-workspaces", "bounded-gated-timeout-" + Guid.NewGuid().ToString("N")));
+        var installation = Path.Combine(root, "Application");
+        var childPid = Path.Combine(root, "cleanup.pid");
+        var token = Guid.NewGuid().ToString("N");
+        var startedName = @"Local\OrgExplorer-gated-to-started-" + token;
+        var releaseName = @"Local\OrgExplorer-gated-to-release-" + token;
+        using var started = new EventWaitHandle(false, EventResetMode.ManualReset, startedName);
+        using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName);
+        Directory.CreateDirectory(Path.Combine(installation, "current"));
+        File.WriteAllText(Path.Combine(installation, "current", "app.txt"), "Fictitious file");
+        var runtimeConfig = Path.ChangeExtension(typeof(BoundedProcessRunnerTests).Assembly.Location, ".runtimeconfig.json");
+
+        Process? grandchild = null;
+        try
+        {
+            var items = new[]
+            {
+                new BoundedProcessRunner.WorkItem(
+                    "gated-timed-out-tree",
+                    () => AdmissionFixtureStart("spawn-held-descendant", runtimeConfig,
+                        installation, startedName, releaseName, childPid),
+                    TimeSpan.FromSeconds(2))
+            };
+
+            var run = Task.Factory.StartNew(
+                () => BoundedProcessRunner.Run(items, maxParallelism: 1),
+                TaskCreationOptions.LongRunning);
+
+            Assert.True(started.WaitOne(TimeSpan.FromSeconds(5)), "Admitted descendant process did not start.");
+            grandchild = Process.GetProcessById(int.Parse(File.ReadAllText(childPid)));
+            _ = grandchild.Handle;
+
+            var results = await run.WaitAsync(TimeSpan.FromSeconds(10));
+            var timedOut = Assert.Single(results);
+            Assert.True(timedOut.TimedOut);
+            Assert.IsType<TimeoutException>(timedOut.Failure);
+            Assert.True(grandchild.WaitForExit(5000), "Timed-out gated job left its admitted descendant running.");
+        }
+        finally
+        {
+            release.Set();
+            if (grandchild is not null)
+            {
+                using (grandchild)
+                {
+                    if (!grandchild.WaitForExit(5000)) { grandchild.Kill(true); grandchild.WaitForExit(5000); }
+                }
+            }
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void DrainOutput_and_ResolveWorkerFailure_fail_on_capture_errors_while_preserving_process_failures()
+    {
+        var (_, faultError) = BoundedProcessRunner.DrainOutput(
+            Task.FromException<string>(new IOException("broken pipe")), "shard-a", "stdout");
+        Assert.IsType<IOException>(faultError);
+
+        var neverCompletes = new TaskCompletionSource<string>();
+        var (_, timeoutError) = BoundedProcessRunner.DrainOutput(
+            neverCompletes.Task, "shard-a", "stderr", TimeSpan.FromMilliseconds(25));
+        Assert.IsType<TimeoutException>(timeoutError);
+
+        // Zero exit code with stdout/stderr capture error must surface as a failure.
+        Assert.Same(faultError, BoundedProcessRunner.ResolveWorkerFailure(
+            "shard-a", TimeSpan.FromSeconds(10), timedOut: false, exitCode: 0, faultError, null));
+        Assert.Same(timeoutError, BoundedProcessRunner.ResolveWorkerFailure(
+            "shard-a", TimeSpan.FromSeconds(10), timedOut: false, exitCode: 0, null, timeoutError));
+
+        // Process timeout or nonzero exit failure takes precedence over capture errors.
+        var processTimeout = BoundedProcessRunner.ResolveWorkerFailure(
+            "shard-a", TimeSpan.FromSeconds(10), timedOut: true, exitCode: -1, faultError, timeoutError);
+        Assert.IsType<TimeoutException>(processTimeout);
+        Assert.Contains("exceeded its", processTimeout!.Message, StringComparison.Ordinal);
+
+        var nonzeroExit = BoundedProcessRunner.ResolveWorkerFailure(
+            "shard-a", TimeSpan.FromSeconds(10), timedOut: false, exitCode: 7, faultError, timeoutError);
+        Assert.IsType<InvalidOperationException>(nonzeroExit);
+        Assert.Contains("exited with code 7", nonzeroExit!.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void HarnessRuntime_preserves_explicit_parent_context_for_child_shards()
     {
         var records = new List<string>();
@@ -255,6 +395,15 @@ public sealed class BoundedProcessRunnerTests
         using var childEnd = JsonDocument.Parse(records[2]["DIAGNOSTIC: harness-runtime ".Length..]);
         Assert.Equal("compiled-profile-refresh", childEnd.RootElement.GetProperty("context").GetString());
         Assert.Equal("compiled-profile-refresh-shard-profile-core", childEnd.RootElement.GetProperty("parent").GetString());
+    }
+
+    private static ProcessStartInfo AdmissionFixtureStart(string mode, string runtimeConfig, params string[] extraArgs)
+    {
+        var start = new ProcessStartInfo("dotnet");
+        foreach (var argument in new[] { "exec", "--runtimeconfig", runtimeConfig,
+            typeof(DeferredUninstall).Assembly.Location, "admission", mode, runtimeConfig }.Concat(extraArgs))
+            start.ArgumentList.Add(argument);
+        return start;
     }
 
     private static ProcessStartInfo Cmd(string command)

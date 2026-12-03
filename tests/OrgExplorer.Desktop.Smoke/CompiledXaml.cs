@@ -146,7 +146,7 @@ internal static partial class Program
             parentContext: "compiled-profile-refresh", parentPhase: "compiled-profile-refresh");
     }
 
-    private static int VerifyCompiledXaml(string executable, bool verifyProfileRefresh = false, bool verifyUpdateYield = false,
+    private static int VerifyCompiledXaml(string executable, bool verifyUpdateYield = false,
         bool verifyLegacySaveFeedback = false, bool verifySnapshotAdoption = false, bool verifyExit = false,
         bool verifyExitStartup = false, bool verifyProfileNoteRefresh = false, bool verifyPreferredNameRetention = false,
         bool verifyPreferredSnapshotDeferral = false, bool verifyTreePresentation = false, bool verifyWorkspaceOpening = false,
@@ -159,12 +159,11 @@ internal static partial class Program
             AssertDisplayInterop();
             VerifyProfileCaptureStateNames();
         }
-        if (verifyProfileRefresh) VerifyProfileSubmissionDeadline();
-        if (shardOnly || verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
+        if (shardOnly || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
             verifySnapshotAdoption || verifyExit || verifyExitStartup || verifyPreferredNameRetention ||
             verifyPreferredSnapshotDeferral || verifyTreePresentation || verifyWorkspaceOpening)
             Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
-        using var heldPublisher = verifyProfileRefresh || profileRefreshShard == "profile-core" ||
+        using var heldPublisher = profileRefreshShard == "profile-core" ||
             verifyProfileNoteRefresh || verifyUpdateYield ? new HeldNotePublisher() : null;
         var assemblyPath = Path.ChangeExtension(executable, ".dll");
         var resolver = new AssemblyDependencyResolver(assemblyPath);
@@ -183,13 +182,13 @@ internal static partial class Program
         {
             var assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(assemblyPath);
             application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            if (shardOnly || verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
+            if (shardOnly || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
                 verifySnapshotAdoption || verifyExit || verifyExitStartup || verifyPreferredNameRetention ||
                 verifyPreferredSnapshotDeferral || verifyTreePresentation || verifyWorkspaceOpening)
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
             var type = assembly.GetType("OrgExplorer.Desktop.MainWindow", throwOnError: true)!;
             Func<Window, string?> chooseFolder = _ => CompiledWorkspaceChoices.Dequeue();
-            if (verifyProfileRefresh || verifyWorkspaceOpening)
+            if (verifyWorkspaceOpening)
                 HarnessRuntime.Run("compiled-workspace-opening", () => VerifyCompiledWorkspaceOpening(type, settings));
             Window? window = null;
             if (runCoreXaml)
@@ -202,16 +201,9 @@ internal static partial class Program
             {
                 RunProfileRefreshShardBody(profileRefreshShard!, executable, type, settings, chooseFolder, window, heldPublisher);
             }
-            if (verifyProfileRefresh)
-            {
-                var reportsWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
-                try { HarnessRuntime.Run("compiled-reporting-structure", () => VerifyReportsVisibility(reportsWindow, settings)); }
-                finally { ClosePublishedCompiledWindow(reportsWindow); }
-            }
-            if (verifyExitStartup || verifyExit || verifyProfileRefresh)
+            if (verifyExitStartup || verifyExit)
                 HarnessRuntime.Run("compiled-exit-host-startup", () => VerifyOwnedExitHostStartup(executable, settings));
-            if (verifyExit || verifyProfileRefresh)
+            if (verifyExit)
             {
                 HarnessRuntime.Run("compiled-workspace-exit", () => VerifyCompiledWorkspaceExit(type, settings));
                 HarnessRuntime.Run("owned-workspace-exit", () => VerifyOwnedExitProcesses(executable, settings));
@@ -221,90 +213,16 @@ internal static partial class Program
                 HarnessRuntime.Run("compiled-automatic-input-scroll", () => VerifyCompiledAutomaticInputScroll(type, settings, chooseFolder));
                 HarnessRuntime.Run("compiled-snapshots", () => VerifySnapshotSynchronization(type, settings, chooseFolder));
             }
-            if (verifyProfileRefresh || verifyLegacySaveFeedback)
+            if (verifyLegacySaveFeedback)
                 HarnessRuntime.Run("compiled-legacy-save-feedback", () => VerifyLegacySaveFeedback(type, settings, chooseFolder));
-            if (verifyProfileRefresh || verifyPreferredNameRetention)
+            if (verifyPreferredNameRetention)
                 HarnessRuntime.Run("compiled-preferred-name-retention", () => VerifyPreferredNameRetention(type, settings, chooseFolder));
-            if (verifyProfileRefresh || verifyTreePresentation)
+            if (verifyTreePresentation)
             {
                 var treeWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
                 try { VerifyTreePresentation(treeWindow, settings); }
                 finally { ClosePublishedCompiledWindow(treeWindow); }
-            }
-            if (verifyProfileRefresh)
-            {
-                HarnessRuntime.Run("compiled-cutover-publication", () =>
-                    VerifyHostedPublicationContract(type, Path.Combine(settings, "cp")));
-                HarnessRuntime.Run("compiled-cutover-note-modes", () =>
-                    VerifyHostedNoteModeContracts(type, Path.Combine(settings, "cm")));
-                HarnessRuntime.Run("compiled-cutover-acknowledgment", () =>
-                    VerifyHostedAcknowledgmentContract(type, Path.Combine(settings, "ca")));
-                HarnessRuntime.Run("compiled-cutover-failure-feedback", () =>
-                    VerifyHostedMutationFeedbackContracts(type, Path.Combine(settings, "cf")));
-                HarnessRuntime.Run("compiled-cutover-incoming", () =>
-                    VerifyHostedIncomingContract(type, Path.Combine(settings, "ci")));
-                HarnessRuntime.Run("compiled-cutover-close-publication", () =>
-                    VerifyHostedClosePublicationContracts(type, Path.Combine(settings, "cc")));
-                HarnessRuntime.Run("compiled-recovered-copy", () =>
-                    VerifyRecoveredCopyContract(type, Path.Combine(settings, "cr")));
-                HarnessRuntime.Run("compiled-independent-note-leave", () =>
-                    VerifyIndependentNoteLeaveContract(type, Path.Combine(settings, "il")));
-                HarnessRuntime.Run("compiled-import-recovery-admission", () =>
-                    VerifyImportRecoveryAdmission(type, Path.Combine(settings, "ir")));
-                HarnessRuntime.Run("compiled-import-apply-observation", () =>
-                    VerifyImportApplyObservation(type, Path.Combine(settings, "ia")));
-                HarnessRuntime.Run("compiled-manager-choice-demand", () =>
-                    VerifyManagerChoiceDemand(type, Path.Combine(settings, "mc")));
-                HarnessRuntime.Run("compiled-ordinary-fixture-state", () =>
-                    VerifyHostedOrdinaryFixtureStateContracts(type, Path.Combine(settings, "os")));
-                HarnessRuntime.Run("compiled-current-search-storage", () =>
-                    VerifyCurrentSearchStorage(type, Path.Combine(settings, "cs")));
-                HarnessRuntime.Run("compiled-automatic-people-reading", () =>
-                    VerifyAutomaticPeopleReading(type, Path.Combine(settings, "pr")));
-                HarnessRuntime.Run("compiled-note-read-demand", () =>
-                    VerifyNoteReadDemand(type, Path.Combine(settings, "nd")));
-                HarnessRuntime.Run("compiled-actual39-functional", () =>
-                    VerifyActual39FunctionalContracts(type, Path.Combine(settings, "af")));
-                HarnessRuntime.Run("compiled-normal-close-publication-preparation", () =>
-                    VerifyNormalClosePublicationPreparation(type, Path.Combine(settings, "np")));
-                HarnessRuntime.Run("compiled-rich-host-restoration", () =>
-                    VerifyRichHostRestoration(type, Path.Combine(settings, "rh")));
-                HarnessRuntime.Run("compiled-incoming-smoke-publication", () =>
-                    VerifyIncomingSmokePublication(type, Path.Combine(settings, "ip")));
-                HarnessRuntime.Run("compiled-actualc38-note-readiness", () =>
-                    VerifyActualC38NoteReadinessContracts(type, Path.Combine(settings, "cn")));
-                HarnessRuntime.Run("compiled-current1eee-note-contexts", () =>
-                    VerifyCurrent1eeeNoteContracts(type, Path.Combine(settings, "nc")));
-                HarnessRuntime.Run("compiled-copy", () => VerifyProfileCopyControls(type, settings));
-                var unavailableNameWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
-                try { VerifyPreferredNameSnapshotDeferral(unavailableNameWindow, settings); }
-                finally { ClosePublishedCompiledWindow(unavailableNameWindow); }
-                var noteFailureWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
-                try { VerifyRetainedNoteCreationFailure(noteFailureWindow, settings); }
-                finally { ClosePublishedCompiledWindow(noteFailureWindow); }
-                VerifySettingsFocus(window!);
-                HarnessRuntime.Run("compiled-sqlite", () => VerifySqliteCreationNavigation(type, settings, chooseFolder));
-                HarnessRuntime.Run("compiled-snapshots", () => VerifySnapshotSynchronization(type, settings, chooseFolder));
-                // The empty reading probe must not warm the separate cold browsing window.
-                var emptyReadingWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
-                try { VerifyEmptyReadingScroll(emptyReadingWindow, settings); }
-                finally { ClosePublishedCompiledWindow(emptyReadingWindow); }
-                var retainedWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
-                try { VerifyRetainedOverlayGeometry(retainedWindow, settings); }
-                finally { ClosePublishedCompiledWindow(retainedWindow); }
-                var teamNameWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
-                try { VerifyOwnedTeamNameProfile(teamNameWindow, Path.Combine(settings, "team-name-workspace")); }
-                finally { ClosePublishedCompiledWindow(teamNameWindow); }
-                VerifyCompiledAdaptiveImportDisclosure(type, Path.Combine(settings, "adaptive-import"));
-                VerifyProfileSaveRefresh(window!, settings, heldPublisher!);
-                VerifyPeopleSearchRestoration(window!, settings);
-                VerifyCompactSearchActivation(type, Path.Combine(settings, "compact-activation"));
             }
             if (verifyPreferredSnapshotDeferral)
                 VerifyPreferredNameSnapshotDeferral(window!, settings);

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -231,7 +232,6 @@ internal static class BoundedProcessRunner
     {
         var pid = worker.Process.Id;
         var exitCode = -1;
-        string stdout = "", stderr = "";
         Exception? failure = null;
         try
         {
@@ -251,15 +251,10 @@ internal static class BoundedProcessRunner
                 worker.Job.Dispose();
             }
             if (worker.Process.HasExited) exitCode = worker.Process.ExitCode;
-            stdout = Drain(worker.Stdout);
-            stderr = Drain(worker.Stderr);
+            var (stdout, stdoutError) = DrainOutput(worker.Stdout, worker.Item.Name, "stdout");
+            var (stderr, stderrError) = DrainOutput(worker.Stderr, worker.Item.Name, "stderr");
             var finished = Stopwatch.GetTimestamp();
-            if (timedOut)
-                failure = new TimeoutException(
-                    $"Owned child process '{worker.Item.Name}' exceeded its {worker.Item.Timeout.TotalSeconds:F1}s timeout.");
-            else if (exitCode != 0)
-                failure = new InvalidOperationException(
-                    $"Owned child process '{worker.Item.Name}' exited with code {exitCode}.");
+            failure = ResolveWorkerFailure(worker.Item.Name, worker.Item.Timeout, timedOut, exitCode, stdoutError, stderrError);
             var provisional = new WorkResult(worker.Item.Name, pid, exitCode, timedOut,
                 worker.StartedTimestamp, finished, stdout, stderr, failure);
             if (failure is null && worker.Item.Validate is not null)
@@ -290,9 +285,11 @@ internal static class BoundedProcessRunner
                 worker.Process.WaitForExit(5000);
             }
             var exitCode = worker.Process.HasExited ? worker.Process.ExitCode : -1;
+            var (stdout, _) = DrainOutput(worker.Stdout, worker.Item.Name, "stdout");
+            var (stderr, _) = DrainOutput(worker.Stderr, worker.Item.Name, "stderr");
             return new(worker.Item.Name, pid, exitCode, TimedOut: false,
                 worker.StartedTimestamp, Stopwatch.GetTimestamp(),
-                Drain(worker.Stdout), Drain(worker.Stderr),
+                stdout, stderr,
                 new OperationCanceledException($"Owned child process '{worker.Item.Name}' was stopped after another worker failed."));
         }
         finally
@@ -303,10 +300,40 @@ internal static class BoundedProcessRunner
         }
     }
 
-    private static string Drain(Task<string> stream)
+    internal static Exception? ResolveWorkerFailure(string workerName, TimeSpan timeout, bool timedOut, int exitCode,
+        Exception? stdoutError, Exception? stderrError)
     {
-        try { return stream.Wait(5000) ? stream.Result : ""; }
-        catch (Exception) { return ""; }
+        if (timedOut)
+            return new TimeoutException(
+                $"Owned child process '{workerName}' exceeded its {timeout.TotalSeconds:F1}s timeout.");
+        if (exitCode != 0)
+            return new InvalidOperationException(
+                $"Owned child process '{workerName}' exited with code {exitCode}.");
+        return stdoutError ?? stderrError;
+    }
+
+    internal static (string Text, Exception? Error) DrainOutput(Task<string> stream, string workerName,
+        string streamName, TimeSpan? timeout = null)
+    {
+        var limit = timeout ?? TimeSpan.FromSeconds(5);
+        try
+        {
+            if (!stream.Wait(limit))
+                return ("", new TimeoutException(
+                    $"Timed out capturing {streamName} from owned child process '{workerName}' after {limit.TotalSeconds:F1}s."));
+            return (stream.Result, null);
+        }
+        catch (AggregateException error)
+        {
+            var inner = error.Flatten().InnerExceptions.FirstOrDefault() ?? error;
+            return ("", new IOException(
+                $"Failed capturing {streamName} from owned child process '{workerName}': {inner.Message}", inner));
+        }
+        catch (Exception error)
+        {
+            return ("", new IOException(
+                $"Failed capturing {streamName} from owned child process '{workerName}': {error.Message}", error));
+        }
     }
 
     private sealed record ActiveWorker(
