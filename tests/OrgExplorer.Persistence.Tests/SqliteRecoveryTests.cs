@@ -25,10 +25,19 @@ public sealed partial class SqliteWorkspaceTests
             throw new InvalidOperationException("The owned exit-cancellation fixture process did not start.");
         var output = process.StandardOutput.ReadToEndAsync();
         var errors = process.StandardError.ReadToEndAsync();
-        try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)); }
+        try
+        {
+            if (!process.WaitForExit(15_000))
+                throw new TimeoutException($"The owned exit-cancellation fixture process {process.Id} did not signal exit within fifteen seconds.");
+        }
         finally
         {
-            if (!process.HasExited) { process.Kill(true); await process.WaitForExitAsync(); }
+            if (!process.WaitForExit(0))
+            {
+                process.Kill(entireProcessTree: true);
+                Assert.True(process.WaitForExit(5000),
+                    $"The owned exit-cancellation fixture process {process.Id} OS handle did not signal exit within five seconds.");
+            }
         }
         var text = await output;
         Console.WriteLine("EXIT-CANCELLATION-CAUSAL " + text);
@@ -456,6 +465,7 @@ public sealed partial class SqliteWorkspaceTests
         Task<bool>? oldOpening = null;
         byte[]? staleShmIndex = null;
         var processStarted = false;
+        var processKilled = false;
         FileStream? receiptHolder = null;
         FileStream? committedFileHolder = null;
         OwnedShmMapping? shmMapping = null;
@@ -516,7 +526,13 @@ public sealed partial class SqliteWorkspaceTests
                 Console.WriteLine($"SQLITE-CRASH-COMMITTED-FILE-HOLDER writerProcessId={process.Id}; holderProcessId={Environment.ProcessId}; file={retainedCommittedFile}; access=ReadWrite; share=ReadWrite,Delete; noBytesWritten=true");
             }
             process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            processKilled = true;
+            // Wait directly on the OS process handle rather than WaitForExitAsync(), which on Windows can
+            // return as soon as TerminateProcess sets ExitStatus != STILL_ACTIVE while kernel handle/lock teardown is still running.
+            Assert.True(process.WaitForExit(5000),
+                $"The owned crash fixture process {process.Id} OS handle did not signal exit within five seconds.");
+            Assert.True(process.WaitForExit(0),
+                $"The owned crash fixture process {process.Id} OS handle must be signaled before continuing or restoring stale SHM.");
             shmMapping?.AssertHeld();
             if (committedFileHolder is not null) Assert.False(committedFileHolder.SafeFileHandle.IsClosed);
             if (staleShmIndex is not null)
@@ -708,10 +724,12 @@ public sealed partial class SqliteWorkspaceTests
             oldReadBoundary?.Release.Set();
             try
             {
-                if (processStarted && !process.HasExited)
+                if (processStarted)
                 {
-                    process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                    if (!processKilled && !process.WaitForExit(0))
+                        process.Kill(entireProcessTree: true);
+                    Assert.True(process.WaitForExit(5000),
+                        $"The owned crash fixture process {process.Id} OS handle did not signal exit within five seconds.");
                 }
                 if (oldOpening is not null)
                     Assert.True(await oldOpening.WaitAsync(TimeSpan.FromSeconds(5)), oldReader!.Status);
