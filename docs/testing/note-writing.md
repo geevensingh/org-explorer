@@ -58,6 +58,35 @@ boundary and on LocalSave-property/Workspace notifications; dirty debounce and
 unfinished/unknown work are not completed. Both scopes defer real notifications
 until after a successful public flush, including an observer installed only
 after completion, while retaining before-drain/deadline phase evidence.
+If the unchanged five-second drain times out while the original save is still
+active, these fixtures retain their view model/backend and held-call latches
+until that original public invocation returns or faults, rather than letting
+an outer `using` dispose the admitted writer. Genuinely idle fixtures still
+dispose immediately even when the expected semantic observation never signals.
+The original assertion and cleanup timeout remain primary/secondary evidence;
+retained ownership and late worker/disposal/report failures are explicit. Held
+public-save controls keep semantic completion false through the timeout, prove
+no disposal while held, then release that same accepted, refused or faulted call
+and await exactly one disposal. A faulted invocation never becomes semantic
+completion, successful writing or resolution of Stalled/Unknown.
+The held-save control owns its release latch through the same fixture from
+before Workspace setup assertions. A real unavailable-Person setup failure
+proves immediate no-save backend/latch disposal. A second control lets the
+post-release wait expire while the original public invocation remains active,
+proves its latch remains usable, then permits that same worker to return and
+awaits deferred disposal. Neither early cleanup exit nor setup failure transfers
+resource ownership to an outer latch `using`; the original assertion and
+secondary cleanup failures remain distinct.
+Diagnostic output refusal is recorded separately on the original failure and
+in the eventual disposal result; it cannot settle disposal before the backend
+and every owned resource have had their disposal attempt. A controlled
+fixture-local reporter proves that the original public save is still released,
+its latch stays alive while active, and the disposal result reports the output
+failure only after exactly-once disposal. No process-wide output replacement is used.
+The two-scope Stalled/Unknown fixture also owns both events around an unopened
+view model before Workspace/import setup. Real invalid-import setup controls
+in both scopes preserve the setup assertion and dispose the idle backend and
+both events without admitting a save.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,
