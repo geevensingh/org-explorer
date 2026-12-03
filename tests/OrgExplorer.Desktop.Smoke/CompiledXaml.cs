@@ -359,7 +359,7 @@ internal static partial class Program
             }
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("The compiled-XAML check must never show the window or create its native handle.");
-            ClosePublishedCompiledWindow(window);
+            ClosePublishedCompiledWindow(window, awaitClosed: verifyUpdateYield);
             Console.WriteLine("PASS: actual compiled MainWindow BAML and connectors load without showing a window.");
             return 0;
         }
@@ -5720,7 +5720,7 @@ internal static partial class Program
         if (!Observe()) throw new TimeoutException("The no-window profile refresh operation did not complete.");
     }
 
-    private static void ClosePublishedCompiledWindow(Window window)
+    private static void ClosePublishedCompiledWindow(Window window, bool awaitClosed = false)
     {
         var workflow = (WorkspaceViewModel)((TreeView)window.FindName("PeopleList")).DataContext;
         if (workflow.IsWorkspaceCurrent && workflow.CanSafelyClose &&
@@ -5734,6 +5734,37 @@ internal static partial class Program
             if (!publishing.GetAwaiter().GetResult() || !workflow.ExitStatus.CanClose)
                 throw new InvalidOperationException("Ordinary compiled fixture could not publish before normal exit: " + workflow.ExitStatus.Message);
         }
-        window.Close();
+        if (!awaitClosed)
+        {
+            window.Close();
+            return;
+        }
+        var closing = false;
+        var closed = false;
+        CancelEventHandler onClosing = (_, _) => closing = true;
+        EventHandler onClosed = (_, _) => closed = true;
+        window.Closing += onClosing;
+        window.Closed += onClosed;
+        try
+        {
+            window.Close();
+            if (closing && !closed)
+            {
+                if (workflow.CanSafelyClose && (!workflow.Synchronization.Supported || workflow.ExitStatus.CanClose))
+                    PumpUntil(() => closed);
+                else
+                {
+                    if (window.FindName("CancelExitButton") is Button cancel)
+                        cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    workflow.Dispose();
+                }
+            }
+            PumpUntil(() => !workflow.IsSynchronizing);
+        }
+        finally
+        {
+            window.Closing -= onClosing;
+            window.Closed -= onClosed;
+        }
     }
 }

@@ -308,7 +308,7 @@ internal static partial class Program
                 finally
                 {
                     holdFeed.TrySetResult();
-                    ClosePublishedCompiledWindow(quietWindow);
+                    ClosePublishedCompiledWindow(quietWindow, awaitClosed: true);
                 }
             }
 
@@ -332,7 +332,7 @@ internal static partial class Program
                         ((FrameworkElement)rateWindow.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
                         throw new InvalidOperationException("Automatic startup RateLimited must stay explicit in UpdateGuidance and Collapsed in OperationalNotice: " + guidance);
                 }
-                finally { ClosePublishedCompiledWindow(rateWindow); }
+                finally { ClosePublishedCompiledWindow(rateWindow, awaitClosed: true); }
             }
 
             PrepareSettings("startup-offline");
@@ -352,7 +352,7 @@ internal static partial class Program
                     ((FrameworkElement)offlineWindow.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
                     throw new InvalidOperationException("Automatic startup Offline must stay explicit in UpdateGuidance and Collapsed in OperationalNotice: " + guidance);
             }
-            finally { ClosePublishedCompiledWindow(offlineWindow); }
+            finally { ClosePublishedCompiledWindow(offlineWindow, awaitClosed: true); }
 
             // 3. Startup VerificationFailed (attacker signature) & HTTP 500 Failed surface in warm amber dismissible with Settings closed,
             // re-surface on fresh check, and auto-clear on UpToDate.
@@ -402,7 +402,7 @@ internal static partial class Program
                     if (((FrameworkElement)verifyWindow.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
                         throw new InvalidOperationException("Subsequent UpToDate check must auto-clear prior update failure.");
                 }
-                finally { ClosePublishedCompiledWindow(verifyWindow); }
+                finally { ClosePublishedCompiledWindow(verifyWindow, awaitClosed: true); }
             }
 
             // 4. Active install progress (WaitingForLocalWork -> soft blue non-dismissible) and install failures
@@ -490,7 +490,7 @@ internal static partial class Program
                 finally
                 {
                     observer.ClearHold();
-                    ClosePublishedCompiledWindow(installWindow);
+                    ClosePublishedCompiledWindow(installWindow, awaitClosed: true);
                 }
             }
 
