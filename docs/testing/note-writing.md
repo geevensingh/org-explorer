@@ -69,6 +69,14 @@ public-save controls keep semantic completion false through the timeout, prove
 no disposal while held, then release that same accepted, refused or faulted call
 and await exactly one disposal. A faulted invocation never becomes semantic
 completion, successful writing or resolution of Stalled/Unknown.
+The held-save control owns its release latch through the same fixture from
+before Workspace setup assertions. A real unavailable-Person setup failure
+proves immediate no-save backend/latch disposal. A second control lets the
+post-release wait expire while the original public invocation remains active,
+proves its latch remains usable, then permits that same worker to return and
+awaits deferred disposal. Neither early cleanup exit nor setup failure transfers
+resource ownership to an outer latch `using`; the original assertion and
+secondary cleanup failures remain distinct.
 The existing two-scope held-note regression keeps a real SQLite Commit barrier
 and five-second entry deadline. An entry refusal appends
 `NOTE-SAVE-ENTRY-REFUSAL` JSON with monotonic request/admission/exit times,

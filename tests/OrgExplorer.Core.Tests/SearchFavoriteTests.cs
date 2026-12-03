@@ -169,73 +169,133 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
     [InlineData("accepted")]
     [InlineData("refused")]
     [InlineData("faulted")]
-    public async Task Note_save_cleanup_timeout_retains_backend_until_the_actual_admitted_save_returns(string outcome)
+    [InlineData("accepted", "setup")]
+    [InlineData("accepted", "cleanup")]
+    public async Task Note_save_cleanup_timeout_retains_backend_until_the_actual_admitted_save_returns(
+        string outcome, string? failurePoint = null)
     {
         var clock = new NoteFailureClock();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveDisposalBoundary>();
         var boundary = (NoteSaveDisposalBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
-        using var release = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowReturn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var originalWorkerFault = new InvalidOperationException("Controlled fault in the actual original public save invocation.");
         boundary.BeforeSave = () =>
         {
             entered.TrySetResult();
             release.Wait();
+            if (failurePoint == "cleanup")
+            {
+                allowReturn.Task.GetAwaiter().GetResult();
+                Assert.True(release.Wait(TimeSpan.Zero));
+            }
             if (outcome == "faulted") throw originalWorkerFault;
         };
-        var fixture = new NoteSaveFixtureLifetime((WorkspaceViewModel)Open(proxy, clock), boundary);
+        using var fixture = new NoteSaveFixtureLifetime(new WorkspaceViewModel(proxy, timeProvider: clock), boundary, release);
         var app = fixture.App;
-        var note = app.CreatePersonNote("avery@example.com", "Saved title", "Saved writing")!;
-        Assert.True(app.NavigatePerson(note.OwnerEmail));
-        Assert.True(app.OpenOwnedNote(NoteScope.Person, note.Id, editing: true));
-        var (completed, submitted) = ObserveNoteSaveCompletion(app, NoteScope.Person, note.Id);
-        var primary = new InvalidOperationException("Controlled primary assertion while the real public save remains held.");
+        Task? completed = null;
+        var originalAssertion = new InvalidOperationException("Controlled primary assertion while the real public save remains held.");
+        Exception? primary = null;
         var reports = new List<string>();
         Task<bool>? flushing = null;
-        Exception? observed = null, workerFailure = null;
+        Exception? observed = null, workerFailure = null, postReleaseFailure = null;
         bool disposedBeforeRelease = false, completedBeforeRelease = false;
+        bool latchRetainedAfterCleanupExit = false;
+        int activeAfterCleanupExit = 0, disposalsAfterCleanupExit = 0;
         var drain = new Stopwatch();
         try
         {
-            app.UpdateNoteDraft(NoteScope.Person, note.Id, outcome == "accepted" ? "Accepted title" : "", "Exact submitted writing");
-            submitted();
-            flushing = app.FlushNoteDraftsAsync();
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             observed = await Record.ExceptionAsync(async () =>
             {
                 using (fixture)
                 {
-                    try { throw primary; }
+                    try
+                    {
+                        OpenSearchWorkspace(app);
+                        if (failurePoint == "setup") Assert.True(app.NavigatePerson("unavailable@example.com"));
+                        var note = app.CreatePersonNote("avery@example.com", "Saved title", "Saved writing")!;
+                        Assert.True(app.NavigatePerson(note.OwnerEmail));
+                        Assert.True(app.OpenOwnedNote(NoteScope.Person, note.Id, editing: true));
+                        var observation = ObserveNoteSaveCompletion(app, NoteScope.Person, note.Id);
+                        completed = observation.Completed;
+                        app.UpdateNoteDraft(NoteScope.Person, note.Id, outcome == "accepted" ? "Accepted title" : "", "Exact submitted writing");
+                        observation.Submitted();
+                        flushing = app.FlushNoteDraftsAsync();
+                        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        throw originalAssertion;
+                    }
+                    catch (Exception error) { fixture.Primary = primary = error; throw; }
                     finally
                     {
-                        drain.Start();
-                        await DrainNoteSave(fixture, completed, primary, reports.Add);
-                        drain.Stop();
+                        if (completed is not null)
+                        {
+                            drain.Start();
+                            await DrainNoteSave(fixture, completed, primary, reports.Add);
+                            drain.Stop();
+                        }
                     }
                 }
             });
             disposedBeforeRelease = Volatile.Read(ref boundary.Disposals) != 0;
-            completedBeforeRelease = completed.IsCompleted;
+            completedBeforeRelease = completed?.IsCompleted ?? false;
         }
         finally
         {
-            release.Set();
-            if (flushing is not null)
-                workerFailure = await Record.ExceptionAsync(async () => await flushing.WaitAsync(TimeSpan.FromSeconds(5)));
-            fixture.Dispose();
-            await fixture.Disposed.WaitAsync(TimeSpan.FromSeconds(5));
-            if (fixture.DeferredCleanup is { } cleanup) await cleanup.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                if (!fixture.Disposed.IsCompleted) release.Set();
+                if (failurePoint == "cleanup" && flushing is not null)
+                {
+                    postReleaseFailure = await Record.ExceptionAsync(async () => await flushing.WaitAsync(TimeSpan.FromSeconds(5)));
+                    Assert.IsType<TimeoutException>(postReleaseFailure);
+                    primary!.Data["NOTE-SAVE-POST-RELEASE-CLEANUP-FAULT"] = postReleaseFailure;
+                    activeAfterCleanupExit = Volatile.Read(ref boundary.Active);
+                    disposalsAfterCleanupExit = Volatile.Read(ref boundary.Disposals);
+                    latchRetainedAfterCleanupExit = release.Wait(TimeSpan.Zero);
+                }
+            }
+            finally
+            {
+                allowReturn.TrySetResult();
+                if (flushing is not null)
+                    workerFailure = await Record.ExceptionAsync(async () => await flushing.WaitAsync(TimeSpan.FromSeconds(5)));
+                fixture.Dispose();
+                await fixture.Disposed.WaitAsync(TimeSpan.FromSeconds(5));
+                if (fixture.DeferredCleanup is { } cleanup) await cleanup.WaitAsync(TimeSpan.FromSeconds(5));
+            }
         }
         output.WriteLine(JsonSerializer.Serialize(new
         {
-            outcome, disposedBeforeRelease, completedBeforeRelease, boundary.DisposedWhileActive, boundary.Disposals,
+            outcome, failurePoint, disposedBeforeRelease, completedBeforeRelease, boundary.DisposedWhileActive, boundary.Disposals,
             boundary.SaveCalls, boundary.ReturnedAt, boundary.DisposedAt, timestampFrequency = Stopwatch.Frequency,
             boundary.Active, actualSaveReturned = boundary.Returned.Task.IsCompleted, drainMs = drain.Elapsed.TotalMilliseconds,
             workerFailure = workerFailure?.GetType().FullName,
-            boundary = "One actual public VM save held beyond the unchanged5s cleanup deadline; no historical scheduler attribution."
+            postReleaseFailure = postReleaseFailure?.GetType().FullName,
+            activeAfterCleanupExit, disposalsAfterCleanupExit, latchRetainedAfterCleanupExit,
+            boundary = failurePoint == "setup"
+                ? "Actual unavailable-Person setup assertion before any save; immediate backend and latch cleanup."
+                : "One actual public VM save held beyond the unchanged5s cleanup deadline; no historical scheduler attribution."
         }));
+        Assert.NotNull(primary);
         Assert.Same(primary, observed);
+        Assert.Throws<ObjectDisposedException>(() => release.Wait(TimeSpan.Zero));
+        if (failurePoint == "setup")
+        {
+            Assert.IsAssignableFrom<Xunit.Sdk.XunitException>(primary);
+            Assert.True(disposedBeforeRelease);
+            Assert.True(fixture.Disposed.IsCompletedSuccessfully);
+            Assert.Equal(0, boundary.SaveCalls);
+            Assert.Equal(1, boundary.Disposals);
+            Assert.Equal(0, boundary.DisposedWhileActive);
+            Assert.False(boundary.Returned.Task.IsCompleted);
+            Assert.Null(workerFailure);
+            Assert.Empty(reports);
+            Assert.False(primary.Data.Contains("NOTE-SAVE-CLEANUP-FAULT"));
+            return;
+        }
+        Assert.Same(originalAssertion, observed);
         Assert.False(completedBeforeRelease);
         Assert.IsType<TimeoutException>(primary.Data["NOTE-SAVE-CLEANUP-FAULT"]);
         Assert.Contains("NOTE-SAVE-CLEANUP-FAULT", Assert.Single(reports));
@@ -250,9 +310,16 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
         {
             Assert.Same(originalWorkerFault, workerFailure);
             Assert.Same(originalWorkerFault, primary.Data["NOTE-SAVE-TASK-OUTCOME"]);
-            Assert.False(completed.IsCompleted);
+            Assert.False(completed!.IsCompleted);
         }
         else Assert.Null(workerFailure);
+        if (failurePoint == "cleanup")
+        {
+            Assert.Same(postReleaseFailure, primary.Data["NOTE-SAVE-POST-RELEASE-CLEANUP-FAULT"]);
+            Assert.Equal(1, activeAfterCleanupExit);
+            Assert.Equal(0, disposalsAfterCleanupExit);
+            Assert.True(latchRetainedAfterCleanupExit);
+        }
     }
 
     [Theory]
@@ -1787,6 +1854,12 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
     private static IApplicationWorkflow Open(IApplicationWorkflow? workflow = null, TimeProvider? timeProvider = null)
     {
         var app = new WorkspaceViewModel(workflow ?? ApplicationWorkflow.CreateInMemory(), timeProvider: timeProvider);
+        OpenSearchWorkspace(app);
+        return app;
+    }
+
+    private static void OpenSearchWorkspace(WorkspaceViewModel app)
+    {
         Assert.True(app.OpenWorkspace("fictitious-search"));
         Apply(app, """
             {"email":"avery@example.com","displayName":"Avery Directory","preferredName":"Ave Preferred",
@@ -1796,7 +1869,6 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
             {"email":"morgan@example.com","displayName":"Morgan","managerEmail":null},
             {"email":"alex@example.com","displayName":"Alex","managerEmail":null}
             """, 1);
-        return app;
     }
 
     [Theory]
