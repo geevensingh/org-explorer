@@ -59,8 +59,8 @@ internal static partial class Program
                             activityBefore,
                             activityAfter,
                             state.IsVisible("WorkspaceOpening"),
-                            state.Contains("OpeningLocation") ? state["OpeningLocation"].Cached.Name : null,
-                            state.Contains("OpeningStep") ? state["OpeningStep"].Cached.Name : null,
+                            state.IsVisible("OpeningLocation") ? state["OpeningLocation"].Cached.Name : null,
+                            state.IsVisible("OpeningStep") ? state["OpeningStep"].Cached.Name : null,
                             state.IsVisible("OpeningDetails"),
                             state.Contains("OpeningDetails") && state["OpeningDetails"].Cached.IsEnabled &&
                                 openingDetails is not null,

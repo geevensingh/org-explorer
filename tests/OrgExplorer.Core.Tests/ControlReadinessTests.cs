@@ -890,6 +890,27 @@ public sealed class ControlReadinessTests
         Assert.Equal(0, expansions);
     }
 
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Scale_opening_does_not_expand_or_pass_when_location_or_step_is_not_visible(
+        bool locationVisible, bool stepVisible)
+    {
+        var location = Path.GetFullPath(Path.Combine("fixtures", "scale-workspace"));
+        var expansions = 0;
+        Assert.Throws<TimeoutException>(() => ControlReadiness.AwaitPendingScaleOpening(
+            () => new("Opening Workspace...", "Opening Workspace...", true,
+                locationVisible ? location : null,
+                stepVisible ? "Reading and validating saved data" : null,
+                true, true, false, false, null, false),
+            () => expansions++,
+            location,
+            AwaitReady));
+
+        Assert.Equal(0, expansions);
+    }
+
     private static InvalidOperationException MissingControl() => new("Missing actual UI control: CheckForUpdates");
 
     private static void AwaitReady(Func<bool> condition)
