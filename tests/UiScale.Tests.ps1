@@ -222,43 +222,34 @@ public static class $typeName {
     if ($workflow -match '(?m)^\s*concurrency:') {
         throw 'Independent scale verification runs must not serialize or cancel one another on the same ref.'
     }
-    if ($workflow -match '(?m)^  non-ui-performance:') {
-        throw 'scale-verification.yml must not retain un-gated non-ui-performance; full higher-tier validation lives in main-validation.yml.'
+    if ($workflow -match '(?m)^  (non-ui-performance|ui-scale-tail|ui-scale-union):') {
+        throw 'scale-verification.yml must retain only specialized single-worker probes (cleanup-signing-probe, prefix-only/extended prefix); full two-worker tail/union orchestration lives exclusively in rich-cohort-sample.yml via main-validation.yml.'
     }
     $probeGuard = [regex]::Match($workflow, '(?ms)^  probe-guard:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
     if (!$probeGuard -or !$probeGuard.Contains('!inputs.cleanup_signing_probe && !inputs.prefix_only_diagnostic && !inputs.extended_observation') -or
         !$probeGuard.Contains('main-validation.yml')) {
         throw 'scale-verification.yml must fail closed via probe-guard when all specialized probe flags are false, directing callers to main-validation.yml.'
     }
-    foreach ($suite in @(
-        @{ job = 'ui-scale-prefix'; command = 'Run-UiScale.ps1'; artifact = 'diagnostic-ui-scale-prefix-'; gate = 'inputs.prefix_only_diagnostic || inputs.extended_observation' },
-        @{ job = 'ui-scale-tail'; command = 'Run-UiScale.ps1'; artifact = 'diagnostic-ui-scale-tail-'; gate = 'inputs.extended_observation' }
-    )) {
-        $job = [regex]::Match($workflow, "(?ms)^  $($suite.job):\r?`n(?<body>.*?)(?=^  [\w-]+:|\z)").Groups['body'].Value
-        $watchdog = if ($suite.job -eq 'ui-scale-prefix') {
-            'timeout-minutes: 30'
-        } else { 'timeout-minutes: 13' }
-        foreach ($required in @('runs-on: windows-latest', $watchdog, 'SCALE_STARTED_AT=',
-            'TESTED_REVISION=', 'CANDIDATE_REVISION', 'if-no-files-found: error', $suite.artifact, $suite.gate,
-            ($suite.command + ' -ExpectedRevision $env:TESTED_REVISION'))) {
-            if (!$job.Contains($required)) { throw "$($suite.job) is missing $required" }
-        }
-        if ($job -match '(?m)^\s+strategy:' -or
-            ($suite.job -ne 'ui-scale-tail' -and $job -match '(?m)^\s+needs:') -or
-            $job -notmatch 'if:\s*\$\{\{\s*always\(\)\s*\}\}' -or
-            $job -notmatch 'ref: \$\{\{ inputs.revision \|\| github.sha \}\}') {
-            throw 'Separate diagnostic probe jobs must run independently at the explicit candidate with failure artifacts.'
-        }
+    $prefixJob = [regex]::Match($workflow, '(?ms)^  ui-scale-prefix:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+    foreach ($required in @('runs-on: windows-latest', 'timeout-minutes: 30', 'SCALE_STARTED_AT=',
+        'TESTED_REVISION=', 'CANDIDATE_REVISION', 'if-no-files-found: error', 'diagnostic-ui-scale-prefix-',
+        'inputs.prefix_only_diagnostic || inputs.extended_observation', 'Run-UiScale.ps1 -ExpectedRevision $env:TESTED_REVISION')) {
+        if (!$prefixJob.Contains($required)) { throw "ui-scale-prefix is missing $required" }
     }
-    $tail = [regex]::Match($workflow, '(?ms)^  ui-scale-tail:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
-    if (!$tail.Contains('needs: ui-scale-prefix') -or !$tail.Contains('actions/download-artifact@v4') -or
-        !$tail.Contains('-Worker tail -PrefixResultsDirectory .ci-results\ui-scale-prefix')) {
-        throw 'The isolated tail must resume only its current prefix artifact, not rebuild an equivalent seed.'
+    if ($prefixJob -match '(?m)^\s+strategy:' -or $prefixJob -match '(?m)^\s+needs:' -or
+        $prefixJob -notmatch 'if:\s*\$\{\{\s*always\(\)\s*\}\}' -or
+        $prefixJob -notmatch 'ref: \$\{\{ inputs.revision \|\| github.sha \}\}') {
+        throw 'Separate diagnostic prefix probe must run independently at the explicit candidate with failure artifacts.'
     }
-    $union = [regex]::Match($workflow, '(?ms)^  ui-scale-union:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
-    foreach ($required in @('needs: [ui-scale-prefix, ui-scale-tail]', 'inputs.extended_observation', 'always()', 'Assert-UiScaleUnion.ps1',
-        'diagnostic-ui-scale-prefix-', 'diagnostic-ui-scale-tail-', 'diagnostic-ui-scale-')) {
-        if (!$union.Contains($required)) { throw "Diagnostic extended-observation scale union is missing $required" }
+    $richSample = Get-Content "$root\.github\workflows\rich-cohort-sample.yml" -Raw
+    $tail = [regex]::Match($richSample, '(?ms)^  tail:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+    if (!$tail.Contains('needs: prefix') -or !$tail.Contains('actions/download-artifact@v4') -or
+        !$tail.Contains('-Worker tail -PrefixResultsDirectory .ci-results\prefix')) {
+        throw 'The isolated cohort tail in rich-cohort-sample.yml must resume only its current prefix artifact, not rebuild an equivalent seed.'
+    }
+    $union = [regex]::Match($richSample, '(?ms)^  union:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+    foreach ($required in @('needs: [non-ui, prefix, tail]', 'always()', 'Assert-UiScaleUnion.ps1')) {
+        if (!$union.Contains($required)) { throw "Unified rich-cohort-sample.yml scale union is missing $required" }
     }
     $runner = Get-Content "$root\eng\Run-UiScale.ps1" -Raw
     $tokens = $null

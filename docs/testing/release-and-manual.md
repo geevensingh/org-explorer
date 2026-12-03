@@ -108,7 +108,7 @@ every non-authoritative, missing, forged, stale, mismatched, diagnostic, or curr
 failing source.
 
 Scheduled metadata-only renewal (`renewal-plan -> renew-metadata` in `release.yml`,
-evaluated on each scheduled main sweep whenever `needs.plan.outputs.publish != 'true'`,
+evaluated on each scheduled main sweep whenever `needs.publish.result != 'success'`,
 including after a failed product-release sweep) runs zero scale
 suites: `Assert-RenewalOriginalQualification`
 validates unchanged product binaries' durable original `main-qualification` offline

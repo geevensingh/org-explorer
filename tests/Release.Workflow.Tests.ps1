@@ -10,7 +10,7 @@ foreach ($required in @(
     'github.repository == ''geevensingh/org-explorer''',
     'github.event.workflow_run.conclusion == ''success''', 'github.event.workflow_run.head_branch == ''main''',
     "github.event_name == 'schedule'", "cron: '17 1,3,5,7,9,11,13,15,17,19,21,23 * * *'",
-    "needs.plan.outputs.publish != 'true'",
+    "needs.publish.result != 'success'",
     'ref: ${{ github.workflow_sha }}', 'ref: ${{ needs.plan.outputs.candidate }}', 'fetch-depth: 0', 'persist-credentials: false',
     'path: controller', 'path: candidate',
     'needs: [plan]', 'needs.plan.result == ''success''', 'needs.plan.outputs.publish == ''true''',
@@ -152,8 +152,8 @@ if ($release.Contains('*/30 * * * *') -or $release.Contains("cron: '17 9 * * *'"
 }
 $renewalPlanJob = [regex]::Match($release, '(?ms)^  renewal-plan:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
 if ($renewalPlanJob.Contains("needs.plan.result == 'success'") -or $renewalPlanJob.Contains("needs.plan.result == 'skipped'") -or
-    !$renewalPlanJob.Contains("always()") -or !$renewalPlanJob.Contains("needs.plan.outputs.publish != 'true'")) {
-    throw 'renewal-plan must run on any main schedule whenever needs.plan.outputs.publish != ''true'' (including after a failed product-release sweep).'
+    !$renewalPlanJob.Contains("always()") -or !$renewalPlanJob.Contains("needs.publish.result != 'success'")) {
+    throw 'renewal-plan must run on any main schedule whenever needs.publish.result != ''success'' (including after a failed product-release sweep or failed publication).'
 }
 if (!$verification.Contains('.\tests\Release.Renewal.Tests.ps1') -or !$verification.Contains('ephemeral-renewal-manifest.json')) {
     throw 'Safe hosted candidate proof must include renewal contracts and genuine original-package renewal evidence.'

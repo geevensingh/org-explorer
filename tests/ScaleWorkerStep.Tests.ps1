@@ -20,7 +20,7 @@ $completionSteps = @(
         }
     }
 )
-if ($completionSteps.Count -ne 6) { throw 'The complete supervised worker workflow selection changed.' }
+if ($completionSteps.Count -ne 4) { throw 'The complete supervised worker workflow selection changed.' }
 
 if ($Stage -ceq 'Start') {
     if (Test-Path -LiteralPath $contextPath) { throw 'A step-lifetime test cannot reuse another invocation.' }

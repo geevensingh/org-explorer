@@ -348,7 +348,7 @@ Write-Output 'captured-diagnostic-deadline'
     $workflow = Get-Content "$root\.github\workflows\scale-verification.yml" -Raw
     foreach ($required in @('workflow_dispatch:', 'probe-guard:',
         '!inputs.cleanup_signing_probe && !inputs.prefix_only_diagnostic && !inputs.extended_observation',
-        'main-validation.yml', 'timeout-minutes: 13', 'SCALE_STARTED_AT=',
+        'main-validation.yml', 'timeout-minutes: 30', 'SCALE_STARTED_AT=',
         'TESTED_REVISION=', 'if-no-files-found: error')) {
         if (!$workflow.Contains($required)) { throw "Specialized scale probe workflow is missing $required" }
     }
