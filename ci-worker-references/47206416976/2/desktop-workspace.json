@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "recordType": "ci-worker-reference",
+  "contractVersion": "ci-retry-v1",
+  "repository": "geevensingh/org-explorer",
+  "worker": "desktop-workspace",
+  "revision": "230be6082c50996962baa667cfce31402521b277",
+  "runId": "47206416976",
+  "runAttempt": "2",
+  "controllerRevision": "2c52788391c218422e2f80137e398f5f415c50ce",
+  "writerRevision": "ed6766f5b7239fd3c0b129b2d0a6aab5d0b8cbf5",
+  "producerAttempt": "1",
+  "workflowPath": ".github/workflows/ci.yml",
+  "sourceEvent": "pull_request",
+  "sourceBranch": "geevens-speed-up-profile-refresh-checks",
+  "sourceRepository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "measurements": null,
+  "observedAt": "2026-12-03T22:20:58.9441711+00:00",
+  "effectiveJobId": 144636308672,
+  "jobOutcome": "success",
+  "selectionArtifactId": "15778812492",
+  "originalObservation": {
+    "state": "unavailable",
+    "jobId": null,
+    "revision": "230be6082c50996962baa667cfce31402521b277",
+    "runAttempt": "1",
+    "hosted": null,
+    "runId": "47206416976",
+    "artifactId": "15776561236",
+    "measuredAt": null,
+    "artifactName": "desktop-workspace-attempt-1",
+    "path": "observations/47206416976/1/desktop-workspace.json",
+    "validation": null,
+    "executionSeconds": null
+  },
+  "diagnostics": [
+    "Reused execution: not a new timing sample or a fresh complete same-attempt cohort.",
+    "Original observation unavailable or rejected; retained history is not repaired or upgraded from later successful selection."
+  ]
+}
