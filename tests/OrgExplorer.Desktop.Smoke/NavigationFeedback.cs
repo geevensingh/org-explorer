@@ -47,6 +47,9 @@ internal static partial class Program
             BeginProfileEditing(window);
             if (responsive) AssertResponsiveProfileForm(window);
             Set(window, "OfficeNumber", "0009P");
+            Await(() => Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Blank");
+            if (IsVisible(window, "OperationalNotice") || IsVisible(window, "RetryProfileSave") || IsVisible(window, "DiscardProfileDraft"))
+                throw new InvalidOperationException("Healthy dirty Edit profile must stay quiet without opening OperationalNotice or profile Retry/Discard.");
             Click(window, "NavigateManager");
             Await(() => Find(window, "Email").Current.Name == "casey@example.com");
             SelectTreePerson(window, "avery@example.com", PersonSelection.Mode.Recovery);
@@ -134,6 +137,10 @@ internal static partial class Program
                 Click(window, $"New{kind}Note");
                 var noteId = Guid.Parse(Find(window, $"{kind}NoteHeading").Current.HelpText);
                 AwaitLocalWorkIdle(window);
+                if (IsVisible(window, "OperationalNotice") || IsVisible(window, $"{kind}NoteStatus") ||
+                    IsVisible(window, $"Retry{kind}NoteSave") || IsVisible(window, $"Discard{kind}NoteDraft") ||
+                    Find(window, "WorkspaceSaveStatus").Current.ItemStatus != "Saved")
+                    throw new InvalidOperationException($"Healthy {kind}-note creation/autosave must stay quiet and settle to Saved.");
                 var savedNote = kind == "Person" ? (object)ReadSmokePersonNote(workspace, noteId) :
                     ReadSmokeTeamNote(workspace, noteId);
                 using (var reading = OpenSmokeWorkspace(workspace))
@@ -145,7 +152,10 @@ internal static partial class Program
                         throw new InvalidOperationException($"The initial {kind} note was not committed before invalid editing.");
                 }
                 Set(window, $"{kind}NoteTitle", "");
-                Await(() => Find(window, $"{kind}NoteStatus").Current.Name.Contains("NOT saved"));
+                Await(() => Find(window, $"{kind}NoteStatus").Current.Name.Contains("NOT saved") &&
+                    IsVisible(window, "OperationalNotice") &&
+                    IsVisible(window, $"Retry{kind}NoteSave") && IsVisible(window, $"Discard{kind}NoteDraft") &&
+                    Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Warning");
                 if (responsive && kind == "Person") AssertProtectedPeopleOverlay(window);
                 BeginProfileEditing(window);
                 Set(window, "DirectoryNameEditor", "Discard this profile only");

@@ -11,6 +11,7 @@ public partial class MainWindow
     private readonly WorkspaceSettings workspaceSettings = new(Path.Combine(SettingsDirectory, "workspace-settings.json"));
     private string? startupRestorePath;
     private string? startupRestoreError;
+    private string? openingPreflightError;
     private (string Path, WorkspaceOpenMode Mode)? failedWorkspaceOpen;
     private bool workspaceOpenCancelled;
 
@@ -68,12 +69,14 @@ public partial class MainWindow
         try { WorkspaceLocation.RequireIndependent(path); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
+            openingPreflightError = error.Message;
             StatusText.Text = error.Message;
             ShowWorkspaceOpenOutcome(path, mode, false, error.Message);
             if (openingViewPending) EndOpeningView();
             else UpdateMainViews();
             return;
         }
+        openingPreflightError = null;
         SettingsPanel.Visibility = Visibility.Collapsed;
         UpdateMainViews();
         if (!TryLeaveLocalEdits()) return;
@@ -104,6 +107,7 @@ public partial class MainWindow
             cancelled.Path == path && cancelled.Mode == mode;
         if (opened)
         {
+            openingPreflightError = null;
             startupRestorePath = null;
             startupRestoreError = null;
             WorkspaceOpeningFailureEvidence.Text = "";

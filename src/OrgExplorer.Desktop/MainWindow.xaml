@@ -459,8 +459,11 @@
                 Click="TogglePeople" Margin="0,0,12,0"/>
         <TextBlock x:Name="WorkspaceName" AutomationProperties.AutomationId="WorkspaceName" Text="No Workspace open"
                    AutomationProperties.ItemStatus="{Binding Text, ElementName=WorkspaceFreshness}"
-                   Foreground="DimGray" MaxWidth="150" Margin="0,0,16,0" VerticalAlignment="Center"
+                   Foreground="DimGray" MaxWidth="150" Margin="0,0,6,0" VerticalAlignment="Center"
                    TextTrimming="CharacterEllipsis"/>
+        <local:WorkspaceSaveStatusIndicator x:Name="WorkspaceSaveStatus" DockPanel.Dock="Left"
+                   AutomationProperties.AutomationId="WorkspaceSaveStatus"
+                   VerticalAlignment="Center" Margin="0,0,12,0"/>
         <Grid Margin="0,0,16,0">
           <TextBox x:Name="SearchQuery" AutomationProperties.AutomationId="SearchQuery" AutomationProperties.Name="Local search"
                    Padding="32,6,36,6" VerticalContentAlignment="Center"

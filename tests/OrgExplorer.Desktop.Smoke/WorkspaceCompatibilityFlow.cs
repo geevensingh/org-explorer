@@ -448,6 +448,9 @@ internal static partial class Program
         });
         if (HasObservedPersonIdentity(window) || IsVisible(window, "WorkspaceOpening"))
             throw new InvalidOperationException("Failed opening retained a Person or the loading gate instead of Settings recovery.");
+        if (IsVisible(window, "OperationalNotice") ||
+            Find(window, "WorkspaceSaveStatus").Current.ItemStatus != "Warning")
+            throw new InvalidOperationException("Failed opening displayed in Settings must not duplicate OperationalNotice and must show Warning save status.");
         var disclosure = ControlReadiness.AwaitPattern(() => Find(window, "WorkspaceOpeningFailureDetails"),
             control => control.Current.IsEnabled && !control.Current.IsOffscreen,
             control => (ExpandCollapsePattern)control.GetCurrentPattern(ExpandCollapsePattern.Pattern), Await);

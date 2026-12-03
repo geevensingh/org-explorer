@@ -200,5 +200,6 @@ public partial class MainWindow
         PreferredNameErrorDetails.Text = preferredNameSaveError ?? "";
         PreferredNameFailureDetails.Visibility = preferredNameSaveError is null ? Visibility.Collapsed : Visibility.Visible;
         if (preferredNameSaveError is null) PreferredNameFailureDetails.IsExpanded = false;
+        UpdateWorkspaceSaveStatus();
     }
 }

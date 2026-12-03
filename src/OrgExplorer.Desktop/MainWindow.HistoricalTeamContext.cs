@@ -105,6 +105,6 @@ public partial class MainWindow
     {
         try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
-        { StatusText.Text = "External historical link could not be opened: " + ex.Message; }
+        { ShowActionNotice("External historical link could not be opened: " + ex.Message); }
     }
 }

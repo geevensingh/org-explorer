@@ -492,6 +492,56 @@ public sealed class ProfileSessionTests
         Assert.Contains("note", app.LocalSaveError!, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void Save_status_projections_distinguish_healthy_unsubmitted_explicit_edits_from_actual_save_failures()
+    {
+        using var app = Open();
+        const string owner = "morgan@example.com";
+        const string other = "avery@example.com";
+        var note = app.CreatePersonNote(owner, "Context", "Saved")!;
+        Assert.False(app.HasUnsavedProfileEdits);
+        Assert.False(app.HasFailedProfileEdit(owner));
+        Assert.False(app.HasPendingLocalNoteDrafts);
+        Assert.False(app.HasFailedLocalNoteDrafts);
+        Assert.False(app.HasUnsubmittedPersonTextDrafts);
+
+        // Clean Edit profile is neither dirty nor failed.
+        Assert.True(app.BeginProfileEdit(owner));
+        Assert.False(app.HasUnsavedProfileEdits);
+        Assert.False(app.HasFailedProfileEdit(owner));
+
+        // Dirty healthy Edit profile is unsubmitted, not failed — even while browsing another Person.
+        Assert.True(app.StageProfileText(PersonTextField.Department, "Platform"));
+        Assert.True(app.HasUnsavedProfileEdits);
+        Assert.False(app.HasFailedProfileEdit(owner));
+        app.SelectProfilePerson(other);
+        Assert.Null(app.ProfileEdit);
+        Assert.True(app.HasUnsavedProfileEdits);
+        Assert.False(app.HasFailedProfileEdit(owner));
+
+        // An unrelated failed note does not mark a healthy profile edit as failed.
+        Assert.False(app.EditPersonNote(note.Id, "", "Invalid title"));
+        app.SelectProfilePerson(owner);
+        Assert.False(app.HasFailedProfileEdit(owner));
+        app.DiscardUnsavedChanges(note.Id);
+
+        // Actual failed profile save marks only that owner's profile as failed until saved or cancelled.
+        Assert.True(app.StageProfileTeamName(" "));
+        Assert.False(app.SaveProfileEdit());
+        Assert.True(app.HasFailedProfileEdit(owner));
+        Assert.False(app.HasFailedProfileEdit(other));
+        app.CancelProfileEdit();
+        Assert.False(app.HasFailedProfileEdit(owner));
+        Assert.False(app.HasUnsavedProfileEdits);
+
+        // Healthy unsubmitted Preferred-name draft tracks independently of failed note/profile state.
+        var basis = app.GetRelationships(other)!.Person;
+        app.RetainPersonTextDraft(basis, PersonTextField.PreferredName, "Ave");
+        Assert.True(app.HasUnsubmittedPersonTextDrafts);
+        app.DiscardPersonTextDraft(basis, PersonTextField.PreferredName);
+        Assert.False(app.HasUnsubmittedPersonTextDrafts);
+    }
+
     private static void ApplyContextImport(WorkspaceViewModel app, string records)
     {
         var review = app.PreviewImport($$"""

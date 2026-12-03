@@ -156,6 +156,14 @@ internal static partial class Program
                 failures.Add("Settings must offer one picker-and-open action, not separate Choose and Open steps.");
             if (window.FindName("WorkspaceName") is not TextBlock workspaceName || workspaceName.Focusable)
                 failures.Add("Everyday chrome needs a quiet, non-interactive Workspace name.");
+            if (window.FindName("WorkspaceSaveStatus") is not FrameworkElement saveStatus || saveStatus.Focusable ||
+                KeyboardNavigation.GetIsTabStop(saveStatus) ||
+                saveStatus.Width <= 0 || saveStatus.Height <= 0 || double.IsNaN(saveStatus.Width) || double.IsNaN(saveStatus.Height) ||
+                UIElementAutomationPeer.CreatePeerForElement(saveStatus) is not { } saveStatusPeer ||
+                saveStatusPeer.IsKeyboardFocusable() || saveStatusPeer.GetPattern(PatternInterface.Invoke) is not null ||
+                saveStatus.ToolTip is not null ||
+                string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(saveStatus)))
+                failures.Add("Everyday chrome needs a fixed-footprint, non-interactive, screen-reader-named Workspace save-status icon beside WorkspaceName.");
             var search = (FrameworkElement)window.FindName("SearchQuery");
             if (Contains((FrameworkElement)window.FindName("ExplorerPanel"), search))
                 failures.Add("Search must remain directly accessible outside the People view.");
@@ -272,6 +280,8 @@ internal static partial class Program
                     VerifyHostedClosePublicationContracts(type, Path.Combine(settings, "cc")));
                 HarnessRuntime.Run("compiled-recovered-copy", () =>
                     VerifyRecoveredCopyContract(type, Path.Combine(settings, "cr")));
+                HarnessRuntime.Run("compiled-quiet-save-status", () =>
+                    VerifyQuietSaveStatusContracts(type, Path.Combine(settings, "qs")));
                 HarnessRuntime.Run("compiled-independent-note-leave", () =>
                     VerifyIndependentNoteLeaveContract(type, Path.Combine(settings, "il")));
                 HarnessRuntime.Run("compiled-import-recovery-admission", () =>
@@ -2020,10 +2030,16 @@ internal static partial class Program
         ChooseCompiledWorkspace(window, invalid);
         PumpUntil(() => ((TextBlock)window.FindName("WorkflowActivity")).Text == "Ready" &&
             ((TextBlock)window.FindName("StatusText")).Text.Contains("could not be opened", StringComparison.Ordinal));
-        if (((FrameworkElement)window.FindName("OperationalNotice")).Visibility != Visibility.Visible ||
+        if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility != Visibility.Visible ||
+            ((FrameworkElement)window.FindName("WorkspaceStartupPanel")).Visibility != Visibility.Visible ||
+            ((FrameworkElement)window.FindName("OperationalNotice")).Visibility != Visibility.Collapsed ||
             ((TextBlock)window.FindName("WorkspacePathLabel")).Text != "Workspace folder (unavailable)" ||
             !File.ReadAllBytes(preferences).SequenceEqual(savedPreference))
-            throw new InvalidOperationException("A rejected picker choice claimed a successful current Workspace or replaced the successful startup preference.");
+            throw new InvalidOperationException("A rejected picker choice must report in Settings without duplicating the top infobar or replacing the startup preference.");
+        // Closing Settings exposes the unavailable notice until the user returns to Settings.
+        ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (((FrameworkElement)window.FindName("OperationalNotice")).Visibility != Visibility.Visible)
+            throw new InvalidOperationException("Closing Settings after a failed open must expose the unavailable Workspace notice.");
         AssertWorkspaceBytes(folder, savedWorkspace);
         AssertWorkspaceBytes(invalid, invalidBytes);
         ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -3871,6 +3887,7 @@ internal static partial class Program
                 PumpUntil(() => workflow.LocalSaveError is not null && status.Text.Contains("NOT saved", StringComparison.Ordinal));
             }
             var retained = workflow.LocalSaveError!;
+            var retainedNoteStatus = status.Text;
             if (Count() != originalCount || workflow.CanSafelyClose)
                 throw new InvalidOperationException("Failed creation must retain its error without creating replacement writing.");
             using var provider = new SmokeSnapshotPeer(folder);
@@ -3881,7 +3898,9 @@ internal static partial class Program
             window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.ContextIdle);
             PumpUntil(() => settled);
             if (workflow.LocalSaveError != retained || workflow.CanSafelyClose ||
-                status.Visibility != Visibility.Visible || status.Text != retained ||
+                status.Visibility != Visibility.Visible || status.Text != retainedNoteStatus ||
+                !status.Text.Contains("NOT saved", StringComparison.Ordinal) ||
+                Control<TextBlock>("LocalWritingDetails").Text != retained ||
                 System.Windows.Automation.AutomationProperties.GetItemStatus(notes) != retained)
                 throw new InvalidOperationException($"Unrelated successful refresh must not replace the unresolved {scope} creation error with success feedback: {status.Text}");
             using (File.Open(Path.Combine(folder, "workspace.sqlite"), FileMode.Open, FileAccess.Read, FileShare.None))

@@ -14,6 +14,7 @@ public partial class MainWindow
     private void ClearPersonEditors()
     {
         loading = true;
+        if (selectedEmail is not null) failedProfileEdits.Remove(selectedEmail);
         workflow.CancelProfileEdit();
         FinishPreferredNameEntry();
         foreach (var editor in PersonEditors) editor.Clear();

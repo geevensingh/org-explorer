@@ -117,6 +117,7 @@ public partial class MainWindow : Window
     private void ClearImportPreview()
     {
         preview = null;
+        importInlineReadError = null;
         ApplyButton.IsEnabled = false;
         ImportDiagnostics.Text = "";
         ImportDiagnostics.Visibility = ImportImpactText.Visibility = ImportActionsText.Visibility =
@@ -126,6 +127,20 @@ public partial class MainWindow : Window
         const string guidance = "Choose a version-1 Import batch and preview again. No data changes until Apply.";
         PreviewText.ItemsSource = new[] { guidance };
         System.Windows.Automation.AutomationProperties.SetName(PreviewText, guidance);
+    }
+
+    private void ShowImportReadError(string message)
+    {
+        preview = null;
+        importInlineReadError = message;
+        ApplyButton.IsEnabled = false;
+        ImportDiagnostics.Text = message;
+        ImportDiagnostics.Visibility = Visibility.Visible;
+        System.Windows.Automation.AutomationProperties.SetName(ImportDiagnostics, message);
+        ImportImpactText.Visibility = ImportActionsText.Visibility = ImportObservationText.Visibility = Visibility.Collapsed;
+        ImportImpactText.Text = ImportActionsText.Text = ImportObservationText.Text = "";
+        PreviewText.ItemsSource = Array.Empty<object>();
+        System.Windows.Automation.AutomationProperties.SetName(PreviewText, message);
     }
     private void DiscardImportChanges(object sender, RoutedEventArgs e)
     {
@@ -161,6 +176,7 @@ public partial class MainWindow : Window
             TeamNotes.OpenPerson(null);
         }
         ClearImportPreview();
+        failedProfileEdits.Clear();
         selectedEmail = null;
         ClearSearchContext(clearSelection: false);
         FavoriteButton.IsEnabled = false;
@@ -218,19 +234,26 @@ public partial class MainWindow : Window
     {
         if (!TryLeaveLocalEdits(forImport: true)) return;
         preview = null;
+        importInlineReadError = null;
         ApplyButton.IsEnabled = false;
         try
         {
             var path = ImportPath.Text;
-            var result = await RunWorkflowAsync(() => workflow.PreviewImportFile(path), "Validating Import preview…", isImport: true);
+            var result = await RunWorkflowCoreAsync(() => workflow.PreviewImportFile(path), "Validating Import preview…",
+                isImport: true, ordinarySave: false, browseSafeRecovery: false,
+                showsSaveSpinner: false, validatingWorkspace: false);
             ShowImportReview(result);
+            importInlineReadError = !result.CanApply &&
+                result.Errors.Any(error => error.StartsWith("Import file could not be read:", StringComparison.Ordinal))
+                ? workflow.OperationError : null;
             preview = result.CanApply ? result.Id : null;
             ApplyButton.IsEnabled = result.CanApply;
             ShowStatus();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            StatusText.Text = "Import file could not be read: " + ex.Message;
+            ShowImportReadError("Import file could not be read: " + ex.Message);
+            ShowOperationalNotice();
         }
     }
     private async void ApplyImport(object sender, RoutedEventArgs e)
@@ -558,6 +581,7 @@ public partial class MainWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(WorkspacePath, WorkspacePath.Text);
         UpdateMainViews();
         RefreshSearchAndFavorites();
+        transientActionNotice = null;
         StatusText.Text = workflow.Status;
         System.Windows.Automation.AutomationProperties.SetItemStatus(OperationalNotice,
             $"Local save: {workflow.LocalSave.Phase}; outcome: {workflow.LocalSave.Outcome}");
@@ -572,12 +596,13 @@ public partial class MainWindow : Window
             : workflow.Compatibility.State == WorkspaceCompatibilityState.NotOpened || startupRestorePath is not null
                 ? "No Workspace is open. Choose a folder or retry the previous Workspace."
                 : "STALE / unavailable — displayed information is the last valid local state, not current data.";
-        RetryProfileButton.IsEnabled = !workPending &&
-            (workflow.ProfileEdit is not null || HasUnsavedRelationship);
-        DiscardProfileButton.IsEnabled = !workPending &&
-            (workflow.ProfileEdit is not null || HasUnsavedRelationship);
-        RetryProfileButton.Visibility = RetryProfileButton.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
-        DiscardProfileButton.Visibility = DiscardProfileButton.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        var hasFailedProfileOrQuickAction = HasUnsavedRelationship ||
+            workflow.ProfileEdit is not null && selectedEmail is not null &&
+            (workflow.HasFailedProfileEdit(selectedEmail) || failedProfileEdits.Contains(selectedEmail));
+        RetryProfileButton.Visibility = DiscardProfileButton.Visibility =
+            hasFailedProfileOrQuickAction ? Visibility.Visible : Visibility.Collapsed;
+        RetryProfileButton.IsEnabled = DiscardProfileButton.IsEnabled =
+            !workPending && hasFailedProfileOrQuickAction;
         DiscardImportButton.Visibility = workflow.HasFailedImport ? Visibility.Visible : Visibility.Collapsed;
         DiscardImportButton.IsEnabled = !workPending && workflow.HasFailedImport;
         UpdateProfileMode();
@@ -657,6 +682,6 @@ public partial class MainWindow : Window
     internal void ShowNavigationBlocked(string message, bool retainedFailure = false)
     {
         retainedWritingNavigationFeedback = retainedFailure ? message : null;
-        StatusText.Text = message;
+        ShowActionNotice(message);
     }
 }

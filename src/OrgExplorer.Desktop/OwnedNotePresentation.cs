@@ -20,6 +20,13 @@ internal sealed class OwnedNotePresentation(NoteScope scope)
     internal required TextBlock OperationStatus { get; init; }
     internal required FrameworkElement Surface { get; init; }
 
+    internal static bool NoteRequiresAttention(WorkspaceViewModel workflow, bool hasRetainedDraft, RetainedNoteDraft? retained) =>
+        retained?.Error is not null ||
+        hasRetainedDraft && (workflow.LocalSave.EditsPaused ||
+            workflow.LocalSave.Phase == LocalSavePhase.Recovered ||
+            !workflow.IsWorkspaceCurrent ||
+            retained is null);
+
     internal void ShowOperationStatus(string message, bool requiresAttention = true)
     {
         OperationStatus.Text = message;
@@ -27,10 +34,40 @@ internal sealed class OwnedNotePresentation(NoteScope scope)
         AutomationProperties.SetItemStatus(Surface, message);
     }
 
-    internal void ShowOperationStatus(WorkspaceViewModel workflow, bool retainedDraft) =>
-        ShowOperationStatus(workflow.LocalSaveError ?? workflow.Status,
-            retainedDraft || workflow.OperationError is not null ||
-            workflow.LocalSaveError is not null || !workflow.IsWorkspaceCurrent);
+    internal void ShowOperationStatus(WorkspaceViewModel workflow, bool retainedDraft, RetainedNoteDraft? retained)
+    {
+        var machineStatus = workflow.LocalSaveError ?? workflow.Status;
+        AutomationProperties.SetItemStatus(Surface, machineStatus);
+        if (!NoteRequiresAttention(workflow, retainedDraft, retained))
+        {
+            OperationStatus.Text = workflow.Status;
+            OperationStatus.Visibility = Visibility.Collapsed;
+            return;
+        }
+        OperationStatus.Text = FormatConciseNoteFailure(workflow, retained);
+        OperationStatus.Visibility = Visibility.Visible;
+    }
+
+    private static string FormatConciseNoteFailure(WorkspaceViewModel workflow, RetainedNoteDraft? retained)
+    {
+        if (workflow.LocalSave.Phase == LocalSavePhase.Stalled)
+            return "This note save stalled after 3 seconds — changes are NOT confirmed saved yet.";
+        if (workflow.LocalSave.Phase == LocalSavePhase.Indeterminate)
+            return "This note save outcome is unknown — changes are NOT confirmed saved. Reconcile before retrying or discarding.";
+        if (retained?.Error is { } error)
+        {
+            if (error.Contains("must be nonblank", StringComparison.OrdinalIgnoreCase))
+                return "Note title cannot be blank — changes are NOT saved locally.";
+            if (error.Contains("changed externally", StringComparison.OrdinalIgnoreCase))
+                return "This note changed externally — changes are NOT saved locally. Discard draft before editing the delivered note.";
+            if (error.Contains("did not commit", StringComparison.OrdinalIgnoreCase))
+                return "Original note save did not commit — changes are NOT saved locally. Retry local save or discard draft.";
+            return "Could not save this note — changes are NOT saved locally. Retry local save or discard draft.";
+        }
+        if (!workflow.IsWorkspaceCurrent)
+            return "Workspace is unavailable — note changes are NOT saved locally.";
+        return "Note draft is retained and NOT saved locally. Retry local save or discard draft.";
+    }
 
     internal void ShowAcceptedWriting(WorkspaceViewModel workflow, OwnedNotesView view)
     {

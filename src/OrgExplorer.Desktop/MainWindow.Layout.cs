@@ -257,7 +257,7 @@ public partial class MainWindow
             }
             if (row is null)
             {
-                StatusText.Text = "The Person is open, but their People row could not be revealed. Reopen People to try again.";
+                ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.");
                 return;
             }
             // Expanded realization can publish its scroll extent after the current layout callback.
@@ -270,7 +270,7 @@ public partial class MainWindow
                     row = FindReportingRow(email, realize: false);
                     if (row is null || !row.IsDescendantOf(PeopleList))
                     {
-                        StatusText.Text = "The Person is open, but their People row could not be revealed. Reopen People to try again.";
+                        ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.");
                         return;
                     }
                 }

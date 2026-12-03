@@ -27,6 +27,8 @@ public sealed partial class WorkspaceViewModel
     private volatile bool noteAutosaveStopped;
 
     private bool HasLocalNoteDrafts { get { lock (noteDraftGate) return localNoteDrafts.Count != 0; } }
+    public bool HasPendingLocalNoteDrafts { get { lock (noteDraftGate) return localNoteDrafts.Values.Any(draft => draft.Error is null); } }
+    public bool HasFailedLocalNoteDrafts { get { lock (noteDraftGate) return localNoteDrafts.Values.Any(draft => draft.Error is not null); } }
 
     public NoteDraft? CreateOwnedNoteDraft(NoteScope scope, string ownerEmail) => Observe(() =>
     {

@@ -76,13 +76,13 @@ public partial class MainWindow
             ReportingItemFrom(e.OriginalSource as DependencyObject) is not { DataContext: ReportingNode node } target ||
             !node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase))
         {
-            StatusText.Text = "Expand subtree was not applied: its reporting row is unavailable.";
+            ShowActionNotice("Expand subtree was not applied: its reporting row is unavailable.");
             return;
         }
         RememberPeopleBrowsing();
         if (!workflow.ExecutePeopleTreeAction(email, PeopleTreeAction.ExpandSubtree))
         {
-            StatusText.Text = workflow.PeopleTreeActionFeedback;
+            ShowActionNotice(workflow.PeopleTreeActionFeedback);
             return;
         }
         pendingPeopleRevealEmail = null;
@@ -196,13 +196,13 @@ public partial class MainWindow
             ReportingItemFrom(e.OriginalSource as DependencyObject) is not { DataContext: ReportingNode node } target ||
             !node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase))
         {
-            StatusText.Text = $"{label} was not applied: its reporting row is unavailable.";
+            ShowActionNotice($"{label} was not applied: its reporting row is unavailable.");
             return;
         }
         RememberPeopleBrowsing();
         if (!workflow.ExecutePeopleTreeAction(email, action))
         {
-            StatusText.Text = workflow.PeopleTreeActionFeedback;
+            ShowActionNotice(workflow.PeopleTreeActionFeedback);
             return;
         }
         TreeExpansionPanel.Visibility = Visibility.Collapsed;

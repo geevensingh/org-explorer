@@ -14,6 +14,7 @@ public partial class MainWindow
 {
     private readonly DispatcherTimer profileCopyTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private string? profileCopyError;
+    private readonly HashSet<string> failedProfileEdits = new(StringComparer.OrdinalIgnoreCase);
 
     private void InitializeProfileCopyFeedback()
     {
@@ -45,6 +46,8 @@ public partial class MainWindow
         if (workPending) return false;
         if (workflow.ProfileEdit is not { } submitted) return false;
         var saved = await RunWorkflowAsync(() => workflow.SaveProfileEdit(submitted), "Saving complete profile…", ordinarySave: true);
+        if (saved) failedProfileEdits.Remove(submitted.Basis.Email);
+        else failedProfileEdits.Add(submitted.Basis.Email);
         RefreshExternalWorkspace();
         if (saved && selectedEmail == submitted.Basis.Email) FocusProfileControl(editing: workflow.ProfileEdit is not null);
         return saved;
@@ -57,6 +60,7 @@ public partial class MainWindow
             ShowNavigationBlocked("Cancel blocked: local work is in progress. Please wait for it to finish.");
             return;
         }
+        if (selectedEmail is not null) failedProfileEdits.Remove(selectedEmail);
         workflow.CancelProfileEdit();
         RefreshPeople();
         ShowStatus();
@@ -222,7 +226,7 @@ public partial class MainWindow
         if (sender is not MenuItem { Tag: string legacyValue }) return;
         try { writeClipboard(legacyValue); }
         catch (System.Runtime.InteropServices.ExternalException error)
-        { StatusText.Text = "Copy failed. Retry when the clipboard is available: " + error.Message; }
+        { ShowActionNotice("Copy failed. Retry when the clipboard is available: " + error.Message); }
     }
 
     private bool DecideProfileLeave()
@@ -278,6 +282,7 @@ public partial class MainWindow
         if (!accepted) ShowNavigationBlocked("Navigation blocked: " + workflow.Status);
         else
         {
+            if (selectedEmail is not null) failedProfileEdits.Remove(selectedEmail);
             RefreshPeople();
             ShowStatus();
         }

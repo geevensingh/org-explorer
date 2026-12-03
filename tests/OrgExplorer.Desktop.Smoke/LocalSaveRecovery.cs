@@ -304,8 +304,9 @@ internal static partial class Program
                     !Find(window, "PersonNoteOwnership").Current.Name.Contains("morgan@example.com"))
                     throw new InvalidOperationException("Explicit Edit after failed-profile browsing lost the exact clean note owner/id.");
                 AssertValue(window, "PersonNoteMarkdown", "Independent exact recovery writing");
-                if (!Find(window, "NoticeSummary").Current.Name.Contains("NOT saved", StringComparison.Ordinal))
-                    throw new InvalidOperationException("The native failure notice did not explain unsaved local writing.");
+                if (!Find(window, "NoticeSummary").Current.Name.Contains("NOT saved", StringComparison.Ordinal) ||
+                    Find(window, "WorkspaceSaveStatus").Current.ItemStatus != "Warning")
+                    throw new InvalidOperationException("The native failure notice did not explain unsaved local writing or show Warning save status.");
                 failedNotice = Find(window, "NoticeSummary").Current.Name;
                 CaptureVisualEvidence(window, "sqlite-recovery-failed-browsing");
             }
@@ -325,8 +326,12 @@ internal static partial class Program
             Await(() => Find(window, "OperationalNotice").Current.ItemStatus.Contains("Stalled", StringComparison.Ordinal));
             if (Find(window, "TeamNoteMarkdown").Current.IsEnabled || Find(window, "NewPersonNote").Current.IsEnabled ||
                 Find(window, "EditProfile").Current.IsEnabled ||
-                !Find(window, "NoticeSummary").Current.Name.Contains("3 seconds", StringComparison.Ordinal))
-                throw new InvalidOperationException("The native stalled notice did not pause editing while retaining browsing.");
+                !Find(window, "NoticeSummary").Current.Name.Contains("3 seconds", StringComparison.Ordinal) ||
+                Find(window, "NoticeSummary").Current.Name.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length != 1 ||
+                !IsVisible(window, "TeamNoteStatus") ||
+                Find(window, "TeamNoteStatus").Current.Name == Find(window, "NoticeSummary").Current.Name ||
+                Find(window, "WorkspaceSaveStatus").Current.ItemStatus != "Warning")
+                throw new InvalidOperationException("The native stalled notice did not pause editing with concise distinct summary/note status and Warning icon.");
             var stalled = Find(window, "OperationalNotice").Current.ItemStatus;
             var stalledNotice = Find(window, "NoticeSummary").Current.Name;
             SelectRecoveryPerson(window, "avery@example.com", "Avery Example", LocalSavePhase.Stalled, LocalSaveOutcome.Unknown);
@@ -350,7 +355,9 @@ internal static partial class Program
                     committed is { OwnerEmail: "morgan@example.com", Title: "Retained stalled Team title",
                         Markdown: "Newer exact stalled Team writing" } && committed.Id == id,
                     Value(window, "TeamNoteTitle") == "Retained stalled Team title" &&
-                    Value(window, "TeamNoteMarkdown") == "Newer exact stalled Team writing");
+                    Value(window, "TeamNoteMarkdown") == "Newer exact stalled Team writing") &&
+                    !IsVisible(window, "TeamNoteStatus") &&
+                    Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Saved";
             });
             using (var reading = ApplicationWorkflow.CreateFileBacked())
                 if (!reading.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly) ||

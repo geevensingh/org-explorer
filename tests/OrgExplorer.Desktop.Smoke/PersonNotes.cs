@@ -68,8 +68,22 @@ internal static partial class Program
             SelectTab(window, "PersonNoteEditTab");
             AssertNoteView(window, "Person", editing: true);
             AssertValue(window, "PersonNoteMarkdown", "");
+            var personEditorBefore = Find(window, "PersonNoteMarkdown").Current.BoundingRectangle;
+            var personToolbarBefore = CaptureToolbarGeometry(window);
             Set(window, "PersonNoteMarkdown", markdown);
+            if (IsVisible(window, "OperationalNotice") || IsVisible(window, "PersonNoteStatus") ||
+                IsVisible(window, "RetryPersonNoteSave") || IsVisible(window, "DiscardPersonNoteDraft"))
+                throw new InvalidOperationException("Healthy Person-note typing flashed OperationalNotice or note recovery controls.");
+            var personEditorDuring = Find(window, "PersonNoteMarkdown").Current.BoundingRectangle;
+            if (Math.Abs(personEditorDuring.Top - personEditorBefore.Top) > 1)
+                throw new InvalidOperationException($"Healthy Person-note typing shifted the editor vertically: {personEditorBefore.Top} -> {personEditorDuring.Top}.");
             Await(() => NoteFeedback(window, "Person").Contains("saved locally"));
+            var personEditorAfter = Find(window, "PersonNoteMarkdown").Current.BoundingRectangle;
+            if (IsVisible(window, "OperationalNotice") || IsVisible(window, "PersonNoteStatus") ||
+                IsVisible(window, "RetryPersonNoteSave") || IsVisible(window, "DiscardPersonNoteDraft") ||
+                Math.Abs(personEditorAfter.Top - personEditorBefore.Top) > 1)
+                throw new InvalidOperationException($"Healthy Person-note autosave shifted the editor or left visible status/recovery controls: {personEditorBefore.Top} -> {personEditorAfter.Top}.");
+            AssertToolbarGeometryUnchanged(window, personToolbarBefore, "person-note-autosave");
             Click(window, "NewPersonNote");
             Set(window, "PersonNoteTitle", "Secondary empty note");
             AwaitLocalWorkIdle(window);

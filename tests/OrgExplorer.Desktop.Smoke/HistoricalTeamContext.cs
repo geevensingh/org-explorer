@@ -56,9 +56,18 @@ internal static partial class Program
             CaptureVisualEvidence(window, "team-note-existing-empty-read");
             SelectTab(window, "TeamNoteEditTab");
             AssertValue(window, "TeamNoteMarkdown", "");
+            var teamEditorBefore = Find(window, "TeamNoteMarkdown").Current.BoundingRectangle;
+            var teamToolbarBefore = CaptureToolbarGeometry(window);
             Set(window, "TeamNoteMarkdown", $"# Frozen ancestor\nOriginal **ancestor** R&amp;D\n![Remote image]({image})" +
                 (responsive ? "\n\n" + string.Join("\n\n", Enumerable.Range(1, 32).Select(n =>
                     $"Former Team paragraph {n}. Preserve the former owner's writing and captured context while reading.")) : ""));
+            if (IsVisible(window, "OperationalNotice") || IsVisible(window, "TeamNoteStatus") ||
+                IsVisible(window, "RetryTeamNoteSave") || IsVisible(window, "DiscardTeamNoteDraft"))
+                throw new InvalidOperationException("Healthy Team-note typing flashed OperationalNotice or note recovery controls.");
+            var teamEditorDuring = Find(window, "TeamNoteMarkdown").Current.BoundingRectangle;
+            if (Math.Abs(teamEditorDuring.Top - teamEditorBefore.Top) > 1)
+                throw new InvalidOperationException($"Healthy Team-note typing shifted the editor vertically: {teamEditorBefore.Top} -> {teamEditorDuring.Top}.");
+            AssertToolbarGeometryUnchanged(window, teamToolbarBefore, "team-note-autosave");
             SelectTab(window, "TeamNoteReadTab");
             AssertNoteView(window, "Team", editing: false);
             Await(() => TeamReadingText(window).Contains("Original ancestor"));
