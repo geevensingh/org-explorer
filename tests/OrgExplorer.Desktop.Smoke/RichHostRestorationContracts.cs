@@ -16,6 +16,7 @@ internal static partial class Program
         var path = Path.Combine(root, "workspace");
         var transport = Path.Combine(root, "transport");
         var settings = Path.Combine(root, "remembered-settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settings);
         var previousSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
         Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settings);
         try
