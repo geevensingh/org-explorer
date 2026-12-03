@@ -25,9 +25,10 @@ internal static partial class Program
         var previousContext = SynchronizationContext.Current;
         Application? application = null;
         Exception? primary = null;
-        Directory.CreateDirectory(root);
+        var settingsDirectory = Path.Combine(root, "settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settingsDirectory);
         AssemblyLoadContext.Default.Resolving += Resolve;
-        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", Path.Combine(root, "settings"));
+        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settingsDirectory);
         try
         {
             application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

@@ -36,10 +36,16 @@ public partial class MainWindow : Window
 
     internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
         Action<string> writeClipboard, TimeProvider synchronizationClock, TimeProvider openingClock)
+        : this(application, chooseWorkspaceFolder, writeClipboard, synchronizationClock, openingClock, TimeProvider.System) { }
+
+    internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
+        Action<string> writeClipboard, TimeProvider synchronizationClock, TimeProvider openingClock,
+        TimeProvider copyFeedbackClock)
     {
         this.chooseWorkspaceFolder = chooseWorkspaceFolder;
         this.writeClipboard = writeClipboard;
         this.openingClock = openingClock;
+        this.copyFeedbackClock = copyFeedbackClock;
         workflow = new(application, workspaceSettings, synchronizationTimeProvider: synchronizationClock,
             openingTimeProvider: openingClock);
         InitializeComponent();

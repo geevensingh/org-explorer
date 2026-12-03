@@ -58,7 +58,7 @@ internal static partial class Program
         return people;
     }
 
-    private static int VerifyProfileSubmissionDeadline()
+    private static int VerifyProfileSubmissionDeadline(Action<string>? write = null)
     {
         var observations = 0;
         var saves = 0;
@@ -82,24 +82,89 @@ internal static partial class Program
                 timer.Elapsed < TimeSpan.FromSeconds(20) || observations < 2 || saves != 0)
                 throw new InvalidOperationException("Profile submission did not preserve the original native readiness deadline.", error);
         }
-        Console.WriteLine($"PASS: profile submission permanent absence expired original 20s Await; " +
+        (write ?? Console.WriteLine)($"PASS: profile submission permanent absence expired original 20s Await; " +
             $"observations={observations}; Save={saves}; elapsedMs={timer.Elapsed.TotalMilliseconds:F1}; no desktop UI.");
         return 0;
     }
 
-    private static int VerifyCompiledXaml(string executable, bool verifyProfileRefresh = false, bool verifyUpdateYield = false,
-        bool verifyLegacySaveFeedback = false, bool verifySnapshotAdoption = false, bool verifyExit = false,
-        bool verifyExitStartup = false, bool verifyProfileNoteRefresh = false, bool verifyPreferredNameRetention = false,
-        bool verifyPreferredSnapshotDeferral = false, bool verifyTreePresentation = false, bool verifyWorkspaceOpening = false)
+    private static int RunCompiledProfileRefresh(string executable)
     {
         AssertDisplayInterop();
         VerifyProfileCaptureStateNames();
-        if (verifyProfileRefresh) VerifyProfileSubmissionDeadline();
-        if (verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
+        var submissionOutput = new List<string>();
+        var submissionTask = Task.Run(() => VerifyProfileSubmissionDeadline(line => submissionOutput.Add(line)));
+        var exitRoot = Path.GetFullPath(Path.Combine(".test-workspaces", "OrgExplorer-Exit-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(exitRoot);
+        try
+        {
+            var items = BoundedProcessRunner.ProfileRefreshShards.Select(shard => new BoundedProcessRunner.WorkItem(
+                shard,
+                () =>
+                {
+                    var start = new ProcessStartInfo("dotnet");
+                    start.Environment.Remove(BoundedProcessRunner.AdmissionGateVariable);
+                    if (shard != "profile-core") start.Environment.Remove("ORG_EXPLORER_UPDATE_FIXTURE");
+                    foreach (var argument in new[] { typeof(Program).Assembly.Location, "--profile-refresh-shard", shard, executable })
+                        start.ArgumentList.Add(argument);
+                    return start;
+                },
+                TimeSpan.FromMinutes(10))).ToArray();
+            var results = BoundedProcessRunner.Run(items);
+            foreach (var result in results)
+            {
+                if (!string.IsNullOrEmpty(result.StandardOutput)) Console.Write(result.StandardOutput);
+                if (!string.IsNullOrEmpty(result.StandardError)) Console.Error.Write(result.StandardError);
+            }
+            var rootFailure = results.FirstOrDefault(result =>
+                result.TimedOut || (result.Failure is not null and not OperationCanceledException) ||
+                (result.ExitCode != 0 && result.Failure is not OperationCanceledException));
+            if (rootFailure is not null)
+                throw new InvalidOperationException(
+                    $"Compiled profile-refresh shard '{rootFailure.Name}' failed (exitCode={rootFailure.ExitCode}, timedOut={rootFailure.TimedOut}).",
+                    rootFailure.Failure);
+            var missing = BoundedProcessRunner.ProfileRefreshShards
+                .Where(shard => results.All(result => result.Name != shard)).ToArray();
+            if (missing.Length > 0)
+                throw new InvalidOperationException("Compiled profile-refresh omitted shards: " + string.Join(", ", missing));
+            HarnessRuntime.Run("owned-workspace-exit", () => VerifyOwnedExitProcesses(executable, exitRoot));
+            submissionTask.GetAwaiter().GetResult();
+            foreach (var line in submissionOutput) Console.WriteLine(line);
+            return 0;
+        }
+        finally
+        {
+            if (Directory.Exists(exitRoot)) Directory.Delete(exitRoot, recursive: true);
+        }
+    }
+
+    private static int RunProfileRefreshShard(string executable, string shard)
+    {
+        if (!BoundedProcessRunner.ProfileRefreshShards.Contains(shard, StringComparer.Ordinal))
+            throw new ArgumentException("Unknown compiled profile-refresh shard: " + shard, nameof(shard));
+        return HarnessRuntime.Run("compiled-profile-refresh-shard-" + shard,
+            () => VerifyCompiledXaml(executable, profileRefreshShard: shard),
+            parentContext: "compiled-profile-refresh", parentPhase: "compiled-profile-refresh");
+    }
+
+    private static int VerifyCompiledXaml(string executable, bool verifyUpdateYield = false,
+        bool verifyLegacySaveFeedback = false, bool verifySnapshotAdoption = false, bool verifyExit = false,
+        bool verifyExitStartup = false, bool verifyProfileNoteRefresh = false, bool verifyPreferredNameRetention = false,
+        bool verifyPreferredSnapshotDeferral = false, bool verifyTreePresentation = false, bool verifyWorkspaceOpening = false,
+        string? profileRefreshShard = null)
+    {
+        var shardOnly = profileRefreshShard is not null;
+        var runCoreXaml = !shardOnly || profileRefreshShard == "profile-core";
+        if (!shardOnly)
+        {
+            AssertDisplayInterop();
+            VerifyProfileCaptureStateNames();
+        }
+        if (shardOnly || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
             verifySnapshotAdoption || verifyExit || verifyExitStartup || verifyPreferredNameRetention ||
             verifyPreferredSnapshotDeferral || verifyTreePresentation || verifyWorkspaceOpening)
             Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
-        using var heldPublisher = verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield ? new HeldNotePublisher() : null;
+        using var heldPublisher = profileRefreshShard == "profile-core" ||
+            verifyProfileNoteRefresh || verifyUpdateYield ? new HeldNotePublisher() : null;
         var assemblyPath = Path.ChangeExtension(executable, ".dll");
         var resolver = new AssemblyDependencyResolver(assemblyPath);
         Assembly? Resolve(AssemblyLoadContext context, AssemblyName name) =>
@@ -117,133 +182,28 @@ internal static partial class Program
         {
             var assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(assemblyPath);
             application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            if (verifyProfileRefresh || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
+            if (shardOnly || verifyProfileNoteRefresh || verifyUpdateYield || verifyLegacySaveFeedback ||
                 verifySnapshotAdoption || verifyExit || verifyExitStartup || verifyPreferredNameRetention ||
                 verifyPreferredSnapshotDeferral || verifyTreePresentation || verifyWorkspaceOpening)
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
             var type = assembly.GetType("OrgExplorer.Desktop.MainWindow", throwOnError: true)!;
-            if (verifyProfileRefresh || verifyWorkspaceOpening)
-                HarnessRuntime.Run("compiled-workspace-opening", () => VerifyCompiledWorkspaceOpening(type, settings));
             Func<Window, string?> chooseFolder = _ => CompiledWorkspaceChoices.Dequeue();
-            var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                [ApplicationWorkflow.CreateFileBacked(filePublisher: heldPublisher, fileObserver: heldPublisher), chooseFolder], null)!;
-            var failures = new List<string>();
-            if (window.Icon is not BitmapFrame { Decoder: IconBitmapDecoder icon } ||
-                !icon.Frames.Select(frame => frame.PixelWidth).Order().SequenceEqual(
-                    new[] { 16, 20, 24, 32, 40, 48, 64, 96, 128, 256 }))
-                failures.Add("The compiled window must load the complete native C1 icon, not the generic WPF identity.");
-            var settingsPanel = (FrameworkElement)window.FindName("SettingsPanel");
-            static bool Contains(DependencyObject parent, DependencyObject? child)
+            if (verifyWorkspaceOpening)
+                HarnessRuntime.Run("compiled-workspace-opening", () => VerifyCompiledWorkspaceOpening(type, settings));
+            Window? window = null;
+            if (runCoreXaml)
             {
-                for (; child is not null; child = LogicalTreeHelper.GetParent(child))
-                    if (ReferenceEquals(parent, child)) return true;
-                return false;
+                window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+                    [ApplicationWorkflow.CreateFileBacked(filePublisher: heldPublisher, fileObserver: heldPublisher), chooseFolder], null)!;
+                VerifyCompiledMainWindowStructure(window);
             }
-            foreach (var name in new[] { "WorkspaceControls", "WorkspacePath", "OpenImportButton" })
+            if (shardOnly)
             {
-                var control = (FrameworkElement)window.FindName(name);
-                if (!Contains(settingsPanel, control))
-                    failures.Add($"{name}: infrequent management belongs in Settings, not everyday chrome.");
+                RunProfileRefreshShardBody(profileRefreshShard!, executable, type, settings, chooseFolder, window, heldPublisher);
             }
-            if (window.FindName("WorkspacePath") is not TextBlock { Focusable: true, ContextMenu: not null } currentPath ||
-                !KeyboardNavigation.GetIsTabStop(currentPath) ||
-                LogicalDescendants(settingsPanel).OfType<TextBox>().Any())
-                failures.Add("Settings must display the actual copyable Workspace path, with no editable pending path.");
-            var folderActions = LogicalDescendants(settingsPanel).OfType<Button>().Where(button =>
-                System.Windows.Automation.AutomationProperties.GetAutomationId(button) is "ChooseWorkspace" or "OpenWorkspace").ToArray();
-            if (folderActions.Length != 1 ||
-                System.Windows.Automation.AutomationProperties.GetAutomationId(folderActions[0]) != "OpenWorkspace")
-                failures.Add("Settings must offer one picker-and-open action, not separate Choose and Open steps.");
-            if (window.FindName("WorkspaceName") is not TextBlock workspaceName || workspaceName.Focusable)
-                failures.Add("Everyday chrome needs a quiet, non-interactive Workspace name.");
-            var search = (FrameworkElement)window.FindName("SearchQuery");
-            if (Contains((FrameworkElement)window.FindName("ExplorerPanel"), search))
-                failures.Add("Search must remain directly accessible outside the People view.");
-            if (window.FindName("DiscardImportButton") is not Button)
-                failures.Add("Failed Import has no independent discard control.");
-            if (window.FindName("OpenPeopleButton") is not Button people ||
-                System.Windows.Automation.AutomationProperties.GetName(people) != "People" || !people.Focusable)
-                failures.Add("Compact People navigation needs a labelled keyboard-accessible entry.");
-            foreach (var name in new[] { "PeopleDivider" })
-                if (window.FindName(name) is not GridSplitter { Focusable: true } divider ||
-                    string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(divider)))
-                    failures.Add($"{name}: proportional dividers must expose a meaningful keyboard-accessible control.");
-            var readingScroll = (ScrollViewer)window.FindName("PersonScroll");
-            if (Contains(readingScroll, (DependencyObject)window.FindName("PersonIdentity")) ||
-                !Contains(readingScroll, (DependencyObject)window.FindName("ProfileSummary")) ||
-                !Contains(readingScroll, (DependencyObject)window.FindName("NotesPane")))
-                failures.Add("Identity must stay outside the shared facts-and-notes reading scroll.");
-            if (window.FindName("ProfileHeadingRow") is not DockPanel headingRow ||
-                KeyboardNavigation.GetTabNavigation(headingRow) != KeyboardNavigationMode.Local ||
-                window.FindName("PersonCategoryBadge") is not Border { Visibility: Visibility.Collapsed } ||
-                window.FindName("PersonCategoryLabel") is not TextBlock { Focusable: true } category ||
-                !KeyboardNavigation.GetIsTabStop(category) ||
-                !Contains((DependencyObject)window.FindName("PersonIdentity"), category) ||
-                Contains(readingScroll, category) ||
-                !string.IsNullOrEmpty(category.Text) ||
-                !string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetName(category)) ||
-                !System.Windows.Automation.AutomationProperties.GetHelpText(category).Contains("classification", StringComparison.Ordinal) ||
-                KeyboardNavigation.GetTabIndex((DependencyObject)window.FindName("ProfileHeading")) >= KeyboardNavigation.GetTabIndex(category) ||
-                KeyboardNavigation.GetTabIndex(category) >= KeyboardNavigation.GetTabIndex((DependencyObject)window.FindName("EditPreferredNameButton")))
-                failures.Add("A read-only, accessible non-default Person-category badge belongs beside the anchored name in heading tab order and must start collapsed and empty.");
-            if (window.FindName("ProfileDivider") is not null || window.FindName("ProfileDetails") is not null)
-                failures.Add("Ordinary reading must not retain an inner divider or a More details gate.");
-            if (window.FindName("ClearSearchButton") is not Button { Focusable: true } clearSearch ||
-                string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(clearSearch)))
-                failures.Add("The single search field needs a named keyboard-accessible clear action.");
-            foreach (var name in new[] { "WorkspaceSurface", "WorkspaceStartPanel", "PeoplePanel", "ProfileSummary", "NotesPane", "OperationalNotice" })
-                if (UIElementAutomationPeer.CreatePeerForElement((UIElement)window.FindName(name)) is null)
-                    failures.Add($"{name}: actual adaptive geometry must be observable through UI Automation.");
-            if (KeyboardNavigation.GetTabNavigation((DependencyObject)window.FindName("PeoplePanel")) == KeyboardNavigationMode.Cycle)
-                failures.Add("People must not trap Tab navigation when no compact overlay is open.");
-            var personNotes = (FrameworkElement)window.FindName("PersonNotes");
-            var noteList = (ListBox)personNotes.FindName("NotesList");
-            var surfacePeer = UIElementAutomationPeer.CreatePeerForElement(personNotes);
-            var listPeer = UIElementAutomationPeer.CreatePeerForElement(noteList);
-            if (surfacePeer.GetAutomationId() == listPeer.GetAutomationId())
-                failures.Add("The Person-note surface and its secondary title list share an automation identity; empty/collapsed-list discovery targets the visible surface.");
-            var teamNotes = (FrameworkElement)window.FindName("TeamNotes");
-            if (teamNotes.FindName("OtherNotes") is not Expander { IsExpanded: false } otherTeamNotes ||
-                !Contains(otherTeamNotes, (DependencyObject)teamNotes.FindName("NotesList")))
-                failures.Add("Owned Team titles must be behind collapsed Other notes, not a permanent picker.");
-            if (teamNotes.FindName("CurrentTeamContext") is not Expander { IsExpanded: false } teamContext ||
-                teamNotes.FindName("InheritedReviewWarnings") is not TextBlock warning ||
-                Contains(teamContext, warning))
-                failures.Add("Inherited Team details must start collapsed without hiding attributed review warnings.");
-            if (window.FindName("HistoryAccess") is not Expander { IsExpanded: false } history ||
-                new[] { "ProfileTimelineText", "FieldConfirmationsText", "ProfileObservationsText",
-                    "HistoricalTeamSummary", "HistoricalTeamReading" }.Any(name =>
-                        !Contains(history, (DependencyObject)window.FindName(name))))
-                failures.Add("Secondary History must retain profile changes, confirmations, observations and frozen Team evidence.");
-            foreach (var name in new[] { "DirectoryName", "Email", "AliasValue", "JobTitleValue", "DepartmentValue",
-                "OfficeBuildingValue", "OfficeNumberValue", "OfficeStateValue", "OfficeCountryValue", "LinkedInProfileUrlValue" })
-            {
-                if (window.FindName(name) is not TextBlock value || !value.Focusable ||
-                    !KeyboardNavigation.GetIsTabStop(value) || value.ContextMenu is null)
-                    failures.Add($"{name}: View-mode Copy must be reachable by keyboard.");
-                else if (UIElementAutomationPeer.CreatePeerForElement(value).GetPattern(PatternInterface.Invoke) is not IInvokeProvider)
-                    failures.Add($"{name}: the read-only value must expose its copy action to accessibility clients.");
-                else
-                {
-                    value.ContextMenu.PlacementTarget = value;
-                    var copy = value.ContextMenu.Items.OfType<MenuItem>().Single();
-                    System.Windows.Data.BindingOperations.GetBindingExpression(copy, UIElement.IsEnabledProperty)?.UpdateTarget();
-                    if (copy.IsEnabled || value.Cursor == Cursors.Hand ||
-                        System.Windows.Automation.AutomationProperties.GetItemStatus(value).Contains("Click to copy", StringComparison.Ordinal))
-                        failures.Add($"{name}: an absent value must not advertise or enable copying.");
-                }
-            }
-            if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
-            if (verifyProfileRefresh)
-            {
-                var reportsWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
-                try { HarnessRuntime.Run("compiled-reporting-structure", () => VerifyReportsVisibility(reportsWindow, settings)); }
-                finally { ClosePublishedCompiledWindow(reportsWindow); }
-            }
-            if (verifyExitStartup || verifyExit || verifyProfileRefresh)
+            if (verifyExitStartup || verifyExit)
                 HarnessRuntime.Run("compiled-exit-host-startup", () => VerifyOwnedExitHostStartup(executable, settings));
-            if (verifyExit || verifyProfileRefresh)
+            if (verifyExit)
             {
                 HarnessRuntime.Run("compiled-workspace-exit", () => VerifyCompiledWorkspaceExit(type, settings));
                 HarnessRuntime.Run("owned-workspace-exit", () => VerifyOwnedExitProcesses(executable, settings));
@@ -253,62 +213,132 @@ internal static partial class Program
                 HarnessRuntime.Run("compiled-automatic-input-scroll", () => VerifyCompiledAutomaticInputScroll(type, settings, chooseFolder));
                 HarnessRuntime.Run("compiled-snapshots", () => VerifySnapshotSynchronization(type, settings, chooseFolder));
             }
-            if (verifyProfileRefresh || verifyLegacySaveFeedback)
+            if (verifyLegacySaveFeedback)
                 HarnessRuntime.Run("compiled-legacy-save-feedback", () => VerifyLegacySaveFeedback(type, settings, chooseFolder));
-            if (verifyProfileRefresh || verifyPreferredNameRetention)
+            if (verifyPreferredNameRetention)
                 HarnessRuntime.Run("compiled-preferred-name-retention", () => VerifyPreferredNameRetention(type, settings, chooseFolder));
-            if (verifyProfileRefresh || verifyTreePresentation)
+            if (verifyTreePresentation)
             {
                 var treeWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
                 try { VerifyTreePresentation(treeWindow, settings); }
                 finally { ClosePublishedCompiledWindow(treeWindow); }
             }
-            if (verifyProfileRefresh)
+            if (verifyPreferredSnapshotDeferral)
+                VerifyPreferredNameSnapshotDeferral(window!, settings);
+            if (verifyProfileNoteRefresh)
+                VerifyProfileSaveRefresh(window!, settings, heldPublisher!, noteRefreshOnly: true);
+            if (verifyUpdateYield)
             {
+                VerifyUpdateYield(window!, settings, heldPublisher!);
+                VerifyOwnedUpdateExit(executable, settings);
+            }
+            if (application.Windows.Cast<Window>().Any(candidate =>
+                candidate.IsVisible || new WindowInteropHelper(candidate).Handle != IntPtr.Zero))
+                throw new InvalidOperationException("The compiled-XAML check must never show the window or create its native handle.");
+            if (window is not null)
+            {
+                if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                    throw new InvalidOperationException("The compiled-XAML check must never show the window or create its native handle.");
+                ClosePublishedCompiledWindow(window);
+                Console.WriteLine("PASS: actual compiled MainWindow BAML and connectors load without showing a window.");
+            }
+            return 0;
+        }
+        finally
+        {
+            application?.Shutdown();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            AssemblyLoadContext.Default.Resolving -= Resolve;
+            Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettings);
+            CompiledWorkspaceChoices.Clear();
+            Directory.Delete(settings, true);
+        }
+    }
+
+    private static void RunProfileRefreshShardBody(string shard, string executable, Type type, string settings,
+        Func<Window, string?> chooseFolder, Window? window, HeldNotePublisher? heldPublisher)
+    {
+        switch (shard)
+        {
+            case "profile-core":
+                VerifySettingsFocus(window!);
+                VerifyProfileSaveRefresh(window!, settings, heldPublisher!);
+                VerifyPeopleSearchRestoration(window!, settings);
+                break;
+            case "sqlite-core":
+                HarnessRuntime.Run("compiled-sqlite", () => VerifySqliteCreationNavigation(type, settings, chooseFolder));
+                HarnessRuntime.Run("compiled-snapshots", () => VerifySnapshotSynchronization(type, settings, chooseFolder));
+                HarnessRuntime.Run("compiled-exit-host-startup", () => VerifyOwnedExitHostStartup(executable, settings));
+                HarnessRuntime.Run("compiled-workspace-exit", () => VerifyCompiledWorkspaceExit(type, settings));
+                break;
+            case "opening-imports":
+                HarnessRuntime.Run("compiled-workspace-opening", () => VerifyCompiledWorkspaceOpening(type, settings));
+                HarnessRuntime.Run("compiled-import-apply-observation", () =>
+                    VerifyImportApplyObservation(type, Path.Combine(settings, "ia")));
+                HarnessRuntime.Run("compiled-import-recovery-admission", () =>
+                    VerifyImportRecoveryAdmission(type, Path.Combine(settings, "ir")));
+                HarnessRuntime.Run("compiled-independent-note-leave", () =>
+                    VerifyIndependentNoteLeaveContract(type, Path.Combine(settings, "il")));
+                HarnessRuntime.Run("compiled-manager-choice-demand", () =>
+                    VerifyManagerChoiceDemand(type, Path.Combine(settings, "mc")));
+                break;
+            case "cutover-state":
+                HarnessRuntime.Run("compiled-ordinary-fixture-state", () =>
+                    VerifyHostedOrdinaryFixtureStateContracts(type, Path.Combine(settings, "os")));
+                HarnessRuntime.Run("compiled-actual39-functional", () =>
+                    VerifyActual39FunctionalContracts(type, Path.Combine(settings, "af")));
+                HarnessRuntime.Run("compiled-note-read-demand", () =>
+                    VerifyNoteReadDemand(type, Path.Combine(settings, "nd")));
                 HarnessRuntime.Run("compiled-cutover-publication", () =>
                     VerifyHostedPublicationContract(type, Path.Combine(settings, "cp")));
-                HarnessRuntime.Run("compiled-cutover-note-modes", () =>
-                    VerifyHostedNoteModeContracts(type, Path.Combine(settings, "cm")));
+                HarnessRuntime.Run("compiled-cutover-incoming", () =>
+                    VerifyHostedIncomingContract(type, Path.Combine(settings, "ci")));
+                break;
+            case "cutover-c38-search":
+                HarnessRuntime.Run("compiled-actualc38-note-readiness", () =>
+                    VerifyActualC38NoteReadinessContracts(type, Path.Combine(settings, "cn")));
+                HarnessRuntime.Run("compiled-current-search-storage", () =>
+                    VerifyCurrentSearchStorage(type, Path.Combine(settings, "cs")));
+                HarnessRuntime.Run("compiled-current1eee-note-contexts", () =>
+                    VerifyCurrent1eeeNoteContracts(type, Path.Combine(settings, "nc")));
+                HarnessRuntime.Run("compiled-rich-host-restoration", () =>
+                    VerifyRichHostRestoration(type, Path.Combine(settings, "rh")));
+                break;
+            case "cutover-reading-ack":
+                HarnessRuntime.Run("compiled-automatic-people-reading", () =>
+                    VerifyAutomaticPeopleReading(type, Path.Combine(settings, "pr")));
                 HarnessRuntime.Run("compiled-cutover-acknowledgment", () =>
                     VerifyHostedAcknowledgmentContract(type, Path.Combine(settings, "ca")));
                 HarnessRuntime.Run("compiled-cutover-failure-feedback", () =>
                     VerifyHostedMutationFeedbackContracts(type, Path.Combine(settings, "cf")));
-                HarnessRuntime.Run("compiled-cutover-incoming", () =>
-                    VerifyHostedIncomingContract(type, Path.Combine(settings, "ci")));
-                HarnessRuntime.Run("compiled-cutover-close-publication", () =>
-                    VerifyHostedClosePublicationContracts(type, Path.Combine(settings, "cc")));
-                HarnessRuntime.Run("compiled-recovered-copy", () =>
-                    VerifyRecoveredCopyContract(type, Path.Combine(settings, "cr")));
-                HarnessRuntime.Run("compiled-independent-note-leave", () =>
-                    VerifyIndependentNoteLeaveContract(type, Path.Combine(settings, "il")));
-                HarnessRuntime.Run("compiled-import-recovery-admission", () =>
-                    VerifyImportRecoveryAdmission(type, Path.Combine(settings, "ir")));
-                HarnessRuntime.Run("compiled-import-apply-observation", () =>
-                    VerifyImportApplyObservation(type, Path.Combine(settings, "ia")));
-                HarnessRuntime.Run("compiled-manager-choice-demand", () =>
-                    VerifyManagerChoiceDemand(type, Path.Combine(settings, "mc")));
-                HarnessRuntime.Run("compiled-ordinary-fixture-state", () =>
-                    VerifyHostedOrdinaryFixtureStateContracts(type, Path.Combine(settings, "os")));
-                HarnessRuntime.Run("compiled-current-search-storage", () =>
-                    VerifyCurrentSearchStorage(type, Path.Combine(settings, "cs")));
-                HarnessRuntime.Run("compiled-automatic-people-reading", () =>
-                    VerifyAutomaticPeopleReading(type, Path.Combine(settings, "pr")));
-                HarnessRuntime.Run("compiled-note-read-demand", () =>
-                    VerifyNoteReadDemand(type, Path.Combine(settings, "nd")));
-                HarnessRuntime.Run("compiled-actual39-functional", () =>
-                    VerifyActual39FunctionalContracts(type, Path.Combine(settings, "af")));
                 HarnessRuntime.Run("compiled-normal-close-publication-preparation", () =>
                     VerifyNormalClosePublicationPreparation(type, Path.Combine(settings, "np")));
-                HarnessRuntime.Run("compiled-rich-host-restoration", () =>
-                    VerifyRichHostRestoration(type, Path.Combine(settings, "rh")));
+                break;
+            case "cutover-retention":
+                HarnessRuntime.Run("compiled-legacy-save-feedback", () =>
+                    VerifyLegacySaveFeedback(type, settings, chooseFolder));
+                HarnessRuntime.Run("compiled-preferred-name-retention", () =>
+                    VerifyPreferredNameRetention(type, settings, chooseFolder));
+                HarnessRuntime.Run("compiled-cutover-close-publication", () =>
+                    VerifyHostedClosePublicationContracts(type, Path.Combine(settings, "cc")));
+                HarnessRuntime.Run("compiled-cutover-note-modes", () =>
+                    VerifyHostedNoteModeContracts(type, Path.Combine(settings, "cm")));
                 HarnessRuntime.Run("compiled-incoming-smoke-publication", () =>
                     VerifyIncomingSmokePublication(type, Path.Combine(settings, "ip")));
-                HarnessRuntime.Run("compiled-actualc38-note-readiness", () =>
-                    VerifyActualC38NoteReadinessContracts(type, Path.Combine(settings, "cn")));
-                HarnessRuntime.Run("compiled-current1eee-note-contexts", () =>
-                    VerifyCurrent1eeeNoteContracts(type, Path.Combine(settings, "nc")));
+                HarnessRuntime.Run("compiled-recovered-copy", () =>
+                    VerifyRecoveredCopyContract(type, Path.Combine(settings, "cr")));
                 HarnessRuntime.Run("compiled-copy", () => VerifyProfileCopyControls(type, settings));
+                break;
+            case "layout-tree":
+                var reportsWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
+                try { HarnessRuntime.Run("compiled-reporting-structure", () => VerifyReportsVisibility(reportsWindow, settings)); }
+                finally { ClosePublishedCompiledWindow(reportsWindow); }
+                var treeWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
+                try { VerifyTreePresentation(treeWindow, settings); }
+                finally { ClosePublishedCompiledWindow(treeWindow); }
                 var unavailableNameWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
                 try { VerifyPreferredNameSnapshotDeferral(unavailableNameWindow, settings); }
@@ -317,10 +347,6 @@ internal static partial class Program
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
                 try { VerifyRetainedNoteCreationFailure(noteFailureWindow, settings); }
                 finally { ClosePublishedCompiledWindow(noteFailureWindow); }
-                VerifySettingsFocus(window);
-                HarnessRuntime.Run("compiled-sqlite", () => VerifySqliteCreationNavigation(type, settings, chooseFolder));
-                HarnessRuntime.Run("compiled-snapshots", () => VerifySnapshotSynchronization(type, settings, chooseFolder));
-                HarnessRuntime.Run("compiled-local-recovery", () => VerifyLocalRecoveryCleanup(type, settings));
                 // The empty reading probe must not warm the separate cold browsing window.
                 var emptyReadingWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
@@ -335,34 +361,122 @@ internal static partial class Program
                 try { VerifyOwnedTeamNameProfile(teamNameWindow, Path.Combine(settings, "team-name-workspace")); }
                 finally { ClosePublishedCompiledWindow(teamNameWindow); }
                 VerifyCompiledAdaptiveImportDisclosure(type, Path.Combine(settings, "adaptive-import"));
-                VerifyProfileSaveRefresh(window, settings, heldPublisher!);
-                VerifyPeopleSearchRestoration(window, settings);
                 VerifyCompactSearchActivation(type, Path.Combine(settings, "compact-activation"));
-            }
-            if (verifyPreferredSnapshotDeferral)
-                VerifyPreferredNameSnapshotDeferral(window, settings);
-            if (verifyProfileNoteRefresh)
-                VerifyProfileSaveRefresh(window, settings, heldPublisher!, noteRefreshOnly: true);
-            if (verifyUpdateYield)
-            {
-                VerifyUpdateYield(window, settings, heldPublisher!);
-                VerifyOwnedUpdateExit(executable, settings);
-            }
-            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
-                throw new InvalidOperationException("The compiled-XAML check must never show the window or create its native handle.");
-            ClosePublishedCompiledWindow(window);
-            Console.WriteLine("PASS: actual compiled MainWindow BAML and connectors load without showing a window.");
-            return 0;
+                break;
+            default:
+                throw new ArgumentException("Unknown compiled profile-refresh shard: " + shard, nameof(shard));
         }
-        finally
+    }
+
+    private static void VerifyCompiledMainWindowStructure(Window window)
+    {
+        var failures = new List<string>();
+        if (window.Icon is not BitmapFrame { Decoder: IconBitmapDecoder icon } ||
+            !icon.Frames.Select(frame => frame.PixelWidth).Order().SequenceEqual(
+                new[] { 16, 20, 24, 32, 40, 48, 64, 96, 128, 256 }))
+            failures.Add("The compiled window must load the complete native C1 icon, not the generic WPF identity.");
+        var settingsPanel = (FrameworkElement)window.FindName("SettingsPanel");
+        static bool Contains(DependencyObject parent, DependencyObject? child)
         {
-            application?.Shutdown();
-            SynchronizationContext.SetSynchronizationContext(previousContext);
-            AssemblyLoadContext.Default.Resolving -= Resolve;
-            Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettings);
-            CompiledWorkspaceChoices.Clear();
-            Directory.Delete(settings, true);
+            for (; child is not null; child = LogicalTreeHelper.GetParent(child))
+                if (ReferenceEquals(parent, child)) return true;
+            return false;
         }
+        foreach (var name in new[] { "WorkspaceControls", "WorkspacePath", "OpenImportButton" })
+        {
+            var control = (FrameworkElement)window.FindName(name);
+            if (!Contains(settingsPanel, control))
+                failures.Add($"{name}: infrequent management belongs in Settings, not everyday chrome.");
+        }
+        if (window.FindName("WorkspacePath") is not TextBlock { Focusable: true, ContextMenu: not null } currentPath ||
+            !KeyboardNavigation.GetIsTabStop(currentPath) ||
+            LogicalDescendants(settingsPanel).OfType<TextBox>().Any())
+            failures.Add("Settings must display the actual copyable Workspace path, with no editable pending path.");
+        var folderActions = LogicalDescendants(settingsPanel).OfType<Button>().Where(button =>
+            System.Windows.Automation.AutomationProperties.GetAutomationId(button) is "ChooseWorkspace" or "OpenWorkspace").ToArray();
+        if (folderActions.Length != 1 ||
+            System.Windows.Automation.AutomationProperties.GetAutomationId(folderActions[0]) != "OpenWorkspace")
+            failures.Add("Settings must offer one picker-and-open action, not separate Choose and Open steps.");
+        if (window.FindName("WorkspaceName") is not TextBlock workspaceName || workspaceName.Focusable)
+            failures.Add("Everyday chrome needs a quiet, non-interactive Workspace name.");
+        var search = (FrameworkElement)window.FindName("SearchQuery");
+        if (Contains((FrameworkElement)window.FindName("ExplorerPanel"), search))
+            failures.Add("Search must remain directly accessible outside the People view.");
+        if (window.FindName("DiscardImportButton") is not Button)
+            failures.Add("Failed Import has no independent discard control.");
+        if (window.FindName("OpenPeopleButton") is not Button people ||
+            System.Windows.Automation.AutomationProperties.GetName(people) != "People" || !people.Focusable)
+            failures.Add("Compact People navigation needs a labelled keyboard-accessible entry.");
+        foreach (var name in new[] { "PeopleDivider" })
+            if (window.FindName(name) is not GridSplitter { Focusable: true } divider ||
+                string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(divider)))
+                failures.Add($"{name}: proportional dividers must expose a meaningful keyboard-accessible control.");
+        var readingScroll = (ScrollViewer)window.FindName("PersonScroll");
+        if (Contains(readingScroll, (DependencyObject)window.FindName("PersonIdentity")) ||
+            !Contains(readingScroll, (DependencyObject)window.FindName("ProfileSummary")) ||
+            !Contains(readingScroll, (DependencyObject)window.FindName("NotesPane")))
+            failures.Add("Identity must stay outside the shared facts-and-notes reading scroll.");
+        if (window.FindName("ProfileHeadingRow") is not DockPanel headingRow ||
+            KeyboardNavigation.GetTabNavigation(headingRow) != KeyboardNavigationMode.Local ||
+            window.FindName("PersonCategoryBadge") is not Border { Visibility: Visibility.Collapsed } ||
+            window.FindName("PersonCategoryLabel") is not TextBlock { Focusable: true } category ||
+            !KeyboardNavigation.GetIsTabStop(category) ||
+            !Contains((DependencyObject)window.FindName("PersonIdentity"), category) ||
+            Contains(readingScroll, category) ||
+            !string.IsNullOrEmpty(category.Text) ||
+            !string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetName(category)) ||
+            !System.Windows.Automation.AutomationProperties.GetHelpText(category).Contains("classification", StringComparison.Ordinal) ||
+            KeyboardNavigation.GetTabIndex((DependencyObject)window.FindName("ProfileHeading")) >= KeyboardNavigation.GetTabIndex(category) ||
+            KeyboardNavigation.GetTabIndex(category) >= KeyboardNavigation.GetTabIndex((DependencyObject)window.FindName("EditPreferredNameButton")))
+            failures.Add("A read-only, accessible non-default Person-category badge belongs beside the anchored name in heading tab order and must start collapsed and empty.");
+        if (window.FindName("ProfileDivider") is not null || window.FindName("ProfileDetails") is not null)
+            failures.Add("Ordinary reading must not retain an inner divider or a More details gate.");
+        if (window.FindName("ClearSearchButton") is not Button { Focusable: true } clearSearch ||
+            string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(clearSearch)))
+            failures.Add("The single search field needs a named keyboard-accessible clear action.");
+        foreach (var name in new[] { "WorkspaceSurface", "WorkspaceStartPanel", "PeoplePanel", "ProfileSummary", "NotesPane", "OperationalNotice" })
+            if (UIElementAutomationPeer.CreatePeerForElement((UIElement)window.FindName(name)) is null)
+                failures.Add($"{name}: actual adaptive geometry must be observable through UI Automation.");
+        if (KeyboardNavigation.GetTabNavigation((DependencyObject)window.FindName("PeoplePanel")) == KeyboardNavigationMode.Cycle)
+            failures.Add("People must not trap Tab navigation when no compact overlay is open.");
+        var personNotes = (FrameworkElement)window.FindName("PersonNotes");
+        var noteList = (ListBox)personNotes.FindName("NotesList");
+        var surfacePeer = UIElementAutomationPeer.CreatePeerForElement(personNotes);
+        var listPeer = UIElementAutomationPeer.CreatePeerForElement(noteList);
+        if (surfacePeer.GetAutomationId() == listPeer.GetAutomationId())
+            failures.Add("The Person-note surface and its secondary title list share an automation identity; empty/collapsed-list discovery targets the visible surface.");
+        var teamNotes = (FrameworkElement)window.FindName("TeamNotes");
+        if (teamNotes.FindName("OtherNotes") is not Expander { IsExpanded: false } otherTeamNotes ||
+            !Contains(otherTeamNotes, (DependencyObject)teamNotes.FindName("NotesList")))
+            failures.Add("Owned Team titles must be behind collapsed Other notes, not a permanent picker.");
+        if (teamNotes.FindName("CurrentTeamContext") is not Expander { IsExpanded: false } teamContext ||
+            teamNotes.FindName("InheritedReviewWarnings") is not TextBlock warning ||
+            Contains(teamContext, warning))
+            failures.Add("Inherited Team details must start collapsed without hiding attributed review warnings.");
+        if (window.FindName("HistoryAccess") is not Expander { IsExpanded: false } history ||
+            new[] { "ProfileTimelineText", "FieldConfirmationsText", "ProfileObservationsText",
+                "HistoricalTeamSummary", "HistoricalTeamReading" }.Any(name =>
+                    !Contains(history, (DependencyObject)window.FindName(name))))
+            failures.Add("Secondary History must retain profile changes, confirmations, observations and frozen Team evidence.");
+        foreach (var name in new[] { "DirectoryName", "Email", "AliasValue", "JobTitleValue", "DepartmentValue",
+            "OfficeBuildingValue", "OfficeNumberValue", "OfficeStateValue", "OfficeCountryValue", "LinkedInProfileUrlValue" })
+        {
+            if (window.FindName(name) is not TextBlock value || !value.Focusable ||
+                !KeyboardNavigation.GetIsTabStop(value) || value.ContextMenu is null)
+                failures.Add($"{name}: View-mode Copy must be reachable by keyboard.");
+            else if (UIElementAutomationPeer.CreatePeerForElement(value).GetPattern(PatternInterface.Invoke) is not IInvokeProvider)
+                failures.Add($"{name}: the read-only value must expose its copy action to accessibility clients.");
+            else
+            {
+                value.ContextMenu.PlacementTarget = value;
+                var copy = value.ContextMenu.Items.OfType<MenuItem>().Single();
+                System.Windows.Data.BindingOperations.GetBindingExpression(copy, UIElement.IsEnabledProperty)?.UpdateTarget();
+                if (copy.IsEnabled || value.Cursor == Cursors.Hand ||
+                    System.Windows.Automation.AutomationProperties.GetItemStatus(value).Contains("Click to copy", StringComparison.Ordinal))
+                    failures.Add($"{name}: an absent value must not advertise or enable copying.");
+            }
+        }
+        if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
     }
 
     private static void VerifyProfileCopyControls(Type windowType, string settings)
@@ -396,8 +510,45 @@ internal static partial class Program
             copied = text;
         };
         Func<Window, string?> chooseFolder = _ => CompiledWorkspaceChoices.Dequeue();
-        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+        // Verify the real two-second expiry lifetime once with the system clock before advancing an injected clock across the gesture matrix.
+        var realClockWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), chooseFolder, clipboard], null)!;
+        try
+        {
+            T RealControl<T>(string name) where T : FrameworkElement => (T)realClockWindow.FindName(name);
+            RealControl<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ChooseCompiledWorkspace(realClockWindow, folder);
+            PumpUntil(() => RealControl<TextBlock>("StatusText").Text == "Local SQLite Workspace opened.");
+            var realTree = RealControl<TreeView>("PeopleList");
+            var realAvery = realTree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "rowan@example.com")
+                .Reports.Single().Reports.Single();
+            realTree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(null!, realAvery, TreeView.SelectedItemChangedEvent));
+            var realRoom = RealControl<TextBlock>("OfficeNumberValue");
+            realRoom.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+            if (copied != "007B")
+                throw new InvalidOperationException("Primary activation must copy the exact office number, including leading zeroes.");
+            if (realClockWindow.FindName("ProfileCopyFeedback") is not TextBlock { Visibility: Visibility.Visible } realFeedback ||
+                realFeedback.Text != "Office number copied." ||
+                UIElementAutomationPeer.CreatePeerForElement(realFeedback).GetName() != "Office number copied." ||
+                realFeedback.IsHitTestVisible)
+                throw new InvalidOperationException("Copy success needs a non-blocking, accessible confirmation that omits the copied value.");
+            var lifetime = System.Diagnostics.Stopwatch.StartNew();
+            using (HarnessRuntime.Measure(HarnessRuntime.Work.FeedbackExpiry))
+                PumpUntil(() => realFeedback.Visibility == Visibility.Collapsed);
+            if (lifetime.Elapsed > TimeSpan.FromSeconds(3))
+                throw new InvalidOperationException("Copy confirmation did not return to quiet reading within three seconds.");
+            if (RealControl<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("A completed copy must return healthy reading to quiet.");
+            if (realClockWindow.IsVisible || new WindowInteropHelper(realClockWindow).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Copy checks must stay invisible without a native window or real clipboard writes.");
+        }
+        finally { ClosePublishedCompiledWindow(realClockWindow); }
+
+        var copyClock = new SnapshotClock();
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), chooseFolder, clipboard,
+                TimeProvider.System, TimeProvider.System, copyClock], null)!;
         try
         {
             T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
@@ -410,26 +561,29 @@ internal static partial class Program
             tree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(null!, avery, TreeView.SelectedItemChangedEvent));
             var beforeCopy = WorkspaceFixtures.Bytes(folder);
             var room = Control<TextBlock>("OfficeNumberValue");
-            room.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
-                { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
-            if (copied != "007B")
-                throw new InvalidOperationException("Primary activation must copy the exact office number, including leading zeroes.");
-            if (window.FindName("ProfileCopyFeedback") is not TextBlock { Visibility: Visibility.Visible } feedback ||
-                feedback.Text != "Office number copied." ||
-                UIElementAutomationPeer.CreatePeerForElement(feedback).GetName() != "Office number copied." ||
-                feedback.IsHitTestVisible)
-                throw new InvalidOperationException("Copy success needs a non-blocking, accessible confirmation that omits the copied value.");
+            var feedback = Control<TextBlock>("ProfileCopyFeedback");
+            var checkedThreshold = false;
             void WaitForFeedback()
             {
                 using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.FeedbackExpiry);
+                if (feedback.Visibility != Visibility.Visible) return;
+                if (!checkedThreshold)
+                {
+                    checkedThreshold = true;
+                    copyClock.Advance(TimeSpan.FromMilliseconds(1999));
+                    var pumped = false;
+                    window.Dispatcher.BeginInvoke(() => pumped = true, DispatcherPriority.Background);
+                    PumpUntil(() => pumped);
+                    if (feedback.Visibility != Visibility.Visible)
+                        throw new InvalidOperationException("Copy confirmation expired before its two-second lifetime.");
+                    copyClock.Advance(TimeSpan.FromMilliseconds(1));
+                }
+                else
+                {
+                    copyClock.Advance(TimeSpan.FromSeconds(2));
+                }
                 PumpUntil(() => feedback.Visibility == Visibility.Collapsed);
             }
-            var lifetime = System.Diagnostics.Stopwatch.StartNew();
-            WaitForFeedback();
-            if (lifetime.Elapsed > TimeSpan.FromSeconds(3))
-                throw new InvalidOperationException("Copy confirmation did not return to quiet reading within three seconds.");
-            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("A completed copy must return healthy reading to quiet.");
             var fields = new[]
             {
                 ("Email", "avery@example.com", "Email"),
@@ -5817,6 +5971,7 @@ internal static partial class Program
     private static void ClosePublishedCompiledWindow(Window window)
     {
         var workflow = (WorkspaceViewModel)((TreeView)window.FindName("PeopleList")).DataContext;
+        var canAwaitNormalClose = false;
         if (workflow.IsWorkspaceCurrent && workflow.CanSafelyClose &&
             workflow.Compatibility.WorkspacePath is { } folder)
         {
@@ -5827,7 +5982,15 @@ internal static partial class Program
             PumpUntil(() => publishing.IsCompleted);
             if (!publishing.GetAwaiter().GetResult() || !workflow.ExitStatus.CanClose)
                 throw new InvalidOperationException("Ordinary compiled fixture could not publish before normal exit: " + workflow.ExitStatus.Message);
+            canAwaitNormalClose = true;
         }
+        else if (!workflow.IsWorkspaceCurrent && workflow.CanSafelyClose)
+        {
+            canAwaitNormalClose = true;
+        }
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
         window.Close();
+        if (canAwaitNormalClose) PumpUntil(() => closed);
     }
 }

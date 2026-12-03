@@ -251,6 +251,7 @@ internal static partial class Program
         var path = Path.Combine(root, "sqlite-recovery-local");
         SeedRecoveryWorkspace(path);
         var settings = Path.Combine(root, "sqlite-recovery-settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settings);
         var preferences = new WorkspaceSettings(Path.Combine(settings, "workspace-settings.json"));
         using (var seed = ApplicationWorkflow.CreateFileBacked())
             if (!preferences.OpenWorkspace(seed, path, WorkspaceOpenMode.ExistingOnly) ||

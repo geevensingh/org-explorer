@@ -279,7 +279,11 @@ The same invisible-control regression exercises all ordinary facts, labelled
 missing-value slots, long identity/facts, matching photo/initials footprints, full editing of an empty field and Cancel,
 and Settings-to-Import rejection retaining independent failed Person-note writing
 and delivered bytes. It is not rendered-layout or actual keyboard evidence.
-Its profile-copy fixture substitutes only the Windows clipboard write boundary.
+Its profile-copy fixture substitutes only the Windows clipboard write boundary
+and, after proving one real two-second confirmation lifetime against the system
+clock, advances an injected copy-feedback `TimeProvider` across the remaining
+representative expiry checks (also proving the confirmation stays visible at
+1,999 ms and clears at 2,000 ms).
 Actual compiled primary/key/menu connections retain exact multiline text and
 leading zeroes, segment-only duplicate Team names and owner/full-value hints.
 Missing/cleared values leave a sentinel untouched, while a real dash value still

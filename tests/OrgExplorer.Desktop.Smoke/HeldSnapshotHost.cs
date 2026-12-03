@@ -81,6 +81,7 @@ internal static partial class Program
     {
         var start = new ProcessStartInfo("dotnet")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = startupOnly };
+        start.Environment.Remove(BoundedProcessRunner.AdmissionGateVariable);
         foreach (var argument in new[] { typeof(Program).Assembly.Location, "--held-snapshot-fixture",
             Path.GetFullPath(executable), workspace, control.ArmName, control.ReleaseName })
             start.ArgumentList.Add(argument);

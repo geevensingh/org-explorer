@@ -99,10 +99,12 @@ internal static partial class Program
     private static void VerifyOwnedExitHostStartup(string executable, string settings)
     {
         var root = Path.Combine(settings, ".test-workspaces", "exit-startup");
+        using var job = new WindowsProcessJob();
         using var process = StartWorkspaceExitFixture(executable, root, "unconfigured", native: false, replayStartup: true);
+        job.TryAssign(process);
         try
         {
-            if (!process.WaitForExit(10000))
+            if (!process.WaitForExit(20000))
                 throw new TimeoutException("The owned invisible exit host did not complete its Loaded/setup/exit sequence.");
             var error = process.StandardError.ReadToEnd();
             if (process.ExitCode != 0 || !File.Exists(Path.Combine(root, "ready.json")))

@@ -22,7 +22,7 @@ internal static partial class Program
             : [VerifyPeopleSearchRestoration, VerifyRetainedOverlayGeometry])
         {
             var settings = Path.Combine(root, "s" + index++);
-            Directory.CreateDirectory(settings);
+            SmokeScenarioRunner.DisableStartupUpdates(settings);
             var previous = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
             Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settings);
             var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
