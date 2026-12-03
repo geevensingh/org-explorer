@@ -1,0 +1,217 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "ci",
+  "revision": "f075da3eb64081f05c2b9d7401d6647838ed740a",
+  "controllerRevision": "ef212551184c460824ef5f4f1d505bb55a7c3ac1",
+  "runId": "46960499603",
+  "runAttempt": "2",
+  "writerRevision": "d99c7e250df67b5af18972663238819f0f87e797",
+  "writerRunId": "47018884760",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "pull_request",
+  "sourceBranch": "geevens-fix-stale-shm-process-exit-wait",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 143954891123,
+  "jobName": "CI",
+  "jobOutcome": "success",
+  "observedAt": "2026-12-03T02:22:58.0773907+00:00",
+  "hosted": {
+    "startedAt": "2026-12-03T02:19:34Z",
+    "clockValid": true,
+    "steps": [
+      {
+        "seconds": 0.0,
+        "startedAt": "2026-12-03T02:19:35Z",
+        "clockValid": true,
+        "name": "Set up job",
+        "finishedAt": "2026-12-03T02:19:35Z",
+        "outcome": "success"
+      },
+      {
+        "seconds": 8.0,
+        "startedAt": "2026-12-03T02:19:35Z",
+        "clockValid": true,
+        "name": "Run actions/checkout@v4",
+        "finishedAt": "2026-12-03T02:19:43Z",
+        "outcome": "success"
+      },
+      {
+        "seconds": 27.0,
+        "startedAt": "2026-12-03T02:19:43Z",
+        "clockValid": true,
+        "name": "Require every test lane to succeed",
+        "finishedAt": "2026-12-03T02:20:10Z",
+        "outcome": "success"
+      },
+      {
+        "seconds": 1.0,
+        "startedAt": "2026-12-03T02:20:10Z",
+        "clockValid": true,
+        "name": "Retain the consuming gate selection",
+        "finishedAt": "2026-12-03T02:20:11Z",
+        "outcome": "success"
+      },
+      {
+        "seconds": 2.0,
+        "startedAt": "2026-12-03T02:20:11Z",
+        "clockValid": true,
+        "name": "Post Run actions/checkout@v4",
+        "finishedAt": "2026-12-03T02:20:13Z",
+        "outcome": "success"
+      },
+      {
+        "seconds": 0.0,
+        "startedAt": "2026-12-03T02:20:13Z",
+        "clockValid": true,
+        "name": "Complete job",
+        "finishedAt": "2026-12-03T02:20:13Z",
+        "outcome": "success"
+      }
+    ],
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "finishedAt": "2026-12-03T02:20:15Z",
+    "seconds": 41.0
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": "ci-timing-v5",
+  "sourcePolicyRevision": "f075da3eb64081f05c2b9d7401d6647838ed740a",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "success",
+  "verificationScope": "controller job only",
+  "diagnostics": [
+    "Missing or duplicate current-attempt artifact; stale evidence cannot fill the gap.",
+    "Controller/job outcome only: optional skips or planning no-ops are not executed scale, product publication or release acceptance.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "success",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 71,
+    "success": 27,
+    "failure": 40,
+    "incomplete": 1,
+    "cancelled": 0,
+    "skipped": 3,
+    "failureRatePercent": 56.33802816901409
+  },
+  "recent": [
+    {
+      "executionSeconds": null,
+      "runId": "46960512437",
+      "validation": "success",
+      "revision": "198e191923d4bde5245ffc560908e5ab3e6a5956",
+      "runAttempt": "2"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46982056130",
+      "validation": "failure",
+      "revision": "ee2094347e61b4d0d9076d9122c7b92f15af55a0",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46985846519",
+      "validation": "failure",
+      "revision": "7429e0b099ac9bab8e5db797016d44f67765431d",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46982069551",
+      "validation": "failure",
+      "revision": "5f44c901e02d180e58db03b05486339bd6b14433",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46978307131",
+      "validation": "success",
+      "revision": "cb44a478fa4e9caccedf3088817ada71aba0ec84",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46957067798",
+      "validation": "failure",
+      "revision": "a3ca4310fa21b5cd1beba679e3cd212245030f80",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46948650542",
+      "validation": "failure",
+      "revision": "1176f92351db086d30712d868c8749cc07d1708c",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46938034329",
+      "validation": "failure",
+      "revision": "d99c7e250df67b5af18972663238819f0f87e797",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46775320438",
+      "validation": "failure",
+      "revision": "57cf02162d9b4654c7d68239b0eefa0f013213e0",
+      "runAttempt": "1"
+    },
+    {
+      "executionSeconds": null,
+      "runId": "46769779472",
+      "validation": "success",
+      "revision": "c82c853befa2ef496e54586d663ef78c772b0423",
+      "runAttempt": "1"
+    }
+  ],
+  "historySnapshot": "d4726e5378474077baaebe6c00741a2579b4dc9a",
+  "evidence": {
+    "artifactId": null,
+    "digest": null,
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/46960499603/attempts/2",
+    "state": "missing",
+    "expiresAt": null
+  },
+  "timingEvaluation": {
+    "additionalSamples": [],
+    "health": "unbaselined",
+    "blocking": false,
+    "metrics": {},
+    "historySnapshot": "",
+    "eligibility": "eligible",
+    "approval": "approved",
+    "validationBlocking": false,
+    "practicalFloors": {
+      "productLatencyIncreaseMs": 100,
+      "medianIncreasePercent": 20,
+      "durationIncreaseSeconds": 30
+    },
+    "prefixWatchdogMinutes": 30,
+    "mode": "enforced",
+    "prefixSafetySeconds": 900,
+    "promotion": "external; never a release prerequisite",
+    "version": "ci-timing-v5",
+    "currentValidation": "success"
+  }
+}
