@@ -8,15 +8,30 @@ using OrgExplorer.Workflow.Updates;
 
 namespace OrgExplorer.Desktop;
 
+internal sealed record UpdateBoundary(
+    Func<UpdateTrust> ReadTrust,
+    Func<UpdateTrust, IReleaseFeed> CreateFeed,
+    IReleasePackageTransport? PackageTransport = null,
+    IUpdateRestart? Restart = null,
+    Version? InstalledVersion = null);
+
 public partial class MainWindow
 {
+    private readonly UpdateBoundary? updateBoundary;
     private UpdateSettings? updates;
     private readonly HttpClient updateHttp = new();
     private readonly CancellationTokenSource updateLifetime = new();
     private string? updateConfigurationError;
     private bool updateCheckPending;
     private bool manualUpdateCheck;
-    private bool showInstallProgress;
+    private volatile bool showInstallProgress;
+    private long updateCheckNoticeGeneration;
+    private long updateInstallNoticeGeneration;
+    private bool dismissedUpdateConfigurationError;
+    private string? dismissedUpdateRecoveryError;
+    private string? dismissedUpdateJournalAttention;
+    private (long Generation, string Message)? dismissedUpdateCheckFailure;
+    private (long Generation, string Message)? dismissedUpdateInstallFailure;
     private bool updateHandoffPending;
     private UpdateInstaller? updateInstaller;
     private UpdateRestartJournal? updateJournal;
@@ -27,22 +42,34 @@ public partial class MainWindow
     {
         try
         {
-            using var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("OrgExplorer.UpdateTrust.json")
-                ?? throw new IOException("Embedded update trust is missing.");
-            using var reader = new StreamReader(resource);
-            var trust = UpdateTrust.Parse(reader.ReadToEnd());
+            UpdateTrust trust;
+            if (updateBoundary is not null)
+                trust = updateBoundary.ReadTrust();
+            else
+            {
+                using var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("OrgExplorer.UpdateTrust.json")
+                    ?? throw new IOException("Embedded update trust is missing.");
+                using var reader = new StreamReader(resource);
+                trust = UpdateTrust.Parse(reader.ReadToEnd());
+            }
             var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()!
                 .InformationalVersion.Split('+')[0];
             var directory = SettingsDirectory;
-            installedVersion = Version.Parse(version);
+            installedVersion = updateBoundary?.InstalledVersion ?? Version.Parse(version);
             updateJournal = new(Path.Combine(directory, "update-attempt.json"));
-            updateInstaller = new(UpdateEffects.Transport(updateHttp), UpdateEffects.Restart(updateJournal),
+            updateInstaller = new(
+                updateBoundary?.PackageTransport ?? UpdateEffects.Transport(updateHttp),
+                updateBoundary?.Restart ?? UpdateEffects.Restart(updateJournal),
                 Path.Combine(directory, "staged-updates"), installedVersion);
             updateInstaller.Changed += (_, _) =>
             {
+                Interlocked.Increment(ref updateInstallNoticeGeneration);
                 if (!updateLifetime.IsCancellationRequested) _ = Dispatcher.BeginInvoke(ShowUpdates);
             };
-            updates = new(new UpdateChecker(new HttpReleaseFeed(updateHttp, trust.ManifestUrl), trust, installedVersion),
+            var feed = updateBoundary is not null
+                ? updateBoundary.CreateFeed(trust)
+                : new HttpReleaseFeed(updateHttp, trust.ManifestUrl);
+            updates = new(new UpdateChecker(feed, trust, installedVersion),
                 Path.Combine(directory, "update-settings.json"), async (release, token) =>
                 {
                     if (!manualUpdateCheck && !updateJournal.AllowAutomatic(release)) return;
@@ -82,6 +109,7 @@ public partial class MainWindow
         finally
         {
             updateCheckPending = false;
+            updateCheckNoticeGeneration++;
             if (!lifetime.IsCancellationRequested) ShowUpdates();
         }
         if (updateInstaller?.Status == UpdateInstallStatus.Restarting && !lifetime.IsCancellationRequested) Close();
@@ -139,12 +167,93 @@ public partial class MainWindow
             : updates?.Result.Message;
         UpdateGuidance.Text = updateConfigurationError ??
             string.Join("\n", new[] { message, updates?.PreferenceError, updateRecoveryError, updateJournal?.Message }.Where(text => !string.IsNullOrEmpty(text)));
-        UpdateSummary.Text = string.Join("\n", new[] { updateConfigurationError, message, updates?.PreferenceError,
-                updateRecoveryError, updateJournal?.Message }.Where(text => !string.IsNullOrEmpty(text))
-            .Select(text => text!.Split('\n')[0]).Distinct());
-        UpdateSummary.Visibility = updateConfigurationError is not null || updateCheckPending || showInstallProgress ||
-            updates?.PreferenceError is not null || updateRecoveryError is not null || updateJournal?.RequiresAttention == true ||
-            updates?.Result.Status is not (null or ReleaseCheckStatus.NotChecked or ReleaseCheckStatus.UpToDate)
-            ? Visibility.Visible : Visibility.Collapsed;
+        ShowOperationalNotice();
+    }
+
+    private void CollectUpdateNoticeItems(List<OperationalNoticeItem> items)
+    {
+        static void AddUpdateItem(List<OperationalNoticeItem> target, string message, OperationalNoticeSeverity severity,
+            bool dismissible, OperationalNoticeCategory category)
+        {
+            var lines = message.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var summary = lines.FirstOrDefault() ?? message;
+            target.Add(new(summary, severity, dismissible, category, Details: lines.Length > 1 ? message : null));
+        }
+
+        if (updateConfigurationError is { } configError && !dismissedUpdateConfigurationError)
+            AddUpdateItem(items, configError, OperationalNoticeSeverity.Warning, dismissible: true,
+                OperationalNoticeCategory.UpdateError);
+
+        if (updateRecoveryError is null) dismissedUpdateRecoveryError = null;
+        else if (!string.Equals(dismissedUpdateRecoveryError, updateRecoveryError, StringComparison.Ordinal))
+            AddUpdateItem(items, updateRecoveryError, OperationalNoticeSeverity.Warning, dismissible: true,
+                OperationalNoticeCategory.UpdateError);
+
+        if (updateJournal is not { RequiresAttention: true } || string.IsNullOrEmpty(updateJournal.Message))
+            dismissedUpdateJournalAttention = null;
+        else if (!string.Equals(dismissedUpdateJournalAttention, updateJournal.Message, StringComparison.Ordinal))
+            AddUpdateItem(items, updateJournal.Message, OperationalNoticeSeverity.Warning, dismissible: true,
+                OperationalNoticeCategory.UpdateError);
+
+        if (showInstallProgress && updateInstaller is not null && !string.IsNullOrEmpty(updateInstaller.Message))
+        {
+            var status = updateInstaller.Status;
+            var installMessage = updateInstaller.Message;
+            var installGen = Volatile.Read(ref updateInstallNoticeGeneration);
+            if (status is UpdateInstallStatus.Downloading or UpdateInstallStatus.Verifying or
+                UpdateInstallStatus.WaitingForLocalWork or UpdateInstallStatus.Restarting)
+            {
+                AddUpdateItem(items, installMessage, OperationalNoticeSeverity.Info, dismissible: false,
+                    OperationalNoticeCategory.UpdateProgress);
+            }
+            else if (status is UpdateInstallStatus.DownloadFailed or UpdateInstallStatus.VerificationFailed or
+                UpdateInstallStatus.LocalWorkBlocked or UpdateInstallStatus.InstallFailed)
+            {
+                var dismissed = dismissedUpdateInstallFailure is { } d &&
+                    d.Generation == installGen &&
+                    string.Equals(d.Message, installMessage, StringComparison.Ordinal);
+                if (!dismissed)
+                    AddUpdateItem(items, installMessage, OperationalNoticeSeverity.Warning, dismissible: true,
+                        OperationalNoticeCategory.UpdateError);
+            }
+            return;
+        }
+
+        if (!updateCheckPending && updates is not null)
+        {
+            var result = updates.Result;
+            if (result.Status is ReleaseCheckStatus.VerificationFailed or ReleaseCheckStatus.NotConfigured or
+                ReleaseCheckStatus.Failed && !string.IsNullOrEmpty(result.Message))
+            {
+                var dismissed = dismissedUpdateCheckFailure is { } d &&
+                    d.Generation == updateCheckNoticeGeneration &&
+                    string.Equals(d.Message, result.Message, StringComparison.Ordinal);
+                if (!dismissed)
+                    AddUpdateItem(items, result.Message, OperationalNoticeSeverity.Warning, dismissible: true,
+                        OperationalNoticeCategory.UpdateError);
+            }
+            else
+            {
+                dismissedUpdateCheckFailure = null;
+            }
+        }
+    }
+
+    private void DismissUpdateNotices()
+    {
+        if (updateConfigurationError is not null)
+            dismissedUpdateConfigurationError = true;
+        if (updateRecoveryError is not null)
+            dismissedUpdateRecoveryError = updateRecoveryError;
+        if (updateJournal is { RequiresAttention: true } && !string.IsNullOrEmpty(updateJournal.Message))
+            dismissedUpdateJournalAttention = updateJournal.Message;
+        if (showInstallProgress && updateInstaller is not null && !string.IsNullOrEmpty(updateInstaller.Message) &&
+            updateInstaller.Status is UpdateInstallStatus.DownloadFailed or UpdateInstallStatus.VerificationFailed or
+            UpdateInstallStatus.LocalWorkBlocked or UpdateInstallStatus.InstallFailed)
+            dismissedUpdateInstallFailure = (Volatile.Read(ref updateInstallNoticeGeneration), updateInstaller.Message);
+        if (!updateCheckPending && updates is not null &&
+            updates.Result.Status is ReleaseCheckStatus.VerificationFailed or ReleaseCheckStatus.NotConfigured or
+            ReleaseCheckStatus.Failed && !string.IsNullOrEmpty(updates.Result.Message))
+            dismissedUpdateCheckFailure = (updateCheckNoticeGeneration, updates.Result.Message);
     }
 }

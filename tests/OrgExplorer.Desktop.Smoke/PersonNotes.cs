@@ -253,7 +253,7 @@ internal static partial class Program
                 "casey@example.com");
             CaptureVisualEvidence(window, "person-note-archived-exact-recovery");
             SelectTreePerson(window, "casey@example.com");
-            Await(() => !IsVisible(window, "ViewPreferenceStatus"));
+            Await(() => !IsVisible(window, "OperationalNotice"));
             ClosePublishedWorkspace(process, workspace);
             Console.WriteLine("PASS: exact secondary Person-note GUID restored in Read mode before deliberate ongoing navigation.");
         }

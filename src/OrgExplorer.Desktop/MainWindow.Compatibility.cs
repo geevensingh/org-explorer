@@ -16,6 +16,10 @@ internal enum OperationalNoticeCategory
     ClipboardCopy,
     BlockedAction,
     OneOffAction,
+    PreferenceError,
+    RememberedViewRecovery,
+    UpdateError,
+    UpdateProgress,
     Informational
 }
 
@@ -42,6 +46,11 @@ public partial class MainWindow
     private InformationalNoticeState? informationalNotice;
     private (long Generation, string Error)? dismissedSynchronizationError;
     private (long Generation, string Error)? dismissedOperationError;
+    private (long Generation, string Message)? dismissedViewRecovery;
+    private (long Generation, string Error)? dismissedViewPreferenceError;
+    private (long Generation, string Error)? dismissedLayoutPreferenceError;
+    private (long Generation, string Error)? dismissedWorkspacePreferenceError;
+    private (long Generation, string Error)? dismissedUpdatePreferenceError;
     private string? importInlineReadError;
 
     internal OperationalNoticeSeverity? ActiveOperationalNoticeTone { get; private set; }
@@ -123,6 +132,10 @@ public partial class MainWindow
         informationalNotice = null;
         dismissedSynchronizationError = null;
         dismissedOperationError = null;
+        dismissedViewRecovery = null;
+        dismissedViewPreferenceError = null;
+        dismissedLayoutPreferenceError = null;
+        dismissedWorkspacePreferenceError = null;
     }
 
     private bool SettingsDisplaysOpeningRecovery =>
@@ -218,6 +231,11 @@ public partial class MainWindow
 
         if (workflow.Synchronization.Error is null) dismissedSynchronizationError = null;
         if (workflow.OperationError is null) dismissedOperationError = null;
+        if (workflow.ViewRecoveryFeedback is null) dismissedViewRecovery = null;
+        if (workflow.ViewPreferenceFeedback is null) dismissedViewPreferenceError = null;
+        if (workflow.LayoutPreferenceFeedback is null) dismissedLayoutPreferenceError = null;
+        if (workspaceSettings.PreferenceError is null) dismissedWorkspacePreferenceError = null;
+        if (updates?.PreferenceError is null) dismissedUpdatePreferenceError = null;
 
         // 1. Persistent local-save blockers (non-dismissible).
         if (localSave.EditsPaused)
@@ -359,7 +377,52 @@ public partial class MainWindow
                 OperationalNoticeCategory.ClipboardCopy, Details: lines.Length > 1 ? profileCopyError : null));
         }
 
-        // 7. Informational notices (soft blue when only informational notices are active).
+        // 7. Preference read/write failures (Workspace, view, pane, and update preferences: warm amber, dismissible, auto-cleared on successful write).
+        static void AddPreferenceFailure(List<OperationalNoticeItem> target, string? message, long generation,
+            (long Generation, string Error)? dismissed)
+        {
+            if (string.IsNullOrEmpty(message)) return;
+            if (dismissed is { } d && d.Generation == generation && string.Equals(d.Error, message, StringComparison.Ordinal))
+                return;
+            var lines = message.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var summary = lines.FirstOrDefault() ?? message;
+            target.Add(new(summary, OperationalNoticeSeverity.Warning, Dismissible: true,
+                OperationalNoticeCategory.PreferenceError, Details: lines.Length > 1 ? message : null));
+        }
+
+        AddPreferenceFailure(items, workflow.ViewPreferenceFeedback, workflow.ViewPreferenceFeedbackGeneration,
+            dismissedViewPreferenceError);
+        AddPreferenceFailure(items, workflow.LayoutPreferenceFeedback, workflow.LayoutPreferenceFeedbackGeneration,
+            dismissedLayoutPreferenceError);
+        var standaloneWorkspacePrefError = workspaceSettings.PreferenceError is { } wsPref &&
+            !string.Equals(wsPref, workflow.ViewPreferenceFeedback, StringComparison.Ordinal) &&
+            !string.Equals(wsPref, workflow.LayoutPreferenceFeedback, StringComparison.Ordinal)
+            ? wsPref : null;
+        AddPreferenceFailure(items, standaloneWorkspacePrefError, workspaceSettings.PreferenceErrorGeneration,
+            dismissedWorkspacePreferenceError);
+        AddPreferenceFailure(items, updates?.PreferenceError, updates?.PreferenceErrorGeneration ?? 0,
+            dismissedUpdatePreferenceError);
+
+        // 8. Actionable/trust update failures (warm amber, dismissible) and active update install progress (soft blue, non-dismissible).
+        CollectUpdateNoticeItems(items);
+
+        // 9. Remembered Person/note unavailable recovery (soft blue informational, dismissible, auto-cleared on deliberate navigation).
+        if (workflow.ViewRecoveryFeedback is { } viewRecovery)
+        {
+            var dismissed = dismissedViewRecovery is { } d &&
+                d.Generation == workflow.ViewRecoveryFeedbackGeneration &&
+                string.Equals(d.Message, viewRecovery, StringComparison.Ordinal);
+            if (!dismissed)
+            {
+                var lines = viewRecovery.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                var summary = lines.FirstOrDefault() ?? viewRecovery;
+                items.Add(new(summary, OperationalNoticeSeverity.Info, Dismissible: true,
+                    OperationalNoticeCategory.RememberedViewRecovery,
+                    Details: lines.Length > 1 ? viewRecovery : null));
+            }
+        }
+
+        // 10. Informational notices (soft blue when only informational notices are active).
         if (informationalNotice is { } info)
         {
             items.Add(new(info.Summary, OperationalNoticeSeverity.Info, info.Dismissible,
@@ -459,6 +522,17 @@ public partial class MainWindow
             dismissedSynchronizationError = (sync.ErrorGeneration, syncError);
         if (workflow.OperationError is { } opError)
             dismissedOperationError = (workflow.OperationErrorGeneration, opError);
+        if (workflow.ViewRecoveryFeedback is { } viewRecovery)
+            dismissedViewRecovery = (workflow.ViewRecoveryFeedbackGeneration, viewRecovery);
+        if (workflow.ViewPreferenceFeedback is { } viewPrefError)
+            dismissedViewPreferenceError = (workflow.ViewPreferenceFeedbackGeneration, viewPrefError);
+        if (workflow.LayoutPreferenceFeedback is { } layoutPrefError)
+            dismissedLayoutPreferenceError = (workflow.LayoutPreferenceFeedbackGeneration, layoutPrefError);
+        if (workspaceSettings.PreferenceError is { } wsPrefError)
+            dismissedWorkspacePreferenceError = (workspaceSettings.PreferenceErrorGeneration, wsPrefError);
+        if (updates?.PreferenceError is { } updatePrefError)
+            dismissedUpdatePreferenceError = (updates.PreferenceErrorGeneration, updatePrefError);
+        DismissUpdateNotices();
         ShowOperationalNotice();
     }
 

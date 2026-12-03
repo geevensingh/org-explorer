@@ -365,7 +365,7 @@ internal static partial class Program
                 }
             Click(window, "OpenOngoingTeamNote");
             Await(() => Find(window, "TeamNoteHeading").Current.Name == "Secondary empty Team note" &&
-                !IsVisible(window, "ViewPreferenceStatus"));
+                !IsVisible(window, "OperationalNotice"));
             AssertNoteView(window, "Team", editing: false);
             AssertWorkspaceBytes(workspace, writing);
             ClosePublishedWorkspace(process, workspace);

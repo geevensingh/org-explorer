@@ -9,10 +9,21 @@ public sealed class UpdateSettings
     private readonly Func<AuthorizedRelease, CancellationToken, Task>? consumeRelease;
     private readonly object gate = new();
     private Task? inFlight;
+    private string? preferenceErrorField;
+    private long preferenceErrorGeneration;
     public bool CheckOnStartup { get; private set; } = true;
     public string StartupPreferenceGuidance => CheckOnStartup
         ? "Startup update checks are enabled." : "Startup update checks are disabled.";
-    public string? PreferenceError { get; private set; }
+    public string? PreferenceError
+    {
+        get => preferenceErrorField;
+        private set
+        {
+            preferenceErrorField = value;
+            preferenceErrorGeneration = value is null ? 0 : ApplicationWorkflow.NextOperationErrorGeneration();
+        }
+    }
+    public long PreferenceErrorGeneration => preferenceErrorField is null ? 0 : preferenceErrorGeneration;
     public ReleaseCheckResult Result { get; private set; } = new(ReleaseCheckStatus.NotChecked, "No update availability has been checked.");
 
     public UpdateSettings(UpdateChecker checker, string preferencePath,

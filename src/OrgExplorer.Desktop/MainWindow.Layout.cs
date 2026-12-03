@@ -119,8 +119,7 @@ public partial class MainWindow
 
     private void ShowPanePreferenceStatus()
     {
-        PanePreferenceStatus.Text = workflow.LayoutPreferenceFeedback ?? "";
-        PanePreferenceStatus.Visibility = PanePreferenceStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ShowOperationalNotice();
     }
 
     private void TogglePeople(object sender, RoutedEventArgs e)

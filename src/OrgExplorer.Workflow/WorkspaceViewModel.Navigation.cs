@@ -27,9 +27,42 @@ public sealed partial class WorkspaceViewModel
         Compatibility.WorkspacePath is { } path
             ? settings?.GetPaneProportions(path) ?? sessionProportions.GetValueOrDefault(path) ?? new(25, 35)
             : new(25, 35);
-    public string? LayoutPreferenceFeedback { get; private set; }
-    public string? ViewPreferenceFeedback { get; private set; }
-    public string? ViewRecoveryFeedback { get; private set; }
+    private string? layoutPreferenceFeedbackField;
+    private long layoutPreferenceFeedbackGeneration;
+    private string? viewPreferenceFeedbackField;
+    private long viewPreferenceFeedbackGeneration;
+    private string? viewRecoveryFeedbackField;
+    private long viewRecoveryFeedbackGeneration;
+    public string? LayoutPreferenceFeedback
+    {
+        get => layoutPreferenceFeedbackField;
+        private set
+        {
+            layoutPreferenceFeedbackField = value;
+            layoutPreferenceFeedbackGeneration = value is null ? 0 : ApplicationWorkflow.NextOperationErrorGeneration();
+        }
+    }
+    public long LayoutPreferenceFeedbackGeneration => layoutPreferenceFeedbackField is null ? 0 : layoutPreferenceFeedbackGeneration;
+    public string? ViewPreferenceFeedback
+    {
+        get => viewPreferenceFeedbackField;
+        private set
+        {
+            viewPreferenceFeedbackField = value;
+            viewPreferenceFeedbackGeneration = value is null ? 0 : ApplicationWorkflow.NextOperationErrorGeneration();
+        }
+    }
+    public long ViewPreferenceFeedbackGeneration => viewPreferenceFeedbackField is null ? 0 : viewPreferenceFeedbackGeneration;
+    public string? ViewRecoveryFeedback
+    {
+        get => viewRecoveryFeedbackField;
+        private set
+        {
+            viewRecoveryFeedbackField = value;
+            viewRecoveryFeedbackGeneration = value is null ? 0 : ApplicationWorkflow.NextOperationErrorGeneration();
+        }
+    }
+    public long ViewRecoveryFeedbackGeneration => viewRecoveryFeedbackField is null ? 0 : viewRecoveryFeedbackGeneration;
     private readonly object destinationGate = new();
     private long destinationGeneration;
     private bool changingDestination;

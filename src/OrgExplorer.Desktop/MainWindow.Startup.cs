@@ -152,10 +152,7 @@ public partial class MainWindow
 
     private void ShowWorkspaceStartup()
     {
-        WorkspaceStartupStatus.Text = string.Join("\n", new[] { startupRestoreError,
-                workspaceSettings.PreferenceError == workflow.LayoutPreferenceFeedback ||
-                workspaceSettings.PreferenceError == workflow.ViewPreferenceFeedback ? null : workspaceSettings.PreferenceError }
-            .Where(text => !string.IsNullOrEmpty(text)));
+        WorkspaceStartupStatus.Text = startupRestoreError ?? "";
         WorkspaceStartupPanel.Visibility = WorkspaceStartupStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         RetryStartupWorkspaceButton.Visibility = startupRestorePath is null ? Visibility.Collapsed : Visibility.Visible;
         RetryStartupWorkspaceButton.Content = workspaceOpenCancelled ? "Open again" : "Retry";

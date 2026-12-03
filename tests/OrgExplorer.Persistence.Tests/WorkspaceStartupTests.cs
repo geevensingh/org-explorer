@@ -1336,6 +1336,8 @@ public sealed class WorkspaceStartupTests : IDisposable
         var settings = new WorkspaceSettings(Preferences);
         Assert.Null(settings.LastWorkspacePath);
         Assert.Contains("could not be read", settings.PreferenceError);
+        var readGen = settings.PreferenceErrorGeneration;
+        Assert.True(readGen > 0);
         using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
         Assert.False(settings.RestoreWorkspace(app));
         Assert.Equal(WorkspaceCompatibilityState.NotOpened, app.Compatibility.State);
@@ -1344,10 +1346,12 @@ public sealed class WorkspaceStartupTests : IDisposable
         var first = Path.Combine(root, "first");
         Assert.True(settings.OpenWorkspace(app, first), app.Status);
         Assert.Contains("NOT saved", settings.PreferenceError);
+        Assert.True(settings.PreferenceErrorGeneration > readGen);
         Assert.Equal(corrupt, File.ReadAllText(Preferences));
         File.Delete(Preferences);
         Assert.True(settings.OpenWorkspace(app, first), app.Status);
         Assert.Null(settings.PreferenceError);
+        Assert.Equal(0, settings.PreferenceErrorGeneration);
         var accepted = File.ReadAllBytes(Preferences);
         var alternate = Path.Combine(root, "alternate");
         using (File.Open(Preferences, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -1357,11 +1361,16 @@ public sealed class WorkspaceStartupTests : IDisposable
             Assert.Equal(alternate, app.Compatibility.WorkspacePath);
             Assert.Equal(first, settings.LastWorkspacePath);
             Assert.Contains("NOT saved", settings.PreferenceError);
+            var firstLockedGen = settings.PreferenceErrorGeneration;
+            Assert.True(firstLockedGen > 0);
+            Assert.True(settings.OpenWorkspace(app, alternate), app.Status);
+            Assert.True(settings.PreferenceErrorGeneration > firstLockedGen);
             Assert.Equal(accepted, File.ReadAllBytes(Preferences));
             Assert.Equal(first, new WorkspaceSettings(Preferences).LastWorkspacePath);
         }
         Assert.True(settings.OpenWorkspace(app, alternate), app.Status);
         Assert.Null(settings.PreferenceError);
+        Assert.Equal(0, settings.PreferenceErrorGeneration);
         Assert.Equal(alternate, new WorkspaceSettings(Preferences).LastWorkspacePath);
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(Preferences)!, "*.pending"));
     }

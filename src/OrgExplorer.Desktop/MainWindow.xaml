@@ -444,68 +444,60 @@
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
-    <StackPanel>
-      <DockPanel Margin="0,0,0,12">
-        <Button x:Name="OpenSettingsButton" DockPanel.Dock="Right" Style="{StaticResource QuietButton}"
-                AutomationProperties.AutomationId="OpenSettings" AutomationProperties.Name="Settings"
-                Click="ToggleSettings" HorizontalAlignment="Right">
-          <StackPanel Orientation="Horizontal">
-            <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons" Margin="0,0,8,0" VerticalAlignment="Center"/>
-            <AccessText Text="_Settings"/>
-          </StackPanel>
+    <DockPanel Grid.Row="0" Margin="0,0,0,12">
+      <Button x:Name="OpenSettingsButton" DockPanel.Dock="Right" Style="{StaticResource QuietButton}"
+              AutomationProperties.AutomationId="OpenSettings" AutomationProperties.Name="Settings"
+              Click="ToggleSettings" HorizontalAlignment="Right">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons" Margin="0,0,8,0" VerticalAlignment="Center"/>
+          <AccessText Text="_Settings"/>
+        </StackPanel>
+      </Button>
+      <Button x:Name="OpenPeopleButton" DockPanel.Dock="Left" Content="_People" Visibility="Collapsed"
+              AutomationProperties.AutomationId="OpenPeople" AutomationProperties.Name="People"
+              Click="TogglePeople" Margin="0,0,12,0"/>
+      <TextBlock x:Name="WorkspaceName" AutomationProperties.AutomationId="WorkspaceName" Text="No Workspace open"
+                 AutomationProperties.ItemStatus="{Binding Text, ElementName=WorkspaceFreshness}"
+                 Foreground="DimGray" MaxWidth="150" Margin="0,0,6,0" VerticalAlignment="Center"
+                 TextTrimming="CharacterEllipsis"/>
+      <local:WorkspaceSaveStatusIndicator x:Name="WorkspaceSaveStatus" DockPanel.Dock="Left"
+                 AutomationProperties.AutomationId="WorkspaceSaveStatus"
+                 VerticalAlignment="Center" Margin="0,0,12,0"/>
+      <Grid Margin="0,0,16,0">
+        <TextBox x:Name="SearchQuery" AutomationProperties.AutomationId="SearchQuery" AutomationProperties.Name="Local search"
+                 Padding="32,6,36,6" VerticalContentAlignment="Center"
+                 TextChanged="ChangeSearchQuery" PreviewKeyDown="ConfirmSearchQuery"
+                 ToolTip="Search profiles and private notes, including archived and historical context"/>
+        <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons" Foreground="{StaticResource MutedBrush}"
+                   VerticalAlignment="Center" HorizontalAlignment="Left" Margin="10,0" IsHitTestVisible="False"/>
+        <TextBlock Text="Search here..." Foreground="{StaticResource MutedBrush}" Margin="32,0,36,0"
+                   VerticalAlignment="Center" IsHitTestVisible="False">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock">
+              <Setter Property="Visibility" Value="Collapsed"/>
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding Text, ElementName=SearchQuery}" Value="">
+                  <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
+        <Button x:Name="ClearSearchButton" Content="&#xE711;" HorizontalAlignment="Right" Margin="2"
+                AutomationProperties.AutomationId="ClearSearch" AutomationProperties.Name="Clear local search"
+                Click="ClearSearch" ToolTip="Clear search and return to browsing">
+          <Button.Style>
+            <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding Text, ElementName=SearchQuery}" Value="">
+                  <Setter Property="Visibility" Value="Hidden"/>
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Button.Style>
         </Button>
-        <Button x:Name="OpenPeopleButton" DockPanel.Dock="Left" Content="_People" Visibility="Collapsed"
-                AutomationProperties.AutomationId="OpenPeople" AutomationProperties.Name="People"
-                Click="TogglePeople" Margin="0,0,12,0"/>
-        <TextBlock x:Name="WorkspaceName" AutomationProperties.AutomationId="WorkspaceName" Text="No Workspace open"
-                   AutomationProperties.ItemStatus="{Binding Text, ElementName=WorkspaceFreshness}"
-                   Foreground="DimGray" MaxWidth="150" Margin="0,0,6,0" VerticalAlignment="Center"
-                   TextTrimming="CharacterEllipsis"/>
-        <local:WorkspaceSaveStatusIndicator x:Name="WorkspaceSaveStatus" DockPanel.Dock="Left"
-                   AutomationProperties.AutomationId="WorkspaceSaveStatus"
-                   VerticalAlignment="Center" Margin="0,0,12,0"/>
-        <Grid Margin="0,0,16,0">
-          <TextBox x:Name="SearchQuery" AutomationProperties.AutomationId="SearchQuery" AutomationProperties.Name="Local search"
-                   Padding="32,6,36,6" VerticalContentAlignment="Center"
-                   TextChanged="ChangeSearchQuery" PreviewKeyDown="ConfirmSearchQuery"
-                   ToolTip="Search profiles and private notes, including archived and historical context"/>
-          <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons" Foreground="{StaticResource MutedBrush}"
-                     VerticalAlignment="Center" HorizontalAlignment="Left" Margin="10,0" IsHitTestVisible="False"/>
-          <TextBlock Text="Search here..." Foreground="{StaticResource MutedBrush}" Margin="32,0,36,0"
-                     VerticalAlignment="Center" IsHitTestVisible="False">
-            <TextBlock.Style>
-              <Style TargetType="TextBlock">
-                <Setter Property="Visibility" Value="Collapsed"/>
-                <Style.Triggers>
-                  <DataTrigger Binding="{Binding Text, ElementName=SearchQuery}" Value="">
-                    <Setter Property="Visibility" Value="Visible"/>
-                  </DataTrigger>
-                </Style.Triggers>
-              </Style>
-            </TextBlock.Style>
-          </TextBlock>
-          <Button x:Name="ClearSearchButton" Content="&#xE711;" HorizontalAlignment="Right" Margin="2"
-                  AutomationProperties.AutomationId="ClearSearch" AutomationProperties.Name="Clear local search"
-                  Click="ClearSearch" ToolTip="Clear search and return to browsing">
-            <Button.Style>
-              <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
-                <Style.Triggers>
-                  <DataTrigger Binding="{Binding Text, ElementName=SearchQuery}" Value="">
-                    <Setter Property="Visibility" Value="Hidden"/>
-                  </DataTrigger>
-                </Style.Triggers>
-              </Style>
-            </Button.Style>
-          </Button>
-        </Grid>
-      </DockPanel>
-      <TextBlock x:Name="UpdateSummary" AutomationProperties.AutomationId="UpdateSummary"
-                 TextWrapping="Wrap" Foreground="DimGray" Margin="0,0,0,8"/>
-      <TextBlock x:Name="ViewPreferenceStatus" AutomationProperties.AutomationId="ViewPreferenceStatus"
-                 TextWrapping="Wrap" Foreground="#8A3B12" Visibility="Collapsed" Margin="0,0,0,8"/>
-      <TextBlock x:Name="PanePreferenceStatus" AutomationProperties.AutomationId="PanePreferenceStatus"
-                 TextWrapping="Wrap" Foreground="#8A3B12" Visibility="Collapsed" Margin="0,0,0,8"/>
-    </StackPanel>
+      </Grid>
+    </DockPanel>
     <Border x:Name="SettingsPanel" Grid.Row="2" Visibility="Collapsed" BorderBrush="#D0D7DE" BorderThickness="0,1,0,0"
             Background="White" Padding="12">
       <DockPanel>

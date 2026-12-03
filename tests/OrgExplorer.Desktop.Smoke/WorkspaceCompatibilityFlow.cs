@@ -267,11 +267,14 @@ internal static partial class Program
     {
         var recovery = window.FindFirst(TreeScope.Descendants,
             new PropertyCondition(AutomationElement.AutomationIdProperty, "WorkspaceStartupStatus"));
-        var viewRecovery = window.FindFirst(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.AutomationIdProperty, "ViewPreferenceStatus"));
+        var noticeSummary = window.FindFirst(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.AutomationIdProperty, "NoticeSummary"));
+        var viewRecoveryVisible = noticeSummary is not null && !noticeSummary.Current.IsOffscreen &&
+            (noticeSummary.Current.Name.Contains("remembered", StringComparison.OrdinalIgnoreCase) ||
+             noticeSummary.Current.Name.Contains("no replacement was opened", StringComparison.OrdinalIgnoreCase));
         return new(Find(window, "WorkspaceName").Current.HelpText, Activity(window),
             Freshness(window), CurrentPersonEmail(window),
-            viewRecovery?.Current.IsOffscreen == false ? false : recovery?.Current.IsOffscreen);
+            viewRecoveryVisible ? false : recovery?.Current.IsOffscreen);
     }
 
     private static WorkspaceSettings ReadSmokeWorkspacePreferences()
@@ -297,8 +300,9 @@ internal static partial class Program
             Freshness(window) == "Current validated local Workspace." &&
             CurrentPersonEmail(window) == expectedEmail &&
             !IsVisible(window, "WorkspaceStart") &&
-            !Find(window, "ViewPreferenceStatus").Current.IsOffscreen &&
-            Find(window, "ViewPreferenceStatus").Current.Name.Contains("unavailable or archived"));
+            IsVisible(window, "OperationalNotice") &&
+            IsVisible(window, "DismissNotice") &&
+            Find(window, "NoticeSummary").Current.Name.Contains("unavailable or archived"));
         AssertSelectedPeopleRow(window, expectedEmail, ancestors);
         var startup = window.FindFirst(TreeScope.Descendants,
             new PropertyCondition(AutomationElement.AutomationIdProperty, "WorkspaceStartupStatus"));

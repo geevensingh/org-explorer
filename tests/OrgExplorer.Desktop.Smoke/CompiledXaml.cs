@@ -188,6 +188,9 @@ internal static partial class Program
                 failures.Add("A read-only, accessible Person-category badge belongs beside the anchored name.");
             if (window.FindName("ProfileDivider") is not null || window.FindName("ProfileDetails") is not null)
                 failures.Add("Ordinary reading must not retain an inner divider or a More details gate.");
+            foreach (var removed in new[] { "UpdateSummary", "ViewPreferenceStatus", "PanePreferenceStatus" })
+                if (window.FindName(removed) is not null)
+                    failures.Add($"{removed}: Row-0 status strips must be consolidated into OperationalNotice.");
             if (window.FindName("ClearSearchButton") is not Button { Focusable: true } clearSearch ||
                 string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(clearSearch)))
                 failures.Add("The single search field needs a named keyboard-accessible clear action.");
@@ -284,6 +287,8 @@ internal static partial class Program
                     VerifyQuietSaveStatusContracts(type, Path.Combine(settings, "qs")));
                 HarnessRuntime.Run("compiled-contextual-infobar", () =>
                     VerifyContextualInfobarContracts(type, Path.Combine(settings, "ci208")));
+                HarnessRuntime.Run("compiled-unified-notices", () =>
+                    VerifyUnifiedInfobarNoticesContracts(type, Path.Combine(settings, "un209")));
                 HarnessRuntime.Run("compiled-independent-note-leave", () =>
                     VerifyIndependentNoteLeaveContract(type, Path.Combine(settings, "il")));
                 HarnessRuntime.Run("compiled-import-recovery-admission", () =>
@@ -3402,8 +3407,10 @@ internal static partial class Program
                     Layout(size);
                     if (browsing.PeopleNavigation.SelectedEmail != email || browsing.PeopleNavigation.SelectedResult is not null ||
                         browsing.ProfileEdit is not null || browsing.ViewRecoveryFeedback is null ||
-                        Control<TextBlock>("ViewPreferenceStatus").Visibility != Visibility.Visible ||
-                        !Control<TextBlock>("ViewPreferenceStatus").Text.Contains("no replacement was opened") ||
+                        Control<GroupBox>("OperationalNotice").Visibility != Visibility.Visible ||
+                        (Control<GroupBox>("OperationalNotice").Background as SolidColorBrush)?.Color != Color.FromRgb(0xEA, 0xF3, 0xFF) ||
+                        Control<Button>("DismissNoticeButton").Visibility != Visibility.Visible ||
+                        !Control<TextBlock>("NoticeSummary").Text.Contains("no replacement was opened") ||
                         browsing.PersonNotesView.SelectedNote is not null || browsing.TeamNotesView.SelectedNote is not null ||
                         browsing.PersonNotesView.IsEmpty || browsing.TeamNotesView.IsEmpty ||
                         ((TextBlock)Control<FrameworkElement>("PersonNotes").FindName("NoteHeading")).Visibility != Visibility.Collapsed ||
@@ -5486,12 +5493,15 @@ internal static partial class Program
                 using var held = failure == "locked"
                     ? File.Open(preferencePath, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
                 Control<TabControl>("Views").SelectedItem = notes.FindName("EditTab");
-                var warning = (TextBlock)window.FindName("ViewPreferenceStatus");
+                var notice = (GroupBox)window.FindName("OperationalNotice");
+                var warning = (TextBlock)window.FindName("NoticeSummary");
                 if (workflow.ViewPreferenceFeedback?.Contains("NOT remembered", StringComparison.Ordinal) != true)
                     throw new InvalidOperationException($"The {failure} preference fixture did not reject the {scope} Read/Edit view write.");
-                if (warning.Visibility != Visibility.Visible ||
+                if (notice.Visibility != Visibility.Visible ||
+                    (notice.Background as SolidColorBrush)?.Color != Color.FromRgb(0xFF, 0xF4, 0xDC) ||
+                    ((Button)window.FindName("DismissNoticeButton")).Visibility != Visibility.Visible ||
                     !warning.Text.Contains("NOT remembered", StringComparison.Ordinal))
-                    throw new InvalidOperationException($"The {scope} Read/Edit handler did not immediately present the {failure} view-preference failure.");
+                    throw new InvalidOperationException($"The {scope} Read/Edit handler did not immediately present the {failure} view-preference failure in OperationalNotice.");
                 if (failure == "locked" && !before.SequenceEqual(File.ReadAllBytes(preferencePath)) ||
                     failure == "corrupt" && File.ReadAllText(preferencePath) != "{broken")
                     throw new InvalidOperationException("The failed view preference write changed the previous settings bytes.");
@@ -5502,7 +5512,7 @@ internal static partial class Program
             }
             Control<TabControl>("Views").SelectedItem = notes.FindName("ReadTab");
             if (workflow.ViewPreferenceFeedback is not null ||
-                ((TextBlock)window.FindName("ViewPreferenceStatus")).Visibility != Visibility.Collapsed)
+                ((FrameworkElement)window.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException($"The {scope} Read/Edit retry did not immediately clear the recovered preference warning.");
         }
         Console.WriteLine($"PASS: actual compiled {scope} Read/Edit immediately presents locked/corrupt view-preference failures and clears successful retries.");

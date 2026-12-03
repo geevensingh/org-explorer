@@ -165,16 +165,23 @@ public sealed class UpdateSettingsTests : IDisposable
         Assert.True(settings.CheckOnStartup);
         Assert.Equal("Startup update checks are enabled.", settings.StartupPreferenceGuidance);
         Assert.Contains("could not be read", settings.PreferenceError);
+        var readGeneration = settings.PreferenceErrorGeneration;
+        Assert.True(readGeneration > 0);
         using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             Assert.False(settings.SetCheckOnStartup(false));
             Assert.True(settings.CheckOnStartup);
             Assert.Equal("Startup update checks are enabled.", settings.StartupPreferenceGuidance);
             Assert.Contains("not saved", settings.PreferenceError);
+            var firstWriteGeneration = settings.PreferenceErrorGeneration;
+            Assert.True(firstWriteGeneration > readGeneration);
+            Assert.False(settings.SetCheckOnStartup(false));
+            Assert.True(settings.PreferenceErrorGeneration > firstWriteGeneration);
             Assert.Equal("{broken", File.ReadAllText(path));
         }
         Assert.True(settings.SetCheckOnStartup(false));
         Assert.Null(settings.PreferenceError);
+        Assert.Equal(0, settings.PreferenceErrorGeneration);
         Assert.Equal("Startup update checks are disabled.", settings.StartupPreferenceGuidance);
         Assert.False(new UpdateSettings(fixture.Checker(), path).CheckOnStartup);
         Assert.Empty(Directory.GetFiles(root, "*.pending"));

@@ -36,10 +36,16 @@ public partial class MainWindow : Window
 
     internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
         Action<string> writeClipboard, TimeProvider synchronizationClock, TimeProvider openingClock)
+        : this(application, chooseWorkspaceFolder, writeClipboard, synchronizationClock, openingClock, updateBoundary: null) { }
+
+    internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
+        Action<string> writeClipboard, TimeProvider synchronizationClock, TimeProvider openingClock,
+        UpdateBoundary? updateBoundary)
     {
         this.chooseWorkspaceFolder = chooseWorkspaceFolder;
         this.writeClipboard = writeClipboard;
         this.openingClock = openingClock;
+        this.updateBoundary = updateBoundary;
         workflow = new(application, workspaceSettings, synchronizationTimeProvider: synchronizationClock,
             openingTimeProvider: openingClock);
         InitializeComponent();
@@ -340,7 +346,11 @@ public partial class MainWindow : Window
         UpdateStartView();
         RefreshSearchAndFavorites();
         UpdatePeopleNavigation();
-        if (navigation) ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
+        if (navigation)
+        {
+            ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
+            ShowOperationalNotice();
+        }
         return true;
     }
     private bool RefreshPeople()
@@ -579,8 +589,7 @@ public partial class MainWindow : Window
 
     private void ShowStatus()
     {
-        ShowViewPreferenceStatus();
-        ShowPanePreferenceStatus();
+        ShowWorkspaceStartup();
         var path = workflow.Compatibility.WorkspacePath;
         WorkspaceName.Text = path is null ? "No Workspace open" : new DirectoryInfo(path).Name;
         WorkspaceName.ToolTip = WorkspaceName.Text;
@@ -635,10 +644,8 @@ public partial class MainWindow : Window
 
     internal void ShowViewPreferenceStatus()
     {
-        ViewPreferenceStatus.Text = string.Join("\n", new[] { workflow.ViewRecoveryFeedback, workflow.ViewPreferenceFeedback }
-            .Where(text => !string.IsNullOrEmpty(text)));
-        ViewPreferenceStatus.Visibility = ViewPreferenceStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         ShowWorkspaceStartup();
+        ShowOperationalNotice();
     }
 
     private void UpdateMainViews()
