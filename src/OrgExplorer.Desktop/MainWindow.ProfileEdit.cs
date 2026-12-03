@@ -12,18 +12,42 @@ namespace OrgExplorer.Desktop;
 
 public partial class MainWindow
 {
-    private readonly DispatcherTimer profileCopyTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly TimeProvider copyFeedbackClock;
+    private ITimer? profileCopyTimer;
+    private long profileCopyFeedbackGeneration;
     private string? profileCopyError;
 
     private void InitializeProfileCopyFeedback()
     {
-        profileCopyTimer.Tick += (_, _) =>
+        Closed += (_, _) =>
         {
-            profileCopyTimer.Stop();
+            profileCopyFeedbackGeneration++;
+            profileCopyTimer?.Dispose();
+            profileCopyTimer = null;
+        };
+    }
+
+    private void ClearProfileCopyFeedback()
+    {
+        profileCopyFeedbackGeneration++;
+        profileCopyTimer?.Dispose();
+        profileCopyTimer = null;
+        ProfileCopyFeedback.Visibility = Visibility.Collapsed;
+        ProfileCopyFeedback.Text = "";
+    }
+
+    private void StartProfileCopyFeedbackTimer()
+    {
+        var generation = ++profileCopyFeedbackGeneration;
+        profileCopyTimer?.Dispose();
+        profileCopyTimer = copyFeedbackClock.CreateTimer(_ => Dispatcher.BeginInvoke(() =>
+        {
+            if (generation != profileCopyFeedbackGeneration) return;
+            profileCopyTimer?.Dispose();
+            profileCopyTimer = null;
             ProfileCopyFeedback.Visibility = Visibility.Collapsed;
             ProfileCopyFeedback.Text = "";
-        };
-        Closed += (_, _) => profileCopyTimer.Stop();
+        }), null, TimeSpan.FromSeconds(2), Timeout.InfiniteTimeSpan);
     }
 
     private void BeginProfileEdit(object sender, RoutedEventArgs e)
@@ -200,9 +224,7 @@ public partial class MainWindow
         if (sender is ProfileCopyText target)
         {
             if (!target.IsEnabled || target.CopyText is not { Length: > 0 } value) return;
-            profileCopyTimer.Stop();
-            ProfileCopyFeedback.Visibility = Visibility.Collapsed;
-            ProfileCopyFeedback.Text = "";
+            ClearProfileCopyFeedback();
             try { writeClipboard(value); }
             catch (System.Runtime.InteropServices.ExternalException error)
             {
@@ -214,7 +236,7 @@ public partial class MainWindow
             ShowOperationalNotice();
             ProfileCopyFeedback.Text = target.CopyLabel + " copied.";
             ProfileCopyFeedback.Visibility = Visibility.Visible;
-            profileCopyTimer.Start();
+            StartProfileCopyFeedbackTimer();
             UIElementAutomationPeer.CreatePeerForElement(ProfileCopyFeedback)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
             e.Handled = true;
             return;
