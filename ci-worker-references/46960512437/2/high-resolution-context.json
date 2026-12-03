@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "recordType": "ci-worker-reference",
+  "contractVersion": "ci-retry-v1",
+  "repository": "geevensingh/org-explorer",
+  "worker": "high-resolution-context",
+  "revision": "198e191923d4bde5245ffc560908e5ab3e6a5956",
+  "runId": "46960512437",
+  "runAttempt": "2",
+  "controllerRevision": "d02ab890763f329f240fef4a65c99cfce1106a9c",
+  "writerRevision": "d99c7e250df67b5af18972663238819f0f87e797",
+  "producerAttempt": "1",
+  "workflowPath": ".github/workflows/ci.yml",
+  "sourceEvent": "pull_request",
+  "sourceBranch": "geevens-fix-window-maximize-readiness",
+  "sourceRepository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "measurements": null,
+  "observedAt": "2026-12-03T02:17:45.1172002+00:00",
+  "effectiveJobId": 143952816515,
+  "jobOutcome": "success",
+  "selectionArtifactId": "15677637235",
+  "originalObservation": {
+    "artifactId": "15649137309",
+    "hosted": null,
+    "jobId": null,
+    "revision": "198e191923d4bde5245ffc560908e5ab3e6a5956",
+    "state": "unavailable",
+    "path": "observations/46960512437/1/high-resolution-context.json",
+    "validation": null,
+    "artifactName": "high-resolution-context-attempt-1",
+    "runAttempt": "1",
+    "executionSeconds": null,
+    "measuredAt": null,
+    "runId": "46960512437"
+  },
+  "diagnostics": [
+    "Reused execution: not a new timing sample or a fresh complete same-attempt cohort.",
+    "Original observation unavailable or rejected; retained history is not repaired or upgraded from later successful selection."
+  ]
+}
