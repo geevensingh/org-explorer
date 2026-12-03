@@ -950,6 +950,46 @@ public sealed class WorkspaceStartupTests : IDisposable
     }
 
     [Fact]
+    public void Successful_workspace_preference_save_clears_other_shared_file_write_feedback_without_clearing_validation_errors()
+    {
+        var workspace = Path.Combine(root, "shared-pref-reconcile");
+        WorkspaceFixtures.CopyCurrent(workspace);
+        var settings = new WorkspaceSettings(Preferences);
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), settings);
+        Assert.True(settings.OpenWorkspace(app, workspace));
+        Assert.True(app.NavigatePerson("avery@example.com"));
+
+        // 1. Locked pane-preference write failure is cleared by a subsequent successful Person navigation (SetLastView).
+        using (File.Open(Preferences, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.False(app.SavePaneProportions(32, 40));
+            Assert.Contains("NOT saved", app.LayoutPreferenceFeedback);
+        }
+        Assert.True(app.NavigatePerson("casey@example.com"));
+        Assert.Null(settings.PreferenceError);
+        Assert.Null(app.ViewPreferenceFeedback);
+        Assert.Null(app.LayoutPreferenceFeedback);
+
+        // 2. Reverse sequence: locked view-preference write failure is cleared by a subsequent successful pane-proportion save.
+        using (File.Open(Preferences, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.True(app.NavigatePerson("avery@example.com"));
+            Assert.Contains("NOT remembered", app.ViewPreferenceFeedback);
+        }
+        Assert.True(app.SavePaneProportions(34, 40));
+        Assert.Null(settings.PreferenceError);
+        Assert.Null(app.LayoutPreferenceFeedback);
+        Assert.Null(app.ViewPreferenceFeedback);
+
+        // 3. Independent validation failure on SavePaneProportions is NOT suppressed by a later successful SetLastView.
+        Assert.False(app.SavePaneProportions(double.NaN, 40));
+        Assert.Contains("NOT saved", app.LayoutPreferenceFeedback);
+        Assert.True(app.NavigatePerson("casey@example.com"));
+        Assert.Null(app.ViewPreferenceFeedback);
+        Assert.Contains("NOT saved", app.LayoutPreferenceFeedback);
+    }
+
+    [Fact]
     public void Unreadable_preferences_keep_manual_Workspace_access_without_claiming_an_ongoing_choice_was_restored()
     {
         var workspace = Path.Combine(root, "workspace");

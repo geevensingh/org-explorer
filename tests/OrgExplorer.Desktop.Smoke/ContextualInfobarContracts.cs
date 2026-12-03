@@ -167,7 +167,8 @@ internal static partial class Program
                 .Single(b => AutomationProperties.GetAutomationId(b) == "BackToPeople");
             backButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
-            // 5. Diverged synchronization: Review versions button ONLY + collapsed Details; clicking it opens Settings & reveals/loads WorkspaceVersionsPanel without auto-selecting!
+            // 5. Diverged synchronization: Review versions button ONLY + collapsed Details; clicking it reloads even when
+            // a cached review already exists for the same WorkspaceId and LocalRevision, reveals fresh choices without auto-selecting, and passes resolution!
             var syncFolder = Path.Combine(root, "contextual-sync");
             Directory.CreateDirectory(syncFolder);
             if (!model.ConfigureSynchronizationFolder(syncFolder) || !model.SyncNow())
@@ -178,9 +179,16 @@ internal static partial class Program
                 if (!peer.OpenWorkspace(peerWorkspace) ||
                     !peer.ConfigureSynchronizationFolder(syncFolder, joinExistingWorkspace: true) ||
                     !peer.SyncNow() ||
-                    !model.EditFavorite("avery@example.com", true) ||
-                    !peer.EditFavorite("casey@example.com", true) || !peer.SyncNow())
-                    throw new InvalidOperationException("Divergence setup failed.");
+                    !model.EditFavorite("avery@example.com", true))
+                    throw new InvalidOperationException("Divergence local setup failed.");
+                // Cache a review for the unpublished local revision BEFORE the peer publishes its divergent version.
+                Invoke("OpenSettingsButton");
+                Invoke("ReviewWorkspaceVersionsButton");
+                PumpUntil(() => Control<ListBox>("WorkspaceVersionChoices").Items.Count == 1 &&
+                    Control<Button>("ReviewWorkspaceVersionsButton").IsEnabled);
+                Invoke("OpenSettingsButton");
+                if (!peer.EditFavorite("casey@example.com", true) || !peer.SyncNow())
+                    throw new InvalidOperationException("Divergence peer publish failed.");
             }
             model.SyncNow();
             PumpUntil(() => model.Synchronization.Diverged &&
@@ -194,6 +202,7 @@ internal static partial class Program
             PumpUntil(() => Control<FrameworkElement>("SettingsPanel").Visibility == Visibility.Visible &&
                 Control<FrameworkElement>("WorkspaceVersionsPanel").Visibility == Visibility.Visible &&
                 Control<ListBox>("WorkspaceVersionChoices").Items.Count >= 2 &&
+                Control<ListBox>("WorkspaceVersionChoices").Items.Cast<WorkspaceVersion>().Any(v => !v.IsLocal) &&
                 Control<Button>("ReviewWorkspaceVersionsButton").IsEnabled);
             var choices = Control<ListBox>("WorkspaceVersionChoices");
             if (choices.SelectedItem is not null || Control<Button>("ChooseWorkspaceVersionButton").IsEnabled)
@@ -553,6 +562,35 @@ internal static partial class Program
             if (Control<TextBox>("PreferredName").Text != "Retained dirty preferred name")
                 throw new InvalidOperationException("Returning to Avery lost the retained dirty Preferred-name draft.");
             Invoke("CancelPreferredNameButton");
+
+            // 5b. BlockedAction during a pending Favorite save survives unrelated note-typing ShowStatus() refreshes
+            // and clears only when the blocked action is retried after work finishes!
+            observer.Hold("local-sqlite-commit");
+            try
+            {
+                Invoke("FavoriteButton");
+                PumpUntil(() => observer.Entered.IsSet);
+                Invoke("OpenImportButton");
+                PumpUntil(() => Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible &&
+                    Control<TextBlock>("NoticeSummary").Text.Contains("local work is in progress", StringComparison.Ordinal));
+                AssertTone("blocked-import-during-favorite", amberBg, amberBorder, expectDismiss: true, expectDetails: false);
+                ((TextBox)personNotes.FindName("MarkdownEditor")).Text = "Independent note typing during pending favorite";
+                if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
+                    !Control<TextBlock>("NoticeSummary").Text.Contains("local work is in progress", StringComparison.Ordinal))
+                    throw new InvalidOperationException("Unrelated note typing ShowStatus() must not clear an active BlockedAction notice while work is still pending.");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
+                !Control<TextBlock>("NoticeSummary").Text.Contains("local work is in progress", StringComparison.Ordinal))
+                throw new InvalidOperationException("BlockedAction notice must remain until retried or dismissed, not cleared by unrelated ShowStatus().");
+            Invoke("OpenImportButton");
+            PumpUntil(() => model.IsImportOpen &&
+                Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Collapsed);
+            var backFromBlockedImport = LogicalDescendants(Control<FrameworkElement>("ImportPanel")).OfType<Button>()
+                .Single(b => AutomationProperties.GetAutomationId(b) == "BackToPeople");
+            backFromBlockedImport.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => !model.IsImportOpen);
 
             // 6. Real unavailable search match notice: match Morgan via a Person note, edit the note body so the
             // stale SearchResults item no longer matches, press Enter -> amber, dismissible, auto-cleared by Person navigation!

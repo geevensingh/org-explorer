@@ -29,6 +29,7 @@ public sealed partial class WorkspaceViewModel
             : new(25, 35);
     private string? layoutPreferenceFeedbackField;
     private long layoutPreferenceFeedbackGeneration;
+    private bool layoutPreferenceWriteError;
     private string? viewPreferenceFeedbackField;
     private long viewPreferenceFeedbackGeneration;
     private string? viewRecoveryFeedbackField;
@@ -39,6 +40,7 @@ public sealed partial class WorkspaceViewModel
         private set
         {
             layoutPreferenceFeedbackField = value;
+            if (value is null) layoutPreferenceWriteError = false;
             layoutPreferenceFeedbackGeneration = value is null ? 0 : ApplicationWorkflow.NextOperationErrorGeneration();
         }
     }
@@ -169,8 +171,19 @@ public sealed partial class WorkspaceViewModel
                     note.Id, note.OwnerEmail)
                 : new RememberedView(email);
         PeopleNavigation = PeopleNavigation with { LastValidView = view };
-        ViewPreferenceFeedback = settings is null || settings.SetLastView(path, view) ? null : settings.PreferenceError;
+        if (settings is null)
+            ViewPreferenceFeedback = null;
+        else if (settings.SetLastView(path, view))
+            ClearSharedPreferenceWriteFeedback();
+        else
+            ViewPreferenceFeedback = settings.PreferenceError;
         ViewRecoveryFeedback = null;
+    }
+
+    private void ClearSharedPreferenceWriteFeedback()
+    {
+        ViewPreferenceFeedback = null;
+        if (layoutPreferenceWriteError) LayoutPreferenceFeedback = null;
     }
 
     private void RestoreRememberedView()
@@ -251,18 +264,27 @@ public sealed partial class WorkspaceViewModel
     public bool SavePaneProportions(double peoplePercent, double profilePercent) => Observe(() =>
     {
         var proportions = new PaneProportions(peoplePercent, profilePercent);
-        if (Compatibility.WorkspacePath is not { } path || !proportions.IsValid)
+        if (Compatibility.WorkspacePath is not { } path || !Path.IsPathFullyQualified(path) || !proportions.IsValid)
         {
+            layoutPreferenceWriteError = false;
             LayoutPreferenceFeedback = "Pane proportions were NOT saved. Open a Workspace and choose finite percentages between zero and 100.";
             return false;
         }
-        if (settings is not null && !settings.SetPaneProportions(path, proportions))
+        if (settings is not null)
         {
-            LayoutPreferenceFeedback = settings.PreferenceError;
-            return false;
+            if (!settings.SetPaneProportions(path, proportions))
+            {
+                layoutPreferenceWriteError = true;
+                LayoutPreferenceFeedback = settings.PreferenceError;
+                return false;
+            }
+            ClearSharedPreferenceWriteFeedback();
         }
-        if (settings is null) sessionProportions[path] = proportions;
-        LayoutPreferenceFeedback = null;
+        else
+        {
+            sessionProportions[path] = proportions;
+            LayoutPreferenceFeedback = null;
+        }
         return true;
     });
 

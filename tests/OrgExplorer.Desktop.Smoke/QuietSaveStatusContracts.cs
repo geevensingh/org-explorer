@@ -443,10 +443,15 @@ internal static partial class Program
                 throw new InvalidOperationException($"Unreadable Import file must populate accessible inline ImportDiagnostics: text='{importDiagnostics.Text}'.");
             RequireNoticeCollapsed("import-unreadable-file");
 
+            // Changing ImportPath or returning to People must NOT let the handled inline read error resurface globally!
+            Control<TextBox>("ImportPath").Text = Path.Combine(root, "another-path-after-unreadable.json");
+            RequireNoticeCollapsed("import-unreadable-path-changed");
+
             // Return to People.
             var backButton = LogicalDescendants(Control<FrameworkElement>("ImportPanel")).OfType<Button>()
                 .Single(b => AutomationProperties.GetAutomationId(b) == "BackToPeople");
             backButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            RequireNoticeCollapsed("import-unreadable-returned-to-people");
 
             // 6. Unrelated note failure + healthy Edit profile -> OperationalNotice Visible for note, but RetryProfile/DiscardProfile stay Collapsed!
             var personNotes = Control<UserControl>("PersonNotes");

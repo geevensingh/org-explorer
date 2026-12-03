@@ -81,6 +81,7 @@ public partial class MainWindow
         SettingsPanel.Visibility = Visibility.Collapsed;
         UpdateMainViews();
         if (!TryLeaveLocalEdits()) return;
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         var previousSettings = SettingsPanel.Visibility;
         BeginOpeningView(path, mode);
         try

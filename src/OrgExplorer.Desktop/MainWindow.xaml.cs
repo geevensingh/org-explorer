@@ -85,6 +85,7 @@ public partial class MainWindow : Window
     private void ChooseImport(object sender, RoutedEventArgs e)
     {
         if (!TryLeaveLocalEdits(forImport: true)) return;
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         var dialog = new OpenFileDialog { Filter = "Import JSON|*.json", Title = "Choose a version-1 Import batch" };
         if (dialog.ShowDialog(this) == true) ImportPath.Text = dialog.FileName;
     }
@@ -119,7 +120,6 @@ public partial class MainWindow : Window
     private void ClearImportPreview()
     {
         preview = null;
-        importInlineReadError = null;
         ApplyButton.IsEnabled = false;
         ImportDiagnostics.Text = "";
         ImportDiagnostics.Visibility = ImportImpactText.Visibility = ImportActionsText.Visibility =
@@ -134,7 +134,6 @@ public partial class MainWindow : Window
     private void ShowImportReadError(string message)
     {
         preview = null;
-        importInlineReadError = message;
         ApplyButton.IsEnabled = false;
         ImportDiagnostics.Text = message;
         ImportDiagnostics.Visibility = Visibility.Visible;
@@ -238,8 +237,8 @@ public partial class MainWindow : Window
     private async void PreviewImport(object sender, RoutedEventArgs e)
     {
         if (!TryLeaveLocalEdits(forImport: true)) return;
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         preview = null;
-        importInlineReadError = null;
         ApplyButton.IsEnabled = false;
         try
         {
@@ -248,7 +247,8 @@ public partial class MainWindow : Window
                 isImport: true, ordinarySave: false, browseSafeRecovery: false,
                 showsSaveSpinner: false, validatingWorkspace: false);
             ShowImportReview(result);
-            importInlineReadError = result.IsFileReadError ? workflow.OperationError : null;
+            if (result.IsFileReadError && workflow.OperationError is { } readError)
+                handledInlineImportReadError = (workflow.OperationErrorGeneration, readError);
             preview = result.CanApply ? result.Id : null;
             ApplyButton.IsEnabled = result.CanApply;
             ShowStatus();
@@ -262,6 +262,7 @@ public partial class MainWindow : Window
     private async void ApplyImport(object sender, RoutedEventArgs e)
     {
         if (!TryLeaveLocalEdits(forImport: true)) return;
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         if (preview is { } id) await RunWorkflowAsync(() => workflow.ApplyImport(id), "Applying reviewed Import…", isImport: true);
         ApplyButton.IsEnabled = false;
         preview = null;
@@ -592,9 +593,8 @@ public partial class MainWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(WorkspacePath, WorkspacePath.Text);
         UpdateMainViews();
         RefreshSearchAndFavorites();
-        if (transientActionNotice is { Category: OperationalNoticeCategory.BlockedAction } ||
-            transientActionNotice is { } retained && retained.Message == retainedWritingNavigationFeedback &&
-                workflow.LocalSaveError is null)
+        if (transientActionNotice is { } retained && retained.Message == retainedWritingNavigationFeedback &&
+            workflow.LocalSaveError is null)
         {
             transientActionNotice = null;
             retainedWritingNavigationFeedback = null;

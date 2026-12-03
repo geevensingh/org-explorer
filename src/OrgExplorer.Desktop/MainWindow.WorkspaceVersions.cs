@@ -48,9 +48,7 @@ public partial class MainWindow
         ShowSynchronizationStatus();
         BringWorkspaceVersionsIntoView();
         var state = workflow.Synchronization;
-        var hasCurrentReview = workspaceVersionReview is { } review &&
-            review.WorkspaceId == state.WorkspaceId && review.LocalRevision == state.LocalRevision;
-        if (!hasCurrentReview && !synchronizationPending && !workflow.IsSynchronizing && !updateHandoffPending &&
+        if (!synchronizationPending && !workflow.IsSynchronizing && !updateHandoffPending &&
             state.Folder is not null)
         {
             await LoadWorkspaceVersionsReviewAsync();

@@ -362,6 +362,33 @@ internal static partial class Program
                 model.LayoutPreferenceFeedback is not null)
                 throw new InvalidOperationException("Subsequent successful pane preference write must auto-clear OperationalNotice.");
 
+            // Cross-write reconciliation: locked pane write cleared by successful Person navigation, and locked view write cleared by successful pane resize!
+            using (File.Open(workspacePrefsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                NudgeDivider(Key.Left);
+                AssertUnifiedNoticeState(window, "locked-pane-pref-before-nav",
+                    UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: false,
+                    "Pane proportions were NOT saved");
+            }
+            SelectPerson(avery);
+            PumpUntil(() => model.PeopleNavigation.SelectedEmail == "avery@example.com");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed ||
+                model.LayoutPreferenceFeedback is not null || model.ViewPreferenceFeedback is not null)
+                throw new InvalidOperationException("Successful view-preference save must clear prior locked pane-preference notice.");
+
+            using (File.Open(workspacePrefsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                SelectPerson(casey);
+                PumpUntil(() => model.PeopleNavigation.SelectedEmail == "casey@example.com");
+                AssertUnifiedNoticeState(window, "locked-view-pref-before-pane",
+                    UnifiedAmberBackground, UnifiedAmberBorder, expectDismiss: true, expectDetails: false,
+                    "NOT remembered");
+            }
+            NudgeDivider(Key.Right);
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed ||
+                model.ViewPreferenceFeedback is not null || model.LayoutPreferenceFeedback is not null)
+                throw new InvalidOperationException("Successful pane-preference save must clear prior locked view-preference notice.");
+
             // 4. Update preference write failure (locked update-settings.json):
             // warm amber, dismissible, visible in BOTH UpdateGuidance and OperationalNotice, re-surfaces on fresh failure, auto-clears on successful toggle!
             var checkbox = Control<CheckBox>("StartupUpdateChecks");

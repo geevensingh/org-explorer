@@ -86,7 +86,7 @@ public partial class MainWindow
     private string? retainedWritingNavigationFeedback;
     private TransientActionNotice? transientActionNotice;
     private readonly NoticeDismissals dismissedNotices = new();
-    private string? importInlineReadError;
+    private (long Generation, string Message)? handledInlineImportReadError;
 
     private static SolidColorBrush FreezeNoticeBrush(byte r, byte g, byte b)
     {
@@ -150,6 +150,7 @@ public partial class MainWindow
     {
         transientActionNotice = null;
         retainedWritingNavigationFeedback = null;
+        handledInlineImportReadError = null;
         profileCopyError = null;
         dismissedNotices.Clear(
             NoticeKeys.SynchronizationError,
@@ -277,8 +278,9 @@ public partial class MainWindow
         {
             var suppressedOpeningFailure = settingsOwnsOpeningRecovery &&
                 (!workflow.IsWorkspaceCurrent || opError == openingPreflightError);
-            var suppressedInlineImportRead = workflow.IsImportOpen && importInlineReadError is not null &&
-                string.Equals(opError, importInlineReadError, StringComparison.Ordinal);
+            var suppressedInlineImportRead = handledInlineImportReadError is { } handledImport &&
+                handledImport.Generation == workflow.OperationErrorGeneration &&
+                string.Equals(opError, handledImport.Message, StringComparison.Ordinal);
             var suppressedDuplicateLocalSave = localSave.EditsPaused &&
                 error is not null && error.Contains(opError, StringComparison.Ordinal);
             var suppressedDuplicateSync = sync.Error is not null &&
