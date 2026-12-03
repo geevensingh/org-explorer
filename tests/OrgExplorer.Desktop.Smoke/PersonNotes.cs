@@ -68,7 +68,12 @@ internal static partial class Program
             SelectTab(window, "PersonNoteEditTab");
             AssertNoteView(window, "Person", editing: true);
             AssertValue(window, "PersonNoteMarkdown", "");
-            var personEditorBefore = Find(window, "PersonNoteMarkdown").Current.BoundingRectangle;
+            var personScrollBounds = Find(window, "ProfileScroll").Current.BoundingRectangle;
+            var personEditor = Find(window, "PersonNoteMarkdown");
+            personEditor.SetFocus();
+            Await(() => personEditor.Current.HasKeyboardFocus && !personEditor.Current.IsOffscreen &&
+                personEditor.Current.BoundingRectangle.Bottom <= personScrollBounds.Bottom + 1);
+            var personEditorBefore = personEditor.Current.BoundingRectangle;
             var personToolbarBefore = CaptureToolbarGeometry(window);
             Set(window, "PersonNoteMarkdown", markdown);
             if (IsVisible(window, "OperationalNotice") || IsVisible(window, "PersonNoteStatus") ||

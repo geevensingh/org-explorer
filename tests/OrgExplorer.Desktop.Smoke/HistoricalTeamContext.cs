@@ -56,7 +56,12 @@ internal static partial class Program
             CaptureVisualEvidence(window, "team-note-existing-empty-read");
             SelectTab(window, "TeamNoteEditTab");
             AssertValue(window, "TeamNoteMarkdown", "");
-            var teamEditorBefore = Find(window, "TeamNoteMarkdown").Current.BoundingRectangle;
+            var teamScrollBounds = Find(window, "ProfileScroll").Current.BoundingRectangle;
+            var teamEditor = Find(window, "TeamNoteMarkdown");
+            teamEditor.SetFocus();
+            Await(() => teamEditor.Current.HasKeyboardFocus && !teamEditor.Current.IsOffscreen &&
+                teamEditor.Current.BoundingRectangle.Bottom <= teamScrollBounds.Bottom + 1);
+            var teamEditorBefore = teamEditor.Current.BoundingRectangle;
             var teamToolbarBefore = CaptureToolbarGeometry(window);
             Set(window, "TeamNoteMarkdown", $"# Frozen ancestor\nOriginal **ancestor** R&amp;D\n![Remote image]({image})" +
                 (responsive ? "\n\n" + string.Join("\n\n", Enumerable.Range(1, 32).Select(n =>
@@ -67,6 +72,12 @@ internal static partial class Program
             var teamEditorDuring = Find(window, "TeamNoteMarkdown").Current.BoundingRectangle;
             if (Math.Abs(teamEditorDuring.Top - teamEditorBefore.Top) > 1)
                 throw new InvalidOperationException($"Healthy Team-note typing shifted the editor vertically: {teamEditorBefore.Top} -> {teamEditorDuring.Top}.");
+            Await(() => NoteFeedback(window, "Team").Contains("saved locally"));
+            var teamEditorAfter = Find(window, "TeamNoteMarkdown").Current.BoundingRectangle;
+            if (IsVisible(window, "OperationalNotice") || IsVisible(window, "TeamNoteStatus") ||
+                IsVisible(window, "RetryTeamNoteSave") || IsVisible(window, "DiscardTeamNoteDraft") ||
+                Math.Abs(teamEditorAfter.Top - teamEditorBefore.Top) > 1)
+                throw new InvalidOperationException($"Healthy Team-note autosave shifted the editor or left visible status/recovery controls: {teamEditorBefore.Top} -> {teamEditorAfter.Top}.");
             AssertToolbarGeometryUnchanged(window, teamToolbarBefore, "team-note-autosave");
             SelectTab(window, "TeamNoteReadTab");
             AssertNoteView(window, "Team", editing: false);
