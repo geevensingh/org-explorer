@@ -76,15 +76,17 @@ public partial class MainWindow
             ReportingItemFrom(e.OriginalSource as DependencyObject) is not { DataContext: ReportingNode node } target ||
             !node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase))
         {
-            ShowActionNotice("Expand subtree was not applied: its reporting row is unavailable.");
+            ShowActionNotice("Expand subtree was not applied: its reporting row is unavailable.",
+                OperationalNoticeCategory.NavigationOrTarget);
             return;
         }
         RememberPeopleBrowsing();
         if (!workflow.ExecutePeopleTreeAction(email, PeopleTreeAction.ExpandSubtree))
         {
-            ShowActionNotice(workflow.PeopleTreeActionFeedback);
+            ShowActionNotice(workflow.PeopleTreeActionFeedback, OperationalNoticeCategory.NavigationOrTarget);
             return;
         }
+        ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
         pendingPeopleRevealEmail = null;
         peopleBrowseRequest++;
         treeExpansionTarget = target;
@@ -196,15 +198,17 @@ public partial class MainWindow
             ReportingItemFrom(e.OriginalSource as DependencyObject) is not { DataContext: ReportingNode node } target ||
             !node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase))
         {
-            ShowActionNotice($"{label} was not applied: its reporting row is unavailable.");
+            ShowActionNotice($"{label} was not applied: its reporting row is unavailable.",
+                OperationalNoticeCategory.NavigationOrTarget);
             return;
         }
         RememberPeopleBrowsing();
         if (!workflow.ExecutePeopleTreeAction(email, action))
         {
-            ShowActionNotice(workflow.PeopleTreeActionFeedback);
+            ShowActionNotice(workflow.PeopleTreeActionFeedback, OperationalNoticeCategory.NavigationOrTarget);
             return;
         }
+        ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
         TreeExpansionPanel.Visibility = Visibility.Collapsed;
         var wasChanging = changingTreePresentation;
         changingTreePresentation = true;

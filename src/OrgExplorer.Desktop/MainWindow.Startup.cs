@@ -63,7 +63,8 @@ public partial class MainWindow
         if (workPending) return;
         if (updateHandoffPending)
         {
-            ShowNavigationBlocked("Workspace opening waits while the safe update handoff is in progress.");
+            ShowNavigationBlocked("Workspace opening waits while the safe update handoff is in progress.",
+                category: OperationalNoticeCategory.BlockedAction);
             return;
         }
         try { WorkspaceLocation.RequireIndependent(path); }

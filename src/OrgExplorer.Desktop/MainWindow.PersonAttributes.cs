@@ -101,7 +101,8 @@ public partial class MainWindow
     {
         if (workPending)
         {
-            ShowNavigationBlocked("Discard blocked: local work is in progress. Please wait for it to finish.");
+            ShowNavigationBlocked("Discard blocked: local work is in progress. Please wait for it to finish.",
+                category: OperationalNoticeCategory.BlockedAction);
             return;
         }
         if (workflow.ProfileEdit is not null)
@@ -113,6 +114,7 @@ public partial class MainWindow
         unsavedArchived = null;
         unsavedFavorite = null;
         if (selectedEmail is not null) workflow.DiscardPersonChanges(selectedEmail);
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction, OperationalNoticeCategory.NavigationOrTarget);
         RefreshPeople();
         ShowStatus();
     }

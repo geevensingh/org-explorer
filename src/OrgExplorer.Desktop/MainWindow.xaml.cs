@@ -95,9 +95,10 @@ public partial class MainWindow : Window
         if (workflow.IsImportOpen || !TryLeaveLocalEdits(forImport: true)) return;
         if (!workflow.TryOpenImport())
         {
-            ShowNavigationBlocked("Navigation blocked: " + workflow.Status);
+            ShowNavigationBlocked("Navigation blocked: " + workflow.Status, category: OperationalNoticeCategory.BlockedAction);
             return;
         }
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction, OperationalNoticeCategory.NavigationOrTarget);
         ShowStatus();
     }
     private void ShowPeopleView(object sender, RoutedEventArgs e)
@@ -105,6 +106,7 @@ public partial class MainWindow : Window
         if (!TryLeaveLocalEdits(browsing: true)) return;
         workflow.ShowPeople();
         ClearImportPreview();
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction, OperationalNoticeCategory.NavigationOrTarget);
         RefreshPeople();
         ShowStatus();
     }
@@ -146,11 +148,13 @@ public partial class MainWindow : Window
     {
         if (workPending)
         {
-            ShowNavigationBlocked("Import discard blocked: local work is in progress. Please wait for it to finish.");
+            ShowNavigationBlocked("Import discard blocked: local work is in progress. Please wait for it to finish.",
+                category: OperationalNoticeCategory.BlockedAction);
             return;
         }
         workflow.DiscardImportChanges();
         ClearImportPreview();
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         ShowStatus();
     }
     private async void OpenWorkspace(object sender, RoutedEventArgs e)
@@ -169,6 +173,7 @@ public partial class MainWindow : Window
 
     private void PresentWorkspaceOpen()
     {
+        ResetTransientNoticesForWorkspaceOpen();
         var destination = workflow.PeopleNavigation;
         if (destination.SelectedEmail is null)
         {
@@ -335,6 +340,7 @@ public partial class MainWindow : Window
         UpdateStartView();
         RefreshSearchAndFavorites();
         UpdatePeopleNavigation();
+        if (navigation) ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
         return true;
     }
     private bool RefreshPeople()
@@ -444,7 +450,11 @@ public partial class MainWindow : Window
             RefreshPeople();
             return false;
         }
-        if (searchNavigation) CancelOutstandingTreeExpansion();
+        if (searchNavigation)
+        {
+            CancelOutstandingTreeExpansion();
+            ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
+        }
         RefreshPeople();
         RestoreRealizedTreeState(PeopleList);
         return true;
@@ -581,7 +591,13 @@ public partial class MainWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(WorkspacePath, WorkspacePath.Text);
         UpdateMainViews();
         RefreshSearchAndFavorites();
-        transientActionNotice = null;
+        if (transientActionNotice is { Category: OperationalNoticeCategory.BlockedAction } ||
+            transientActionNotice is { } retained && retained.Message == retainedWritingNavigationFeedback &&
+                workflow.LocalSaveError is null)
+        {
+            transientActionNotice = null;
+            retainedWritingNavigationFeedback = null;
+        }
         StatusText.Text = workflow.Status;
         System.Windows.Automation.AutomationProperties.SetItemStatus(OperationalNotice,
             $"Local save: {workflow.LocalSave.Phase}; outcome: {workflow.LocalSave.Outcome}");
@@ -658,7 +674,8 @@ public partial class MainWindow : Window
         if (browsing) return true;
         if (workPending)
         {
-            ShowNavigationBlocked("Navigation blocked: local work is in progress. Please wait for it to finish.");
+            ShowNavigationBlocked("Navigation blocked: local work is in progress. Please wait for it to finish.",
+                category: OperationalNoticeCategory.BlockedAction);
             return false;
         }
         if (workflow.ProfileEdit is { IsDirty: true } && !DecideProfileLeave()) return false;
@@ -679,9 +696,10 @@ public partial class MainWindow : Window
         return false;
     }
 
-    internal void ShowNavigationBlocked(string message, bool retainedFailure = false)
+    internal void ShowNavigationBlocked(string message, bool retainedFailure = false,
+        OperationalNoticeCategory category = OperationalNoticeCategory.NavigationOrTarget)
     {
         retainedWritingNavigationFeedback = retainedFailure ? message : null;
-        ShowActionNotice(message);
+        ShowActionNotice(message, category);
     }
 }

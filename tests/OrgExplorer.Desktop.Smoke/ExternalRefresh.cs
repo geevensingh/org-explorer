@@ -252,17 +252,29 @@ internal static partial class Program
             Click(window, "SyncNow");
             Await(() => Find(window, "SynchronizationStatus").Current.Name.Contains("failed", StringComparison.OrdinalIgnoreCase));
             SetSettingsVisible(window, false);
+            Await(() => IsVisible(window, "OperationalNotice") && IsVisible(window, "DismissNotice"));
+            if (IsVisible(window, "NoticeRecovery") || IsVisible(window, "NoticeReviewVersions") || IsVisible(window, "NoticeRetry"))
+                throw new InvalidOperationException("Non-diverged sync failure must show DismissNotice without NoticeRecovery, NoticeRetry or NoticeReviewVersions.");
+            Click(window, "DismissNotice");
+            Await(() => !IsVisible(window, "OperationalNotice"));
             if (Find(window, "ProfileHeading").Current.Name != "External Avery" ||
                 !Find(window, "NavigateManager").Current.Name.Contains("Casey Example") ||
                 !ReadingText(window).Contains("External context") || !Find(window, "EditPreferredName").Current.IsEnabled ||
                 ReadSmokePersonNote(folder, personId).Markdown != "# External context")
                 throw new InvalidOperationException("Rejected snapshot delivery changed validated local reading or paused local editing.");
+            SetSettingsVisible(window, true);
+            Click(window, "SyncNow");
+            Await(() => Find(window, "SyncNow").Current.IsEnabled &&
+                Find(window, "SynchronizationStatus").Current.Name.Contains("failed", StringComparison.OrdinalIgnoreCase));
+            SetSettingsVisible(window, false);
+            Await(() => IsVisible(window, "OperationalNotice") && IsVisible(window, "DismissNotice"));
             AssertSelectedPeopleRow(window, "avery@example.com", "casey@example.com");
             File.Delete(invalid);
             SetSettingsVisible(window, true);
             Click(window, "SyncNow");
             Await(() => Find(window, "SynchronizationStatus").Current.Name.Contains("Locally saved and published."));
             SetSettingsVisible(window, false);
+            Await(() => !IsVisible(window, "OperationalNotice"));
             if (!Find(window, "InheritedTeamSummary").Current.Name.Contains("Needs review"))
                 throw new InvalidOperationException("Snapshot retry silently confirmed externally changed Team context.");
             foreach (var kind in new[] { "Person", "Team" })

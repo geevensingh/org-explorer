@@ -90,11 +90,26 @@ internal static partial class Program
             SetSettingsVisible(window, true);
             Click(window, "OpenImport");
             Click(ProfileLeaveWindow(window), "StayOnProfile");
-            Await(() => Status(window).StartsWith("Navigation blocked:"));
+            Await(() => Status(window).StartsWith("Navigation blocked:") &&
+                IsVisible(window, "OperationalNotice") && IsVisible(window, "DismissNotice"));
+            if (IsVisible(window, "NoticeRecovery") || IsVisible(window, "OperationalDetails"))
+                throw new InvalidOperationException("Simple blocked-navigation notice must hide OperationalDetails and never render removed NoticeRecovery.");
             AssertImportHidden(window);
             AssertValue(window, "OfficeNumber", "Discard me");
             if (Find(window, "Email").Current.Name != "avery@example.com")
                 throw new InvalidOperationException("Staying on the profile opened Import or changed its owner.");
+            Click(window, "DismissNotice");
+            Await(() => !IsVisible(window, "OperationalNotice"));
+            AssertValue(window, "OfficeNumber", "Discard me");
+            SetSettingsVisible(window, true);
+            Click(window, "OpenImport");
+            Click(ProfileLeaveWindow(window), "StayOnProfile");
+            Await(() => IsVisible(window, "OperationalNotice") && IsVisible(window, "DismissNotice"));
+            Click(window, "NavigateManager");
+            Await(() => Find(window, "Email").Current.Name == "casey@example.com" &&
+                !IsVisible(window, "OperationalNotice"));
+            SelectTreePerson(window, "avery@example.com", PersonSelection.Mode.Recovery);
+            AssertValue(window, "OfficeNumber", "Discard me");
             using (WorkspaceFixtures.LockLocalStore(workspace))
             {
                 SetSettingsVisible(window, true);
@@ -172,6 +187,8 @@ internal static partial class Program
                 if (!status.Contains("navigation blocked:", StringComparison.OrdinalIgnoreCase) ||
                     !status.Contains("Retry or discard"))
                     throw new InvalidOperationException($"Failed {kind} note navigation lacks a visible, actionable main status: {status}");
+                if (!IsVisible(window, "OperationalNotice") || IsVisible(window, "DismissNotice"))
+                    throw new InvalidOperationException($"Retained failed {kind} note blocker must keep OperationalNotice visible and non-dismissible.");
                 if (Find(window, "Email").Current.Name != "avery@example.com" ||
                     Value(window, $"{kind}NoteTitle") != "" || Find(window, "DirectoryName").Current.Name != "Avery")
                     throw new InvalidOperationException($"Rejected navigation changed the owner or discarded the failed {kind} note draft.");

@@ -282,6 +282,8 @@ internal static partial class Program
                     VerifyRecoveredCopyContract(type, Path.Combine(settings, "cr")));
                 HarnessRuntime.Run("compiled-quiet-save-status", () =>
                     VerifyQuietSaveStatusContracts(type, Path.Combine(settings, "qs")));
+                HarnessRuntime.Run("compiled-contextual-infobar", () =>
+                    VerifyContextualInfobarContracts(type, Path.Combine(settings, "ci208")));
                 HarnessRuntime.Run("compiled-independent-note-leave", () =>
                     VerifyIndependentNoteLeaveContract(type, Path.Combine(settings, "il")));
                 HarnessRuntime.Run("compiled-import-recovery-admission", () =>

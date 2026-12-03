@@ -610,7 +610,8 @@ internal static partial class Program
             using (WorkspaceFixtures.LockLocalStore(workspace))
             {
                 Note<TextBox>(personNotes, "MarkdownEditor").Text = "Failing locked Person note draft";
-                PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Failed && model.HasFailedLocalNoteDrafts);
+                PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Failed && model.HasFailedLocalNoteDrafts &&
+                    Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible);
                 var noticeSummary = Control<TextBlock>("NoticeSummary").Text;
                 var personNoteStatus = Note<TextBlock>(personNotes, "NoteStatus");
                 var details = Control<TextBlock>("LocalWritingDetails").Text;

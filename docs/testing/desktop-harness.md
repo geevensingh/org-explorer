@@ -235,14 +235,14 @@ Unexpected diagnostic programming errors are not silently caught.
 non-`Pending` status guards before requesting one fresh, eleven-ID filtered native
 snapshot per eligible poll: Email, WorkspaceStart, PersonNotesSurface,
 TeamNotesSurface, SettingsTitle, WorkspaceStartupStatus, RetryStartupWorkspace,
-ChooseAnotherWorkspace, NoticeSummary, NoticeRecovery and NoticeRetry.
+ChooseAnotherWorkspace, NoticeSummary, NoticeChooseWorkspace and NoticeRetry.
 It captures actual cached `IsEnabled` alongside identity, feedback and offscreen
 state, never retaining elements/properties across polls or owners.
 Absent Email requires the actual visible starting view, visible Settings with
 visible `WorkspaceStartupStatus` and visible enabled `RetryStartupWorkspace` /
 `ChooseAnotherWorkspace` actions, or visible Settings with
 a visible notice starting exactly `Workspace unavailable.` and visible enabled
-NoticeRecovery/NoticeRetry actions. Settings alone or old startup feedback is not
+NoticeChooseWorkspace/NoticeRetry actions. Settings alone or old startup feedback is not
 idle, and attempted Workspace identity is not normalized. Empty Email retains
 its original optional-note behavior. A selected Person still requires Person then
 Team feedback without `Pending`, including offscreen note reading. Required-control

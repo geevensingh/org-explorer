@@ -3529,6 +3529,34 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         }
     }
 
+    [Fact]
+    public void Repeated_identical_synchronization_failures_advance_error_generation_and_reset_on_success()
+    {
+        using var app = Create("sync-gen");
+        var folder = Local("sync-gen-transport");
+        Directory.CreateDirectory(folder);
+        Assert.True(app.ConfigureSynchronizationFolder(folder), app.Status);
+        Assert.True(app.SyncNow(), app.Status);
+        Assert.Null(app.Synchronization.Error);
+        Assert.Equal(0, app.Synchronization.ErrorGeneration);
+
+        Directory.Delete(folder, recursive: true);
+        Assert.False(app.SyncNow());
+        var firstError = app.Synchronization.Error;
+        var firstGen = app.Synchronization.ErrorGeneration;
+        Assert.NotNull(firstError);
+        Assert.True(firstGen > 0);
+
+        Assert.False(app.SyncNow());
+        Assert.Equal(firstError, app.Synchronization.Error);
+        Assert.True(app.Synchronization.ErrorGeneration > firstGen);
+
+        Directory.CreateDirectory(folder);
+        Assert.True(app.SyncNow(), app.Status);
+        Assert.Null(app.Synchronization.Error);
+        Assert.Equal(0, app.Synchronization.ErrorGeneration);
+    }
+
     private static async Task AwaitSnapshot(Func<bool> ready)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));

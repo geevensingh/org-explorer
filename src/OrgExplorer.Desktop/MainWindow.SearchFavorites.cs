@@ -373,7 +373,8 @@ public partial class MainWindow
             if (current is null)
             {
                 RefreshSearchAndFavorites();
-                ShowActionNotice("That search match is no longer available in the validated Workspace.");
+                ShowActionNotice("That search match is no longer available in the validated Workspace.",
+                    OperationalNoticeCategory.NavigationOrTarget);
                 return;
             }
             result = current;

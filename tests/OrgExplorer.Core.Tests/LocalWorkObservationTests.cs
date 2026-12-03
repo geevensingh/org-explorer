@@ -158,9 +158,9 @@ public sealed class LocalWorkObservationTests
     [Theory]
     [InlineData("SettingsTitle", "missing")]
     [InlineData("SettingsTitle", "offscreen")]
-    [InlineData("NoticeRecovery", "missing")]
-    [InlineData("NoticeRecovery", "offscreen")]
-    [InlineData("NoticeRecovery", "disabled")]
+    [InlineData("NoticeChooseWorkspace", "missing")]
+    [InlineData("NoticeChooseWorkspace", "offscreen")]
+    [InlineData("NoticeChooseWorkspace", "disabled")]
     [InlineData("NoticeRetry", "missing")]
     [InlineData("NoticeRetry", "offscreen")]
     [InlineData("NoticeRetry", "disabled")]
@@ -211,7 +211,7 @@ public sealed class LocalWorkObservationTests
         new("SettingsTitle", "Settings"),
         new("NoticeSummary", "Workspace unavailable. Showing last validated information, if any.\n" +
             "Workspace could not be opened: Readable-file Workspaces are no longer supported."),
-        new("NoticeRecovery", "Settings", Enabled: true),
+        new("NoticeChooseWorkspace", "Choose another folder\u2026", Enabled: true),
         new("NoticeRetry", "Retry", Enabled: true)
     ];
 

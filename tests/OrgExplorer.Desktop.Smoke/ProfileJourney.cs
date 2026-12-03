@@ -151,6 +151,8 @@ internal static partial class Program
                 Click(window, "ApplyImport");
                 Await(() => Status(window).Contains("NOT saved") &&
                     Find(window, "DiscardImport").Current.IsEnabled);
+                if (IsVisible(window, "DismissNotice") || IsVisible(window, "NoticeRecovery"))
+                    throw new InvalidOperationException("Failed Import blocker must hide DismissNotice and never render removed NoticeRecovery.");
                 ReturnToPeople(window);
                 Click(window, "DiscardImport");
                 Await(() => SmokeImportDiscardComplete(window));
@@ -1185,11 +1187,22 @@ internal static partial class Program
             PrimaryClick(() => Find(window, "Email"));
             Await(() => IsVisible(window, "OperationalNotice") &&
                 Find(window, "NoticeSummary").Current.Name.Contains("Copy failed", StringComparison.Ordinal));
+            if (IsVisible(window, "NoticeRecovery") || IsVisible(window, "OperationalDetails") ||
+                !IsVisible(window, "DismissNotice"))
+                throw new InvalidOperationException("Simple clipboard copy failure must show DismissNotice, omit NoticeRecovery, and hide OperationalDetails.");
             if (IsVisible(window, "ProfileCopyFeedback") || !IsVisible(window, "ProfileEditingState") ||
                 Value(window, "OfficeNumber") != "Retained clipboard-failure draft" ||
                 Find(window, "Email").Current.Name != "avery@example.com")
                 throw new InvalidOperationException("Actual OS clipboard failure claimed success or displaced the Person/profile draft.");
             CaptureVisualEvidence(window, "profile-copy-clipboard-failure");
+            Click(window, "DismissNotice");
+            Await(() => !IsVisible(window, "OperationalNotice"));
+            if (Value(window, "OfficeNumber") != "Retained clipboard-failure draft" ||
+                Find(window, "Email").Current.Name != "avery@example.com")
+                throw new InvalidOperationException("Dismissing copy failure displaced the Person or retained profile draft.");
+            PrimaryClick(() => Find(window, "Email"));
+            Await(() => IsVisible(window, "OperationalNotice") &&
+                Find(window, "NoticeSummary").Current.Name.Contains("Copy failed", StringComparison.Ordinal));
         }
         finally
         {

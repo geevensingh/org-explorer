@@ -32,9 +32,15 @@ internal static partial class Program
         select("morgan@example.com");
         if (Control<TextBlock>("Email").Text != "morgan@example.com" || Control<Button>("EditProfileButton").IsEnabled)
             throw new InvalidOperationException("Conflict did not preserve compiled browsing while pausing actual profile editing.");
-        Invoke("OpenSettingsButton");
-        Invoke("ReviewWorkspaceVersionsButton");
-        PumpUntil(() => Control<ListBox>("WorkspaceVersionChoices").Items.Count >= 2 &&
+        if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
+            Control<Button>("NoticeReviewVersionsButton").Visibility != Visibility.Visible ||
+            !Control<Button>("NoticeReviewVersionsButton").IsEnabled ||
+            Control<Button>("DismissNoticeButton").Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Diverged conflict infobar did not expose non-dismissible Review versions action.");
+        Invoke("NoticeReviewVersionsButton");
+        PumpUntil(() => Control<FrameworkElement>("SettingsPanel").Visibility == Visibility.Visible &&
+            Control<FrameworkElement>("WorkspaceVersionsPanel").Visibility == Visibility.Visible &&
+            Control<ListBox>("WorkspaceVersionChoices").Items.Count >= 2 &&
             Control<Button>("ReviewWorkspaceVersionsButton").IsEnabled);
         var choices = Control<ListBox>("WorkspaceVersionChoices");
         if (choices.SelectedItem is not null || Control<Button>("ChooseWorkspaceVersionButton").IsEnabled)
@@ -95,10 +101,13 @@ internal static partial class Program
         AssertProfileValue(window, "OfficeNumber", "Local complete conflict 97");
         AssertPhotoVisible(window);
         CaptureVisualEvidence(window, "sqlite-conflict-browsing-paused");
-        SetSettingsVisible(window, true);
-        Find(window, "ReviewWorkspaceVersions").SetFocus();
-        Await(() => Find(window, "ReviewWorkspaceVersions").Current.IsEnabled);
-        Click(window, "ReviewWorkspaceVersions");
+        Await(() => IsVisible(window, "OperationalNotice") && IsVisible(window, "NoticeReviewVersions") &&
+            Find(window, "NoticeReviewVersions").Current.IsEnabled);
+        if (IsVisible(window, "DismissNotice") || IsVisible(window, "NoticeRecovery"))
+            throw new InvalidOperationException("Diverged conflict infobar must hide DismissNotice and never render removed NoticeRecovery.");
+        Click(window, "NoticeReviewVersions");
+        Await(() => !Find(window, "SettingsTitle").Current.IsOffscreen &&
+            !Find(window, "WorkspaceVersionGuidance").Current.IsOffscreen);
         AutomationElement? choice = null;
         Await(() => Find(window, "ReviewWorkspaceVersions").Current.IsEnabled &&
             (choice = Find(window, "WorkspaceVersionChoices").FindFirst(TreeScope.Descendants,

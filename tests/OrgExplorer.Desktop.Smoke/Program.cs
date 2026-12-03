@@ -50,6 +50,8 @@ internal static partial class Program
                 return VerifyHostedCutoverContracts(executable, VerifyRecoveredCopyContract);
             if (args.Length == 2 && args[1] == "--verify-quiet-save-status")
                 return VerifyHostedCutoverContracts(executable, VerifyQuietSaveStatusContracts);
+            if (args.Length == 2 && args[1] == "--verify-contextual-infobar")
+                return VerifyHostedCutoverContracts(executable, VerifyContextualInfobarContracts);
             if (args.Length == 2 && args[1] == "--verify-local-recovery-cleanup")
                 return VerifyHostedCutoverContracts(executable, VerifyLocalRecoveryCleanup);
             if (args.Length == 2 && args[1] == "--verify-independent-note-leave")
@@ -333,7 +335,7 @@ internal static partial class Program
             controls = window.FindAll(TreeScope.Descendants, new OrCondition(
                 new[] { "Email", "WorkspaceStart", "PersonNotesSurface", "TeamNotesSurface",
                     "SettingsTitle", "WorkspaceStartupStatus", "RetryStartupWorkspace", "ChooseAnotherWorkspace",
-                    "NoticeSummary", "NoticeRecovery", "NoticeRetry" }
+                    "NoticeSummary", "NoticeChooseWorkspace", "NoticeRetry" }
                     .Select(id => new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray()));
         return controls.Cast<AutomationElement>().Select(control => new LocalWorkObservation.Control(
             control.Cached.AutomationId, control.Cached.Name, control.Cached.ItemStatus,

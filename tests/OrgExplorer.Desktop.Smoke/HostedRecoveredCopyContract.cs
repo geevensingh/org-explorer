@@ -67,8 +67,10 @@ internal static partial class Program
             .GetPattern(PatternInterface.Invoke)!;
         copy.Invoke();
         PumpUntil(() => Control<TextBlock>("NoticeSummary").Text.Contains("Copy failed", StringComparison.Ordinal));
-        if (!Control<TextBlock>("NoticeSummary").Text.Contains("Copy failed", StringComparison.Ordinal) || copied != "")
-            throw new InvalidOperationException("The actual recovered clipboard refusal was not visible.");
+        if (!Control<TextBlock>("NoticeSummary").Text.Contains("Copy failed", StringComparison.Ordinal) || copied != "" ||
+            Control<Button>("DismissNoticeButton").Visibility != Visibility.Visible ||
+            Control<Expander>("OperationalDetails").Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("The actual recovered clipboard refusal was not visible as a dismissible single-line notice.");
         failCopy = false;
         copy.Invoke();
         PumpUntil(() => copied == "owner@example.com");

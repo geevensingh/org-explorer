@@ -72,6 +72,7 @@ public partial interface IApplicationWorkflow : IDisposable
     bool HasFailedImport { get; }
     string? LocalSaveError { get; }
     string? OperationError { get; }
+    long OperationErrorGeneration { get; }
     void DiscardUnsavedChanges(Guid? noteId = null);
     void DiscardImportChanges();
     bool RefreshWorkspace();
@@ -163,15 +164,20 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
         ? new PersonRelationships(person, person.ManagerEmail is { } manager ? people.GetValueOrDefault(manager) : null,
             ReportsOf(person.Email)) { ReportingSummary = ReportingSummaryOf(person.Email) }
         : null; }
+    private static long nextOperationErrorGeneration;
+    internal static long NextOperationErrorGeneration() => Interlocked.Increment(ref nextOperationErrorGeneration);
     private string statusSnapshot = "Choose a Workspace.";
     private string? operationErrorSnapshot;
+    private long operationErrorGeneration;
     public string? OperationError => Volatile.Read(ref operationErrorSnapshot);
+    public long OperationErrorGeneration => OperationError is null ? 0 : Volatile.Read(ref operationErrorGeneration);
     public string Status
     {
         get => Volatile.Read(ref statusSnapshot);
         private set
         {
             Volatile.Write(ref operationErrorSnapshot, null);
+            Volatile.Write(ref operationErrorGeneration, 0);
             var error = failedSaves.Count == 0 ? null : string.Join("\n", failedSaves.Values.Distinct());
             Volatile.Write(ref failedImportSnapshot, failedSaves.ContainsKey("import"));
             Volatile.Write(ref saveErrorSnapshot, error);
@@ -187,6 +193,7 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
         if (Interlocked.CompareExchange(ref openingActive, 1, 0) != 0)
         {
             const string error = "Workspace opening is already in progress. Wait for the current attempt to finish.";
+            Volatile.Write(ref operationErrorGeneration, NextOperationErrorGeneration());
             Volatile.Write(ref operationErrorSnapshot, error);
             Volatile.Write(ref statusSnapshot, error);
             return false;
@@ -590,6 +597,7 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
     private bool Fail(string message)
     {
         Status = message;
+        Volatile.Write(ref operationErrorGeneration, NextOperationErrorGeneration());
         Volatile.Write(ref operationErrorSnapshot, message);
         return false;
     }

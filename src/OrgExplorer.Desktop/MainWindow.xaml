@@ -1245,15 +1245,23 @@
     </GroupBox.Template>
     <StackPanel>
       <DockPanel>
-        <Button x:Name="NoticeRecoveryButton" Content="Settings" DockPanel.Dock="Right"
-                AutomationProperties.AutomationId="NoticeRecovery" Click="OpenRecoverySettings"
+        <Button x:Name="DismissNoticeButton" Content="&#xE711;" DockPanel.Dock="Right" Visibility="Collapsed"
+                AutomationProperties.AutomationId="DismissNotice" AutomationProperties.Name="Dismiss notice"
+                ToolTip="Dismiss notice" Click="DismissOperationalNotice"
+                Style="{StaticResource IconButton}" Margin="8,0,0,0"/>
+        <Button x:Name="NoticeReviewVersionsButton" Content="Review versions" DockPanel.Dock="Right" Visibility="Collapsed"
+                AutomationProperties.AutomationId="NoticeReviewVersions" Click="OpenDivergedVersionsReview"
+                Style="{StaticResource QuietButton}" Margin="8,0,0,0"/>
+        <Button x:Name="NoticeChooseWorkspaceButton" Content="Choose another folder&#x2026;" DockPanel.Dock="Right" Visibility="Collapsed"
+                AutomationProperties.AutomationId="NoticeChooseWorkspace" Click="ChooseAnotherWorkspace"
                 Style="{StaticResource QuietButton}" Margin="8,0,0,0"/>
         <Button x:Name="NoticeRetryButton" Content="Retry" DockPanel.Dock="Right" Visibility="Collapsed"
-                AutomationProperties.AutomationId="NoticeRetry" Click="RetryWorkspace" Style="{StaticResource QuietButton}"/>
+                AutomationProperties.AutomationId="NoticeRetry" Click="RetryWorkspace"
+                Style="{StaticResource QuietButton}" Margin="8,0,0,0"/>
         <TextBlock x:Name="NoticeSummary" AutomationProperties.AutomationId="NoticeSummary" TextWrapping="Wrap"
                    VerticalAlignment="Center"/>
       </DockPanel>
-      <WrapPanel>
+      <WrapPanel x:Name="NoticeSecondaryActions" Visibility="Collapsed">
         <Button x:Name="DiscardImportButton" Content="Discard failed Import (not other drafts)" Click="DiscardImportChanges"
                 AutomationProperties.AutomationId="DiscardImport" Visibility="Collapsed" IsEnabled="False" Margin="0,4,8,0"/>
         <Button x:Name="RetryProfileButton" Content="Retry unsaved profile / quick action" Click="RetryProfileSave"
@@ -1262,9 +1270,10 @@
                 AutomationProperties.AutomationId="DiscardProfileDraft" Visibility="Collapsed" IsEnabled="False" Margin="8,4,0,0"/>
       </WrapPanel>
       <Expander x:Name="OperationalDetails" Header="Details" AutomationProperties.AutomationId="OperationalDetails"
-                IsExpanded="False" Margin="0,4,0,0">
+                Visibility="Collapsed" IsExpanded="False" Margin="0,4,0,0">
       <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel>
+      <TextBlock x:Name="NoticeExtraDetails" TextWrapping="Wrap" Visibility="Collapsed"/>
       <TextBlock x:Name="WorkflowActivity" AutomationProperties.AutomationId="WorkflowActivity" Text="Ready">
         <TextBlock.Style>
           <Style TargetType="TextBlock">

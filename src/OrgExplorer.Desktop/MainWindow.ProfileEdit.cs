@@ -46,7 +46,11 @@ public partial class MainWindow
         if (workPending) return false;
         if (workflow.ProfileEdit is not { } submitted) return false;
         var saved = await RunWorkflowAsync(() => workflow.SaveProfileEdit(submitted), "Saving complete profile…", ordinarySave: true);
-        if (saved) failedProfileEdits.Remove(submitted.Basis.Email);
+        if (saved)
+        {
+            failedProfileEdits.Remove(submitted.Basis.Email);
+            ClearTransientNotice(OperationalNoticeCategory.BlockedAction, OperationalNoticeCategory.NavigationOrTarget);
+        }
         else failedProfileEdits.Add(submitted.Basis.Email);
         RefreshExternalWorkspace();
         if (saved && selectedEmail == submitted.Basis.Email) FocusProfileControl(editing: workflow.ProfileEdit is not null);
@@ -57,11 +61,13 @@ public partial class MainWindow
     {
         if (workPending)
         {
-            ShowNavigationBlocked("Cancel blocked: local work is in progress. Please wait for it to finish.");
+            ShowNavigationBlocked("Cancel blocked: local work is in progress. Please wait for it to finish.",
+                category: OperationalNoticeCategory.BlockedAction);
             return;
         }
         if (selectedEmail is not null) failedProfileEdits.Remove(selectedEmail);
         workflow.CancelProfileEdit();
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction, OperationalNoticeCategory.NavigationOrTarget);
         RefreshPeople();
         ShowStatus();
         FocusProfileControl(editing: false);
@@ -224,9 +230,18 @@ public partial class MainWindow
             return;
         }
         if (sender is not MenuItem { Tag: string legacyValue }) return;
-        try { writeClipboard(legacyValue); }
+        try
+        {
+            writeClipboard(legacyValue);
+            profileCopyError = null;
+            ShowOperationalNotice();
+        }
         catch (System.Runtime.InteropServices.ExternalException error)
-        { ShowActionNotice("Copy failed. Retry when the clipboard is available: " + error.Message); }
+        {
+            profileCopyError = "Copy failed. Retry when the clipboard is available: " + error.Message;
+            StatusText.Text = profileCopyError;
+            ShowOperationalNotice();
+        }
     }
 
     private bool DecideProfileLeave()
