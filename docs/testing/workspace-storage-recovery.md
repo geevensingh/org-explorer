@@ -200,10 +200,21 @@ held write-capable resources. The stable Commit boundaries, original byte
 comparison, held SHM and complete resource assertions remain; this neither
 authorizes concurrent writing nor identifies the historical hosted holder.
 Temporary raw-WAL/revision/native diagnostics were removed after the bounded
-investigation. The historical shipping committed-next/public-base failure is
-still unexplained; passing rebuilt diagnostic/control cases do not waive it.
-Their retained source, manifests and hosted artifacts are investigation evidence,
-not normal CI acceptance or a production recovery correction.
+investigation. The #165 committed-next/public-base stale-SHM failure (observed
+in runs 45894161965, 46375082362, 46528190896, 46752705819 and 46761636530) was
+reproduced locally on shipping `SQLite` 3.54.1 and traced to a Windows test-fixture
+race: `Process.WaitForExitAsync()` can return early via `GetExitCodeProcess != STILL_ACTIVE`
+after `TerminateProcess(-1)` while the killed child's kernel handle/lock teardown
+still holds SQLite's shared `WIN_SHM_DMS` lock (and receipt lease, observed via
+Restart Manager for PID 2344 in run 46528190896), causing SQLite to legitimately
+trust the test-restored stale SHM header rather than recover the WAL.
+`SqliteRecoveryTests` now waits directly on the OS process handle (`WaitForExit`
+within the original five-second deadline) and asserts the handle is signaled
+(`WaitForExit(0)`) before restoring stale SHM and unconditionally during cleanup,
+without changing production SQLite/storage recovery or weakening any strict
+revision, SHM, receipt or deadline assertion.
+Their retained source, manifests and hosted artifacts remain investigation
+evidence rather than a production recovery modification.
 The original nine death cases and healthy public WAL-reader controls remain.
 The causal 3.53.4 RED is `SQLITE_IOERR_TRUNCATE` (10/1546) in the first public
 Open; supported native `SQLite` 3.54.1 must turn it GREEN without an Open retry
