@@ -120,14 +120,18 @@ compact (700 px) sizes. Scope the icon to **local save and Workspace health**
 | State | Visual | Hover tooltip |
 |---|---|---|
 | Healthy & saved locally | Quiet muted checkmark | None |
-| Local save pending/committing (including note autosave from first keystroke through durable SQLite commit, favorites, archival, profile/Preferred-name saves) or Workspace open / validation / Import apply in progress | Subtle animated spinner | None |
+| Local save pending/committing (including note autosave from first keystroke through durable SQLite commit, favorites, archival, profile/Preferred-name saves) or already-open Workspace validation / reconciliation / Import apply in progress | Subtle animated spinner | None |
 | No Workspace open, or explicit edit (`Edit profile` / `Preferred name`) has unsubmitted changes waiting for `Save` | Blank reserved slot (never claims unsubmitted edits are saved) | None |
-| Local saving stalled (>3 s), failed, indeterminate, or recovered with retained unsaved drafts; Workspace unavailable/incompatible; or synchronization diverged (edits paused) | Warning / error icon | Concise explanation of meaning/cause |
+| Local saving stalled (>3 s), failed, indeterminate, or recovered with retained unsaved drafts; open Workspace unavailable/incompatible; or synchronization diverged (edits paused) | Warning / error icon | Concise explanation of meaning/cause |
 
-Non-diverged synchronization failures keep this local icon healthy (`✓` or
-spinner) because local editing continues normally; those failures surface in
-the unified infobar and Settings. Retain a meaningful screen-reader accessible
-name on the indicator in every state even when no visual hover tooltip is shown.
+Dedicated Workspace opening and creation replace Explorer chrome with the
+centered opening view ([workspace-opening-design.md](workspace-opening-design.md)),
+so this toolbar icon covers already-open Workspace work rather than opening
+progress. Non-diverged synchronization failures keep this local icon healthy
+(`✓` or spinner) because local editing continues normally; those failures
+surface in the unified infobar and Settings. Retain a meaningful screen-reader
+accessible name on the indicator in every state even when no visual hover
+tooltip is shown.
 
 Remove permanent Ready/validated/saved rows, inactive Retry/Discard controls,
 and healthy-work notices from ordinary reading and editing. Stalled (>3 s) or
@@ -423,12 +427,14 @@ notice, and replaces separate Row-0 status strips with one unified infobar.*
 
 Use concise summaries and scoped actions, with Details for technical material.
 Global operational notices use **one unified, in-flow infobar** directly
-beneath the toolbar (consolidating the former separate update, view-preference,
-pane-preference, and startup-Workspace strips so no extra status rows stack
-above the workspace). Field-specific failures stay beside their editor. Avoid
-duplicating one error verbatim in several permanent panels, and never let a
-later unrelated success conceal an unresolved failure or independent retained
-writing.
+beneath the toolbar (consolidating the former separate Row-0 update,
+view-preference, and pane-preference strips so no extra status rows stack above
+the workspace). Failed and cancelled Workspace opening recovery stays inside
+Settings under [workspace-opening-design.md](workspace-opening-design.md)
+rather than duplicating into the top infobar while Settings displays it.
+Field-specific failures stay beside their editor. Avoid duplicating one error
+verbatim in several permanent panels, and never let a later unrelated success
+conceal an unresolved failure or independent retained writing.
 
 ### Infobar admission, tones, and dismissal
 
@@ -448,18 +454,19 @@ Use two restrained visual tones in the unified infobar:
   blocked action is present:
   - **Non-dismissible until resolved:** local save stalled (>3 s), failed,
     indeterminate, or recovered with remaining retained unsaved drafts;
-    Workspace unavailable/stale, incompatible, or failed startup reopen;
-    retained failed Import; synchronization diverged (edits paused).
+    already-open Workspace unavailable/stale or incompatible; retained failed
+    Import; synchronization diverged (edits paused).
   - **Dismissible (`×`) and auto-cleared on the next relevant successful
     action:** non-diverged synchronization failure (clears on next successful
     sync); blocked actions (navigation, cancel, discard, Import, or restart
     blocked; Workspace validation/open waiting on update handoff); one-off
     action failures (clipboard copy failed, external historical link failed,
     People row could not be revealed, unavailable search match / Person /
-    inherited Team note / reporting tree row); preference read/write failures;
-    actionable update failures (invalid verification config, cryptographic /
-    signature verification failure, download / install / local-work-blocked
-    failure, failed restart recovery).
+    inherited Team note / reporting tree row); preference read/write failures
+    (standalone Workspace, view, pane, and update preferences); actionable
+    update failures (invalid verification config, cryptographic / signature
+    verification failure, download / install / local-work-blocked failure,
+    failed restart recovery).
 - **Soft blue informational (`#EAF3FF`)** when only informational notices are
   active:
   - Active update install progress (`Downloading…`, `Verifying…`, `Waiting for
@@ -474,10 +481,9 @@ Do not show a permanent generic `Settings` button in the infobar (the toolbar's
 `⚙ Settings` button sits directly above it). Render only direct contextual
 actions relevant to the active notice:
 
-- `Retry` — stalled/failed local save reconciliation, unavailable Workspace
-  validation, or failed startup reopen.
-- `Choose another folder…` — failed startup reopen or incompatible/unavailable
-  Workspace.
+- `Retry` — stalled/failed local save reconciliation or unavailable open
+  Workspace validation.
+- `Choose another folder…` — incompatible or unavailable open Workspace.
 - `Review versions` — deep-links into Settings → synchronization version review
   when the Workspace is diverged.
 - `Retry unsaved profile / quick action` and `Discard profile / quick draft` —

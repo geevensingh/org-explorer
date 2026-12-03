@@ -68,14 +68,17 @@ validation/unsupported-format refusal, recovery, update, and draft-protection fl
 Healthy reading, healthy background saves, routine Workspace/Import operations,
 and healthy explicit editing (`Edit profile`, `Preferred name`, Import path
 changes) omit top-of-window notices and inactive recovery actions so the
-workspace and note caret never shift. A single unified, in-flow infobar beneath
-the toolbar consolidates actionable problems, stalled (>3 s) or failed saves,
-stale/unavailable data, synchronization divergence or failures, blocked actions,
-active update installs, and remembered-view recovery—with contextual direct
-actions only (no redundant `Settings` button) and zero extra status strips
-stacking above it. Relevant Team-note review warnings remain conspicuous beside
-their note surface. Moving management controls must not hide operational
-problems or turn failed actions into success-shaped status. See
+workspace and note caret never shift. Dedicated Workspace opening progress and
+failed/cancelled opening recovery remain owned by the opening view and Settings
+(see [workspace-opening-design.md](workspace-opening-design.md)). A single
+unified, in-flow infobar beneath the toolbar consolidates remaining main-window
+notices—actionable problems, stalled (>3 s) or failed saves, stale/unavailable
+open Workspace data, synchronization divergence or failures, blocked actions,
+preference failures, active update installs, and remembered-view recovery—with
+contextual direct actions only (no redundant `Settings` button) and zero extra
+status strips stacking above it. Relevant Team-note review warnings remain
+conspicuous beside their note surface. Moving management controls must not hide
+operational problems or turn failed actions into success-shaped status. See
 [Operational feedback and safety](visual-refresh-design.md#operational-feedback-and-safety)
 for the complete notice-routing, tone, dismissal, and quiet-note-editor rules.
 
