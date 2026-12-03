@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "recordType": "ci-worker-reference",
+  "contractVersion": "ci-retry-v1",
+  "repository": "geevensingh/org-explorer",
+  "worker": "filesystem",
+  "revision": "cb9eb692f6cfb3cca39681588c329b718a7c3154",
+  "runId": "47140629831",
+  "runAttempt": "3",
+  "controllerRevision": "c995b3d193bb86c9fcaaef0171eb3ec7efaf97e1",
+  "writerRevision": "d99c7e250df67b5af18972663238819f0f87e797",
+  "producerAttempt": "1",
+  "workflowPath": ".github/workflows/ci.yml",
+  "sourceEvent": "pull_request",
+  "sourceBranch": "integration/infobar-save-status-205",
+  "sourceRepository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "measurements": null,
+  "observedAt": "2026-12-03T16:11:48.9145859+00:00",
+  "effectiveJobId": 144392805788,
+  "jobOutcome": "success",
+  "selectionArtifactId": "15747781129",
+  "originalObservation": {
+    "hosted": null,
+    "artifactName": "filesystem-attempt-1",
+    "path": "observations/47140629831/1/filesystem.json",
+    "runAttempt": "1",
+    "runId": "47140629831",
+    "measuredAt": null,
+    "jobId": null,
+    "revision": "cb9eb692f6cfb3cca39681588c329b718a7c3154",
+    "executionSeconds": null,
+    "artifactId": "15743102632",
+    "validation": null,
+    "state": "unavailable"
+  },
+  "diagnostics": [
+    "Reused execution: not a new timing sample or a fresh complete same-attempt cohort.",
+    "Original observation unavailable or rejected; retained history is not repaired or upgraded from later successful selection."
+  ]
+}
