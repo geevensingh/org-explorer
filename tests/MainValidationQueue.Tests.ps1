@@ -1577,6 +1577,43 @@ try {
             $rel3171.Count -eq 1 -and $global:MvQueueE2e.dispatches.Count -eq 1) `
             'Cancelled queued run without timing-plan did not seal immutable cohort-observation before reaping and dispatching next.'
 
+        # (12) Regression (PRRT_kwDOVlqEMs6_fPyn): When already-observed candidate revB is retriggered via
+        #      workflow_run AFTER main has advanced to an unobserved commit (so controller run.head_sha is NOT observed),
+        #      Observe reads candidateRevision + queueState='already-observed' from the exact-attempt plan artifact
+        #      and exits cleanly with ZERO spurious immutable incomplete observation on ci-health-data!
+        $unobservedControllerSha = 'e' * 40
+        $tipBeforeAlreadyObs = (& git "--git-dir=$remoteReg" rev-parse refs/heads/ci-health-data).Trim()
+        $alreadyObsPlanDir = Join-Path $fixture 's5-already-obs-plan-3172'
+        New-Item -ItemType Directory -Path $alreadyObsPlanDir -Force | Out-Null
+        @{
+            collect = $false; authority = 'trusted-main-push'; candidateRevision = $revB; sourceBranch = 'main'
+            ciRunId = '602'; ciRunAttempt = '1'; claimSeq = $null; queueState = 'already-observed'
+            reason = 'Already durably observed; no retry-until-green.'
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $alreadyObsPlanDir 'plan.json') -Encoding utf8NoBOM
+        $global:MvQueueE2e.evidenceById['3172001'] = $alreadyObsPlanDir
+        Register-MvRun 3172 'workflow_run' 'main' $unobservedControllerSha -Status 'completed' -Conclusion 'success'
+        $global:MvQueueE2e.mvRuns['3172-1'].jobs = @(
+            @{ id = 317201; name = 'plan'; status = 'completed'; conclusion = 'success' },
+            @{ id = 317202; name = 'Higher-tier graph correctness'; status = 'completed'; conclusion = 'skipped' }
+        )
+        $global:MvQueueE2e.mvRuns['3172-1'].artifacts = @(
+            @{
+                id = 3172001; name = 'main-validation-plan-3172-1'; expired = $false; size_in_bytes = 256
+                workflow_run = @{ id = 3172; head_sha = $unobservedControllerSha }
+            }
+        )
+        $obsAlreadyWork = Join-Path $fixture 's5-obs-already-obs-retrigger'
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent workflow_run `
+            -ValidationRunId 3172 -ValidationRunAttempt 1 -WorkingDirectory $obsAlreadyWork `
+            -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteReg `
+            -DownloadArtifact $q3DownloadById
+        $tipAfterAlreadyObs = (& git "--git-dir=$remoteReg" rev-parse refs/heads/ci-health-data).Trim()
+        $obsAlreadySum = Get-Content -LiteralPath (Join-Path $obsAlreadyWork 'summary.md') -Raw
+        Assert ($tipAfterAlreadyObs -ceq $tipBeforeAlreadyObs -and
+            $obsAlreadySum.Contains('Main validation already observed') -and
+            $obsAlreadySum.Contains($revB)) `
+            "Observe wrote spurious history or checked unobserved controller head_sha ($unobservedControllerSha) instead of exact-attempt plan candidate ($revB) on already-observed retrigger.`nSummary:`n$obsAlreadySum"
+
         Write-Host "PASS: Main validation queue Slice 3 & 5 full e2e ($checks checks)."
     } finally {
         Remove-Item Function:\gh -ErrorAction SilentlyContinue

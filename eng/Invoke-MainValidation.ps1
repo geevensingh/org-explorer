@@ -563,16 +563,52 @@ function Invoke-MainValidationObserve {
             if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
             return
         }
-        $priorObserved = @($history.records | Where-Object {
-            $_.Contains('recordType') -and
-            (($_.recordType -ceq 'performance-cohort' -and $_.schemaVersion -eq 2 -and $_.revision -ceq $run.head_sha) -or
-             ($_.recordType -ceq 'main-qualification' -and $_.revision -ceq $run.head_sha))
-        })
-        if ($priorObserved.Count -gt 0) {
-            $summary = "### Main validation already observed`n`nCandidate ``$($run.head_sha)`` already had durable cohort history; run $ValidationRunId/$ValidationRunAttempt intentionally skipped re-collection without rewriting prior verdicts.$dispatchNote"
-            $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
-            if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
-            return
+        $attemptJobPages = & $readApi "repos/$FilesystemHealthRepository/actions/runs/$ValidationRunId/attempts/$ValidationRunAttempt/jobs?per_page=100" $true
+        $attemptJobs = @($attemptJobPages | ForEach-Object { $_.jobs })
+        $planJobs = @($attemptJobs | Where-Object { $_.name -ceq 'plan' -and $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' })
+        $nonPlanExecuted = @($attemptJobs | Where-Object { $_.name -cne 'plan' -and $_.conclusion -cne 'skipped' })
+        if ($planJobs.Count -eq 1 -and $nonPlanExecuted.Count -eq 0) {
+            $planArtName = "main-validation-plan-$ValidationRunId-$ValidationRunAttempt"
+            $artPages = & $readApi "repos/$FilesystemHealthRepository/actions/runs/$ValidationRunId/artifacts?per_page=100" $true
+            $planArts = @($artPages | ForEach-Object { $_.artifacts } | Where-Object {
+                $_ -is [Collections.IDictionary] -and $_.name -ceq $planArtName -and
+                [string]$_.id -cmatch '^[1-9][0-9]*\z' -and
+                $_.expired -is [bool] -and !$_.expired -and $_.size_in_bytes -gt 0 -and
+                $_.Contains('workflow_run') -and $_.workflow_run -is [Collections.IDictionary] -and
+                $_.workflow_run.id -eq $ValidationRunId -and $_.workflow_run.head_sha -ceq $run.head_sha
+            })
+            if ($planArts.Count -eq 1) {
+                $planDir = Join-Path $WorkingDirectory "observe-plan-$ValidationRunId-$ValidationRunAttempt"
+                if (Test-Path -LiteralPath $planDir) { Remove-Item -LiteralPath $planDir -Recurse -Force }
+                & $DownloadArtifact $FilesystemHealthRepository ([string]$planArts[0].id) $planDir
+                $hasLink = $false
+                foreach ($entry in @(Get-ChildItem -LiteralPath $planDir -Recurse -Force)) {
+                    if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { $hasLink = $true; break }
+                }
+                $planFile = Join-Path $planDir 'plan.json'
+                if (!$hasLink -and (Test-Path -LiteralPath $planFile -PathType Leaf)) {
+                    $planDoc = Get-Content -LiteralPath $planFile -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+                    if ($planDoc -is [Collections.IDictionary] -and
+                        $planDoc.collect -is [bool] -and !$planDoc.collect -and
+                        $planDoc.authority -ceq 'trusted-main-push' -and
+                        $planDoc.queueState -ceq 'already-observed' -and
+                        $planDoc.candidateRevision -is [string] -and
+                        $planDoc.candidateRevision -cmatch '^[0-9a-f]{40}\z') {
+                        $observedCandidate = [string]$planDoc.candidateRevision
+                        $priorObserved = @($history.records | Where-Object {
+                            $_.Contains('recordType') -and
+                            (($_.recordType -ceq 'performance-cohort' -and $_.schemaVersion -eq 2 -and $_.revision -ceq $observedCandidate) -or
+                             ($_.recordType -ceq 'main-qualification' -and $_.revision -ceq $observedCandidate))
+                        })
+                        if ($priorObserved.Count -gt 0) {
+                            $summary = "### Main validation already observed`n`nCandidate ``$observedCandidate`` already had durable cohort history; run $ValidationRunId/$ValidationRunAttempt intentionally skipped re-collection without rewriting prior verdicts.$dispatchNote"
+                            $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
+                            if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+                            return
+                        }
+                    }
+                }
+            }
         }
     }
     if ($isQueuedMainDrain -and $run['conclusion'] -ceq 'success') {
