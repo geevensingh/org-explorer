@@ -128,10 +128,13 @@ interactive Windows workers. The original mutation scenario splits only at its
 existing process-reopen boundary, after the combined held-export host has
 returned from normal process death:
 
-- `scale-navigation-rendering`: Settings visibly works while real opening is
-  pending; expand/collapse, scroll and select a distant realized tree row;
-  current/frozen/deep-chain/final-archived-Person search and Manager navigation;
-  actual photo pixels and rendered current/frozen Markdown.
+- `scale-navigation-rendering`: the Opening workspace view excludes Explorer
+  and Settings controls, shows the attempted location and progress, and
+  visibly expands `OpeningDetails` to render pending `OpeningDiagnostics` while
+  real opening is pending before transitioning to Explorer; expand/collapse,
+  scroll and select a distant realized tree row; current/frozen/deep-chain/final-archived-Person
+  search and Manager navigation; actual photo pixels and rendered current/frozen
+  Markdown.
   The existing `UI-tree` phase also invokes the real Expand subtree menu at
   the complete rich population, observes useful progress and unrelated focus
   interaction while expansion is unfinished, enters an actual nonempty query
