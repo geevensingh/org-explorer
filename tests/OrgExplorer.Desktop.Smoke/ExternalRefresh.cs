@@ -59,7 +59,7 @@ internal static partial class Program
 
     private static void ClosePublishedWorkspace(Process process, string workspace)
     {
-        var window = Window(process);
+        var window = FindWindow(process);
         PrepareSmokeNormalClose(workspace, () => PublishSmokeWorkspace(window, workspace));
         Close(process);
     }

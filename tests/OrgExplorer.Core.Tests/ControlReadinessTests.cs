@@ -802,6 +802,185 @@ public sealed class ControlReadinessTests
 
     [Fact]
     [Trait("Category", "Runner")]
+    public void Maximized_window_needs_no_maximize_request()
+    {
+        var observations = 0;
+        var requests = 0;
+        var pattern = new object();
+
+        ControlReadiness.AwaitMaximizedWindow<object>(
+            () =>
+            {
+                observations++;
+                return new(pattern, ReadyForUserInteraction: true, CanMaximize: true, IsModal: false,
+                    VisualStateMaximized: true, NativeMaximized: true);
+            },
+            _ => requests++, AwaitReady);
+
+        Assert.Equal(1, observations);
+        Assert.Equal(0, requests);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("missing-pattern")]
+    [InlineData("not-ready")]
+    [InlineData("cannot-maximize")]
+    [InlineData("modal")]
+    public void Window_maximize_waits_for_readiness_before_requesting_once_and_verifying_both_states(string unreadyState)
+    {
+        var observations = 0;
+        var requests = 0;
+        var waits = 0;
+        var pattern = new object();
+
+        ControlReadiness.AwaitMaximizedWindow<object>(
+            () => ++observations switch
+            {
+                1 => unreadyState == "missing-pattern"
+                    ? null
+                    : new(pattern,
+                        ReadyForUserInteraction: unreadyState != "not-ready",
+                        CanMaximize: unreadyState != "cannot-maximize",
+                        IsModal: unreadyState == "modal",
+                        VisualStateMaximized: false, NativeMaximized: false),
+                2 => new(pattern, ReadyForUserInteraction: true, CanMaximize: true, IsModal: false,
+                    VisualStateMaximized: false, NativeMaximized: false),
+                3 => new(pattern, ReadyForUserInteraction: true, CanMaximize: true, IsModal: false,
+                    VisualStateMaximized: true, NativeMaximized: false),
+                _ => new(pattern, ReadyForUserInteraction: true, CanMaximize: true, IsModal: false,
+                    VisualStateMaximized: true, NativeMaximized: true)
+            },
+            requested =>
+            {
+                Assert.Same(pattern, requested);
+                requests++;
+            },
+            condition => { waits++; AwaitReady(condition); });
+
+        Assert.Equal(1, requests);
+        Assert.Equal(1, waits);
+        Assert.Equal(4, observations);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Synchronous_window_maximize_completes_on_its_immediate_post_request_verification()
+    {
+        var observations = 0;
+        var requests = 0;
+        var polls = 0;
+        var pattern = new object();
+
+        ControlReadiness.AwaitMaximizedWindow<object>(
+            () =>
+            {
+                observations++;
+                return new(pattern, ReadyForUserInteraction: true, CanMaximize: true, IsModal: false,
+                    VisualStateMaximized: requests > 0, NativeMaximized: requests > 0);
+            },
+            _ => requests++,
+            condition =>
+            {
+                polls++;
+                Assert.True(condition());
+            });
+
+        Assert.Equal(2, observations);
+        Assert.Equal(1, requests);
+        Assert.Equal(1, polls);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Window_maximize_does_not_repeat_the_request_after_post_request_unavailability()
+    {
+        var observations = 0;
+        var requests = 0;
+        var original = new object();
+        var replacement = new object();
+
+        ControlReadiness.AwaitMaximizedWindow<object>(
+            () => ++observations switch
+            {
+                1 => new(original, ReadyForUserInteraction: true, CanMaximize: true, IsModal: false,
+                    VisualStateMaximized: false, NativeMaximized: false),
+                2 => null,
+                3 => new(replacement, ReadyForUserInteraction: true, CanMaximize: true, IsModal: false,
+                    VisualStateMaximized: false, NativeMaximized: true),
+                _ => new(replacement, ReadyForUserInteraction: true, CanMaximize: true, IsModal: false,
+                    VisualStateMaximized: true, NativeMaximized: true)
+            },
+            requested =>
+            {
+                Assert.Same(original, requested);
+                requests++;
+            }, AwaitReady);
+
+        Assert.Equal(1, requests);
+        Assert.Equal(4, observations);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("missing-pattern", 0)]
+    [InlineData("not-ready", 0)]
+    [InlineData("cannot-maximize", 0)]
+    [InlineData("modal", 0)]
+    [InlineData("stays-normal", 1)]
+    [InlineData("visual-only", 1)]
+    [InlineData("native-only", 1)]
+    public void Unready_or_unmaximized_window_exhausts_one_bound_without_repeating_maximize(
+        string failure, int expectedRequests)
+    {
+        var requests = 0;
+        var waits = 0;
+        var pattern = new object();
+
+        Assert.Throws<TimeoutException>(() => ControlReadiness.AwaitMaximizedWindow<object>(
+            () => failure switch
+            {
+                "missing-pattern" => null,
+                "not-ready" => new(pattern, false, true, false, false, false),
+                "cannot-maximize" => new(pattern, true, false, false, false, false),
+                "modal" => new(pattern, true, true, true, false, false),
+                "visual-only" => new(pattern, true, true, false, requests > 0, false),
+                "native-only" => new(pattern, true, true, false, false, requests > 0),
+                _ => new(pattern, true, true, false, false, false)
+            },
+            _ => requests++,
+            condition => { waits++; AwaitReady(condition); }));
+
+        Assert.Equal(expectedRequests, requests);
+        Assert.Equal(1, waits);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("observe")]
+    [InlineData("maximize")]
+    public void Window_maximize_provider_refusal_propagates_without_retry(string phase)
+    {
+        var requests = 0;
+        var pattern = new object();
+        var refusal = new InvalidOperationException("The window provider refused " + phase);
+
+        var observed = Assert.Throws<InvalidOperationException>(() => ControlReadiness.AwaitMaximizedWindow<object>(
+            () => phase == "observe"
+                ? throw refusal
+                : new(pattern, true, true, false, false, false),
+            _ =>
+            {
+                requests++;
+                if (phase == "maximize") throw refusal;
+            }, AwaitReady));
+
+        Assert.Same(refusal, observed);
+        Assert.Equal(phase == "maximize" ? 1 : 0, requests);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
     public void Permanently_missing_secondary_context_still_fails_the_existing_bounded_wait()
     {
         Assert.Throws<TimeoutException>(() => ControlReadiness.AssertCollapsed(["CurrentTeamContext"],
