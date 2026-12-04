@@ -222,9 +222,11 @@ raw note/profile/lifecycle artifacts and the matching validated handoff receipt
 are required by the union. A missing/failed/skipped/duplicate/substituted worker,
 stage or payload cannot pass. The tail never calls `ScaleFixture.Build`; only
 the separate original navigation scenario retains its own fresh fixture.
-The reusable manual diagnostic workflow uploads both workers on failure and retains
-the existing candidate/run/attempt `ui-scale-...` artifact name for the complete
-union. Unified `Main validation` validates every sample's non-UI worker, isolated rich
+The reusable cohort sample workflow (`.github/workflows/rich-cohort-sample.yml`) uploads
+each sample's worker and union evidence (including on failure) under
+`rich-cohort-<revision>-<runId>-<attempt>-sample-<N>-{prefix,tail,union}`, while
+specialized single-worker prefix probes in `scale-verification.yml` upload
+`diagnostic-ui-scale-prefix-...`. Unified `Main validation` validates every sample's non-UI worker, isolated rich
 workers, exact handoff, and union before issuing durable `main-qualification`; Product
 Release authenticates that upstream qualification rather than re-running scale suites.
 

@@ -112,9 +112,11 @@ receipt. The independent early origin must match it: a new execution with a miss
 or invalid new receipt cannot inherit its older usable contribution. Native uploads
 fail on missing files and require a nonempty exact artifact ID.
 
-Receipt schema 2 (`contractVersion=ci-two-tier-v2`, plus retained schema 1 for `ci-retry-v1`)
-binds `worker`, `selection`, `repository`, `revision`, `runId`, `producerAttempt`,
-`artifactId` and `artifactName`. Run IDs, attempts and supplied artifact IDs are canonical
+Receipt schemas 1 (`contractVersion=ci-retry-v1`) and 2 (`contractVersion=ci-two-tier-v2`)
+share the exact fields `schemaVersion`, `contractVersion`, `worker`, `repository`,
+`revision`, `runId`, `producerAttempt`, `artifactId` and `artifactName`. Schema 2
+adds required `tier` (`lower-tier-ci`) and `selection` (the worker's exact lower-tier
+selector), and the gate rejects receipts with missing or extra keys for their schema. Run IDs, attempts and supplied artifact IDs are canonical
 positive decimal strings. Core/filesystem artifact fields may be null or empty;
 only native evidence adds an exact-artifact acceptance requirement. The six
 worker names are `core`, `filesystem`, `desktop-people`, `desktop-workspace`,

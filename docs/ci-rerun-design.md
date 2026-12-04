@@ -8,9 +8,11 @@
 > exact-source, effective-result, coverage, and non-cohort-reuse rules in this design remain
 > active unchanged under `ci-two-tier-v2`. Only the earlier release-own-run fresh-scale
 > clause below is intentionally superseded by [the two-tier CI and main validation plan](ci-verification-tiers-plan.md):
-> Product Release, scheduled metadata-only renewal, and diagnostic rehearsal now consume
-> durable authenticated upstream `Main validation` qualification rather than running scale
-> suites inside release. See [Release and manual verification](testing/release-and-manual.md#active-pre-publication-integration)
+> Product Release and scheduled metadata-only renewal now consume durable authenticated
+> upstream `Main validation` `main-qualification` proof on `ci-health-data`, while manual
+> diagnostic rehearsal (`release-verification.yml`) consumes a matching non-publishing
+> `diagnostic-validation` artifact (no more than seven days old) from a diagnostic
+> `Main validation` run rather than running scale suites inside release. See [Release and manual verification](testing/release-and-manual.md#active-pre-publication-integration)
 > and [Product releases](releasing.md).
 
 ## Problem and evidence
@@ -160,8 +162,11 @@ execute fresh scale verification inside its own run/attempt is intentionally sup
 unified `Main validation` authenticates the effective lower-tier CI acceptance (including
 valid retry-composed workers), executes the moved 10,001-Person graph test once plus the
 fresh 3-5-sample performance and rich UI cohort, and persists durable `main-qualification`
-proof on `ci-health-data`; Product Release, metadata renewal, and diagnostic rehearsal
-consume that authenticated upstream proof and run zero scale suites themselves. Exact-source
+proof on `ci-health-data`; Product Release and scheduled metadata-only renewal consume
+that durable `main-qualification` proof, while manual diagnostic rehearsal
+(`release-verification.yml`) consumes a matching non-publishing `diagnostic-validation`
+artifact (no more than seven days old) from a diagnostic `Main validation` run, and none
+of them run scale suites themselves. Exact-source
 verification, current effective-result validation, required coverage, signing/trust, and
 anti-rollback safeguards remain unchanged.
 
