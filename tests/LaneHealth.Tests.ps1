@@ -1471,52 +1471,105 @@ try {
         $apiPolicyState.includeCore = $true
 
         # 2. Local-Git fast-path when reading real history (!$AllowLocalFixture):
-        #    commits present in this repo resolve with 0 REST calls; missing commits fall back to cached REST;
-        #    tampered policy on an older real commit without the policy marker rejects with 0 REST calls.
-        $realHeadSha = (git -C $root rev-parse HEAD).Trim()
-        $realRootSha = (git -C $root rev-list --max-parents=0 HEAD | Select-Object -First 1).Trim()
+        #    Stage eng/*.ps1 into an isolated Git repo containing both a policy-free commit and a
+        #    policy-bearing commit so this check is deterministic in both shallow (fetch-depth: 1)
+        #    and full checkouts without weakening production guards.
+        $isolatedSource = Join-Path $fixture 'local-git-source'
+        $isolatedEng = Join-Path $isolatedSource 'eng'
+        New-Item -ItemType Directory -Path $isolatedEng -Force | Out-Null
+        foreach ($engFile in @(Get-ChildItem -LiteralPath (Join-Path $root 'eng') -Filter '*.ps1' -File)) {
+            [IO.File]::Copy($engFile.FullName, (Join-Path $isolatedEng $engFile.Name), $true)
+        }
+        $null = & $script:gitExe init --quiet $isolatedSource
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to initialize isolated local-Git source fixture.' }
+        $isolatedGitDir = Join-Path $isolatedSource '.git'
+        Set-BareBranchFiles $isolatedGitDir 'policy-free' @{
+            'source.txt' = "Original policy-free commit.`n"
+        } 'Policy-free source commit'
+        Set-BareBranchFiles $isolatedGitDir 'with-policies' @{
+            'eng/core-timing-policy.json'            = '{"version":"core-goal-safety-v2"}' + "`n"
+            'eng/desktop-timing-policy.json'         = '{"version":"desktop-reading-safety-v2"}' + "`n"
+            'eng/high-resolution-timing-policy.json' = '{"version":"high-resolution-headroom-v2"}' + "`n"
+        } 'Policy-bearing source commit'
+        $policyFreeSha = (& $script:gitExe -C $isolatedSource rev-parse refs/heads/policy-free).Trim()
+        $withPoliciesSha = (& $script:gitExe -C $isolatedSource rev-parse refs/heads/with-policies).Trim()
+        Assert ($policyFreeSha -cmatch '^[0-9a-f]{40}$' -and $withPoliciesSha -cmatch '^[0-9a-f]{40}$' -and
+            $policyFreeSha -cne $withPoliciesSha) 'Isolated local-Git source commits did not resolve distinctly.'
         $localGitRemote = Join-Path $fixture 'local-git-fastpath.git'
         New-EmptyBareRepo $localGitRemote
         $localGitFiles = @{
-            'lanes/702/1/core.json'                    = ((& $newPolicyRecord 'lane-health' 'core' $realHeadSha '702' '1' 'core-goal-safety-v2' 420) | ConvertTo-Json -Depth 20) + "`n"
-            'lanes/702/1/high-resolution-reading.json' = ((& $newPolicyRecord 'lane-health' 'high-resolution-reading' $realHeadSha '702' '1' 'desktop-reading-safety-v2' 2000) | ConvertTo-Json -Depth 20) + "`n"
-            'lanes/702/1/high-resolution-context.json' = ((& $newPolicyRecord 'lane-health' 'high-resolution-context' $realHeadSha '702' '1' 'high-resolution-headroom-v2' 1800) | ConvertTo-Json -Depth 20) + "`n"
+            'lanes/702/1/core.json'                    = ((& $newPolicyRecord 'lane-health' 'core' $withPoliciesSha '702' '1' 'core-goal-safety-v2' 420) | ConvertTo-Json -Depth 20) + "`n"
+            'lanes/702/1/high-resolution-reading.json' = ((& $newPolicyRecord 'lane-health' 'high-resolution-reading' $withPoliciesSha '702' '1' 'desktop-reading-safety-v2' 2000) | ConvertTo-Json -Depth 20) + "`n"
+            'lanes/702/1/high-resolution-context.json' = ((& $newPolicyRecord 'lane-health' 'high-resolution-context' $withPoliciesSha '702' '1' 'high-resolution-headroom-v2' 1800) | ConvertTo-Json -Depth 20) + "`n"
             'lanes/703/1/core.json'                    = ((& $newPolicyRecord 'lane-health' 'core' $nonLocalRev '703' '1' 'core-goal-safety-v2' 420) | ConvertTo-Json -Depth 20) + "`n"
         }
-        Set-BareBranchFiles $localGitRemote 'ci-health-data' $localGitFiles 'Seed real-repo and fallback history'
-        $prevGitConfigCount = $env:GIT_CONFIG_COUNT
-        $prevGitConfigKey0 = $env:GIT_CONFIG_KEY_0
-        $prevGitConfigVal0 = $env:GIT_CONFIG_VALUE_0
-        try {
-            $remoteUri = [Uri]::new([IO.Path]::GetFullPath($localGitRemote)).AbsoluteUri
-            $env:GIT_CONFIG_COUNT = '1'
-            $env:GIT_CONFIG_KEY_0 = "url.$remoteUri.insteadOf"
-            $env:GIT_CONFIG_VALUE_0 = "https://github.com/$FilesystemHealthRepository.git"
-            $apiCounters.trees = 0; $apiCounters.blobs = 0; $apiCounters.treeRevs.Clear()
-            $realModeHistory = Open-HealthHistory (Join-Path $fixture 'real-mode-1.git') "https://github.com/$FilesystemHealthRepository.git" -RecordTypes $policyTestTypes
-            Assert ($realModeHistory.records.Count -eq 4 -and $apiCounters.trees -eq 1 -and $apiCounters.blobs -eq 1 -and
-                $apiCounters.treeRevs.Count -eq 1 -and $apiCounters.treeRevs[0] -ceq $nonLocalRev) `
-                "Real-repo commits did not resolve via local Git with 0 REST calls (trees=$($apiCounters.trees), blobs=$($apiCounters.blobs), revs=$($apiCounters.treeRevs -join ','))."
-            # Tampered authoritative record claiming core-goal-safety-v2 on the repo's root commit must fail via local Git with 0 REST calls.
-            $tamperedLocalRemote = Join-Path $fixture 'local-git-tampered.git'
-            New-EmptyBareRepo $tamperedLocalRemote
-            $tamperedLocalFile = @{
-                'lanes/704/1/core.json' = ((& $newPolicyRecord 'lane-health' 'core' $realRootSha '704' '1' 'core-goal-safety-v2' 420) | ConvertTo-Json -Depth 20) + "`n"
-            }
-            Set-BareBranchFiles $tamperedLocalRemote 'ci-health-data' $tamperedLocalFile 'Tampered policy on root commit'
-            $tamperedUri = [Uri]::new([IO.Path]::GetFullPath($tamperedLocalRemote)).AbsoluteUri
-            $env:GIT_CONFIG_KEY_0 = "url.$tamperedUri.insteadOf"
-            $apiCounters.trees = 0; $apiCounters.blobs = 0; $apiCounters.treeRevs.Clear()
-            Rejects {
-                $null = Open-HealthHistory (Join-Path $fixture 'real-mode-tampered.git') "https://github.com/$FilesystemHealthRepository.git" -RecordTypes $policyTestTypes
-            } 'Local-Git fast-path accepted a forged core-goal-safety-v2 policy on an older real commit.'
-            Assert ($apiCounters.trees -eq 0 -and $apiCounters.blobs -eq 0) `
-                'Tampered real-commit rejection fell back to REST instead of failing closed via local Git.'
-        } finally {
-            $env:GIT_CONFIG_COUNT = $prevGitConfigCount
-            $env:GIT_CONFIG_KEY_0 = $prevGitConfigKey0
-            $env:GIT_CONFIG_VALUE_0 = $prevGitConfigVal0
+        Set-BareBranchFiles $localGitRemote 'ci-health-data' $localGitFiles 'Seed local-repo and fallback history'
+        $tamperedLocalRemote = Join-Path $fixture 'local-git-tampered.git'
+        New-EmptyBareRepo $tamperedLocalRemote
+        $tamperedLocalFile = @{
+            'lanes/704/1/core.json' = ((& $newPolicyRecord 'lane-health' 'core' $policyFreeSha '704' '1' 'core-goal-safety-v2' 420) | ConvertTo-Json -Depth 20) + "`n"
         }
+        Set-BareBranchFiles $tamperedLocalRemote 'ci-health-data' $tamperedLocalFile 'Tampered policy on policy-free commit'
+        $isolatedCheckScript = Join-Path $isolatedSource 'check-local-git.ps1'
+        @'
+param(
+    [Parameter(Mandatory)][string]$ReadDir,
+    [Parameter(Mandatory)][string]$TamperedDir,
+    [Parameter(Mandatory)][string]$RemoteUrl,
+    [Parameter(Mandatory)][string]$GoodRemoteUri,
+    [Parameter(Mandatory)][string]$TamperedRemoteUri
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. "$PSScriptRoot\eng\LaneHealth.ps1"
+$types = Get-LaneHealthRecordTypes
+$prevCount = $env:GIT_CONFIG_COUNT
+$prevKey0 = $env:GIT_CONFIG_KEY_0
+$prevVal0 = $env:GIT_CONFIG_VALUE_0
+try {
+    $env:GIT_CONFIG_COUNT = '1'
+    $env:GIT_CONFIG_KEY_0 = "url.$GoodRemoteUri.insteadOf"
+    $env:GIT_CONFIG_VALUE_0 = $RemoteUrl
+    $apiCounters.trees = 0; $apiCounters.blobs = 0; $apiCounters.treeRevs.Clear()
+    $realModeHistory = Open-HealthHistory $ReadDir $RemoteUrl -RecordTypes $types
+    $goodResult = @{
+        count = $realModeHistory.records.Count
+        trees = $apiCounters.trees
+        blobs = $apiCounters.blobs
+        revs  = @($apiCounters.treeRevs)
+    }
+    $env:GIT_CONFIG_KEY_0 = "url.$TamperedRemoteUri.insteadOf"
+    $apiCounters.trees = 0; $apiCounters.blobs = 0; $apiCounters.treeRevs.Clear()
+    $tamperedRejected = $false
+    try {
+        $null = Open-HealthHistory $TamperedDir $RemoteUrl -RecordTypes $types
+    } catch { $tamperedRejected = $true }
+    return @{
+        good             = $goodResult
+        tamperedRejected = $tamperedRejected
+        tamperedTrees    = $apiCounters.trees
+        tamperedBlobs    = $apiCounters.blobs
+    }
+} finally {
+    $env:GIT_CONFIG_COUNT = $prevCount
+    $env:GIT_CONFIG_KEY_0 = $prevKey0
+    $env:GIT_CONFIG_VALUE_0 = $prevVal0
+}
+'@ | Set-Content -LiteralPath $isolatedCheckScript -Encoding utf8NoBOM
+        $localGitResult = & $isolatedCheckScript `
+            -ReadDir (Join-Path $fixture 'real-mode-1.git') `
+            -TamperedDir (Join-Path $fixture 'real-mode-tampered.git') `
+            -RemoteUrl "https://github.com/$FilesystemHealthRepository.git" `
+            -GoodRemoteUri ([Uri]::new([IO.Path]::GetFullPath($localGitRemote)).AbsoluteUri) `
+            -TamperedRemoteUri ([Uri]::new([IO.Path]::GetFullPath($tamperedLocalRemote)).AbsoluteUri)
+        Assert ($localGitResult.good.count -eq 4 -and $localGitResult.good.trees -eq 1 -and
+            $localGitResult.good.blobs -eq 1 -and $localGitResult.good.revs.Count -eq 1 -and
+            $localGitResult.good.revs[0] -ceq $nonLocalRev) `
+            "Local-Git commits did not resolve via local Git with 0 REST calls (trees=$($localGitResult.good.trees), blobs=$($localGitResult.good.blobs), revs=$($localGitResult.good.revs -join ','))."
+        Assert $localGitResult.tamperedRejected `
+            'Local-Git fast-path accepted a forged core-goal-safety-v2 policy on a policy-free commit.'
+        Assert ($localGitResult.tamperedTrees -eq 0 -and $localGitResult.tamperedBlobs -eq 0) `
+            'Tampered policy-free commit rejection fell back to REST instead of failing closed via local Git.'
 
         # 3. Historical reads skip live REST source-policy re-checks for already-committed observations/ records,
         #    while still enforcing schema/headroom/ceiling/eligibility invariants, write-time verification for
