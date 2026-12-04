@@ -100,11 +100,13 @@ function Get-LaneHealthRecordTypes {
             PathPattern = '^lanes/[1-9][0-9]*/[1-9][0-9]*/[a-z][a-z0-9-]*\.json$'
             GetPath = { param($record) "lanes/$($record.runId)/$($record.runAttempt)/$($record.lane).json" }
             Validate = { param($record, $path) Assert-LaneHealthRecord $record $path }
+            ValidateRetained = { param($record, $path) Assert-LaneHealthRecord $record $path -RetainedHistory }
         }
         'lane-observation' = @{
             PathPattern = '^observations/[1-9][0-9]*/[1-9][0-9]*/[a-z][a-z0-9-]*\.json$'
             GetPath = { param($record) "observations/$($record.runId)/$($record.runAttempt)/$($record.lane).json" }
             Validate = { param($record, $path) Assert-LaneHealthRecord $record $path }
+            ValidateRetained = { param($record, $path) Assert-LaneHealthRecord $record $path -RetainedHistory }
         }
     }
     foreach ($type in (Get-NonUiCohortRecordTypes).GetEnumerator()) { $types[$type.Key] = $type.Value }
@@ -160,7 +162,7 @@ function Assert-HealthObservationController([switch]$AllowLocalFixture) {
     }
 }
 
-function Assert-LaneHealthRecord($Record, [string]$Path) {
+function Assert-LaneHealthRecord($Record, [string]$Path, [switch]$RetainedHistory) {
     Assert-HealthNumber $Record.schemaVersion 'schemaVersion'
     foreach ($name in @('recordType', 'repository', 'lane', 'revision', 'controllerRevision', 'runId', 'runAttempt',
         'authority', 'sourceEvent', 'sourceBranch', 'sourceRepository', 'workflowPath', 'validation', 'timingHealth',
@@ -239,18 +241,18 @@ function Assert-LaneHealthRecord($Record, [string]$Path) {
             $corePolicy = if ($Record.lane -ceq 'core') {
                 Get-ApprovedCoreTimingPolicy $(if ($Record.originalPolicy) { $Record.originalPolicy } else { 'core-original-v1' })
             } else { $null }
-            if ($Record.lane -ceq 'core' -and $Record.originalPolicy -ceq 'core-goal-safety-v2' -and
+            if (!$RetainedHistory -and $Record.lane -ceq 'core' -and $Record.originalPolicy -ceq 'core-goal-safety-v2' -and
                 (Get-SourceTimingPolicyVersion $Record.revision -Hosted -Core) -cne $Record.originalPolicy) {
                 throw 'Retained core policy differs from its independently verified source.'
             }
-            if ($Record.lane -cmatch '^(desktop-|high-resolution-)' -and
+            if (!$RetainedHistory -and $Record.lane -cmatch '^(desktop-|high-resolution-)' -and
                 $Record.originalPolicy -ceq 'desktop-reading-safety-v2' -and
                 (Get-SourceTimingPolicyVersion $Record.revision -Hosted -Desktop) -cne $Record.originalPolicy) {
                 throw 'Retained desktop policy differs from its independently verified source.'
             }
             $ceiling = if ($Record.lane -ceq 'core') { $corePolicy.safetySeconds }
                 elseif ($Record.lane -cmatch '^high-resolution-' -and $Record.originalPolicy -ceq 'high-resolution-headroom-v2') {
-                    if ((Get-SourceTimingPolicyVersion $Record.revision -Hosted -HighResolution) -cne $Record.originalPolicy) {
+                    if (!$RetainedHistory -and (Get-SourceTimingPolicyVersion $Record.revision -Hosted -HighResolution) -cne $Record.originalPolicy) {
                         throw 'Retained high-resolution policy differs from its independently verified source.'
                     }
                     (Get-ApprovedHighResolutionTimingPolicy $Record.originalPolicy).safetySeconds

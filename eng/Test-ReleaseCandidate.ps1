@@ -19,6 +19,7 @@ if ($RepositoryRoot) {
     $root = $scriptRepoRoot
 }
 . "$PSScriptRoot\Release.ps1"
+$SourcePolicyCache = New-SourcePolicyCache
 Push-Location $root
 $fixture = Join-Path $root ('.test-workspaces\release-signing-' + [guid]::NewGuid().ToString('N'))
 $key = $null

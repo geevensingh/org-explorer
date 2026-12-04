@@ -35,6 +35,7 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot\ReleaseGitHub.ps1"
 . "$PSScriptRoot\NonUiCohort.ps1"
 . "$PSScriptRoot\TimingPolicy.ps1"
+$SourcePolicyCache = New-SourcePolicyCache
 $ReleaseRepository = $FilesystemHealthRepository
 $isDiagnostic = -not [string]::IsNullOrEmpty($DiagnosticMode)
 if (!$isDiagnostic -and ($CiRunId -le 0 -or $CiRunAttempt -le 0)) {

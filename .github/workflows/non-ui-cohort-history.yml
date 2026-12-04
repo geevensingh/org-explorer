@@ -29,6 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Observe Main validation nonexecution, retain incomplete attempts, and recover stalled queue claims
         if: ${{ github.event_name == 'workflow_run' }}

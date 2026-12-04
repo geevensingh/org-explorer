@@ -332,7 +332,11 @@ Run/attempt/artifact identity is independently validated.
 `Invoke-FilesystemHealth.ps1` and `Invoke-LaneHealth.ps1` save records/summary
 and use the shared immutable `ci-health-data` publisher. Existing namespaces,
 duplicate-attempt bytes, pinned history/comparison and simultaneous appends
-survive bounded nonforce reconciliation. Schema/read/write failures remain
+survive bounded nonforce reconciliation. Already-committed `ci-health-data`
+lane records retain full structural/budget validation without repeating remote
+GitHub REST source-policy lookups per historical record, while new observations
+and publications still independently verify candidate source policies using
+local Git when available and a per-execution source-policy cache. Schema/read/write failures remain
 explicit without rewriting the original CI or release verdict. Trusted code
 alone registers namespace/path/validator descriptors; data cannot supply them.
 Publication is explicit and source-qualified; a legacy CLI cannot grant

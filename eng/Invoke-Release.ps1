@@ -27,6 +27,7 @@ $candidateDir = if ($CandidateRoot) {
     $root
 }
 . "$PSScriptRoot\Release.ps1"
+$SourcePolicyCache = New-SourcePolicyCache
 $releasePrivateValue = $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8
 $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 = $null
 

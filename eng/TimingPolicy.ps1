@@ -4,6 +4,10 @@ $HigherTierGraphTests = @(
     'OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap'
 )
 
+function New-SourcePolicyCache {
+    return @{ trees = @{}; blobs = @{}; localCommits = @{}; cleanupRuns = @{} }
+}
+
 function Get-SourcePolicyText {
     param(
         [Parameter(Mandatory)][string]$Revision,
@@ -11,20 +15,58 @@ function Get-SourcePolicyText {
         [string]$GitDirectory,
         [string]$SourceDirectory = (Split-Path $PSScriptRoot -Parent),
         [scriptblock]$ReadApi,
-        [string]$Repository = 'geevensingh/org-explorer'
+        [string]$Repository = 'geevensingh/org-explorer',
+        [hashtable]$Cache,
+        [switch]$PreferLocalGit
     )
     if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Source policy requires an exact authenticated revision.' }
-    if ($ReadApi) {
-        $tree = & $ReadApi "repos/$Repository/git/trees/$Revision`?recursive=1" $false
-        if ($tree.truncated) { throw 'Truncated source tree cannot establish source policy.' }
+    if (!$Cache) {
+        $scopedCache = Get-Variable -Name SourcePolicyCache -ValueOnly -ErrorAction SilentlyContinue
+        if ($scopedCache -is [hashtable] -and $scopedCache.ContainsKey('trees') -and $scopedCache.ContainsKey('blobs')) {
+            $Cache = $scopedCache
+        }
+    }
+    [string[]]$gitArguments = if ($GitDirectory) { @("--git-dir=$GitDirectory") } else { @('-C', $SourceDirectory) }
+    $gitKey = if ($GitDirectory) { "dir:$GitDirectory" } else { "src:$SourceDirectory" }
+    $useLocalCommit = !$ReadApi
+    if ($ReadApi -and $PreferLocalGit) {
+        $commitKey = "$gitKey|$Revision"
+        if ($Cache -and $Cache.ContainsKey('localCommits') -and $Cache.localCommits.ContainsKey($commitKey)) {
+            $useLocalCommit = [bool]$Cache.localCommits[$commitKey]
+        } else {
+            $null = git @gitArguments cat-file -e "${Revision}^{tree}" 2>$null
+            $useLocalCommit = ($LASTEXITCODE -eq 0)
+            if ($Cache -and $Cache.ContainsKey('localCommits')) { $Cache.localCommits[$commitKey] = $useLocalCommit }
+        }
+    }
+    if ($ReadApi -and !$useLocalCommit) {
+        $treeKey = "$Repository|$Revision"
+        $tree = if ($Cache -and $Cache.trees.ContainsKey($treeKey)) { $Cache.trees[$treeKey] } else { $null }
+        if ($null -eq $tree) {
+            $tree = & $ReadApi "repos/$Repository/git/trees/$Revision`?recursive=1" $false
+            if ($tree.truncated) { throw 'Truncated source tree cannot establish source policy.' }
+            if ($Cache) { $Cache.trees[$treeKey] = $tree }
+        }
         $entries = @($tree.tree | Where-Object path -CEQ $Path)
         if (!$entries.Count) { return $null }
         if ($entries.Count -ne 1 -or $entries[0].type -cne 'blob') { throw 'Invalid source policy entry.' }
-        $blob = & $ReadApi "repos/$Repository/git/blobs/$($entries[0].sha)" $false
+        $blobSha = [string]$entries[0].sha
+        $blobKey = "$Repository|$blobSha"
+        if ($Cache -and $Cache.blobs.ContainsKey($blobKey)) { return $Cache.blobs[$blobKey] }
+        if ($PreferLocalGit -and $blobSha -cmatch '^[0-9a-f]{40}\z') {
+            $localText = git @gitArguments cat-file blob $blobSha 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $resolved = ($localText -join "`n")
+                if ($Cache) { $Cache.blobs[$blobKey] = $resolved }
+                return $resolved
+            }
+        }
+        $blob = & $ReadApi "repos/$Repository/git/blobs/$blobSha" $false
         if ($blob.encoding -cne 'base64') { throw 'Unsupported source policy encoding.' }
-        return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
+        $resolved = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
+        if ($Cache) { $Cache.blobs[$blobKey] = $resolved }
+        return $resolved
     }
-    [string[]]$gitArguments = if ($GitDirectory) { @("--git-dir=$GitDirectory") } else { @('-C', $SourceDirectory) }
     $entry = @(git @gitArguments ls-tree $Revision -- $Path 2>$null)
     if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy revision is unavailable.' }
     if (!$entry.Count) { return $null }
@@ -106,7 +148,7 @@ function Get-SourceTimingPolicyVersion([string]$Revision, [switch]$Hosted, [stri
     $readApi = if ($Hosted) {
         { param($Endpoint, $Paginate) Invoke-HealthApi ($Endpoint -creplace '^repos/geevensingh/org-explorer/', '') }
     } else { $null }
-    $text = Get-SourcePolicyText -Revision $Revision -Path $path -GitDirectory $GitDirectory -ReadApi $readApi
+    $text = Get-SourcePolicyText -Revision $Revision -Path $path -GitDirectory $GitDirectory -ReadApi $readApi -PreferLocalGit:([bool]$Hosted)
     if ($null -eq $text) { return $original }
     $policy = $text | ConvertFrom-Json -AsHashtable
     $approved = if ($Core) { @('core-goal-safety-v2') } elseif ($Desktop) { @('desktop-reading-safety-v2') } `
@@ -610,7 +652,7 @@ function Get-SourceCiAcceptanceVersion {
         $ReadApi = { param($Endpoint, $Paginate) Invoke-HealthApi ($Endpoint -creplace "^repos/$Repository/", '') }
     }
     $text = Get-SourcePolicyText -Revision $Revision -Path 'eng/ci-acceptance-policy.json' `
-        -GitDirectory $GitDirectory -SourceDirectory $SourceDirectory -ReadApi $ReadApi -Repository $Repository
+        -GitDirectory $GitDirectory -SourceDirectory $SourceDirectory -ReadApi $ReadApi -Repository $Repository -PreferLocalGit:($null -ne $ReadApi)
     if ($null -eq $text) { return $null }
     $policy = $text | ConvertFrom-Json -AsHashtable
     if ($policy.Count -ne 1 -or $policy.version -isnot [string] -or

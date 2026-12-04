@@ -126,6 +126,14 @@ function Assert-HealthRecord($Record, [string]$Path) {
     }
 }
 
+function Resolve-HealthRecordPath($Record, [hashtable]$RecordTypes = @{}) {
+    if ($Record.Contains('recordType')) {
+        if (!$RecordTypes.ContainsKey($Record.recordType)) { throw 'Unregistered health record type.' }
+        return (& $RecordTypes[$Record.recordType].GetPath $Record)
+    }
+    return "filesystem/$($Record.runId)/$($Record.runAttempt).json"
+}
+
 function Get-HealthRecordPath($Record, [hashtable]$RecordTypes = @{}) {
     if ($Record.Contains('recordType')) {
         if (!$RecordTypes.ContainsKey($Record.recordType)) { throw 'Unregistered health record type.' }
@@ -139,14 +147,29 @@ function Get-HealthRecordPath($Record, [hashtable]$RecordTypes = @{}) {
     return $path
 }
 
-function Assert-RegisteredHealthRecord($Record, [string]$Path, $Type) {
+function Assert-RegisteredHealthRecord($Record, [string]$Path, $Type, [switch]$RetainedHistory) {
     if ($Type.PathPattern -isnot [string] -or !$Type.PathPattern.StartsWith('^') -or
         !$Type.PathPattern.EndsWith('$') -or $Type.GetPath -isnot [scriptblock] -or
         $Type.Validate -isnot [scriptblock] -or $Path -cnotmatch $Type.PathPattern -or
         $Path -cne (& $Type.GetPath $Record)) {
         throw 'Invalid registered health namespace/identity.'
     }
-    & $Type.Validate $Record $Path
+    if ($RetainedHistory -and $Type.ContainsKey('ValidateRetained') -and $Type.ValidateRetained -is [scriptblock]) {
+        & $Type.ValidateRetained $Record $Path
+    } else {
+        & $Type.Validate $Record $Path
+    }
+}
+
+function Get-HealthHistoryPathSet($History) {
+    if ($History.Contains('paths') -and $History.paths -is [Collections.IDictionary]) {
+        return $History.paths
+    }
+    $set = [Collections.Hashtable]::new([StringComparer]::Ordinal)
+    foreach ($item in @($History.records)) {
+        $set[(Resolve-HealthRecordPath $item $History.recordTypes)] = $true
+    }
+    return $set
 }
 
 function Get-FilesystemMeasurement([string]$Directory, $Run) {
@@ -437,6 +460,10 @@ function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowL
     if ($AllowLocalFixture -and !(Test-Path -LiteralPath $Remote -PathType Container)) {
         throw 'Local history fixtures require an existing isolated directory, not a network fallback.'
     }
+    $existingCache = Get-Variable -Name SourcePolicyCache -ValueOnly -ErrorAction SilentlyContinue
+    if (!$existingCache -and (Get-Command New-SourcePolicyCache -ErrorAction SilentlyContinue)) {
+        $SourcePolicyCache = New-SourcePolicyCache
+    }
     New-Item -ItemType Directory -Path $Directory -Force | Out-Null
     $null = Invoke-HealthGit $Directory @('init', '--bare', '--quiet')
     $null = Invoke-HealthGit $Directory @('remote', 'add', 'origin', $Remote)
@@ -446,6 +473,7 @@ function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowL
     if ($exitCode -notin @(0, 2)) { throw "Filesystem history read failed: $($refs -join ' ')" }
     $tip = $null
     $records = @()
+    $pathSet = [Collections.Hashtable]::new([StringComparer]::Ordinal)
     if ($exitCode -eq 0) {
         $null = Invoke-HealthGit $Directory @('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
             'fetch', '--quiet', 'origin', "refs/heads/${FilesystemHealthBranch}:refs/heads/history")
@@ -466,12 +494,13 @@ function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowL
                 if ($matches.Count -ne 1 -or $record.recordType -cne $matches[0]) {
                     throw 'Unexpected data-branch content; only trusted controller registrations can validate it.'
                 }
-                Assert-RegisteredHealthRecord $record $path $RecordTypes[$matches[0]]
+                Assert-RegisteredHealthRecord $record $path $RecordTypes[$matches[0]] -RetainedHistory
             }
+            $pathSet[$path] = $true
             $records += $record
         }
     }
-    $history = @{ directory = $Directory; tip = $tip; records = $records; remote = $Remote
+    $history = @{ directory = $Directory; tip = $tip; records = $records; paths = $pathSet; remote = $Remote
         localFixture = [bool]$AllowLocalFixture; recordTypes = $RecordTypes; observationWriterAuthorized = $false }
     foreach ($type in $RecordTypes.Values) {
         if ($type.ContainsKey('ValidateHistory')) { & $type.ValidateHistory $history }
@@ -502,7 +531,8 @@ function Publish-HealthRecords($History, $Records) {
         $pending[$path] = $record
     }
     for ($attempt = 1; $attempt -le 3; $attempt++) {
-        $existing = @($History.records | Where-Object { $pending.ContainsKey((Get-HealthRecordPath $_ $History.recordTypes)) })
+        $historyPaths = Get-HealthHistoryPathSet $History
+        $existing = @($pending.Keys | Where-Object { $historyPaths.ContainsKey($_) })
         if ($existing.Count) {
             throw 'This attempt is already recorded. Immutable history cannot be overwritten by a rerun of the observer.'
         }
@@ -544,6 +574,10 @@ function Publish-HealthRecords($History, $Records) {
             $callerHistory.directory = $History.directory
             $callerHistory.tip = $commit
             $callerHistory.records = @($History.records) + @($pending.Values)
+            $nextPaths = [Collections.Hashtable]::new([StringComparer]::Ordinal)
+            foreach ($existingPath in $historyPaths.Keys) { $nextPaths[$existingPath] = $true }
+            foreach ($addedPath in $pending.Keys) { $nextPaths[$addedPath] = $true }
+            $callerHistory.paths = $nextPaths
             return $commit
         } catch {
             $pushError = $_
@@ -554,9 +588,8 @@ function Publish-HealthRecords($History, $Records) {
             if ($History.tip) {
                 $null = Invoke-HealthGit $updated.directory @('merge-base', '--is-ancestor', $History.tip, $updated.tip)
             }
-            $same = @($updated.records | Where-Object { $pending.ContainsKey((Get-HealthRecordPath $_ $updated.recordTypes)) })
-            foreach ($saved in $same) {
-                $path = Get-HealthRecordPath $saved $updated.recordTypes
+            $updatedPaths = Get-HealthHistoryPathSet $updated
+            foreach ($path in @($pending.Keys | Where-Object { $updatedPaths.ContainsKey($_) })) {
                 $savedBlob = Invoke-HealthGit $updated.directory @('rev-parse', "$($updated.tip):$path")
                 if ($savedBlob -cne $blobs[$path]) { throw 'Concurrent publication recorded different data for the same attempt; no overwrite is allowed.' }
                 $pending.Remove($path)
@@ -565,6 +598,7 @@ function Publish-HealthRecords($History, $Records) {
                 $callerHistory.directory = $updated.directory
                 $callerHistory.tip = $updated.tip
                 $callerHistory.records = $updated.records
+                $callerHistory.paths = $updatedPaths
                 return $updated.tip
             }
             $History = $updated

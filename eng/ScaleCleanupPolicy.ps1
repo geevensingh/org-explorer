@@ -81,12 +81,20 @@ function Copy-ScaleEvidenceDirectory([string]$Source, [string]$Destination) {
 }
 
 function Read-ScaleCleanupRunContext([string]$RunId, [string]$RunAttempt) {
+    $scopedCache = Get-Variable -Name SourcePolicyCache -ValueOnly -ErrorAction SilentlyContinue
+    $cacheKey = "$RunId|$RunAttempt"
+    if ($scopedCache -is [hashtable] -and $scopedCache.ContainsKey('cleanupRuns') -and $scopedCache.cleanupRuns.ContainsKey($cacheKey)) {
+        return $scopedCache.cleanupRuns[$cacheKey]
+    }
     $text = & gh api "repos/geevensingh/org-explorer/actions/runs/$RunId/attempts/$RunAttempt"
     if ($LASTEXITCODE -ne 0) { throw 'Authenticated cleanup run context is unavailable.' }
     $run = ($text -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String
     if ($run.id -ne [long]$RunId -or $run.run_attempt -ne [int]$RunAttempt -or
         $run.head_repository.full_name -cne 'geevensingh/org-explorer' -or
         $run.head_sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Cleanup signing run context differs from this execution.' }
+    if ($scopedCache -is [hashtable] -and $scopedCache.ContainsKey('cleanupRuns')) {
+        $scopedCache.cleanupRuns[$cacheKey] = $run
+    }
     return $run
 }
 

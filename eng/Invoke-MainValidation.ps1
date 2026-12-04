@@ -41,6 +41,7 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot\LaneHealth.ps1"
 . "$PSScriptRoot\MainValidation.ps1"
 . "$PSScriptRoot\MainValidationQueue.ps1"
+$SourcePolicyCache = New-SourcePolicyCache
 
 New-Item -ItemType Directory -Path $WorkingDirectory -Force | Out-Null
 $readApi = { param($Endpoint, $Paginate) Invoke-MainValidationApi $Endpoint $Paginate }

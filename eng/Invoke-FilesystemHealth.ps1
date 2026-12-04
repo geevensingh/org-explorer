@@ -9,6 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot\LaneHealth.ps1"
+$SourcePolicyCache = New-SourcePolicyCache
 New-Item -ItemType Directory -Path $WorkingDirectory -Force | Out-Null
 $run = Invoke-HealthApi "actions/runs/$RunId/attempts/$RunAttempt"
 if ($run.id -ne $RunId -or $run.run_attempt -ne $RunAttempt -or

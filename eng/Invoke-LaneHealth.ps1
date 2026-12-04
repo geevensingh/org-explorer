@@ -14,6 +14,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot\LaneHealth.ps1"
 . "$PSScriptRoot\TimingPolicy.ps1"
+$SourcePolicyCache = New-SourcePolicyCache
 if ($TimingPolicyPreview -and ($Publish -or $PublishObservations)) {
     throw 'Unapproved timing policy previews cannot write qualified or observational history.'
 }

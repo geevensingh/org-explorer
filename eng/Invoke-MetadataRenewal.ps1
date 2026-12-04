@@ -18,6 +18,7 @@ if ($RepositoryRoot) {
     $root = $scriptRepoRoot
 }
 . "$PSScriptRoot\Release.ps1"
+$SourcePolicyCache = New-SourcePolicyCache
 $privateValue = $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8
 $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 = $null
 Push-Location $root

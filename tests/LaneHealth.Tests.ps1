@@ -1,4 +1,4 @@
-param([switch]$ScopedPolicyOnly, [switch]$NativeIdentityOnly, [switch]$LegacyNativeOnly, [string]$TimingFixtureMetadata,
+param([switch]$ScopedPolicyOnly, [switch]$NativeIdentityOnly, [switch]$LegacyNativeOnly, [switch]$BoundedLookupsOnly, [string]$TimingFixtureMetadata,
     [ValidateSet('ci-timing-v2', 'ci-timing-v3')][string]$ScopedPolicyVersion = 'ci-timing-v2')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -117,6 +117,9 @@ function gh {
         return
     }
     if ($arguments[0] -cne 'api') { throw 'Unexpected external operation.' }
+    if ($global:LaneHealthFixture.ContainsKey('apiLog') -and $null -ne $global:LaneHealthFixture.apiLog) {
+        $global:LaneHealthFixture.apiLog.Add($arguments[1])
+    }
     if ($cleanupMetadata -and $cleanupMetadata.policyVersion -ceq 'ci-timing-v4') {
         $endpoint = $arguments[1]
         if ($endpoint -match '/git/(trees|blobs)/') {
@@ -151,12 +154,16 @@ function gh {
             if ($global:LaneHealthFixture.ContainsKey('activeDesktopPolicy') -and $global:LaneHealthFixture.activeDesktopPolicy) {
                 $tree.tree += @{ path = 'eng/desktop-timing-policy.json'; type = 'blob'; sha = 'd' * 40 }
             }
+            if ($global:LaneHealthFixture.ContainsKey('activeCorePolicy') -and $global:LaneHealthFixture.activeCorePolicy) {
+                $tree.tree += @{ path = 'eng/core-timing-policy.json'; type = 'blob'; sha = 'b' * 40 }
+            }
             $tree | ConvertTo-Json -Depth 8; return
         }
         '/git/blobs/[0-9a-f]{40}$' {
             $version = if ($arguments[1].EndsWith('/' + ('e' * 40))) {
                 $global:LaneHealthFixture.highResolutionPolicy
             } elseif ($arguments[1].EndsWith('/' + ('d' * 40))) { 'desktop-reading-safety-v2' }
+                elseif ($arguments[1].EndsWith('/' + ('b' * 40))) { 'core-goal-safety-v2' }
                 elseif ($global:LaneHealthFixture.ContainsKey('policyVersion')) { $global:LaneHealthFixture.policyVersion } else { 'ci-timing-v2' }
             $policy = @{ version = $version } | ConvertTo-Json -Compress
             @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($policy)) } |
@@ -437,7 +444,179 @@ function Test-StandaloneNativeIdentity {
         }
     } finally { $global:LaneHealthFixture = $previousFixture }
 }
+function Test-BoundedHistorySourceLookups {
+    . "$root\eng\LaneHealth.ps1"
+    . "$root\eng\TimingPolicy.ps1"
+    . "$root\eng\ScaleCleanupPolicy.ps1"
+    $previousFixture = $global:LaneHealthFixture
+    $boundedRoot = Join-Path $fixture 'bounded'
+    $boundedRemote = Join-Path $boundedRoot 'history.git'
+    $boundedEvidence = Join-Path $boundedRoot 'evidence'
+    $overlap = Join-Path $boundedRoot 'overlap'
+    New-Item -ItemType Directory -Path $boundedEvidence -Force | Out-Null
+    New-EmptyBareRepo $boundedRemote
+    $apiLog = [Collections.Generic.List[string]]::new()
+    $candidate = 'd' * 40
+    $boundedRun = @{
+        id = 51; run_attempt = 1; head_sha = $candidate; event = 'push'; head_branch = 'main'
+        path = '.github/workflows/ci.yml'; status = 'completed'
+        repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+        head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+    }
+    $boundedJobs = @(
+        @{ id = 1001; name = 'Core and view models'; status = 'completed'; conclusion = 'success'; started_at = '2026-12-03T10:00:00Z'; completed_at = '2026-12-03T10:02:00Z'; steps = @() },
+        @{ id = 1002; name = 'Actual Windows desktop smoke (people)'; status = 'completed'; conclusion = 'success'; started_at = '2026-12-03T10:00:00Z'; completed_at = '2026-12-03T10:02:00Z'; steps = @() },
+        @{ id = 1003; name = 'Actual Windows desktop smoke (workspace)'; status = 'completed'; conclusion = 'success'; started_at = '2026-12-03T10:00:00Z'; completed_at = '2026-12-03T10:02:00Z'; steps = @() },
+        @{ id = 1004; name = 'High-resolution Windows smoke (reading)'; status = 'completed'; conclusion = 'success'; started_at = '2026-12-03T10:00:00Z'; completed_at = '2026-12-03T10:02:00Z'; steps = @() },
+        @{ id = 1005; name = 'High-resolution Windows smoke (context)'; status = 'completed'; conclusion = 'success'; started_at = '2026-12-03T10:00:00Z'; completed_at = '2026-12-03T10:02:00Z'; steps = @() }
+    )
+    $boundedArtifacts = @()
+    $global:LaneHealthFixture = @{
+        run = $boundedRun; jobs = $boundedJobs; artifacts = $boundedArtifacts; evidence = $boundedEvidence
+        apiLog = $apiLog; activePolicy = $true; policyVersion = 'ci-timing-v5'
+        activeCorePolicy = $true; activeDesktopPolicy = $true; highResolutionPolicy = 'high-resolution-headroom-v2'
+    }
+    try {
+        function New-RetainedLaneRecord([string]$RecordRunId, [string]$HistRev, [bool]$IsPr, [hashtable]$Spec) {
+            return @{
+                schemaVersion = 2; recordType = if ($IsPr) { 'lane-observation' } else { 'lane-health' }
+                repository = 'geevensingh/org-explorer'; lane = $Spec.lane; revision = $HistRev; controllerRevision = $HistRev
+                runId = $RecordRunId; runAttempt = '1'; writerRevision = $HistRev
+                authority = if ($IsPr) { 'trusted-controller-observation' } else { 'trusted-main-push' }
+                baselineEligible = $false; comparisonInputEligible = (!$IsPr)
+                sourceEvent = if ($IsPr) { 'pull_request' } else { 'push' }
+                sourceBranch = if ($IsPr) { "pr-$RecordRunId" } else { 'main' }
+                sourceRepository = 'geevensingh/org-explorer'; workflowPath = '.github/workflows/ci.yml'
+                jobId = 2000 + [int]$RecordRunId; jobName = $Spec.lane; jobOutcome = 'success'
+                observedAt = '2026-12-03T10:05:00Z'; measuredAt = '2026-12-03T10:02:00Z'
+                hosted = @{ seconds = 120; steps = @() }; policyVersion = 'lane-observation-v2'
+                originalPolicy = $Spec.orig; seriesKey = $null; configuration = $null; selector = 'all'
+                validation = 'success'; verificationScope = 'runner'; diagnostics = @()
+                measurements = @{ executionSeconds = $Spec.sec; ceilingSeconds = $Spec.ceil
+                    headroomSeconds = $Spec.ceil - $Spec.sec; steps = @(); metrics = @() }
+                tests = $null; timingHealth = 'unbaselined'; reference = $null; variability = $null; reliability = $null
+                evidence = @{ state = 'available'; url = "https://github.com/geevensingh/org-explorer/actions/runs/$RecordRunId/attempts/1"; expiresAt = '2099-01-01T00:00:00Z' }
+            }
+        }
+        $specs = @(
+            @{ lane = 'core'; orig = 'core-goal-safety-v2'; ceil = 420; sec = 120 },
+            @{ lane = 'desktop-people'; orig = 'desktop-reading-safety-v2'; ceil = 900; sec = 100 },
+            @{ lane = 'high-resolution-reading'; orig = 'desktop-reading-safety-v2'; ceil = 2000; sec = 100 },
+            @{ lane = 'high-resolution-context'; orig = 'high-resolution-headroom-v2'; ceil = 1800; sec = 100 }
+        )
+        $seedFiles = @{}
+        for ($n = 4; $n -le 9; $n++) {
+            $histRev = ([string]$n) * 40
+            $isPr = ($n % 2 -eq 0)
+            $ns = if ($isPr) { 'observations' } else { 'lanes' }
+            foreach ($spec in $specs) {
+                $seedFiles["$ns/$n/1/$($spec.lane).json"] = ((New-RetainedLaneRecord "$n" $histRev $isPr $spec) | ConvertTo-Json -Depth 20) + "`n"
+            }
+        }
+        Set-BareBranchFiles $boundedRemote 'ci-health-data' $seedFiles 'Seed 24 retained lane records'
+
+        # 1. Retained history open must make 0 remote source-policy API calls even when old PR sources are unavailable.
+        $global:LaneHealthFixture.sourceUnavailable = $true
+        $apiLog.Clear()
+        $opened = Open-HealthHistory (Join-Path $boundedRoot 'reader.git') $boundedRemote -AllowLocalFixture `
+            -RecordTypes (Get-LaneHealthRecordTypes)
+        Assert ($opened.records.Count -eq 24 -and $opened.paths.Count -eq 24 -and $apiLog.Count -eq 0) `
+            "Open-HealthHistory made $($apiLog.Count) remote API calls while reading retained lane records."
+        $global:LaneHealthFixture.sourceUnavailable = $false
+
+        # 2. Prepare concurrent append conflict + 5-worker CI evidence; observe & publish must keep API calls O(1).
+        $beforeOverlap = (git --git-dir=$boundedRemote rev-parse refs/heads/ci-health-data).Trim()
+        git clone --quiet --branch ci-health-data $boundedRemote $overlap
+        $concurrentDir = Join-Path $overlap 'lanes\900\1'
+        New-Item -ItemType Directory -Path $concurrentDir -Force | Out-Null
+        (New-RetainedLaneRecord '900' ('9' * 40) $false $specs[0]) | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $concurrentDir 'core.json')
+        git -C $overlap add .
+        git -C $overlap -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Concurrent observer append'
+        $overlapCommit = (git -C $overlap rev-parse HEAD).Trim()
+        git -C $overlap push --quiet origin HEAD:refs/heads/overlap-fixture
+        @"
+#!/bin/sh
+unset GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+git --git-dir="`$PWD" update-ref refs/heads/ci-health-data $overlapCommit $beforeOverlap || exit 1
+rm -- "`$PWD/hooks/pre-receive"
+"@ | Set-Content -LiteralPath (Join-Path $boundedRemote 'hooks\pre-receive') -Encoding utf8NoBOM
+
+        $coreDir = Join-Path $boundedEvidence 'core-attempt-1'
+        New-Item -ItemType Directory -Path $coreDir -Force | Out-Null
+        @{
+            schemaVersion = 1; lane = 'core'; revision = $candidate; runId = '51'; runAttempt = '1'
+            complete = $true; outcome = 'success'; executionSeconds = 120; ceilingSeconds = 420; targetSeconds = 300
+            selector = 'all'; policyVersion = 'core-goal-safety-v2'
+            startedAt = '2026-12-03T10:00:00Z'; finishedAt = '2026-12-03T10:02:00Z'
+            configuration = @{ workload = 'OrgExplorer.Core.Tests'; testTree = 'c' * 40; fixtureTree = 'd' * 40; sdk = '10.0.100'; runtimes = @('Microsoft.NETCore.App 10.0.0'); os = 'Windows'; architecture = 'X64'; processors = 4; image = 'win25'; imageVersion = '1'; powershell = '7.6.10'; setup = 's' }
+            steps = @(Get-CoreHealthSteps | ForEach-Object { @{ name = $_; status = 'Passed'; seconds = 1 } })
+        } | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $coreDir 'execution.json')
+        '<TestRun><Results><UnitTestResult testName="Real.workflow" outcome="Passed" /></Results><ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" notExecuted="0" /></ResultSummary></TestRun>' |
+            Set-Content (Join-Path $coreDir 'result.trx')
+        $global:LaneHealthFixture.artifacts += @{ id = 2001; name = 'core-attempt-1'; expired = $false; digest = 'sha256:' + ('b' * 64); expires_at = '2099-01-01T00:00:00Z'; workflow_run = @{ id = 51; head_sha = $candidate } }
+        foreach ($item in @(
+            @{ lane = 'desktop'; part = 'people'; ceil = 900 },
+            @{ lane = 'desktop'; part = 'workspace'; ceil = 900 },
+            @{ lane = 'high-resolution'; part = 'reading'; ceil = 2000 },
+            @{ lane = 'high-resolution'; part = 'context'; ceil = 1800 }
+        )) {
+            $name = "$($item.lane)-$($item.part)-attempt-1"
+            $d = Join-Path $boundedEvidence $name
+            New-Item -ItemType Directory -Path $d -Force | Out-Null
+            $partitions = Get-DesktopPartitions -HighResolution:($item.lane -ceq 'high-resolution')
+            $steps = @('restore-app', 'restore-tests', 'build-app', 'display-prerequisite', 'desktop-flows')
+            if ($item.part -ceq 'workspace') { $steps += @('profile-note-refresh', 'update-yield', 'release-isolation') }
+            @{ schemaVersion = 1; lane = $item.lane; partition = $item.part; revision = $candidate; runId = '51'; runAttempt = '1'; complete = $true; ceilingSeconds = $item.ceil; executionSeconds = 100; steps = @($steps | ForEach-Object { @{ name = $_; status = 'Passed'; seconds = 5 } }) } | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $d 'execution.json')
+            @{ schemaVersion = 1; scenarios = @($partitions[$item.part] | ForEach-Object { @{ name = $_; status = 'Passed'; error = $null; seconds = 10; startedAt = '2026-12-03T10:00:00Z'; finishedAt = '2026-12-03T10:00:10Z' } }) } | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $d 'scenarios.json')
+            $global:LaneHealthFixture.artifacts += @{ id = 2001 + $global:LaneHealthFixture.artifacts.Count; name = $name; expired = $false; digest = 'sha256:' + ('b' * 64); expires_at = '2099-01-01T00:00:00Z'; workflow_run = @{ id = 51; head_sha = $candidate } }
+        }
+
+        $apiLog.Clear()
+        & "$root\eng\Invoke-LaneHealth.ps1" -RunId 51 -RunAttempt 1 -HistoryRemote $boundedRemote `
+            -AllowLocalFixture -WorkingDirectory (Join-Path $boundedRoot 'obs') -Publish
+        $treeCalls = @($apiLog | Where-Object { $_ -match '/git/trees/' })
+        $blobCalls = @($apiLog | Where-Object { $_ -match '/git/blobs/' })
+        Assert ($treeCalls.Count -eq 1 -and $blobCalls.Count -eq 4) `
+            "Expected 1 cached git/trees call and 4 distinct git/blobs calls across observation + conflict-retrying publish; got trees=$($treeCalls.Count), blobs=$($blobCalls.Count)."
+        $publishedPaths = @(git --git-dir=$boundedRemote ls-tree -r --name-only refs/heads/ci-health-data)
+        Assert ($publishedPaths -ccontains 'lanes/900/1/core.json' -and $publishedPaths -ccontains 'lanes/51/1/core.json' -and
+            $publishedPaths -ccontains 'lanes/51/1/high-resolution-reading.json') `
+            'Conflict retry lost concurrent or newly published lane records.'
+
+        # 3. Write-time validation still rejects a newly forged policy unsupported by the candidate source.
+        $global:LaneHealthFixture.activeCorePolicy = $false
+        $forgedHistory = Open-HealthHistory (Join-Path $boundedRoot 'forged-writer.git') $boundedRemote -AllowLocalFixture `
+            -RecordTypes (Get-LaneHealthRecordTypes)
+        $forgedNew = New-RetainedLaneRecord '901' ('e' * 40) $false $specs[0]
+        Rejects { Publish-HealthRecord $forgedHistory $forgedNew } `
+            'Write-time validation accepted a new core-goal-safety-v2 record without a matching source policy.'
+
+        # 4. Commits already present in local Git resolve source policies with 0 GitHub API calls.
+        $apiLog.Clear()
+        $localHead = (git -C $root rev-parse HEAD).Trim()
+        $localCorePolicy = Get-SourceTimingPolicyVersion $localHead -Hosted -Core
+        $localAcceptance = Get-SourceCiAcceptanceVersion -Revision $localHead -Hosted
+        Assert ($localCorePolicy -ceq 'core-goal-safety-v2' -and $localAcceptance -ceq 'ci-two-tier-v2' -and $apiLog.Count -eq 0) `
+            "Local commit policy lookup made $($apiLog.Count) remote API calls instead of using local Git."
+
+        # 5. Scoped SourcePolicyCache deduplicates Read-ScaleCleanupRunContext within one execution.
+        $apiLog.Clear()
+        & {
+            $SourcePolicyCache = New-SourcePolicyCache
+            $firstCtx = Read-ScaleCleanupRunContext '51' '1'
+            $secondCtx = Read-ScaleCleanupRunContext '51' '1'
+            Assert ($firstCtx.head_sha -ceq $candidate -and $secondCtx.head_sha -ceq $candidate) 'Cached cleanup context lost run identity.'
+        }
+        $runCtxCalls = @($apiLog | Where-Object { $_ -match '/actions/runs/51/attempts/1$' })
+        Assert ($runCtxCalls.Count -eq 1) "Expected 1 cached cleanup run-context lookup, got $($runCtxCalls.Count)."
+    } finally { $global:LaneHealthFixture = $previousFixture }
+}
 try {
+    if ($BoundedLookupsOnly) {
+        Test-BoundedHistorySourceLookups
+        Write-Host "PASS: $checks bounded history/source-policy API contracts."
+        return
+    }
     if ($LegacyNativeOnly) {
         Test-OriginalNativeRetention
         Write-Host "PASS: $checks original-source native retention checks."
@@ -1381,6 +1560,7 @@ try {
         $env:SCALE_TIMING_FILE = $previousTiming
         $env:GITHUB_SHA = $previousSha
     }
+    Test-BoundedHistorySourceLookups
     Write-Host "PASS: $checks lane observation contracts."
 } finally {
     $env:GIT_TEMPLATE_DIR = $previousGitTemplateDir
