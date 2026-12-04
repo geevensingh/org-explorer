@@ -987,6 +987,109 @@ public sealed class ControlReadinessTests
             _ => throw new InvalidOperationException("Missing actual UI control: CurrentTeamContext"), AwaitReady));
     }
 
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Scale_opening_waits_for_steady_loading_gate_expands_details_once_and_verifies_pending_diagnostics()
+    {
+        var location = Path.GetFullPath(Path.Combine("fixtures", "scale-workspace"));
+        var poll = 0;
+        var expansions = 0;
+        ControlReadiness.AwaitPendingScaleOpening(
+            () => ++poll switch
+            {
+                1 => new("Ready", "Ready", false, null, null, false, false, false, false, null, true),
+                2 => new("Ready", "Opening Workspace...", true, location, "Checking location and format", true, true, false, false, null, true),
+                3 => new("Opening Workspace...", "Opening Workspace...", true, location, "Reading and validating saved data", true, true, false, false, null, false),
+                _ => new("Opening Workspace...", "Opening Workspace...", true, location, "Reading and validating saved data", true, true, true, true,
+                    $"Workspace: {location}\nOutcome: Opening\nCurrent step: Reading and validating saved data", false)
+            },
+            () => expansions++,
+            location,
+            AwaitReady);
+
+        Assert.Equal(4, poll);
+        Assert.Equal(1, expansions);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("Opening Workspace...", "Ready", false)]
+    [InlineData("Ready", "Ready", true)]
+    public void Scale_opening_fails_fast_if_opening_completes_before_details_respond(
+        string afterExpansionBefore, string afterExpansionAfter, bool finishOnNextPoll)
+    {
+        var location = Path.GetFullPath(Path.Combine("fixtures", "scale-workspace"));
+        var poll = 0;
+        var expansions = 0;
+        var error = Assert.Throws<InvalidOperationException>(() => ControlReadiness.AwaitPendingScaleOpening(
+            () => ++poll switch
+            {
+                1 => new("Opening Workspace...", "Opening Workspace...", true, location, "Reading and validating saved data", true, true, false, false, null, false),
+                _ => new(afterExpansionBefore, afterExpansionAfter, false, null, null, false, false, false, false, null, finishOnNextPoll)
+            },
+            () => expansions++,
+            location,
+            AwaitReady));
+
+        Assert.Contains("Opening details were not responsive while the real scale open was pending.", error.Message);
+        Assert.Equal(1, expansions);
+        Assert.Equal(2, poll);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Scale_opening_rejects_available_explorer_or_settings_controls_during_steady_opening()
+    {
+        var location = Path.GetFullPath(Path.Combine("fixtures", "scale-workspace"));
+        var expansions = 0;
+        var error = Assert.Throws<InvalidOperationException>(() => ControlReadiness.AwaitPendingScaleOpening(
+            () => new("Opening Workspace...", "Opening Workspace...", true, location, "Reading and validating saved data", true, true, false, false, null, true),
+            () => expansions++,
+            location,
+            AwaitReady));
+
+        Assert.Contains("Explorer or Settings controls remained available", error.Message);
+        Assert.Equal(0, expansions);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Scale_opening_rejects_pre_expanded_details_before_native_expansion()
+    {
+        var location = Path.GetFullPath(Path.Combine("fixtures", "scale-workspace"));
+        var expansions = 0;
+        var error = Assert.Throws<InvalidOperationException>(() => ControlReadiness.AwaitPendingScaleOpening(
+            () => new("Opening Workspace...", "Opening Workspace...", true, location, "Reading and validating saved data", true, true, true, true,
+                $"Workspace: {location}\nOutcome: Opening", false),
+            () => expansions++,
+            location,
+            AwaitReady));
+
+        Assert.Contains("Opening details must start collapsed", error.Message);
+        Assert.Equal(0, expansions);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Scale_opening_does_not_expand_or_pass_when_location_or_step_is_not_visible(
+        bool locationVisible, bool stepVisible)
+    {
+        var location = Path.GetFullPath(Path.Combine("fixtures", "scale-workspace"));
+        var expansions = 0;
+        Assert.Throws<TimeoutException>(() => ControlReadiness.AwaitPendingScaleOpening(
+            () => new("Opening Workspace...", "Opening Workspace...", true,
+                locationVisible ? location : null,
+                stepVisible ? "Reading and validating saved data" : null,
+                true, true, false, false, null, false),
+            () => expansions++,
+            location,
+            AwaitReady));
+
+        Assert.Equal(0, expansions);
+    }
+
     private static InvalidOperationException MissingControl() => new("Missing actual UI control: CheckForUpdates");
 
     private static void AwaitReady(Func<bool> condition)
