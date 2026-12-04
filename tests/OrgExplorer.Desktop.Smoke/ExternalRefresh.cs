@@ -213,7 +213,7 @@ internal static partial class Program
             PublishSmokeWorkspace(window, folder);
             Await(() => Find(window, "ProfileHeading").Current.Name == "External Avery");
             AssertSelectedPeopleRow(window, "avery@example.com", "casey@example.com");
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertNoteView(window, "Person", editing: false);
             Await(() => ReadingText(window).Contains("External context"));
             SelectTeamNote(window, "Owned context");

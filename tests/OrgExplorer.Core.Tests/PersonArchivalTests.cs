@@ -17,35 +17,42 @@ public sealed class PersonArchivalTests
             """, 1));
         var notifications = 0;
         app.PropertyChanged += (_, _) => notifications++;
+        void AssertSelectedCategory(string expectedId, bool expectedIsDefault)
+        {
+            var category = app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category;
+            Assert.Equal(expectedId, category.Id);
+            Assert.Equal(expectedIsDefault, category.IsDefault);
+        }
         Assert.True(app.NavigatePerson("v-manager@example.com"));
-        Assert.Equal("vendor", app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category.Id);
+        AssertSelectedCategory("vendor", expectedIsDefault: false);
         Assert.Equal("person@example.com", Assert.Single(app.GetRelationships("v-manager@example.com")!.ImportedReports).Email);
         Assert.False(app.EditPersonArchived("v-manager@example.com", true));
-        Assert.Equal("vendor", app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category.Id);
+        AssertSelectedCategory("vendor", expectedIsDefault: false);
 
         Assert.True(app.NavigatePerson("person@example.com"), app.Status);
-        Assert.Equal("employee", app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category.Id);
+        AssertSelectedCategory("employee", expectedIsDefault: true);
         Assert.True(app.EditPersonArchived("person@example.com", true), app.Status);
         Assert.True(app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Person.Archived);
-        Assert.Equal("employee", app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category.Id);
+        AssertSelectedCategory("employee", expectedIsDefault: true);
         Assert.Empty(app.GetRelationships("v-manager@example.com")!.ImportedReports);
         Assert.True(app.EditPersonArchived("person@example.com", false), app.Status);
+        AssertSelectedCategory("employee", expectedIsDefault: true);
         Assert.Single(app.GetRelationships("v-manager@example.com")!.ImportedReports);
 
         Assert.True(app.NavigatePerson("V-contributor@example.com"), app.Status);
         Assert.True(app.EditPersonArchived("V-contributor@example.com", true), app.Status);
         var archived = app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!;
         Assert.Equal("V-contributor@example.com", archived.Person.Email);
-        Assert.Equal("vendor", archived.Category.Id);
+        AssertSelectedCategory("vendor", expectedIsDefault: false);
         Assert.Empty(archived.ImportedReports);
         Apply(app, Batch("""{"email":"V-contributor@example.com","displayName":"Changed","alias":"t-alias"}""", 2));
-        Assert.Equal("vendor", app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category.Id);
+        AssertSelectedCategory("vendor", expectedIsDefault: false);
         Assert.True(app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Person.Archived);
         Assert.True(app.EditPersonArchived("V-contributor@example.com", false), app.Status);
-        Assert.Equal("vendor", app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category.Id);
+        AssertSelectedCategory("vendor", expectedIsDefault: false);
         var invalid = app.PreviewImport(Batch("""{"email":"V-contributor@example.com","category":"employee"}""", 3));
         Assert.False(invalid.CanApply);
-        Assert.Equal("vendor", app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category.Id);
+        AssertSelectedCategory("vendor", expectedIsDefault: false);
         Assert.True(notifications > 0);
     }
 

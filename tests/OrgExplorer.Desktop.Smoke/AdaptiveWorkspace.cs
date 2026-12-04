@@ -156,7 +156,7 @@ internal static partial class Program
             AssertPhotoVisible(window);
             var photo = AssertPhotoCircle(window);
             NavigateToManager(window, "morgan@example.com");
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertTeamNameReading(window, null);
             AssertReportingStructure(window, "1 employee");
             AssertInitialsCircle(window, "M", photo);
@@ -217,7 +217,7 @@ internal static partial class Program
             if (controls.Bounds("DepartmentValue").Top < viewport.Top)
                 throw new InvalidOperationException("Department must be a labelled fact, not unlabelled identity text.");
             AssertTeamNameReading(window, null);
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertReportingStructure(window, null);
             if (wide)
             {
@@ -270,7 +270,7 @@ internal static partial class Program
             AssertTeamNameReading(window, null);
             AssertReportingStructure(window, null);
             QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertReportingTreeMenu(window, "morgan@example.com", "avery@example.com", stateName);
         }
         Resize(700, 500);
@@ -1043,6 +1043,13 @@ internal static partial class Program
     {
         var scale = DpiScale(window);
         Rect Bounds(string id) => Find(window, id).Current.BoundingRectangle;
+        static string? ExpectedResponsiveFormBadge(string email)
+        {
+            if (email == "avery@example.com") return null;
+            foreach (var identity in CompactIdentityStateCases)
+                if (identity.Email == email) return identity.ExpectedBadge;
+            throw new InvalidOperationException("Unexpected Person open in responsive inline profile form: " + email);
+        }
         void AtSize(string state)
         {
             string? email = null;
@@ -1056,8 +1063,7 @@ internal static partial class Program
                         observed.IsVisible("Email") && !string.IsNullOrEmpty(email = observed["Email"].Cached.Name);
                 }, observed => observed["ProfileScroll"].TryGetCurrentPattern(ScrollPattern.Pattern, out var pattern)
                     ? (ScrollPattern)pattern : null, Await);
-            AssertPersonCategory(window, CompactIdentityStateCases.FirstOrDefault(identity =>
-                identity.Email == email).Category ?? "Employee");
+            AssertPersonCategory(window, ExpectedResponsiveFormBadge(email!));
             if (scroll.Current.HorizontallyScrollable)
                 throw new InvalidOperationException("Inline profile editing requires horizontal page scrolling.");
             if (scroll.Current.VerticallyScrollable) scroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
@@ -1125,7 +1131,7 @@ internal static partial class Program
         {
             QueryAndSelect(window, identityState.Email, identityState.Email,
                 identityState.Archived ? "Archived" : "Current", "Profile:");
-            AssertPersonCategory(window, identityState.Category);
+            AssertPersonCategory(window, identityState.ExpectedBadge);
             if (identityState.Archived)
             {
                 ResizeWindow(window, 1100, 900);
@@ -1133,7 +1139,7 @@ internal static partial class Program
                 var archivedPeoplePercent = RenderedPeoplePercent(window);
                 DragDivider(window, "PeopleDivider", archivedHost.Right - 20);
                 Await(() => Math.Abs(Bounds("ProfileScroll").Width / scale - 408) < 2);
-                AssertPersonCategory(window, identityState.Category);
+                AssertPersonCategory(window, identityState.ExpectedBadge);
                 var photo = Find(window, "Photo").Current.BoundingRectangle;
                 var marker = Find(window, "PersonArchivalStatus");
                 if (marker.Current.IsOffscreen || marker.Current.Name != "Archived Person" ||
@@ -1148,6 +1154,8 @@ internal static partial class Program
                         throw new InvalidOperationException("Narrow archived reading displaced an identity action: " + id);
                 }
                 CaptureVisualEvidence(window, PersonCaptureState("profile-reading-narrow", identityState.Email));
+                if (identityState.Email is "header-archived@example.com" or "v-header-archived@example.com")
+                    AssertProfileHeadingTabOrder(window, expectCategoryBadge: identityState.ExpectedBadge is not null);
                 DragDivider(window, "PeopleDivider", archivedHost.Left + (archivedHost.Width - 8 * scale) * archivedPeoplePercent / 100);
                 ResizeWindow(window, 700, 500);
             }

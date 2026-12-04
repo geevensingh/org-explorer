@@ -186,8 +186,7 @@ public partial class MainWindow : Window
         ClearPersonArchival();
         ShowProfileTimeline(null);
         ProfileHeading.Text = DirectoryName.Text = Email.Text = "";
-        PersonCategoryLabel.Text = "";
-        PersonCategoryBadge.Visibility = Visibility.Collapsed;
+        ShowPersonCategory(null);
         ShowReportingSummary(null);
         Manager.Content = "No Person selected";
         Manager.Tag = null;
@@ -351,8 +350,7 @@ public partial class MainWindow : Window
             ClearPersonEditors();
             ClearPersonArchival();
             ProfileHeading.Text = "Selected Person unavailable in the current Workspace.";
-            PersonCategoryLabel.Text = "";
-            PersonCategoryBadge.Visibility = Visibility.Collapsed;
+            ShowPersonCategory(null);
             ShowReportingSummary(null);
             DirectoryName.Text = Email.Text = "";
             Manager.IsEnabled = false;
@@ -373,8 +371,7 @@ public partial class MainWindow : Window
         var context = workflow.GetRelationships(person.Email)!;
         person = context.Person;
         ProfileHeading.Text = person.Heading;
-        PersonCategoryLabel.Text = context.Category.DisplayName;
-        PersonCategoryBadge.Visibility = Visibility.Visible;
+        ShowPersonCategory(context.Category);
         ShowReportingSummary(context.ReportingSummary);
         DirectoryName.Text = person.DirectoryName ?? "—";
         Email.Text = person.Email;
@@ -393,6 +390,21 @@ public partial class MainWindow : Window
         ReportsList.ItemsSource = context.ImportedReports;
         ReportCount.Text = $"Imported reports: {context.ImportedReports.Count} (selected population, not a full-company count)";
         ShowProfileTimeline(person.Email);
+    }
+    private void ShowPersonCategory(PersonCategory? category)
+    {
+        var show = category is { IsDefault: false };
+        PersonCategoryLabel.Text = show ? category!.DisplayName : "";
+        System.Windows.Automation.AutomationProperties.SetName(PersonCategoryLabel,
+            show ? $"Person category: {category!.DisplayName}" : "");
+        PersonCategoryLabel.Focusable = show;
+        System.Windows.Input.KeyboardNavigation.SetIsTabStop(PersonCategoryLabel, show);
+        PersonCategoryLabel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        PersonCategoryBadge.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        // Detaching the collapsed pill also omits its raw UIA peer and guarantees zero header reservation.
+        if (!show) ProfileHeadingRow.Children.Remove(PersonCategoryBadge);
+        else if (!ProfileHeadingRow.Children.Contains(PersonCategoryBadge))
+            ProfileHeadingRow.Children.Insert(1, PersonCategoryBadge);
     }
     private void ShowReportingSummary(ReportingSummary? summary)
     {
