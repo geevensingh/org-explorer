@@ -1,3 +1,8 @@
+$_loadedScripts = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -ne $_loadedScripts -and $_loadedScripts.Value.ContainsKey($PSCommandPath)) { return }
+if ($null -eq $_loadedScripts) { $script:OrgExplorerLoadedScripts = @{} }
+$script:OrgExplorerLoadedScripts[$PSCommandPath] = $true
+
 . "$PSScriptRoot\TimingPolicy.ps1"
 . "$PSScriptRoot\ScaleCleanupPolicy.ps1"
 

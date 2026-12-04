@@ -1,3 +1,8 @@
+$_loadedScripts = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -ne $_loadedScripts -and $_loadedScripts.Value.ContainsKey($PSCommandPath)) { return }
+if ($null -eq $_loadedScripts) { $script:OrgExplorerLoadedScripts = @{} }
+$script:OrgExplorerLoadedScripts[$PSCommandPath] = $true
+
 function Assert-CiResults {
     param([AllowEmptyCollection()][AllowEmptyString()][string[]] $Results)
     if ($Results.Count -ne 4 -or @($Results | Where-Object { $_ -cne 'success' }).Count -ne 0) {

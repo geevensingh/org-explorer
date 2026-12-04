@@ -1,3 +1,8 @@
+$_loadedScripts = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -ne $_loadedScripts -and $_loadedScripts.Value.ContainsKey($PSCommandPath)) { return }
+if ($null -eq $_loadedScripts) { $script:OrgExplorerLoadedScripts = @{} }
+$script:OrgExplorerLoadedScripts[$PSCommandPath] = $true
+
 function Set-TimingMainContext($History) {
     $null = Invoke-HealthGit $History.directory @('-c', 'credential.helper=',
         '-c', 'credential.helper=!gh auth git-credential', 'fetch', '--quiet', 'origin',

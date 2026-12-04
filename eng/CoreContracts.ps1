@@ -107,26 +107,50 @@ function Invoke-CoreContracts([string]$Root, [string]$Results, [string]$Artifact
             startedAt = $null; finishedAt = $null; exitCode = $null; processId = $null
             stdout = $null; stderr = $null; reporting = @{}; error = $null }
     })
+    $launchOrder = @(0..($manifest.Count - 1))
+    if ($limit -gt 1) {
+        $priorityNames = @(
+            'CiGate.Tests.ps1', 'CiRunner.Tests.ps1', 'NonUiCohort.Tests.ps1', 'HostedCleanup.Tests.ps1',
+            'LaneHealth.Tests.ps1', 'MixedHealth.Tests.ps1', 'FilesystemHealth.Tests.ps1',
+            'Performance.Tests.ps1', 'ImplementationBaseline.Tests.ps1', 'Release.Publication.Tests.ps1',
+            'Release.Workflow.Tests.ps1', 'UiScale.Tests.ps1', 'Release.Gates.Tests.ps1',
+            'DocumentationHandoff.Tests.ps1', 'Release.Tests.ps1', 'Release.Renewal.Tests.ps1',
+            'TestingDocumentation.Tests.ps1', 'DraftDiscard.Tests.ps1', 'DesktopResults.Tests.ps1',
+            'Update.TrustLifetime.Tests.ps1', 'ApplicationIcon.Tests.ps1', 'Release.Payload.Tests.ps1'
+        )
+        $orderedIndices = [Collections.Generic.List[int]]::new()
+        $seen = [Collections.Generic.HashSet[int]]::new()
+        foreach ($priorityName in $priorityNames) {
+            for ($i = 0; $i -lt $manifest.Count; $i++) {
+                if ($manifest[$i].name -ceq $priorityName -and $seen.Add($i)) { $orderedIndices.Add($i) }
+            }
+        }
+        for ($i = 0; $i -lt $manifest.Count; $i++) {
+            if ($seen.Add($i)) { $orderedIndices.Add($i) }
+        }
+        $launchOrder = @($orderedIndices.ToArray())
+    }
     $next = 0
     $expired = $false
     $schedulerFailure = $null
     try {
-        while ($next -lt $manifest.Count -or $active.Count) {
+        while ($next -lt $launchOrder.Count -or $active.Count) {
             if (([DateTimeOffset]::UtcNow - $Started).TotalSeconds -ge $CeilingSeconds) {
                 $expired = $true
                 break
             }
-            while ($next -lt $manifest.Count -and $active.Count -lt $limit) {
+            while ($next -lt $launchOrder.Count -and $active.Count -lt $limit) {
                 if (([DateTimeOffset]::UtcNow - $Started).TotalSeconds -ge $CeilingSeconds) {
                     $expired = $true
                     break
                 }
-                $entry = $manifest[$next]
-                $record = $records[$next]
+                $manifestIndex = $launchOrder[$next]
+                $entry = $manifest[$manifestIndex]
+                $record = $records[$manifestIndex]
                 $record.startedAt = [DateTimeOffset]::UtcNow.ToString('O')
                 $timer = [Diagnostics.Stopwatch]::StartNew()
-                $record.stdout = "$($next + 2)-$($entry.name).log"
-                $record.stderr = "$($next + 2)-$($entry.name)-errors.log"
+                $record.stdout = "$($manifestIndex + 2)-$($entry.name).log"
+                $record.stderr = "$($manifestIndex + 2)-$($entry.name)-errors.log"
                 $start = [Diagnostics.ProcessStartInfo]::new((Get-Command pwsh -CommandType Application).Source)
                 $start.UseShellExecute = $false
                 $start.CreateNoWindow = $true
@@ -134,7 +158,7 @@ function Invoke-CoreContracts([string]$Root, [string]$Results, [string]$Artifact
                 $start.RedirectStandardError = $true
                 $start.WorkingDirectory = $Root
                 foreach ($channel in @('GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
-                    $path = "$($next + 2)-$($entry.name)-$channel.log"
+                    $path = "$($manifestIndex + 2)-$($entry.name)-$channel.log"
                     $record.reporting[$channel] = $path
                     $destination = Join-Path $Results $path
                     [IO.File]::WriteAllText($destination, '')

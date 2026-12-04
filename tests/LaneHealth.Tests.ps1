@@ -10,7 +10,11 @@ $evidence = Join-Path $fixture 'evidence'
 $gitTemplate = Join-Path $fixture 'git-template'
 New-Item -ItemType Directory -Path $evidence, (Join-Path $gitTemplate 'hooks') -Force | Out-Null
 $previousGitTemplateDir = $env:GIT_TEMPLATE_DIR
+$previousGitNoSystem = $env:GIT_CONFIG_NOSYSTEM
+$previousGitGlobal = $env:GIT_CONFIG_GLOBAL
 $env:GIT_TEMPLATE_DIR = $gitTemplate
+$env:GIT_CONFIG_NOSYSTEM = '1'
+$env:GIT_CONFIG_GLOBAL = 'NUL'
 $script:gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 function Copy-DirectoryFast([string]$Source, [string]$Destination) {
     $srcFull = [IO.Path]::GetFullPath($Source).TrimEnd('\', '/')
@@ -1381,9 +1385,284 @@ try {
         $env:SCALE_TIMING_FILE = $previousTiming
         $env:GITHUB_SHA = $previousSha
     }
+
+    # Regression: scoped tree/blob caching, real-repo local-Git fast-path, and skipping live REST
+    # source-policy re-verification on historical reads of non-authoritative observations/ records
+    # while keeping full verification on write and for all authoritative lanes/ records.
+    $policyTestTypes = Get-LaneHealthRecordTypes
+    $newPolicyRecord = {
+        param([string]$RecordType, [string]$Lane, [string]$Revision, [string]$RunId, [string]$RunAttempt,
+            [string]$OriginalPolicy, [double]$CeilingSeconds, [double]$ExecutionSeconds = 100.0)
+        $isObs = $RecordType -ceq 'lane-observation'
+        return [ordered]@{
+            schemaVersion = 2; recordType = $RecordType; repository = $FilesystemHealthRepository
+            lane = $Lane; revision = $Revision; controllerRevision = $Revision
+            runId = $RunId; runAttempt = $RunAttempt
+            authority = if ($isObs) { 'trusted-controller-observation' } else { 'trusted-main-push' }
+            baselineEligible = $false; comparisonInputEligible = !$isObs
+            sourceEvent = if ($isObs) { 'pull_request' } else { 'push' }
+            sourceBranch = if ($isObs) { 'feature-pr' } else { 'main' }
+            sourceRepository = if ($isObs) { 'attacker/fork' } else { $FilesystemHealthRepository }
+            workflowPath = '.github/workflows/ci.yml'; validation = 'success'; timingHealth = 'unbaselined'
+            policyVersion = 'lane-observation-v2'; originalPolicy = $OriginalPolicy
+            verificationScope = 'runner'; observedAt = '2026-12-01T10:05:00Z'; measuredAt = '2026-12-01T10:02:00Z'
+            writerRevision = $null; seriesKey = $null; configuration = $null; selector = $null
+            hosted = @{ seconds = $ExecutionSeconds; steps = @() }
+            measurements = @{
+                executionSeconds = $ExecutionSeconds; ceilingSeconds = $CeilingSeconds
+                headroomSeconds = ($CeilingSeconds - $ExecutionSeconds); steps = @(); metrics = @()
+            }
+            tests = $null; reference = $null; variability = $null; reliability = $null
+            evidence = @{ state = 'available'; expiresAt = '2099-01-01T00:00:00Z'
+                url = "https://github.com/$FilesystemHealthRepository/actions/runs/$RunId/attempts/$RunAttempt" }
+        }
+    }
+    $savedGh = (Get-Item Function:\gh).ScriptBlock
+    $apiCounters = @{ trees = 0; blobs = 0; treeRevs = [Collections.Generic.List[string]]::new() }
+    $apiPolicyState = @{ fail = $false; includeCore = $true; includeDesktop = $true; includeHigh = $true }
+    try {
+        function gh {
+            $a = @($args)
+            $global:LASTEXITCODE = 0
+            if ($a[0] -cne 'api') { throw "Unexpected non-API gh invocation: $($a -join ' ')" }
+            if ($a[1] -cmatch '/git/trees/(?<rev>[0-9a-f]{40})\?recursive=1$') {
+                $apiCounters.trees++
+                $apiCounters.treeRevs.Add($Matches.rev)
+                if ($apiPolicyState.fail) { $global:LASTEXITCODE = 1; return }
+                $entries = @()
+                if ($apiPolicyState.includeCore) { $entries += @{ path = 'eng/core-timing-policy.json'; type = 'blob'; sha = '1' * 40 } }
+                if ($apiPolicyState.includeDesktop) { $entries += @{ path = 'eng/desktop-timing-policy.json'; type = 'blob'; sha = '2' * 40 } }
+                if ($apiPolicyState.includeHigh) { $entries += @{ path = 'eng/high-resolution-timing-policy.json'; type = 'blob'; sha = '3' * 40 } }
+                @{ truncated = $false; tree = $entries } | ConvertTo-Json -Depth 8; return
+            }
+            if ($a[1] -cmatch '/git/blobs/(?<sha>[0-9a-f]{40})$') {
+                $apiCounters.blobs++
+                if ($apiPolicyState.fail) { $global:LASTEXITCODE = 1; return }
+                $ver = switch -CaseSensitive ($Matches.sha) {
+                    ('1' * 40) { 'core-goal-safety-v2' }
+                    ('2' * 40) { 'desktop-reading-safety-v2' }
+                    ('3' * 40) { 'high-resolution-headroom-v2' }
+                    default { throw "Unexpected blob SHA: $($Matches.sha)" }
+                }
+                $json = (@{ version = $ver } | ConvertTo-Json -Compress)
+                @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)) } | ConvertTo-Json; return
+            }
+            throw "Unexpected API endpoint in policy-cache regression test: $($a[1])"
+        }
+
+        # 1. Scoped tree/blob caching within a single Open-HealthHistory read, cleared in finally.
+        $nonLocalRev = '9' * 40
+        $cacheRemote = Join-Path $fixture 'policy-cache.git'
+        New-EmptyBareRepo $cacheRemote
+        $cacheFiles = @{
+            'lanes/701/1/core.json'                    = ((& $newPolicyRecord 'lane-health' 'core' $nonLocalRev '701' '1' 'core-goal-safety-v2' 420) | ConvertTo-Json -Depth 20) + "`n"
+            'lanes/701/2/core.json'                    = ((& $newPolicyRecord 'lane-health' 'core' $nonLocalRev '701' '2' 'core-goal-safety-v2' 420) | ConvertTo-Json -Depth 20) + "`n"
+            'lanes/701/1/high-resolution-reading.json' = ((& $newPolicyRecord 'lane-health' 'high-resolution-reading' $nonLocalRev '701' '1' 'desktop-reading-safety-v2' 2000) | ConvertTo-Json -Depth 20) + "`n"
+            'lanes/701/1/high-resolution-context.json' = ((& $newPolicyRecord 'lane-health' 'high-resolution-context' $nonLocalRev '701' '1' 'high-resolution-headroom-v2' 1800) | ConvertTo-Json -Depth 20) + "`n"
+        }
+        Set-BareBranchFiles $cacheRemote 'ci-health-data' $cacheFiles 'Seed multi-lane same-revision history'
+        $apiCounters.trees = 0; $apiCounters.blobs = 0; $apiCounters.treeRevs.Clear()
+        $cachedHistory = Open-HealthHistory (Join-Path $fixture 'cache-read-1.git') $cacheRemote -AllowLocalFixture -RecordTypes $policyTestTypes
+        Assert ($cachedHistory.records.Count -eq 4 -and $apiCounters.trees -eq 1 -and $apiCounters.blobs -eq 3) `
+            "Open-HealthHistory did not cache tree/blob lookups within a read (trees=$($apiCounters.trees), blobs=$($apiCounters.blobs))."
+        # Cache must be cleared after Open-HealthHistory returns so subsequent calls observe fresh policy state.
+        $apiPolicyState.includeCore = $false
+        Assert ((Get-SourceTimingPolicyVersion $nonLocalRev -Hosted -Core) -ceq 'core-original-v1') `
+            'Scoped policy cache leaked after Open-HealthHistory returned.'
+        Rejects {
+            $null = Open-HealthHistory (Join-Path $fixture 'cache-read-2.git') $cacheRemote -AllowLocalFixture -RecordTypes $policyTestTypes
+        } 'Second Open-HealthHistory reused stale cached policy instead of re-verifying against current state.'
+        $apiPolicyState.includeCore = $true
+
+        # 2. Local-Git fast-path when reading real history (!$AllowLocalFixture):
+        #    Stage eng/*.ps1 into an isolated Git repo containing both a policy-free commit and a
+        #    policy-bearing commit so this check is deterministic in both shallow (fetch-depth: 1)
+        #    and full checkouts without weakening production guards.
+        $isolatedSource = Join-Path $fixture 'local-git-source'
+        $isolatedEng = Join-Path $isolatedSource 'eng'
+        New-Item -ItemType Directory -Path $isolatedEng -Force | Out-Null
+        foreach ($engName in @('LaneHealth.ps1', 'FilesystemHealth.ps1', 'DesktopResults.ps1', 'TimingPolicy.ps1',
+            'PerformanceSuite.ps1', 'UiScaleResults.ps1', 'ScaleCleanupPolicy.ps1', 'NonUiCohort.ps1',
+            'RichScaleCohort.ps1', 'TimingReferences.ps1', 'MainValidation.ps1', 'HigherTierGraphSuite.ps1',
+            'MainValidationQueue.ps1', 'CoreContracts.ps1', 'CiHealth.ps1', 'CiGate.ps1')) {
+            [IO.File]::Copy((Join-Path $root "eng\$engName"), (Join-Path $isolatedEng $engName), $true)
+        }
+        $null = & $script:gitExe init --quiet --template= $isolatedSource
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to initialize isolated local-Git source fixture.' }
+        $isolatedGitDir = Join-Path $isolatedSource '.git'
+        $srcStream = [Text.StringBuilder]::new()
+        $freeContent = "Original policy-free commit.`n"
+        [void]$srcStream.Append("commit refs/heads/policy-free`ncommitter Fixture <fixture@example.invalid> 1700000000 +0000`ndata 25`nPolicy-free source commit`n")
+        [void]$srcStream.Append("M 100644 inline source.txt`ndata $([Text.Encoding]::UTF8.GetByteCount($freeContent))`n$freeContent`n")
+        [void]$srcStream.Append("commit refs/heads/with-policies`ncommitter Fixture <fixture@example.invalid> 1700000001 +0000`ndata 28`nPolicy-bearing source commit`n")
+        foreach ($entry in @(
+            @('eng/core-timing-policy.json', '{"version":"core-goal-safety-v2"}' + "`n"),
+            @('eng/desktop-timing-policy.json', '{"version":"desktop-reading-safety-v2"}' + "`n"),
+            @('eng/high-resolution-timing-policy.json', '{"version":"high-resolution-headroom-v2"}' + "`n")
+        )) {
+            [void]$srcStream.Append("M 100644 inline $($entry[0])`ndata $([Text.Encoding]::UTF8.GetByteCount($entry[1]))`n$($entry[1])`n")
+        }
+        [void]$srcStream.Append("`ndone`n")
+        Invoke-FastImport $isolatedGitDir $srcStream.ToString()
+        $isolatedShas = @(& $script:gitExe -C $isolatedSource rev-parse refs/heads/policy-free refs/heads/with-policies)
+        $policyFreeSha = $isolatedShas[0].Trim()
+        $withPoliciesSha = $isolatedShas[1].Trim()
+        Assert ($policyFreeSha -cmatch '^[0-9a-f]{40}$' -and $withPoliciesSha -cmatch '^[0-9a-f]{40}$' -and
+            $policyFreeSha -cne $withPoliciesSha) 'Isolated local-Git source commits did not resolve distinctly.'
+        $localGitRemote = Join-Path $fixture 'local-git-fastpath.git'
+        New-EmptyBareRepo $localGitRemote
+        $localGitFiles = @{
+            'lanes/702/1/core.json'                    = ((& $newPolicyRecord 'lane-health' 'core' $withPoliciesSha '702' '1' 'core-goal-safety-v2' 420) | ConvertTo-Json -Depth 20) + "`n"
+            'lanes/702/1/high-resolution-reading.json' = ((& $newPolicyRecord 'lane-health' 'high-resolution-reading' $withPoliciesSha '702' '1' 'desktop-reading-safety-v2' 2000) | ConvertTo-Json -Depth 20) + "`n"
+            'lanes/702/1/high-resolution-context.json' = ((& $newPolicyRecord 'lane-health' 'high-resolution-context' $withPoliciesSha '702' '1' 'high-resolution-headroom-v2' 1800) | ConvertTo-Json -Depth 20) + "`n"
+            'lanes/703/1/core.json'                    = ((& $newPolicyRecord 'lane-health' 'core' $nonLocalRev '703' '1' 'core-goal-safety-v2' 420) | ConvertTo-Json -Depth 20) + "`n"
+        }
+        Set-BareBranchFiles $localGitRemote 'ci-health-data' $localGitFiles 'Seed local-repo and fallback history'
+        $tamperedLocalRemote = Join-Path $fixture 'local-git-tampered.git'
+        New-EmptyBareRepo $tamperedLocalRemote
+        $tamperedLocalFile = @{
+            'lanes/704/1/core.json' = ((& $newPolicyRecord 'lane-health' 'core' $policyFreeSha '704' '1' 'core-goal-safety-v2' 420) | ConvertTo-Json -Depth 20) + "`n"
+        }
+        Set-BareBranchFiles $tamperedLocalRemote 'ci-health-data' $tamperedLocalFile 'Tampered policy on policy-free commit'
+        $isolatedCheckScript = Join-Path $isolatedSource 'check-local-git.ps1'
+        @'
+param(
+    [Parameter(Mandatory)][string]$ReadDir,
+    [Parameter(Mandatory)][string]$TamperedDir,
+    [Parameter(Mandatory)][string]$RemoteUrl,
+    [Parameter(Mandatory)][string]$GoodRemoteUri,
+    [Parameter(Mandatory)][string]$TamperedRemoteUri
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. "$PSScriptRoot\eng\LaneHealth.ps1"
+$types = Get-LaneHealthRecordTypes
+$prevCount = $env:GIT_CONFIG_COUNT
+$prevKey0 = $env:GIT_CONFIG_KEY_0
+$prevVal0 = $env:GIT_CONFIG_VALUE_0
+try {
+    $env:GIT_CONFIG_COUNT = '1'
+    $env:GIT_CONFIG_KEY_0 = "url.$GoodRemoteUri.insteadOf"
+    $env:GIT_CONFIG_VALUE_0 = $RemoteUrl
+    $apiCounters.trees = 0; $apiCounters.blobs = 0; $apiCounters.treeRevs.Clear()
+    $realModeHistory = Open-HealthHistory $ReadDir $RemoteUrl -RecordTypes $types
+    $goodResult = @{
+        count = $realModeHistory.records.Count
+        trees = $apiCounters.trees
+        blobs = $apiCounters.blobs
+        revs  = @($apiCounters.treeRevs)
+    }
+    $env:GIT_CONFIG_KEY_0 = "url.$TamperedRemoteUri.insteadOf"
+    $apiCounters.trees = 0; $apiCounters.blobs = 0; $apiCounters.treeRevs.Clear()
+    $tamperedRejected = $false
+    try {
+        $null = Open-HealthHistory $TamperedDir $RemoteUrl -RecordTypes $types
+    } catch { $tamperedRejected = $true }
+    return @{
+        good             = $goodResult
+        tamperedRejected = $tamperedRejected
+        tamperedTrees    = $apiCounters.trees
+        tamperedBlobs    = $apiCounters.blobs
+    }
+} finally {
+    $env:GIT_CONFIG_COUNT = $prevCount
+    $env:GIT_CONFIG_KEY_0 = $prevKey0
+    $env:GIT_CONFIG_VALUE_0 = $prevVal0
+}
+'@ | Set-Content -LiteralPath $isolatedCheckScript -Encoding utf8NoBOM
+        $localGitResult = & $isolatedCheckScript `
+            -ReadDir (Join-Path $fixture 'real-mode-1.git') `
+            -TamperedDir (Join-Path $fixture 'real-mode-tampered.git') `
+            -RemoteUrl "https://github.com/$FilesystemHealthRepository.git" `
+            -GoodRemoteUri ([Uri]::new([IO.Path]::GetFullPath($localGitRemote)).AbsoluteUri) `
+            -TamperedRemoteUri ([Uri]::new([IO.Path]::GetFullPath($tamperedLocalRemote)).AbsoluteUri)
+        Assert ($localGitResult.good.count -eq 4 -and $localGitResult.good.trees -eq 1 -and
+            $localGitResult.good.blobs -eq 1 -and $localGitResult.good.revs.Count -eq 1 -and
+            $localGitResult.good.revs[0] -ceq $nonLocalRev) `
+            "Local-Git commits did not resolve via local Git with 0 REST calls (trees=$($localGitResult.good.trees), blobs=$($localGitResult.good.blobs), revs=$($localGitResult.good.revs -join ','))."
+        Assert $localGitResult.tamperedRejected `
+            'Local-Git fast-path accepted a forged core-goal-safety-v2 policy on a policy-free commit.'
+        Assert ($localGitResult.tamperedTrees -eq 0 -and $localGitResult.tamperedBlobs -eq 0) `
+            'Tampered policy-free commit rejection fell back to REST instead of failing closed via local Git.'
+
+        # 3. Historical reads skip live REST source-policy re-checks for already-committed observations/ records,
+        #    while still enforcing schema/headroom/ceiling/eligibility invariants, write-time verification for
+        #    observations/, and read+write verification for authoritative lanes/ records.
+        $prRev = '8' * 40
+        $obsRemote = Join-Path $fixture 'obs-skip-rest.git'
+        New-EmptyBareRepo $obsRemote
+        $obsFiles = @{
+            'observations/801/1/core.json'                    = ((& $newPolicyRecord 'lane-observation' 'core' $prRev '801' '1' 'core-goal-safety-v2' 420) | ConvertTo-Json -Depth 20) + "`n"
+            'observations/801/1/high-resolution-reading.json' = ((& $newPolicyRecord 'lane-observation' 'high-resolution-reading' $prRev '801' '1' 'desktop-reading-safety-v2' 2000) | ConvertTo-Json -Depth 20) + "`n"
+            'observations/801/1/high-resolution-context.json' = ((& $newPolicyRecord 'lane-observation' 'high-resolution-context' $prRev '801' '1' 'high-resolution-headroom-v2' 1800) | ConvertTo-Json -Depth 20) + "`n"
+        }
+        Set-BareBranchFiles $obsRemote 'ci-health-data' $obsFiles 'Seed historical observations'
+        $apiPolicyState.fail = $true
+        $apiCounters.trees = 0; $apiCounters.blobs = 0; $apiCounters.treeRevs.Clear()
+        $obsHistory = Open-HealthHistory (Join-Path $fixture 'obs-read.git') $obsRemote -AllowLocalFixture -RecordTypes $policyTestTypes
+        Assert ($obsHistory.records.Count -eq 3 -and $apiCounters.trees -eq 0 -and $apiCounters.blobs -eq 0) `
+            "Historical read of observations/ made unexpected REST calls (trees=$($apiCounters.trees), blobs=$($apiCounters.blobs))."
+        # Invariants still enforced on historical observations/ reads (end-to-end Open-HealthHistory
+        # plus all 5 invariant mutations under historical-read mode):
+        $badObsRemote = Join-Path $fixture 'obs-bad-e2e.git'
+        New-EmptyBareRepo $badObsRemote
+        $badObsE2e = & $newPolicyRecord 'lane-observation' 'core' $prRev '802' '1' 'core-goal-safety-v2' 420
+        $badObsE2e.measurements.ceilingSeconds = 999; $badObsE2e.measurements.headroomSeconds = 899
+        Set-BareBranchFiles $badObsRemote 'ci-health-data' @{ 'observations/802/1/core.json' = ($badObsE2e | ConvertTo-Json -Depth 20) + "`n" } 'Bad observation'
+        Rejects {
+            $null = Open-HealthHistory (Join-Path $fixture 'obs-bad-e2e-r.git') $badObsRemote -AllowLocalFixture -RecordTypes $policyTestTypes
+        } 'Historical observation read failed to enforce ceiling mismatch end-to-end.'
+        $prevReadCtxVar = Get-Variable -Name HealthHistoryReadContext -Scope Script -ErrorAction SilentlyContinue
+        $prevReadCtx = if ($null -ne $prevReadCtxVar) { $prevReadCtxVar.Value } else { $null }
+        $script:HealthHistoryReadContext = @{
+            isHistoricalRead = $true; useLocalGit = $false; trees = @{}; blobs = @{}
+            localPolicyText = @{}; localCommitMissing = @{}
+        }
+        try {
+            foreach ($badCase in @(
+                @{ name = 'headroom mismatch'; mutate = { param($r) $r.measurements.headroomSeconds = 999 } },
+                @{ name = 'ceiling mismatch'; mutate = { param($r) $r.measurements.ceilingSeconds = 999; $r.measurements.headroomSeconds = 899 } },
+                @{ name = 'unapproved policy'; mutate = { param($r) $r.originalPolicy = 'core-forged-v9' } },
+                @{ name = 'baselineEligible true'; mutate = { param($r) $r.baselineEligible = $true } },
+                @{ name = 'comparisonInputEligible true'; mutate = { param($r) $r.comparisonInputEligible = $true } }
+            )) {
+                $badObs = & $newPolicyRecord 'lane-observation' 'core' $prRev '802' '1' 'core-goal-safety-v2' 420
+                & $badCase.mutate $badObs
+                Rejects {
+                    Assert-LaneHealthRecord $badObs 'observations/802/1/core.json'
+                } "Historical observation read failed to enforce $($badCase.name)."
+            }
+        } finally {
+            $script:HealthHistoryReadContext = $prevReadCtx
+        }
+        # Write-time Publish-HealthRecords for a NEW lane-observation MUST still run live REST source-policy verification!
+        $obsHistory.observationWriterAuthorized = $true
+        $newObsRec = & $newPolicyRecord 'lane-observation' 'core' $prRev '803' '1' 'core-goal-safety-v2' 420
+        $apiCounters.trees = 0; $apiCounters.blobs = 0
+        Rejects { $null = Publish-HealthRecords $obsHistory @($newObsRec) } `
+            'Write-time Publish-HealthRecords skipped live source-policy verification for a new lane-observation.'
+        Assert ($apiCounters.trees -eq 1) 'Write-time lane-observation verification did not query live REST policy.'
+        $apiPolicyState.fail = $false
+        $apiCounters.trees = 0; $apiCounters.blobs = 0
+        $null = Publish-HealthRecords $obsHistory @($newObsRec)
+        Assert ($apiCounters.trees -eq 1 -and $apiCounters.blobs -eq 1) `
+            'Write-time lane-observation publication did not verify source policy via REST.'
+        # Authoritative lanes/ records MUST still verify source policy during Open-HealthHistory even when REST fails!
+        $apiPolicyState.fail = $true
+        $apiCounters.trees = 0; $apiCounters.blobs = 0
+        Rejects {
+            $null = Open-HealthHistory (Join-Path $fixture 'lanes-must-verify.git') $cacheRemote -AllowLocalFixture -RecordTypes $policyTestTypes
+        } 'Authoritative lanes/ historical read skipped live source-policy verification.'
+        Assert ($apiCounters.trees -ge 1) 'Authoritative lanes/ read failed without consulting source policy.'
+    } finally {
+        Set-Item Function:\gh $savedGh
+    }
+
     Write-Host "PASS: $checks lane observation contracts."
 } finally {
     $env:GIT_TEMPLATE_DIR = $previousGitTemplateDir
+    $env:GIT_CONFIG_NOSYSTEM = $previousGitNoSystem
+    $env:GIT_CONFIG_GLOBAL = $previousGitGlobal
     Remove-Item Function:\gh
     Remove-Variable LaneHealthFixture -Scope Global
     Remove-Item -LiteralPath $fixture -Recurse -Force

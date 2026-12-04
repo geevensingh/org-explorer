@@ -236,21 +236,27 @@ function Assert-LaneHealthRecord($Record, [string]$Path) {
             Assert-HealthNumber $Record.measurements.ceilingSeconds 'ceilingSeconds'
             if ($Record.measurements.headroomSeconds -ne
                 $Record.measurements.ceilingSeconds - $Record.measurements.executionSeconds) { throw 'Lane headroom disagrees.' }
+            $readContextVar = Get-Variable -Name HealthHistoryReadContext -Scope Script -ErrorAction SilentlyContinue
+            $skipHistoricalObservationSourcePolicy = $null -ne $readContextVar -and $null -ne $readContextVar.Value -and
+                $readContextVar.Value.isHistoricalRead -and $observation -and
+                !$Record.baselineEligible -and !$Record.comparisonInputEligible -and
+                $Path.StartsWith('observations/', [StringComparison]::Ordinal)
             $corePolicy = if ($Record.lane -ceq 'core') {
                 Get-ApprovedCoreTimingPolicy $(if ($Record.originalPolicy) { $Record.originalPolicy } else { 'core-original-v1' })
             } else { $null }
-            if ($Record.lane -ceq 'core' -and $Record.originalPolicy -ceq 'core-goal-safety-v2' -and
+            if (!$skipHistoricalObservationSourcePolicy -and $Record.lane -ceq 'core' -and $Record.originalPolicy -ceq 'core-goal-safety-v2' -and
                 (Get-SourceTimingPolicyVersion $Record.revision -Hosted -Core) -cne $Record.originalPolicy) {
                 throw 'Retained core policy differs from its independently verified source.'
             }
-            if ($Record.lane -cmatch '^(desktop-|high-resolution-)' -and
+            if (!$skipHistoricalObservationSourcePolicy -and $Record.lane -cmatch '^(desktop-|high-resolution-)' -and
                 $Record.originalPolicy -ceq 'desktop-reading-safety-v2' -and
                 (Get-SourceTimingPolicyVersion $Record.revision -Hosted -Desktop) -cne $Record.originalPolicy) {
                 throw 'Retained desktop policy differs from its independently verified source.'
             }
             $ceiling = if ($Record.lane -ceq 'core') { $corePolicy.safetySeconds }
                 elseif ($Record.lane -cmatch '^high-resolution-' -and $Record.originalPolicy -ceq 'high-resolution-headroom-v2') {
-                    if ((Get-SourceTimingPolicyVersion $Record.revision -Hosted -HighResolution) -cne $Record.originalPolicy) {
+                    if (!$skipHistoricalObservationSourcePolicy -and
+                        (Get-SourceTimingPolicyVersion $Record.revision -Hosted -HighResolution) -cne $Record.originalPolicy) {
                         throw 'Retained high-resolution policy differs from its independently verified source.'
                     }
                     (Get-ApprovedHighResolutionTimingPolicy $Record.originalPolicy).safetySeconds
