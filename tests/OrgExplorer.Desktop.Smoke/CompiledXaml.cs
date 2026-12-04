@@ -25,12 +25,12 @@ namespace OrgExplorer.Desktop.Smoke;
 internal static partial class Program
 {
     private static readonly Queue<string?> CompiledWorkspaceChoices = new();
-    private static readonly (string Email, string DirectoryName, string? PreferredName, bool Archived, bool ArchivedManager, string Category)[] CompactIdentityStateCases =
+    private static readonly (string Email, string DirectoryName, string? PreferredName, bool Archived, bool ArchivedManager, string? ExpectedBadge)[] CompactIdentityStateCases =
     [
-        ("header-directory@example.com", "Avery\r\nExample", null, false, false, "Employee"),
-        ("header-preferred@example.com", "Preferred Directory", "Preferred\r\nPerson", false, false, "Employee"),
-        ("header-archived@example.com", "Archived Example", null, true, false, "Employee"),
-        ("header-archived-name@example.com", "Archived Directory", "Archived\r\nPreferred", true, true, "Employee"),
+        ("header-directory@example.com", "Avery\r\nExample", null, false, false, null),
+        ("header-preferred@example.com", "Preferred Directory", "Preferred\r\nPerson", false, false, null),
+        ("header-archived@example.com", "Archived Example", null, true, false, null),
+        ("header-archived-name@example.com", "Archived Directory", "Archived\r\nPreferred", true, true, null),
         ("V-header@example.com", "Vendor\r\nExample", null, false, false, "Vendor"),
         ("v-header-archived@example.com", "Archived Vendor", null, true, true, "Vendor")
     ];
@@ -416,11 +416,19 @@ internal static partial class Program
             !Contains(readingScroll, (DependencyObject)window.FindName("ProfileSummary")) ||
             !Contains(readingScroll, (DependencyObject)window.FindName("NotesPane")))
             failures.Add("Identity must stay outside the shared facts-and-notes reading scroll.");
-        if (window.FindName("PersonCategoryLabel") is not TextBlock { Focusable: true } category ||
+        if (window.FindName("ProfileHeadingRow") is not DockPanel headingRow ||
+            KeyboardNavigation.GetTabNavigation(headingRow) != KeyboardNavigationMode.Local ||
+            window.FindName("PersonCategoryBadge") is not Border { Visibility: Visibility.Collapsed } ||
+            window.FindName("PersonCategoryLabel") is not TextBlock { Focusable: true } category ||
+            !KeyboardNavigation.GetIsTabStop(category) ||
             !Contains((DependencyObject)window.FindName("PersonIdentity"), category) ||
             Contains(readingScroll, category) ||
-            !System.Windows.Automation.AutomationProperties.GetHelpText(category).Contains("classification", StringComparison.Ordinal))
-            failures.Add("A read-only, accessible Person-category badge belongs beside the anchored name.");
+            !string.IsNullOrEmpty(category.Text) ||
+            !string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetName(category)) ||
+            !System.Windows.Automation.AutomationProperties.GetHelpText(category).Contains("classification", StringComparison.Ordinal) ||
+            KeyboardNavigation.GetTabIndex((DependencyObject)window.FindName("ProfileHeading")) >= KeyboardNavigation.GetTabIndex(category) ||
+            KeyboardNavigation.GetTabIndex(category) >= KeyboardNavigation.GetTabIndex((DependencyObject)window.FindName("EditPreferredNameButton")))
+            failures.Add("A read-only, accessible non-default Person-category badge belongs beside the anchored name in heading tab order and must start collapsed and empty.");
         if (window.FindName("ProfileDivider") is not null || window.FindName("ProfileDetails") is not null)
             failures.Add("Ordinary reading must not retain an inner divider or a More details gate.");
         if (window.FindName("ClearSearchButton") is not Button { Focusable: true } clearSearch ||
@@ -1080,6 +1088,7 @@ internal static partial class Program
             System.Windows.Automation.AutomationProperties.GetItemStatus(Control<TextBlock>("WorkspaceName")) !=
                 "Current validated local Workspace.")
             throw new InvalidOperationException("Quiet reading lost its actual accessible activity or Workspace validation state.");
+        VerifyCompiledCategoryBadge(window, null, "initial Workspace open");
         if (!noteRefreshOnly)
         {
             VerifyRejectedPickerChoice(window, folder, preferences);
@@ -2544,17 +2553,7 @@ internal static partial class Program
                 (959d, 900d), (960d, 900d), (961d, 900d), (1920d, 1040d) })
             {
                 Layout(width, height);
-                var category = Control<TextBlock>("PersonCategoryLabel");
-                var badge = Bounds(category);
-                var name = Bounds(heading);
-                var peer = new TextBlockAutomationPeer(category);
-                if (category.Text != state.Category || peer.GetName() != $"Person category: {state.Category}" ||
-                    !category.IsDescendantOf(identity) || badge.Width <= 0 || badge.Left < name.Right - 1 ||
-                    badge.Top < name.Top - 1 || badge.Bottom > name.Bottom + 1 ||
-                    badge.Right > Bounds(identity).Right + 1 ||
-                    identity.ActualHeight > Control<FrameworkElement>("Photo").ActualHeight + 1 ||
-                    scroll.ScrollableWidth > 0)
-                    failures.Add($"Category badge must remain readable beside the full accessible name within the photo-height header at {width} for {state.Email}: badge={badge}, name={name}.");
+                VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"{state.Email} at {width}x{height}", failures, checkGeometry: true);
             }
             Layout();
             if ((marker.Visibility == Visibility.Visible) != state.Archived ||
@@ -2572,6 +2571,7 @@ internal static partial class Program
                     marker.ActualWidth <= 0)
                     failures.Add($"Narrow archived reading exceeds its photo-height header for {state.Email}: " +
                         $"viewport={scroll.ActualWidth}, identity={identity.ActualHeight}, marker={marker.RenderSize}.");
+                VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"{state.Email} narrow archived", failures, checkGeometry: true);
                 DragPeople(originalPeople - people.ActualWidth);
                 Layout();
             }
@@ -2583,6 +2583,7 @@ internal static partial class Program
                 Layout();
                 if (identity.ActualHeight > Control<FrameworkElement>("Photo").ActualHeight + 1)
                     failures.Add($"Compact state grew beyond its photo-height header for {state.Email}: {identity.ActualHeight}.");
+                VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"{state.Email} inline edit", failures, checkGeometry: true);
                 foreach (var name in new[] { "DirectoryNameEditor", "Alias", "JobTitle", "Department", "OfficeBuilding",
                     "OfficeNumber", "OfficeState", "OfficeCountry", "LinkedInProfileUrl", "ManagerChoices" })
                 {
@@ -2596,23 +2597,24 @@ internal static partial class Program
                 }
             }
             finally { Invoke("CancelProfileButton"); }
-            if (state.Email == "V-header@example.com")
+            if (state.Email is "header-directory@example.com" or "V-header@example.com")
             {
+                var deliveredHeading = state.ExpectedBadge is null ? "Delivered Employee" : "Delivered Vendor";
                 using var provider = new SmokeSnapshotPeer(folder);
                 var workflow = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
                 if (!workflow.RefreshWorkspace()) throw new InvalidOperationException(workflow.Status);
-                provider.Publish(source => source.EditPreferredName(state.Email, "Delivered Vendor") &&
+                provider.Publish(source => source.EditPreferredName(state.Email, deliveredHeading) &&
                     source.EditPersonArchived(state.Email, true));
                 if (!workflow.SyncNow()) throw new InvalidOperationException(workflow.Synchronization.Error);
-                PumpUntil(() => heading.Text == "Delivered Vendor" && marker.Visibility == Visibility.Visible);
-                if (Control<TextBlock>("PersonCategoryLabel").Text != "Vendor")
-                    failures.Add("Accepted external name/archival delivery left a stale selected category.");
+                PumpUntil(() => heading.Text == deliveredHeading && marker.Visibility == Visibility.Visible);
+                Layout();
+                VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"external archival delivery for {state.Email}", failures, checkGeometry: true);
                 provider.Publish(source => source.EditPersonArchived(state.Email, false) &&
                     source.EditPreferredName(state.Email, null));
                 if (!workflow.SyncNow()) throw new InvalidOperationException(workflow.Synchronization.Error);
                 PumpUntil(() => heading.Text == fullName && marker.Visibility == Visibility.Collapsed);
-                if (new TextBlockAutomationPeer(Control<TextBlock>("PersonCategoryLabel")).GetName() != "Person category: Vendor")
-                    failures.Add("Accepted external reactivation lost the accessible selected category.");
+                Layout();
+                VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"external reactivation for {state.Email}", failures, checkGeometry: true);
             }
         }
         Control<TextBox>("SearchQuery").Text = "";
@@ -2621,10 +2623,122 @@ internal static partial class Program
             tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "avery@example.com"),
             TreeView.SelectedItemChangedEvent));
         PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com");
+        Layout();
+        VerifyCompiledCategoryBadge(window, null, "Vendor to Employee switch (avery@example.com)", failures, checkGeometry: true);
         if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
         if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
             throw new InvalidOperationException("Compact identity-state checks must remain invisible without a native handle.");
-        Console.WriteLine("PASS: Employee/Vendor badges remain accessible beside full multiline names in the anchored photo footprint across the size matrix; archived identity and dirty minimum-client editors remain usable.");
+        Console.WriteLine("PASS: Default Employee profiles omit category badges while non-default Vendor badges remain accessible beside full multiline names in the anchored photo footprint across the size matrix; archived identity and dirty minimum-client editors remain usable.");
+    }
+
+    private static IEnumerable<AutomationPeer> AutomationPeerDescendants(AutomationPeer peer)
+    {
+        foreach (var child in peer.GetChildren() ?? [])
+        {
+            yield return child;
+            foreach (var descendant in AutomationPeerDescendants(child)) yield return descendant;
+        }
+    }
+
+    private static void VerifyCompiledCategoryBadge(Window window, string? expectedBadge, string context,
+        List<string>? failures = null, bool checkGeometry = false)
+    {
+        void Fail(string message)
+        {
+            if (failures is not null) failures.Add(message);
+            else throw new InvalidOperationException(message);
+        }
+        var root = (FrameworkElement)window.Content;
+        var identity = (Grid)window.FindName("PersonIdentity");
+        var headingRow = (DockPanel)window.FindName("ProfileHeadingRow");
+        var heading = (TextBlock)window.FindName("ProfileHeading");
+        var preferredName = (FrameworkElement)window.FindName("PreferredNameContext");
+        var editPreferredName = (Button)window.FindName("EditPreferredNameButton");
+        var badgeContainer = (Border)window.FindName("PersonCategoryBadge");
+        var category = (TextBlock)window.FindName("PersonCategoryLabel");
+        var scroll = (ScrollViewer)window.FindName("PersonScroll");
+        var photo = (FrameworkElement)window.FindName("Photo");
+        var peer = new TextBlockAutomationPeer(category);
+        var categoryPeers = AutomationPeerDescendants(new FrameworkElementAutomationPeer(identity))
+            .Where(candidate => candidate.GetAutomationId() == "PersonCategoryLabel" ||
+                candidate.GetName().Contains("Person category", StringComparison.Ordinal))
+            .ToArray();
+        Rect Bounds(FrameworkElement element) => element.TransformToAncestor(root).TransformBounds(new Rect(element.RenderSize));
+
+        if (!string.IsNullOrEmpty(((TextBlock)window.FindName("Email")).Text))
+        {
+            var headingTabStops = LogicalDescendants(headingRow).OfType<UIElement>()
+                .Where(element => element.Visibility == Visibility.Visible && element.IsEnabled &&
+                    element.Focusable && KeyboardNavigation.GetIsTabStop(element))
+                .OrderBy(KeyboardNavigation.GetTabIndex)
+                .ToArray();
+            UIElement[] expectedTabStops = expectedBadge is null
+                ? [heading, editPreferredName]
+                : [heading, category, editPreferredName];
+            if (KeyboardNavigation.GetTabNavigation(headingRow) != KeyboardNavigationMode.Local ||
+                !preferredName.IsEnabled || !editPreferredName.IsEnabled ||
+                !headingTabStops.SequenceEqual(expectedTabStops))
+                Fail($"Profile heading Tab stops did not match expected order ({context}): " +
+                    $"preferredEnabled={preferredName.IsEnabled}, editEnabled={editPreferredName.IsEnabled}, " +
+                    $"stops=[{string.Join(", ", headingTabStops.Select(element => (element as FrameworkElement)?.Name ?? element.GetType().Name))}].");
+        }
+
+        if (expectedBadge is null)
+        {
+            if (badgeContainer.Visibility != Visibility.Collapsed || category.Visibility != Visibility.Collapsed ||
+                category.IsVisible || category.Text != "" ||
+                System.Windows.Automation.AutomationProperties.GetName(category) != "" ||
+                peer.GetName() != "" || category.Focusable || KeyboardNavigation.GetIsTabStop(category) ||
+                category.IsDescendantOf(identity) || badgeContainer.IsDescendantOf(identity) ||
+                badgeContainer.ActualWidth > 0 || category.ActualWidth > 0 ||
+                categoryPeers.Length != 0)
+            {
+                Fail($"Default Employee profile must omit the category badge visually, from layout, focus and accessibility ({context}): " +
+                    $"badgeVis={badgeContainer.Visibility}, labelVis={category.Visibility}, text='{category.Text}', " +
+                    $"name='{peer.GetName()}', focusable={category.Focusable}, tabStop={KeyboardNavigation.GetIsTabStop(category)}, " +
+                    $"inIdentity={category.IsDescendantOf(identity)}, badgeWidth={badgeContainer.ActualWidth}, peers={categoryPeers.Length}.");
+                return;
+            }
+            if (checkGeometry)
+            {
+                var nameBounds = Bounds(heading);
+                var preferredBounds = Bounds(preferredName);
+                if (preferredBounds.Left - nameBounds.Right > 1 ||
+                    identity.ActualHeight > photo.ActualHeight + 1 ||
+                    scroll.ScrollableWidth > 0)
+                    Fail($"Omitted Employee badge must not reserve horizontal space or expand the anchored header ({context}): " +
+                        $"name={nameBounds}, preferred={preferredBounds}, identity={identity.ActualHeight}, photo={photo.ActualHeight}, scrollW={scroll.ScrollableWidth}.");
+            }
+            return;
+        }
+
+        if (badgeContainer.Visibility != Visibility.Visible || category.Visibility != Visibility.Visible ||
+            !badgeContainer.IsDescendantOf(identity) || !category.IsDescendantOf(identity) ||
+            category.Text != expectedBadge ||
+            System.Windows.Automation.AutomationProperties.GetName(category) != $"Person category: {expectedBadge}" ||
+            peer.GetName() != $"Person category: {expectedBadge}" ||
+            !category.Focusable || !KeyboardNavigation.GetIsTabStop(category) ||
+            !peer.GetHelpText().Contains("classification", StringComparison.Ordinal) ||
+            !peer.GetHelpText().Contains("not verified", StringComparison.Ordinal) ||
+            categoryPeers.Length != 1 || categoryPeers[0].GetName() != $"Person category: {expectedBadge}")
+        {
+            Fail($"Non-default {expectedBadge} profile must expose an accessible, focusable category badge ({context}): " +
+                $"badgeVis={badgeContainer.Visibility}, labelVis={category.Visibility}, text='{category.Text}', " +
+                $"name='{peer.GetName()}', focusable={category.Focusable}, tabStop={KeyboardNavigation.GetIsTabStop(category)}, peers={categoryPeers.Length}.");
+            return;
+        }
+        if (checkGeometry)
+        {
+            var badgeBounds = Bounds(category);
+            var nameBounds = Bounds(heading);
+            if (badgeBounds.Width <= 0 || badgeBounds.Left < nameBounds.Right - 1 ||
+                badgeBounds.Top < nameBounds.Top - 1 || badgeBounds.Bottom > nameBounds.Bottom + 1 ||
+                badgeBounds.Right > Bounds(identity).Right + 1 ||
+                identity.ActualHeight > photo.ActualHeight + 1 ||
+                scroll.ScrollableWidth > 0)
+                Fail($"Category badge must remain readable beside the full accessible name within the photo-height header ({context}): " +
+                    $"badge={badgeBounds}, name={nameBounds}, identity={identity.ActualHeight}, photo={photo.ActualHeight}.");
+        }
     }
 
     private static void VerifyIdentityContext(Window window)
@@ -2933,6 +3047,7 @@ internal static partial class Program
         PumpUntil(() => Control<TextBlock>("StatusText").Text == "Local SQLite Workspace opened." &&
             Control<TextBlock>("WorkspaceName").Text == "empty-reading-scroll" &&
             Control<TextBlock>("WorkflowActivity").Text == "Ready");
+        VerifyCompiledCategoryBadge(window, null, "empty reading Workspace open with no selection");
         var tree = Control<TreeView>("PeopleList");
         var workflow = (WorkspaceViewModel)tree.DataContext;
         var avery = workflow.ReportingRoots.Single(node => node.Person.Email == "morgan@example.com").Reports
@@ -5084,10 +5199,8 @@ internal static partial class Program
             tree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(null!, person, TreeView.SelectedItemChangedEvent));
             if (Control<TextBlock>("Email").Text != person.Person.Email)
                 throw new InvalidOperationException("The reports fixture did not navigate to its intended Person.");
-            var expectedCategory = person.Person.Email == "v-morgan@example.com" ? "Vendor" : "Employee";
-            if (Control<TextBlock>("PersonCategoryLabel").Text != expectedCategory ||
-                new TextBlockAutomationPeer(Control<TextBlock>("PersonCategoryLabel")).GetName() != $"Person category: {expectedCategory}")
-                throw new InvalidOperationException("Accepted report/manager navigation did not present that Person's category.");
+            var expectedBadge = person.Person.Email == "v-morgan@example.com" ? "Vendor" : null;
+            VerifyCompiledCategoryBadge(window, expectedBadge, $"reports select {person.Person.Email}");
         }
         Select(manager.Reports.Single());
         Layout(1100);
@@ -5119,10 +5232,9 @@ internal static partial class Program
         Expect(false, "return to wide tree browsing");
         Control<TextBox>("SearchQuery").Text = "avery";
         reports.SelectedItem = reports.Items.Cast<PersonProfile>().Single();
-        if (Control<TextBlock>("Email").Text != "avery@example.com" ||
-            Control<TextBlock>("PersonCategoryLabel").Text != "Employee" ||
-            new TextBlockAutomationPeer(Control<TextBlock>("PersonCategoryLabel")).GetName() != "Person category: Employee")
-            throw new InvalidOperationException("Visible report selection must still navigate to its exact Person and category.");
+        if (Control<TextBlock>("Email").Text != "avery@example.com")
+            throw new InvalidOperationException("Visible report selection must still navigate to its exact Person.");
+        VerifyCompiledCategoryBadge(window, null, "visible report selection to avery@example.com");
         Expect(false, "empty search destination");
         ExpectSummary(null);
         Select(manager);
@@ -5175,9 +5287,11 @@ internal static partial class Program
             .Single(person => person.Email == "avery@example.com");
         Layout(700, 500);
         ExpectSummary("2 total, 1 employee, 1 vendor");
-        if (Control<TextBlock>("Email").Text != "avery@example.com" || Control<TextBlock>("PersonCategoryLabel").Text != "Employee")
-            throw new InvalidOperationException("Direct-report navigation lost its exact destination category or reporting summary.");
+        if (Control<TextBlock>("Email").Text != "avery@example.com")
+            throw new InvalidOperationException("Direct-report navigation lost its exact destination.");
+        VerifyCompiledCategoryBadge(window, null, "direct-report navigation to avery@example.com", checkGeometry: true);
         Activate("v-solo@example.com");
+        VerifyCompiledCategoryBadge(window, "Vendor", "v-solo@example.com", checkGeometry: true);
         ExpectSummary("1 vendor");
         provider.Publish(source =>
         {
@@ -5216,11 +5330,22 @@ internal static partial class Program
         PumpUntil(() => Control<FrameworkElement>("ReportingStructureSlot").Visibility == Visibility.Collapsed);
         Layout(700);
         ExpectSummary(null);
+        VerifyCompiledCategoryBadge(window, "Vendor", "v-morgan@example.com with no current direct reports", checkGeometry: true);
         provider.Publish(source => source.EditPersonArchived("avery@example.com", false));
         if (!workflow.SyncNow()) throw new InvalidOperationException(workflow.Synchronization.Error);
         PumpUntil(() => Control<TextBox>("ReportingStructureValue").Text == "1 employee");
         Layout(1100);
         ExpectSummary("1 employee");
+        VerifyCompiledCategoryBadge(window, "Vendor", "v-morgan@example.com before clearing selection", checkGeometry: true);
+        var emptyFolder = Path.Combine(settings, "r-empty");
+        using (var emptySeed = ApplicationWorkflow.CreateFileBacked())
+            if (!emptySeed.OpenWorkspace(emptyFolder))
+                throw new InvalidOperationException("Empty workspace fixture failed: " + emptySeed.Status);
+        Invoke("OpenSettingsButton");
+        ChooseCompiledWorkspace(window, emptyFolder);
+        PumpUntil(() => Control<TextBlock>("StatusText").Text == "Local SQLite Workspace opened." &&
+            Control<TextBlock>("Email").Text == "");
+        VerifyCompiledCategoryBadge(window, null, "Vendor to no-selection Workspace clear");
         Console.WriteLine("PASS: accepted-search tree echoes preserve the compact overlay; explicit same-Person activation and different-Person navigation still dismiss it; concise Employee/Vendor-only, singular, mixed and mixed-pair reporting facts refresh from mixed to single-category and reappear across the size matrix, preserving Team-first geometry and direct-only report destinations.");
     }
 

@@ -129,7 +129,8 @@ internal static partial class Program
             ReconcileSmokeLocalSaves(window);
             Click(window, "RetryProfileSave");
             Await(() => Find(window, "PersonArchivalStatus").Current.Name.StartsWith("Archived"));
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
+            AssertProfileHeadingTabOrder(window, expectCategoryBadge: false);
             AssertTeamNameReading(window, null);
             AssertReportingStructure(window, null);
             AssertPhotoVisible(window);
@@ -161,6 +162,8 @@ internal static partial class Program
             EnsurePeopleBrowsing(window);
             ((TogglePattern)Find(window, "ShowArchivedPeople").GetCurrentPattern(TogglePattern.Pattern)).Toggle();
             SelectArchivedPerson(window, "avery@example.com");
+            AssertPersonCategory(window, null);
+            AssertProfileHeadingTabOrder(window, expectCategoryBadge: false);
             AssertTeamNameReading(window, null);
             AssertPhotoVisible(window);
             AssertProfileValue(window, "Alias", "avery");
@@ -181,7 +184,7 @@ internal static partial class Program
             if (Value(window, "PersonNoteTitle") != "")
                 throw new InvalidOperationException("Archived-profile browsing discarded an unsaved retained-note draft.");
             AssertSelectionMatchesProfile(window);
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             Click(window, "DiscardPersonNoteDraft");
             Await(() => Find(window, "PersonNoteHeading").Current.Name == "Retained individual");
             SelectTab(window, "PersonNoteReadTab");
@@ -212,6 +215,7 @@ internal static partial class Program
             RequestPersonArchival(window, archived: false);
             Click(ProfileLeaveWindow(window), "SaveProfileBeforeLeaving");
             Await(() => !HasArchivedIdentity(window));
+            AssertPersonCategory(window, null);
             AssertProfileValue(window, "OfficeCountry", "France");
             OpenPerson(window, "casey@example.com", "morgan@example.com");
             AssertPhotoVisible(window);
