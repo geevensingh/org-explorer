@@ -429,6 +429,9 @@ internal static partial class Program
                 Model.SelectProfilePerson(owner);
                 Model.CancelProfileEdit();
             }
+            if (Control<FrameworkElement>("PreferredNameEditorPanel").Visibility == Visibility.Visible &&
+                Control<Button>("CancelPreferredNameButton").IsEnabled)
+                Click("CancelPreferredNameButton");
             if (Window.IsVisible || new WindowInteropHelper(Window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Preferred retention contracts created a native or visible window.");
             ClosePublishedCompiledWindow(Window);

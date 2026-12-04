@@ -18,7 +18,17 @@ prove rendered controls, navigation, dialog discovery or any smoke/scale result.
 For non-UI build/load commands, read [local contract checks](ci-and-artifacts.md#local-contract-checks). For compiled domain assertions, read [Person profiles](person-profiles.md#compiled-profile-and-copy-assertions), [Person-text controls](person-text.md#compiled-controls-and-native-popup-evidence), [note reading](note-reading-context.md) and [reading layout](person-reading-layout.md#compiled-layout-and-divider-assertions).
 
 The #100 hosted-failure regressions also run in the full `--verify-profile-refresh`
-selection; see [execution guidance](person-profiles.md#compiled-profile-and-copy-assertions). Focused
+selection; see [execution guidance](person-profiles.md#compiled-profile-and-copy-assertions).
+`--verify-profile-refresh` runs its independent invisible compiled checks across
+eight isolated `--profile-refresh-shard` child processes (bounded to
+`min(4, ProcessorCount)` concurrent workers, each owned by a Windows job object
+with a named-event admission gate so timeout or failure terminates its entire
+process tree), overlaps the pure-managed 20-second `VerifyProfileSubmissionDeadline`
+check concurrently, and runs the nine invisible `owned-workspace-exit` child
+processes through the same bounded job-object runner after the shards finish.
+Each shard uses its own isolated settings directory and emits `DIAGNOSTIC: harness-runtime`
+records bound to the `compiled-profile-refresh` context, replayed in deterministic
+shard order. Focused
 `--verify-cutover-publication`, `--verify-cutover-note-modes`,
 `--verify-cutover-acknowledgment`, `--verify-cutover-failure-feedback`,
 `--verify-cutover-incoming` and `--verify-cutover-close-publication` selectors
@@ -29,6 +39,10 @@ actual synchronization directory before the picker can select it. Clean note
 owner returns reopen Read; pending/failed writing returns Edit with its exact
 owner, identity, draft and error. The native journeys retain both-scope reading,
 historical context and independently reopened writing assertions.
+In `--verify-profile-refresh`, the compiled local-save recovery window-cleanup
+assertion runs once inside `compiled-actualc38-note-readiness` instead of repeating
+the full recovery sequence; `--verify-local-recovery-cleanup` remains available
+standalone.
 
 ## Running required desktop suites
 
@@ -176,6 +190,20 @@ an action-side unavailable-provider error propagates rather than becoming a
 readiness retry. Permanent absence or failure to expand still fails. Controlled
 provider regressions prove this observation protocol, not the historical Windows
 actor behind a hosted missing-control failure or native acceptance.
+
+Initial window discovery separates locating an existing window (`FindWindow`)
+from maximizing a freshly acquired application window (`Window`). `Window`
+waits within one existing 20-second observation bound for `WindowPattern`
+readiness (`ReadyForUserInteraction`, `CanMaximize`, non-modal), requests
+`WindowVisualState.Maximized` once when not already maximized, and requires
+both `WindowVisualState.Maximized` and native `IsZoomed` before returning;
+timeout reports the last UIA visual/interaction state and native window/monitor
+bounds rather than silently returning an unmaximized window. Close helpers
+(`Close`, `ClosePublishedWorkspace`, `CloseUnpublishedWorkspace`) use
+`FindWindow` instead of issuing an extra maximize request before shutdown.
+Controlled Runner regressions cover readiness gating, single-request
+verification, refusal propagation and timeout bounds without opening a window;
+hosted WPF remains the actual native proof.
 
 ## Clipboard observation
 

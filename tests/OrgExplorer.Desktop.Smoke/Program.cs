@@ -15,6 +15,9 @@ internal static partial class Program
     {
         try
         {
+            BoundedProcessRunner.WaitForAdmissionGateIfPresent();
+            if (args.Length == 3 && args[0] == "--profile-refresh-shard")
+                return RunProfileRefreshShard(Path.GetFullPath(args[2]), args[1]);
             if (args.Length > 0 && args[0] == "--local-save-recovery-fixture")
                 return RunLocalSaveRecoveryFixture(args);
             if (args.Length > 0 && args[0] is "--automatic-snapshot-fixture" or "--rich-scale-snapshot-fixture")
@@ -115,7 +118,7 @@ internal static partial class Program
                     () => VerifyCompiledXaml(executable, verifyProfileNoteRefresh: true));
             if (args.Length == 2 && args[1] == "--verify-profile-refresh")
                 return HarnessRuntime.Run("compiled-profile-refresh",
-                    () => VerifyCompiledXaml(executable, verifyProfileRefresh: true));
+                    () => RunCompiledProfileRefresh(executable));
             if (args.Length == 2 && args[1] == "--verify-tree-presentation")
                 return HarnessRuntime.Run("compiled-tree-presentation",
                     () => VerifyCompiledXaml(executable, verifyTreePresentation: true));
@@ -207,7 +210,7 @@ internal static partial class Program
         catch (InvalidOperationException) { /* A using-scoped scenario already disposed this process. */ }
     }
 
-    internal static AutomationElement Window(Process process, bool allowOpening = false)
+    internal static AutomationElement FindWindow(Process process, bool allowOpening = false)
     {
         AutomationElement? window = null;
         Await(() =>
@@ -220,8 +223,95 @@ internal static partial class Program
                 window.FindFirst(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.AutomationIdProperty, id)) is not null, allowOpening);
         });
-        ((WindowPattern)window!.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Maximized);
         return window!;
+    }
+
+    internal static AutomationElement Window(Process process, bool allowOpening = false)
+    {
+        var window = FindWindow(process, allowOpening);
+        MaximizeWindow(process, window);
+        return window;
+    }
+
+    private static void MaximizeWindow(Process process, AutomationElement window)
+    {
+        var windowState = new CacheRequest { TreeScope = TreeScope.Element };
+        windowState.Add(AutomationElement.NativeWindowHandleProperty);
+        windowState.Add(AutomationElement.BoundingRectangleProperty);
+        windowState.Add(WindowPattern.Pattern);
+        windowState.Add(WindowPattern.WindowVisualStateProperty);
+        windowState.Add(WindowPattern.WindowInteractionStateProperty);
+        windowState.Add(WindowPattern.CanMaximizeProperty);
+        windowState.Add(WindowPattern.IsModalProperty);
+        var maximizeRequested = false;
+        var patternObserved = false;
+        WindowVisualState? actualState = null;
+        WindowInteractionState? interactionState = null;
+        bool? canMaximize = null, isModal = null, nativeMaximized = null;
+        System.Windows.Rect? observedBounds = null;
+        var handle = IntPtr.Zero;
+        try
+        {
+            ControlReadiness.AwaitMaximizedWindow<WindowPattern>(
+                () =>
+                {
+                    process.Refresh();
+                    if (process.HasExited) throw new InvalidOperationException($"App exited with {process.ExitCode}.");
+                    var cached = window.GetUpdatedCache(windowState);
+                    handle = (IntPtr)cached.Cached.NativeWindowHandle;
+                    observedBounds = cached.Cached.BoundingRectangle;
+                    nativeMaximized = handle != IntPtr.Zero && IsZoomed(handle);
+                    if (!cached.TryGetCachedPattern(WindowPattern.Pattern, out var rawPattern) ||
+                        rawPattern is not WindowPattern pattern)
+                    {
+                        patternObserved = false;
+                        actualState = null;
+                        interactionState = null;
+                        canMaximize = null;
+                        isModal = null;
+                        return null;
+                    }
+                    patternObserved = true;
+                    var current = pattern.Cached;
+                    actualState = current.WindowVisualState;
+                    interactionState = current.WindowInteractionState;
+                    canMaximize = current.CanMaximize;
+                    isModal = current.IsModal;
+                    return new(pattern,
+                        interactionState == WindowInteractionState.ReadyForUserInteraction,
+                        canMaximize.Value, isModal.Value,
+                        actualState == WindowVisualState.Maximized, nativeMaximized.Value);
+                },
+                pattern =>
+                {
+                    maximizeRequested = true;
+                    try { pattern.SetWindowVisualState(WindowVisualState.Maximized); }
+                    catch (ElementNotAvailableException error)
+                    {
+                        // Await may retry unavailable observations, never a refused maximize action.
+                        throw new InvalidOperationException("Actual application window refused maximize.", error);
+                    }
+                }, Await);
+        }
+        catch (TimeoutException error)
+        {
+            var nativeBounds = handle != IntPtr.Zero
+                ? NativeResizeBounds(handle)
+                : "nativeWindowHandle=0";
+            throw new TimeoutException(
+                "Application window did not reach maximized state within 20 seconds. " +
+                $"requestedState=Maximized; patternObserved={patternObserved}; maximizeRequested={maximizeRequested}; " +
+                $"actualState={actualState}; interactionState={interactionState}; canMaximize={canMaximize}; isModal={isModal}; " +
+                $"nativeMaximized={nativeMaximized}; windowPx={observedBounds}; {nativeBounds}", error);
+        }
+    }
+
+    private static string DescribeWindowState(AutomationElement window)
+    {
+        var handle = (IntPtr)window.Current.NativeWindowHandle;
+        var visualState = window.TryGetCurrentPattern(WindowPattern.Pattern, out var pattern)
+            ? ((WindowPattern)pattern).Current.WindowVisualState.ToString() : "unavailable";
+        return $"visualState={visualState}; nativeMaximized={handle != IntPtr.Zero && IsZoomed(handle)}";
     }
     internal static AutomationElement Find(AutomationElement window, string id, ControlType? controlType = null)
     {
@@ -368,7 +458,7 @@ internal static partial class Program
     }
     internal static void Close(Process process)
     {
-        AwaitLocalWorkIdle(Window(process));
+        AwaitLocalWorkIdle(FindWindow(process));
         process.CloseMainWindow();
         if (!process.WaitForExit(10000)) throw new TimeoutException("App did not close normally.");
     }

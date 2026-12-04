@@ -18,7 +18,7 @@ internal static partial class Program
         var failures = new List<string>();
         VerifyC38ArchivedPersonReading(windowType, root, failures);
         VerifyC38RepeatedInheritedReview(windowType, root, failures);
-        VerifyCompiledLocalSaveRecovery(windowType, Path.Combine(root, "late-recovery"), (window, model, id) =>
+        VerifyLocalRecoveryWithCleanup(windowType, Path.Combine(root, "late-recovery"), (window, model, id) =>
         {
             T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
             T Team<T>(string name) where T : FrameworkElement => (T)Control<UserControl>("TeamNotes").FindName(name);
@@ -127,6 +127,7 @@ internal static partial class Program
     {
         var previousSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
         var settings = Path.Combine(root, "review-settings");
+        SmokeScenarioRunner.DisableStartupUpdates(settings);
         Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", settings);
         try
         {
