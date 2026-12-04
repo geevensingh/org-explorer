@@ -242,14 +242,47 @@ public static class $typeName {
         throw 'Separate diagnostic prefix probe must run independently at the explicit candidate with failure artifacts.'
     }
     $richSample = Get-Content "$root\.github\workflows\rich-cohort-sample.yml" -Raw
+    if ($richSample -match '(?m)^\s*concurrency:') {
+        throw 'Reusable rich-cohort-sample.yml must not declare workflow-level concurrency that cancels sibling samples.'
+    }
+    foreach ($workerSpec in @(
+        @{ job = 'non-ui'; timeout = 'timeout-minutes: 13'; workerArg = '-Worker non-ui-performance' },
+        @{ job = 'prefix'; timeout = 'timeout-minutes: 30'; workerArg = '-Worker prefix' },
+        @{ job = 'tail'; timeout = 'timeout-minutes: 13'; workerArg = '-Worker tail -PrefixResultsDirectory .ci-results\prefix' }
+    )) {
+        $jobBody = [regex]::Match($richSample, "(?ms)^  $([regex]::Escape($workerSpec.job)):\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)").Groups['body'].Value
+        if (!$jobBody) { throw "Unified rich-cohort-sample.yml is missing authoritative worker job '$($workerSpec.job)'." }
+        foreach ($required in @('runs-on: windows-latest', $workerSpec.timeout, 'SCALE_STARTED_AT=',
+            'ref: ${{ inputs.revision }}', $workerSpec.workerArg, 'if-no-files-found: error')) {
+            if (!$jobBody.Contains($required)) {
+                throw "Authoritative rich-cohort-sample.yml worker '$($workerSpec.job)' is missing $required"
+            }
+        }
+        $clockIdx = $jobBody.IndexOf('SCALE_STARTED_AT=', [StringComparison]::Ordinal)
+        $checkoutIdx = $jobBody.IndexOf('actions/checkout@v4', [StringComparison]::Ordinal)
+        if ($clockIdx -lt 0 -or $checkoutIdx -lt 0 -or $clockIdx -ge $checkoutIdx) {
+            throw "Authoritative rich-cohort-sample.yml worker '$($workerSpec.job)' must start SCALE_STARTED_AT before checkout/setup."
+        }
+        if ($jobBody -notmatch '(?ms)uses:\s*actions/upload-artifact@v4\s+if:\s*\$\{\{\s*always\(\)\s*\}\}') {
+            throw "Authoritative rich-cohort-sample.yml worker '$($workerSpec.job)' must retain failure artifact upload under always()."
+        }
+    }
     $tail = [regex]::Match($richSample, '(?ms)^  tail:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
-    if (!$tail.Contains('needs: prefix') -or !$tail.Contains('actions/download-artifact@v4') -or
-        !$tail.Contains('-Worker tail -PrefixResultsDirectory .ci-results\prefix')) {
+    if (!$tail.Contains('needs: prefix') -or !$tail.Contains('actions/download-artifact@v4')) {
         throw 'The isolated cohort tail in rich-cohort-sample.yml must resume only its current prefix artifact, not rebuild an equivalent seed.'
     }
     $union = [regex]::Match($richSample, '(?ms)^  union:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
-    foreach ($required in @('needs: [non-ui, prefix, tail]', 'always()', 'Assert-UiScaleUnion.ps1')) {
+    foreach ($required in @(
+        'needs: [non-ui, prefix, tail]', 'runs-on: windows-latest', 'timeout-minutes: 13',
+        'ref: ${{ inputs.revision }}', 'NON_UI_OUTCOME: ${{ needs.non-ui.result }}',
+        'PREFIX_OUTCOME: ${{ needs.prefix.result }}', 'TAIL_OUTCOME: ${{ needs.tail.result }}',
+        'Assert-UiScaleUnion.ps1', '-RequiredJobOutcomes @($env:NON_UI_OUTCOME, $env:PREFIX_OUTCOME, $env:TAIL_OUTCOME)',
+        'if-no-files-found: error'
+    )) {
         if (!$union.Contains($required)) { throw "Unified rich-cohort-sample.yml scale union is missing $required" }
+    }
+    if ($union -notmatch '(?ms)uses:\s*actions/upload-artifact@v4\s+if:\s*\$\{\{\s*always\(\)\s*\}\}') {
+        throw 'Unified rich-cohort-sample.yml scale union must retain failure artifact upload under always().'
     }
     $runner = Get-Content "$root\eng\Run-UiScale.ps1" -Raw
     $tokens = $null

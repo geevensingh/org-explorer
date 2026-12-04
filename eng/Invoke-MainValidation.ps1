@@ -279,15 +279,34 @@ function Restore-MissedMainCiAdmissions {
         $sha = $firstParentList[$i].Trim()
         if ($sha) { $orderIndex[$sha] = $i }
     }
-    $alreadyHandled = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $queueState = Get-MainValidationQueueState -History $History -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -Now $Now
+    $revisionHandled = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $handledCiEntryIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    if ($null -ne $queueState.activeClaim -and $queueState.activeClaim.entryKind -ceq 'main-push' -and $queueState.activeClaim.revision) {
+        $null = $revisionHandled.Add([string]$queueState.activeClaim.revision)
+    }
+    foreach ($pend in @($queueState.pendingMain)) {
+        if ($pend.revision) { $null = $revisionHandled.Add([string]$pend.revision) }
+    }
     foreach ($rec in $History.records) {
         if (!$rec.Contains('recordType') -or !$rec.Contains('revision') -or !$rec.revision) { continue }
         $rt = [string]$rec.recordType
-        if (($rt -ceq 'main-validation-queue-enqueue' -and $rec.entryKind -ceq 'main-push') -or
-            $rt -ceq 'main-qualification' -or
-            ($rt -ceq 'performance-cohort' -and $rec.schemaVersion -eq 2) -or
-            $rt -ceq 'cohort-observation') {
-            $null = $alreadyHandled.Add([string]$rec.revision)
+        $revStr = [string]$rec.revision
+        if ($rt -ceq 'main-validation-queue-enqueue' -and $rec.entryKind -ceq 'main-push') {
+            if ($rec.Contains('entryId') -and $rec.entryId) {
+                $null = $handledCiEntryIds.Add([string]$rec.entryId)
+            }
+            continue
+        }
+        if ($rt -ceq 'main-validation-queue-release' -and $rec.entryKind -ceq 'main-push' -and $rec.disposition -cne 'blocked') {
+            # Non-blocked terminal releases (qualified/failed/incomplete/cancelled/timed_out/stalled-reaped/skipped-already-observed)
+            # mean higher-tier work already executed or was intentionally skipped; never rerun the cohort.
+            $null = $revisionHandled.Add($revStr)
+            continue
+        }
+        if ($rt -cin @('main-qualification', 'cohort-observation', 'timing-plan', 'timing-decision') -or
+            ($rt -ceq 'performance-cohort' -and $rec.schemaVersion -eq 2)) {
+            $null = $revisionHandled.Add($revStr)
         }
     }
     $policyChangeCommits = @(& git "--git-dir=$($History.directory)" log --first-parent -m --format=%H $History.mainRevision -- eng/ci-acceptance-policy.json 2>$null |
@@ -316,7 +335,7 @@ function Restore-MissedMainCiAdmissions {
         if ($currentAccVer -ceq 'ci-two-tier-v2') {
             $null = $ciTwoTierSet.Add($sha)
             if ($i -gt $maxCiTwoTierIdx) { $maxCiTwoTierIdx = $i }
-            if (!$alreadyHandled.Contains($sha)) { $null = $unhandledEligible.Add($sha) }
+            if (!$revisionHandled.Contains($sha)) { $null = $unhandledEligible.Add($sha) }
         }
     }
     if ($unhandledEligible.Count -eq 0) {
@@ -377,8 +396,19 @@ function Restore-MissedMainCiAdmissions {
                 $sawPreCutoverOnPage = $true
             }
             if (!$unhandledEligible.Contains($sha)) { continue }
-            if (!$latestBySha.ContainsKey($sha) -or [long]$cr.id -gt [long]$latestBySha[$sha].id) {
+            $crId = [long]$cr.id
+            $crAtt = if ($cr.Contains('run_attempt') -and [int]$cr.run_attempt -gt 0) { [int]$cr.run_attempt } else { 1 }
+            $candEntryId = "$sha-$crId-$crAtt"
+            if ($handledCiEntryIds.Contains($candEntryId)) { continue }
+            if (!$latestBySha.ContainsKey($sha)) {
                 $latestBySha[$sha] = $cr
+            } else {
+                $prev = $latestBySha[$sha]
+                $prevId = [long]$prev.id
+                $prevAtt = if ($prev.Contains('run_attempt') -and [int]$prev.run_attempt -gt 0) { [int]$prev.run_attempt } else { 1 }
+                if ($crId -gt $prevId -or ($crId -eq $prevId -and $crAtt -gt $prevAtt)) {
+                    $latestBySha[$sha] = $cr
+                }
             }
         }
         if ($latestBySha.Count -ge $unhandledEligible.Count) { break }

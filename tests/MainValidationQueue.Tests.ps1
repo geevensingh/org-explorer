@@ -220,27 +220,45 @@ try {
         $badDiag = $sN.record | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 10
         $badDiag.authority = 'trusted-main-push'
         Assert-Rejected { Assert-MainValidationQueueEnqueue -Record $badDiag -Path (Get-MainValidationQueuePath $badDiag) } 'diagnostic trusted-main-push'
-        # Live diagnostic detection uses repo-wide /actions/runs (works pre-merge before main-validation.yml is on main
-        # and catches ci.yml manual scale bridges while ignoring unrelated workflows).
-        $seenEndpoints = [Collections.Generic.List[string]]::new()
+        # Live diagnostic detection paginates repo-wide /actions/runs (works pre-merge before main-validation.yml is on main,
+        # catches ci.yml manual scale bridges and older diagnostics on later pages, and fails closed if enumeration fails).
+        $seenCalls = [Collections.Generic.List[object]]::new()
+        $page1Other = @(1..100 | ForEach-Object {
+            @{ id = 9100 + $_; run_attempt = 1; status = 'in_progress'; event = 'push'; head_branch = 'main'; head_sha = $revC; path = '.github/workflows/lane-health.yml' }
+        })
         $liveProbe = Get-LiveDiagnosticMainValidationRun -CurrentRunId 9001 -ReadApi {
             param($ep, $pag)
-            $seenEndpoints.Add($ep)
+            $seenCalls.Add(@{ endpoint = $ep; paginate = $pag })
             if ($ep -ceq 'repos/geevensingh/org-explorer/actions/runs?status=in_progress&per_page=100') {
-                return @{ workflow_runs = @(
-                    @{ id = 9001; run_attempt = 1; status = 'in_progress'; event = 'workflow_dispatch'; head_branch = 'feature/self'; head_sha = $revF; path = '.github/workflows/ci.yml' },
-                    @{ id = 9002; run_attempt = 1; status = 'in_progress'; event = 'workflow_dispatch'; head_branch = 'feature/other'; head_sha = $revF; path = '.github/workflows/lane-health.yml' },
-                    @{ id = 9003; run_attempt = 1; status = 'in_progress'; event = 'workflow_dispatch'; head_branch = 'feature/bridge'; head_sha = $revF; path = '.github/workflows/ci.yml' }
-                ) }
+                return @(
+                    @{ workflow_runs = $page1Other },
+                    @{ workflow_runs = @(
+                        @{ id = 9001; run_attempt = 1; status = 'in_progress'; event = 'workflow_dispatch'; head_branch = 'feature/self'; head_sha = $revF; path = '.github/workflows/ci.yml' },
+                        @{ id = 9003; run_attempt = 1; status = 'in_progress'; event = 'workflow_dispatch'; head_branch = 'feature/bridge'; head_sha = $revF; path = '.github/workflows/ci.yml' }
+                    ) }
+                )
             }
             if ($ep -ceq 'repos/geevensingh/org-explorer/actions/runs/9003/attempts/1/jobs?per_page=100') {
                 return @(@{ jobs = @(@{ id = 90031; name = 'Optional manual scale verification / Higher-tier graph correctness'; status = 'in_progress'; conclusion = $null }) })
             }
             throw "Unexpected live-diagnostic probe endpoint: $ep"
         }
-        Assert ($seenEndpoints[0] -ceq 'repos/geevensingh/org-explorer/actions/runs?status=in_progress&per_page=100' -and
+        Assert ($seenCalls[0].endpoint -ceq 'repos/geevensingh/org-explorer/actions/runs?status=in_progress&per_page=100' -and
+            $seenCalls[0].paginate -eq $true -and
             $null -ne $liveProbe -and $liveProbe.runId -ceq '9003' -and $liveProbe.headBranch -ceq 'feature/bridge') `
-            'Get-LiveDiagnosticMainValidationRun did not query repo-wide in_progress runs or detect ci.yml diagnostic bridges.'
+            'Get-LiveDiagnosticMainValidationRun did not paginate repo-wide in_progress runs or detect older diagnostic run on page 2.'
+        Assert-Rejected {
+            $null = Get-LiveDiagnosticMainValidationRun -CurrentRunId 9001 -ReadApi {
+                param($ep, $pag)
+                throw 'Simulated HTTP 503 while enumerating in-progress runs'
+            }
+        } 'API failure during live diagnostic enumeration' '503'
+        Assert-Rejected {
+            $null = Get-LiveDiagnosticMainValidationRun -CurrentRunId 9001 -ReadApi {
+                param($ep, $pag)
+                return @(@{ unexpected = 'malformed' })
+            }
+        } 'malformed in-progress runs page' 'Malformed'
         Write-Host "PASS: Main validation queue core smoke ($checks checks)."
         return
     }
@@ -683,7 +701,7 @@ try {
             @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) } | ConvertTo-Json; return
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs\?status=in_progress(&per_page=100)?$') {
-            @{ total_count = @($global:MvQueueE2e.liveRuns).Count; workflow_runs = @($global:MvQueueE2e.liveRuns) } | ConvertTo-Json -Depth 15; return
+            ConvertTo-Json -InputObject @(@{ total_count = @($global:MvQueueE2e.liveRuns).Count; workflow_runs = @($global:MvQueueE2e.liveRuns) }) -Depth 15; return
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/workflows/ci\.yml/runs\?branch=main&event=push&status=success(?:&per_page=(?<pp>[0-9]+))?(?:&page=(?<pg>[0-9]+))?$') {
             $pp = if ($Matches.pp) { [int]$Matches.pp } else { 100 }
@@ -708,10 +726,10 @@ try {
             ConvertTo-Json -InputObject @(@{ total_count = $jobs.Count; jobs = $jobs }) -Depth 20; return
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs/(?<id>[0-9]+)/artifacts\?per_page=100$') {
-            $arts = $null
-            foreach ($k in $global:MvQueueE2e.ciRuns.Keys) { if ($k -clike "$($Matches.id)-*") { $arts = $global:MvQueueE2e.ciRuns[$k].artifacts; break } }
-            if ($null -eq $arts) {
-                foreach ($k in $global:MvQueueE2e.mvRuns.Keys) { if ($k -clike "$($Matches.id)-*") { $arts = $global:MvQueueE2e.mvRuns[$k].artifacts; break } }
+            $arts = [Collections.Generic.List[object]]::new()
+            foreach ($k in $global:MvQueueE2e.ciRuns.Keys) { if ($k -clike "$($Matches.id)-*") { foreach ($a in @($global:MvQueueE2e.ciRuns[$k].artifacts)) { $arts.Add($a) } } }
+            if ($arts.Count -eq 0) {
+                foreach ($k in $global:MvQueueE2e.mvRuns.Keys) { if ($k -clike "$($Matches.id)-*") { foreach ($a in @($global:MvQueueE2e.mvRuns[$k].artifacts)) { $arts.Add($a) } } }
             }
             ConvertTo-Json -InputObject @(@{ artifacts = @($arts) }) -Depth 20; return
         }
@@ -721,8 +739,15 @@ try {
             $r | ConvertTo-Json -Depth 15; return
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs/(?<id>[0-9]+)$') {
-            foreach ($k in $global:MvQueueE2e.ciRuns.Keys) { if ($k -clike "$($Matches.id)-*") { $global:MvQueueE2e.ciRuns[$k].latestRun | ConvertTo-Json -Depth 15; return } }
-            foreach ($k in $global:MvQueueE2e.mvRuns.Keys) { if ($k -clike "$($Matches.id)-*") { $global:MvQueueE2e.mvRuns[$k].latestRun | ConvertTo-Json -Depth 15; return } }
+            $runIdStr = [string]$Matches.id
+            $bestCi = $null; $bestAtt = -1
+            foreach ($k in $global:MvQueueE2e.ciRuns.Keys) {
+                if ($k -cmatch "^$([regex]::Escape($runIdStr))-(?<aNum>[0-9]+)$" -and [int]$Matches.aNum -gt $bestAtt) {
+                    $bestAtt = [int]$Matches.aNum; $bestCi = $global:MvQueueE2e.ciRuns[$k].latestRun
+                }
+            }
+            if ($null -ne $bestCi) { $bestCi | ConvertTo-Json -Depth 15; return }
+            foreach ($k in $global:MvQueueE2e.mvRuns.Keys) { if ($k -clike "$runIdStr-*") { $global:MvQueueE2e.mvRuns[$k].latestRun | ConvertTo-Json -Depth 15; return } }
         }
         throw "Unexpected Slice 3 gh API call: $($args -join ' ')"
     }
@@ -1481,6 +1506,41 @@ try {
             })
             Assert ($blockedConf.Count -eq 1 -and $stAfterConfBlock.mainBacklogDepth -eq 0) `
                 'Confirmed nonpassing CI during queue-drain re-authentication was not terminally blocked.'
+
+            # (11) Regression (PRRT_kwDOVlqEMs6_ekBR): After revC's CI 616/1 was terminally blocked BEFORE any
+            #      higher-tier cohort executed, a newer successful CI attempt 616/2 IS recovered by scheduled Observe
+            #      (while already-blocked 616/1 is skipped AND revD, whose cohort already executed/qualified, is NOT rerun
+            #      even when a newer passing CI run 618/1 exists for revD)!
+            $fGoodC2 = New-QueueCiFixture -Revision $revC -CiRunId 616 -CiAttempt 2
+            $global:MvQueueE2e.ciRuns['616-2'] = $fGoodC2
+            $global:MvQueueE2e.evidenceById[$fGoodC2.selectionArtifactId] = $fGoodC2.selectionDir
+            $fNewD = New-QueueCiFixture -Revision $revD -CiRunId 618 -CiAttempt 1
+            $global:MvQueueE2e.ciRuns['618-1'] = $fNewD
+            $global:MvQueueE2e.evidenceById[$fNewD.selectionArtifactId] = $fNewD.selectionDir
+            $runC2 = $fGoodC2.run.Clone(); $runC2.created_at = $nowIso
+            $runC1Old = $fBadC.run.Clone(); $runC1Old.conclusion = 'success'; $runC1Old.created_at = $nowIso
+            $runDNew = $fNewD.run.Clone(); $runDNew.created_at = $nowIso
+            $global:MvQueueE2e.mainCiRuns = @($runDNew, $runC2, $runC1Old)
+            $global:MvQueueE2e.dispatches.Clear()
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent schedule -ControllerRevision $revD `
+                -ValidationRunId 3205 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-obs-recover-newer-attempt') `
+                -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteMiss `
+                -DownloadArtifact $q3DownloadById -DispatchNext -DispatchWorkflow $q3Dispatch
+            $global:MvQueueE2e.mainCiRuns = @()
+            $hAfterRetryRec = Open-QueueHistory 's5-after-retry-rec' $remoteMiss
+            $stAfterRetryRec = Get-MainValidationQueueState -History $hAfterRetryRec
+            $enqC2 = @($hAfterRetryRec.records | Where-Object {
+                $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-enqueue' -and
+                $_.entryKind -ceq 'main-push' -and $_.revision -ceq $revC -and $_.ciRunId -ceq '616' -and $_.ciRunAttempt -ceq '2'
+            })
+            $enqDNew = @($hAfterRetryRec.records | Where-Object {
+                $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-enqueue' -and
+                $_.entryKind -ceq 'main-push' -and $_.revision -ceq $revD -and $_.ciRunId -ceq '618'
+            })
+            Assert ($enqC2.Count -eq 1 -and $enqDNew.Count -eq 0 -and
+                $stAfterRetryRec.mainBacklogDepth -eq 1 -and $stAfterRetryRec.nextEntry.entryId -ceq "$revC-616-2" -and
+                $global:MvQueueE2e.dispatches.Count -eq 1 -and $global:MvQueueE2e.dispatches[0].inputs.mode -ceq 'queue-drain') `
+                "Scheduled Observe failed to recover newer successful CI attempt 616/2 after pre-cohort blocked 616/1, or erroneously re-enqueued already-executed revD (enqC2=$($enqC2.Count), enqDNew=$($enqDNew.Count))."
         } finally {
             $global:MvQueueE2e.mainCiRuns = @()
             $null = $global:MvQueueE2e.Remove('mainCiPagesRequested')

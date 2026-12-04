@@ -795,15 +795,26 @@ function Get-LiveDiagnosticMainValidationRun {
         [string]$Repository = $FilesystemHealthRepository,
         [scriptblock]$ReadApi
     )
-    # Query repository-wide in-progress runs (not /workflows/main-validation.yml/runs, which 404s before
-    # main-validation.yml reaches main and misses ci.yml manual diagnostic bridges).
+    # Query repository-wide in-progress runs across ALL pages (not /workflows/main-validation.yml/runs,
+    # which 404s before main-validation.yml reaches main and misses ci.yml manual diagnostic bridges),
+    # failing closed if enumeration fails or returns malformed pages.
     $runsEndpoint = "repos/$Repository/actions/runs?status=in_progress&per_page=100"
-    $response = if ($ReadApi) {
-        & $ReadApi $runsEndpoint $false
+    $runPagesRaw = if ($ReadApi) {
+        & $ReadApi $runsEndpoint $true
     } else {
-        Invoke-HealthApi 'actions/runs?status=in_progress&per_page=100'
+        Invoke-HealthApi 'actions/runs?status=in_progress&per_page=100' @('--paginate', '--slurp')
     }
-    $runs = if ($response -and $response.Contains('workflow_runs')) { @($response.workflow_runs) } else { @() }
+    if ($null -eq $runPagesRaw) {
+        throw 'Unable to enumerate in-progress workflow runs to verify single-active-cohort exclusivity.'
+    }
+    $runPages = if ($runPagesRaw -is [Collections.IDictionary]) { @($runPagesRaw) } else { @($runPagesRaw) }
+    $runs = [Collections.Generic.List[object]]::new()
+    foreach ($page in $runPages) {
+        if ($page -isnot [Collections.IDictionary] -or !$page.Contains('workflow_runs') -or $null -eq $page.workflow_runs) {
+            throw 'Malformed in-progress workflow runs response while verifying single-active-cohort exclusivity.'
+        }
+        foreach ($r in @($page.workflow_runs)) { $runs.Add($r) }
+    }
     $cohortJobPattern = '(^| / )(Higher-tier graph correctness|Non-UI cohort sample \([1-9][0-9]*\)|Rich cohort (prefix|tail|union) \([1-9][0-9]*\)|decision-diagnostic|qualify-diagnostic|Main validation diagnostic qualification)$'
     foreach ($run in $runs) {
         if (!$run -or !$run.Contains('id') -or ($CurrentRunId -gt 0 -and [long]$run.id -eq $CurrentRunId)) { continue }
