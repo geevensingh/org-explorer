@@ -5,6 +5,33 @@ internal static class ControlReadiness
     internal static bool IsApplicationWindow(Func<string, bool> containsControl, bool allowOpening = false) =>
         containsControl("OpenSettings") || allowOpening && containsControl("WorkspaceOpening");
 
+    internal sealed record WindowMaximizeObservation<TPattern>(
+        TPattern Pattern,
+        bool ReadyForUserInteraction,
+        bool CanMaximize,
+        bool IsModal,
+        bool VisualStateMaximized,
+        bool NativeMaximized) where TPattern : class;
+
+    internal static void AwaitMaximizedWindow<TPattern>(
+        Func<WindowMaximizeObservation<TPattern>?> observe,
+        Action<TPattern> maximize,
+        Action<Func<bool>> awaitState) where TPattern : class
+    {
+        var requested = false;
+        awaitState(() =>
+        {
+            var state = observe();
+            if (state is null) return false;
+            if (state.VisualStateMaximized && state.NativeMaximized) return true;
+            if (requested || !state.ReadyForUserInteraction || !state.CanMaximize || state.IsModal) return false;
+            requested = true;
+            maximize(state.Pattern);
+            var after = observe();
+            return after is not null && after.VisualStateMaximized && after.NativeMaximized;
+        });
+    }
+
     internal sealed record ImportApplication(bool ApplyEnabled, bool PreviewEnabled);
 
     internal static void AwaitAppliedImport(Func<ImportApplication> observe, Func<bool> durableChange,

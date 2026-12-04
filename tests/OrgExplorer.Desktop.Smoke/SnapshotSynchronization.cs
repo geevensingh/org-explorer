@@ -288,6 +288,7 @@ internal static partial class Program
         var normalContinuation = continuation;
         var normalProcessId = window.Current.ProcessId;
         var originalBounds = window.Current.BoundingRectangle;
+        var originalState = DescribeWindowState(window);
         if (((ValuePattern)Find(window, "SearchQuery").GetCurrentPattern(ValuePattern.Pattern)).Current.Value.Length != 0)
             throw new InvalidOperationException("The forced-adoption relaunch requires the existing clean empty-query setup; no query is cleared.");
         using (var editing = OpenSmokeWorkspace(source))
@@ -308,11 +309,17 @@ internal static partial class Program
         SetSettingsVisible(window, true);
         Await(() => Find(window, "OpenWorkspace").Current.IsEnabled && Activity(window) == "Ready");
         SetSettingsVisible(window, false);
-        if (ReadSmokeWorkspacePreferences().GetLastView(target) != remembered ||
-            ((ValuePattern)Find(window, "SearchQuery").GetCurrentPattern(ValuePattern.Pattern)).Current.Value.Length != 0 ||
-            Math.Abs(window.Current.BoundingRectangle.Width - originalBounds.Width) > 1 ||
-            Math.Abs(window.Current.BoundingRectangle.Height - originalBounds.Height) > 1)
-            throw new InvalidOperationException("The controlled WPF host did not preserve the independently recorded clean view/query/size.");
+        var currentLastView = ReadSmokeWorkspacePreferences().GetLastView(target);
+        var currentQuery = ((ValuePattern)Find(window, "SearchQuery").GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
+        var currentBounds = window.Current.BoundingRectangle;
+        if (currentLastView != remembered || currentQuery.Length != 0 ||
+            Math.Abs(currentBounds.Width - originalBounds.Width) > 1 ||
+            Math.Abs(currentBounds.Height - originalBounds.Height) > 1)
+            throw new InvalidOperationException(
+                "The controlled WPF host did not preserve the independently recorded clean view/query/size. " +
+                $"expectedLastView={remembered}; actualLastView={currentLastView}; query='{currentQuery}'; " +
+                $"originalBounds={originalBounds} ({originalState}); " +
+                $"currentBounds={currentBounds} ({DescribeWindowState(window)}).");
         using (var before = OpenSmokeWorkspace(target))
         {
             if (before.Synchronization.LocalRevision != normalContinuation ||
