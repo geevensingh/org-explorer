@@ -1,3 +1,5 @@
+using System.IO;
+
 namespace OrgExplorer.Desktop.Smoke;
 
 internal static class ControlReadiness
@@ -155,6 +157,67 @@ internal static class ControlReadiness
             if (!collapsed)
                 throw new InvalidOperationException($"{section} must not precede everyday Person writing.");
         }
+    }
+
+    internal sealed record PendingScaleOpening(
+        string ActivityBefore,
+        string ActivityAfter,
+        bool OpeningVisible,
+        string? OpeningLocation,
+        string? OpeningStep,
+        bool DetailsVisible,
+        bool DetailsEnabled,
+        bool DetailsExpanded,
+        bool DiagnosticsVisible,
+        string? DiagnosticsText,
+        bool ExcludedChromeAvailable);
+
+    internal static void AwaitPendingScaleOpening(
+        Func<PendingScaleOpening> observe,
+        Action expandDetails,
+        string expectedLocation,
+        Action<Func<bool>> awaitState)
+    {
+        var location = Path.TrimEndingDirectorySeparator(Path.GetFullPath(expectedLocation));
+        var openingObserved = false;
+        var detailsExpanded = false;
+        awaitState(() =>
+        {
+            var state = observe();
+            var openingBefore = state.ActivityBefore.Contains("Opening", StringComparison.Ordinal);
+            var openingAfter = state.ActivityAfter.Contains("Opening", StringComparison.Ordinal);
+            if (!openingAfter)
+            {
+                if (openingObserved || openingBefore)
+                    throw new InvalidOperationException(
+                        "Opening details were not responsive while the real scale open was pending.");
+                return false;
+            }
+            openingObserved = true;
+            if (!openingBefore) return false;
+            if (state.ExcludedChromeAvailable)
+                throw new InvalidOperationException(
+                    "Explorer or Settings controls remained available while the real scale open was pending.");
+            if (!state.OpeningVisible ||
+                state.OpeningLocation is null ||
+                !string.Equals(Path.TrimEndingDirectorySeparator(state.OpeningLocation), location, StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(state.OpeningStep))
+                return false;
+            if (!detailsExpanded)
+            {
+                if (!state.DetailsVisible || !state.DetailsEnabled) return false;
+                if (state.DetailsExpanded)
+                    throw new InvalidOperationException("Opening details must start collapsed before native expansion.");
+                expandDetails();
+                detailsExpanded = true;
+                return false;
+            }
+            return state.DetailsExpanded &&
+                state.DiagnosticsVisible &&
+                state.DiagnosticsText is { } diagnostics &&
+                diagnostics.Contains($"Workspace: {location}", StringComparison.OrdinalIgnoreCase) &&
+                diagnostics.Contains("Outcome: Opening", StringComparison.Ordinal);
+        });
     }
 
     internal static TPattern AwaitPattern<TControl, TPattern>(Func<TControl> find, Func<TControl, bool> isEnabled,

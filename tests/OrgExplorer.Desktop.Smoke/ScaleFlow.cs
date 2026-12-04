@@ -23,15 +23,69 @@ internal static partial class Program
             ScaleFixture.Measure("UI-load", () =>
             {
                 PickWorkspaceFolder(window, fixture.Workspace);
-                // Settings must work while actual filesystem work is outstanding, not after a blocked dispatcher returns.
-                Await(() => Activity(window).Contains("Opening"));
-                SetSettingsVisible(window, true);
-                Await(() => !Find(window, "SettingsTitle").Current.IsOffscreen &&
-                    !Find(window, "WorkspacePath").Current.IsOffscreen);
-                if (!Activity(window).Contains("Opening"))
-                    throw new InvalidOperationException("Settings was not responsive while the real scale open was pending.");
-                AwaitScale(() => Activity(window) == "Ready");
-                SetSettingsVisible(window, false);
+                // Opening workspace details must respond while actual filesystem work is outstanding,
+                // while Explorer and Settings chrome remain excluded until the Workspace is ready.
+                ExpandCollapsePattern? openingDetails = null;
+                ControlReadiness.AwaitPendingScaleOpening(
+                    () =>
+                    {
+                        var activityBefore = Activity(window);
+                        ControlObservation state;
+                        using (HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery))
+                        {
+                            var request = new CacheRequest { TreeScope = TreeScope.Element };
+                            request.Add(ExpandCollapsePattern.Pattern);
+                            request.Add(ExpandCollapsePattern.ExpandCollapseStateProperty);
+                            request.Add(ValuePattern.ValueProperty);
+                            state = ControlObservation.Capture(window, request,
+                                "WorkspaceOpening", "OpeningLocation", "OpeningStep",
+                                "OpeningDetails", "OpeningDiagnostics",
+                                "SearchQuery", "OpenSettings", "OpenWorkspace", "SettingsTitle", "WorkspacePath");
+                        }
+                        var activityAfter = Activity(window);
+                        openingDetails = state.Contains("OpeningDetails") &&
+                            state["OpeningDetails"].TryGetCachedPattern(ExpandCollapsePattern.Pattern, out var pattern)
+                                ? (ExpandCollapsePattern)pattern : null;
+                        var detailsExpanded = state.Contains("OpeningDetails") &&
+                            Equals(state["OpeningDetails"].GetCachedPropertyValue(
+                                ExpandCollapsePattern.ExpandCollapseStateProperty, true), ExpandCollapseState.Expanded);
+                        var diagnosticsText = state.Contains("OpeningDiagnostics")
+                            ? state["OpeningDiagnostics"].GetCachedPropertyValue(ValuePattern.ValueProperty, true) as string
+                            : null;
+                        var excludedChromeAvailable = new[]
+                            { "SearchQuery", "OpenSettings", "OpenWorkspace", "SettingsTitle", "WorkspacePath" }
+                            .Any(id => state.Contains(id) && (!state[id].Cached.IsOffscreen || state[id].Cached.IsEnabled));
+                        return new ControlReadiness.PendingScaleOpening(
+                            activityBefore,
+                            activityAfter,
+                            state.IsVisible("WorkspaceOpening"),
+                            state.IsVisible("OpeningLocation") ? state["OpeningLocation"].Cached.Name : null,
+                            state.IsVisible("OpeningStep") ? state["OpeningStep"].Cached.Name : null,
+                            state.IsVisible("OpeningDetails"),
+                            state.Contains("OpeningDetails") && state["OpeningDetails"].Cached.IsEnabled &&
+                                openingDetails is not null,
+                            detailsExpanded,
+                            state.IsVisible("OpeningDiagnostics"),
+                            diagnosticsText,
+                            excludedChromeAvailable);
+                    },
+                    () =>
+                    {
+                        var details = openingDetails
+                            ?? throw new InvalidOperationException("Missing actual UI control: OpeningDetails");
+                        using var invoked = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
+                        details.Expand();
+                    },
+                    fixture.Workspace,
+                    Await);
+                AwaitScale(() =>
+                {
+                    if (Activity(window) != "Ready") return false;
+                    using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery);
+                    var ready = ControlObservation.Capture(window, "WorkspaceOpening", "SettingsTitle", "People");
+                    return !ready.IsVisible("WorkspaceOpening") && !ready.IsVisible("SettingsTitle") &&
+                        ready.IsVisible("People");
+                });
             });
             ScaleFixture.Measure("UI-tree", () =>
             {
