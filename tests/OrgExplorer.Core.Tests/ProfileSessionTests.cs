@@ -6,10 +6,10 @@ namespace OrgExplorer.Core.Tests;
 public sealed class ProfileSessionTests
 {
     [Theory]
-    [InlineData("root@example.com", "Employee")]
-    [InlineData("V-root@example.com", "Vendor")]
+    [InlineData("root@example.com", "Employee", true)]
+    [InlineData("V-root@example.com", "Vendor", false)]
     public void Reporting_summary_counts_all_twelve_descendants_through_Vendor_managers_but_not_the_root(
-        string root, string category)
+        string root, string category, bool isDefault)
     {
         using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateInMemory());
         Assert.True(app.OpenWorkspace("fictitious-reporting"));
@@ -31,6 +31,7 @@ public sealed class ProfileSessionTests
         Assert.True(app.NavigatePerson(root));
         var profile = app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!;
         Assert.Equal(category, profile.Category.DisplayName);
+        Assert.Equal(isDefault, profile.Category.IsDefault);
         Assert.Equal(3, profile.ImportedReports.Count);
         AssertReporting(app, root, 12, 9, 3);
         AssertReporting(app, "v-one@example.com", 5, 4, 1);
@@ -45,8 +46,8 @@ public sealed class ProfileSessionTests
     {
         var summary = Assert.IsType<ReportingSummary>(app.GetRelationships(email)!.ReportingSummary);
         Assert.Equal(total, summary.Total);
-        Assert.Equal(new[] { ("employee", "Employees", employees), ("vendor", "Vendors", vendors) },
-            summary.Categories.Select(count => (count.Category.Id, count.Category.PluralDisplayName, count.Count)));
+        Assert.Equal(new[] { ("employee", "Employees", true, employees), ("vendor", "Vendors", false, vendors) },
+            summary.Categories.Select(count => (count.Category.Id, count.Category.PluralDisplayName, count.Category.IsDefault, count.Count)));
         Assert.Equal(total, summary.Categories.Sum(count => count.Count));
     }
 
@@ -113,6 +114,7 @@ public sealed class ProfileSessionTests
         Assert.Null(app.GetRelationships(other)!.ReportingSummary);
         Assert.Null(app.GetRelationships(owner)!.ReportingSummary);
         Assert.Equal("Employee", app.GetRelationships(owner)!.Category.DisplayName);
+        Assert.True(app.GetRelationships(owner)!.Category.IsDefault);
         Assert.False(app.EditPersonArchived("alice@example.com", false));
         Assert.Null(app.GetRelationships(other)!.ReportingSummary);
         Assert.True(app.EditPersonArchived(owner, false), app.Status);
@@ -155,14 +157,14 @@ public sealed class ProfileSessionTests
     }
 
     [Theory]
-    [InlineData("v-jane@example.com", "vendor", "Vendor")]
-    [InlineData("V-jane@example.com", "vendor", "Vendor")]
-    [InlineData("jane@example.com", "employee", "Employee")]
-    [InlineData("jane.v-smith@example.com", "employee", "Employee")]
-    [InlineData("t-jane@example.com", "employee", "Employee")]
-    [InlineData("a-jane@example.com", "employee", "Employee")]
+    [InlineData("v-jane@example.com", "vendor", "Vendor", false)]
+    [InlineData("V-jane@example.com", "vendor", "Vendor", false)]
+    [InlineData("jane@example.com", "employee", "Employee", true)]
+    [InlineData("jane.v-smith@example.com", "employee", "Employee", true)]
+    [InlineData("t-jane@example.com", "employee", "Employee", true)]
+    [InlineData("a-jane@example.com", "employee", "Employee", true)]
     public void Profile_category_comes_from_email_identity_not_names_titles_or_the_managers_category(
-        string email, string categoryId, string label)
+        string email, string categoryId, string label, bool isDefault)
     {
         var workflow = ApplicationWorkflow.CreateInMemory();
         using var app = new WorkspaceViewModel(workflow);
@@ -178,9 +180,13 @@ public sealed class ProfileSessionTests
         Assert.Equal(email, profile.Person.Email);
         Assert.Equal(categoryId, profile.Category.Id);
         Assert.Equal(label, profile.Category.DisplayName);
+        Assert.Equal(isDefault, profile.Category.IsDefault);
         Assert.Equal(profile.Category, workflow.GetRelationships(email)!.Category);
+        Assert.Equal(isDefault, workflow.GetRelationships(email)!.Category.IsDefault);
         Assert.Empty(profile.ImportedReports);
-        Assert.Equal("vendor", app.GetRelationships(profile.Manager!.Email)!.Category.Id);
+        var managerCategory = app.GetRelationships(profile.Manager!.Email)!.Category;
+        Assert.Equal("vendor", managerCategory.Id);
+        Assert.False(managerCategory.IsDefault);
         Assert.Null(app.GetRelationships("missing@example.com"));
     }
 

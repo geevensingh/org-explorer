@@ -174,13 +174,14 @@ internal static partial class Program
             ReturnToPeople(window);
             AssertSelectedPeopleRow(window, "morgan@example.com", "z-context@example.com");
             OpenPerson(window, "morgan@example.com");
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertReportingStructure(window, null);
             SelectTreePerson(window, "V-reference@example.com");
             AssertPersonCategory(window, "Vendor");
+            AssertProfileHeadingTabOrder(window, expectCategoryBadge: true);
             AssertReportingStructure(window, "1 vendor");
             NavigateToManager(window, "morgan@example.com");
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertReportingStructure(window, "3 total, 1 employee, 2 vendors");
             SelectTreePerson(window, "avery@example.com");
             AssertPhotoVisible(window);
@@ -190,6 +191,7 @@ internal static partial class Program
             AssertProfileValue(window, "OfficeNumber", "007B");
             if (Find(window, "OfficeNumberValue").Current.ControlType != ControlType.Text)
                 throw new InvalidOperationException("View mode did not expose a readable profile value.");
+            AssertProfileHeadingTabOrder(window, expectCategoryBadge: false);
             Find(window, "JobTitleValue").SetFocus();
             PressCopyKey(0x09);
             Await(() => Find(window, "Email").Current.HasKeyboardFocus);
@@ -306,7 +308,7 @@ internal static partial class Program
             PressCopyKey(0x0D);
             Await(() => Status(window) == "Saved locally.");
             Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
-            AssertPersonCategory(window, "Employee");
+            AssertPersonCategory(window, null);
             AssertPreferredNameReading(window, "Ave", "Edit");
             Click(window, "EditPreferredName");
             entry = PreferredNameEntry(window);
@@ -493,25 +495,122 @@ internal static partial class Program
         }
     }
 
-    private static void AssertPersonCategory(AutomationElement window, string expected)
+    private static void AssertProfileHeadingTabOrder(AutomationElement window, bool expectCategoryBadge)
     {
-        var controls = ControlReadiness.AwaitControl(
-            () => ControlObservation.Capture(window, "PersonCategoryLabel", "ProfileHeading", "Photo", "ProfileScroll"),
-            observed => observed.IsVisible("PersonCategoryLabel") &&
-                observed["PersonCategoryLabel"].Cached.Name == $"Person category: {expected}", Await);
-        var current = controls["PersonCategoryLabel"].Cached;
-        var badge = current.BoundingRectangle;
-        var heading = controls.Bounds("ProfileHeading");
-        var photo = controls.Bounds("Photo");
+        Await(() => Find(window, "EditPreferredName").Current.IsEnabled);
+        Find(window, "ProfileHeading").SetFocus();
+        AwaitFocus(window, "ProfileHeading", "ProfileHeading must accept keyboard focus before heading Tab traversal.");
+        PressCopyKey(0x09);
+        if (expectCategoryBadge)
+        {
+            AwaitFocus(window, "PersonCategoryLabel", "Tab from ProfileHeading on a non-default category must land on PersonCategoryLabel.");
+            PressCopyKey(0x09);
+        }
+        AwaitFocus(window, "EditPreferredName",
+            expectCategoryBadge
+                ? "Tab from PersonCategoryLabel must land on EditPreferredName."
+                : "Tab from ProfileHeading on a default Employee must skip any category badge and land directly on EditPreferredName.");
+    }
+
+    private static void AwaitFocus(AutomationElement window, string expectedAutomationId, string expectation)
+    {
+        try { Await(() => Find(window, expectedAutomationId).Current.HasKeyboardFocus); }
+        catch (TimeoutException error)
+        {
+            var focused = AutomationElement.FocusedElement?.Current;
+            throw new InvalidOperationException(
+                $"{expectation} Actual focused control: id='{focused?.AutomationId}', name='{focused?.Name}', " +
+                $"type={focused?.ControlType.ProgrammaticName}.", error);
+        }
+    }
+
+    private static void AssertPersonCategory(AutomationElement window, string? expected)
+    {
         var scale = DpiScale(window);
-        if (current.ControlType != ControlType.Text || !current.IsKeyboardFocusable ||
-            !current.HelpText.Contains("classification", StringComparison.Ordinal) ||
-            !current.HelpText.Contains("not verified", StringComparison.Ordinal) ||
-            badge.IsEmpty || badge.Width <= 0 || badge.Left < heading.Right - scale ||
-            badge.Top < heading.Top - scale || badge.Bottom > heading.Bottom + scale ||
-            badge.Right > controls.Bounds("ProfileScroll").Right + scale ||
-            badge.Bottom > photo.Bottom + scale)
-            throw new InvalidOperationException($"The read-only {expected} badge must be accessible and readable beside the name within anchored identity: badge={badge}, heading={heading}, photo={photo}.");
+        if (expected is null)
+        {
+            ControlObservation? last = null;
+            bool Settled(ControlObservation current)
+            {
+                last = current;
+                if (!current.IsVisible("Email") || string.IsNullOrEmpty(current["Email"].Cached.Name) ||
+                    !current.IsVisible("ProfileHeading") || !current.IsVisible("Photo") ||
+                    current.Contains("PersonCategoryLabel")) return false;
+                var heading = current.Bounds("ProfileHeading");
+                var photo = current.Bounds("Photo");
+                if (heading.IsEmpty || photo.IsEmpty || heading.Bottom > photo.Bottom + scale) return false;
+                if (!current.IsVisible("EditPreferredName")) return true;
+                var editBounds = current.Bounds("EditPreferredName");
+                return !editBounds.IsEmpty && editBounds.Left - heading.Right <= 4 * scale;
+            }
+            try
+            {
+                ControlReadiness.AwaitControl(
+                    () => ControlObservation.Capture(window, "PersonCategoryLabel", "ProfileHeading", "EditPreferredName", "Photo", "ProfileScroll", "Email"),
+                    Settled, Await);
+                return;
+            }
+            catch (TimeoutException error)
+            {
+                var email = last is not null && last.Contains("Email") ? last["Email"].Cached.Name : "";
+                if (last is not null && last.Contains("PersonCategoryLabel"))
+                {
+                    var stale = last["PersonCategoryLabel"].Cached;
+                    throw new InvalidOperationException(
+                        $"Default Employee profiles must omit the Person category badge from UI Automation: " +
+                        $"email='{email}', name='{stale.Name}', offscreen={stale.IsOffscreen}, " +
+                        $"focusable={stale.IsKeyboardFocusable}, bounds={stale.BoundingRectangle}.", error);
+                }
+                var absentHeading = last is not null && last.Contains("ProfileHeading") ? last.Bounds("ProfileHeading") : Rect.Empty;
+                var absentPhoto = last is not null && last.Contains("Photo") ? last.Bounds("Photo") : Rect.Empty;
+                var editBounds = last is not null && last.Contains("EditPreferredName") ? last.Bounds("EditPreferredName") : Rect.Empty;
+                throw new InvalidOperationException(
+                    $"Omitted Employee badge must not reserve horizontal space or expand anchored identity: " +
+                    $"email='{email}', heading={absentHeading}, editPreferredName={editBounds}, photo={absentPhoto}.", error);
+            }
+        }
+        ControlObservation? lastExpected = null;
+        bool ExpectedSettled(ControlObservation observed)
+        {
+            lastExpected = observed;
+            if (!observed.IsVisible("PersonCategoryLabel") || !observed.IsVisible("ProfileHeading") ||
+                !observed.IsVisible("Photo") || !observed.IsVisible("ProfileScroll")) return false;
+            var current = observed["PersonCategoryLabel"].Cached;
+            if (current.Name != $"Person category: {expected}" ||
+                current.ControlType != ControlType.Text || !current.IsKeyboardFocusable ||
+                !current.HelpText.Contains("classification", StringComparison.Ordinal) ||
+                !current.HelpText.Contains("not verified", StringComparison.Ordinal)) return false;
+            var badge = current.BoundingRectangle;
+            var heading = observed.Bounds("ProfileHeading");
+            var photo = observed.Bounds("Photo");
+            var scroll = observed.Bounds("ProfileScroll");
+            return !badge.IsEmpty && badge.Width > 0 && !heading.IsEmpty && !photo.IsEmpty && !scroll.IsEmpty &&
+                badge.Left >= heading.Right - scale &&
+                badge.Top >= heading.Top - scale && badge.Bottom <= heading.Bottom + scale &&
+                badge.Right <= scroll.Right + scale &&
+                badge.Bottom <= photo.Bottom + scale;
+        }
+        try
+        {
+            ControlReadiness.AwaitControl(
+                () => ControlObservation.Capture(window, "PersonCategoryLabel", "ProfileHeading", "Photo", "ProfileScroll", "Email"),
+                ExpectedSettled, Await);
+        }
+        catch (TimeoutException error)
+        {
+            var email = lastExpected is not null && lastExpected.Contains("Email") ? lastExpected["Email"].Cached.Name : "";
+            var actualName = lastExpected is not null && lastExpected.Contains("PersonCategoryLabel")
+                ? lastExpected["PersonCategoryLabel"].Cached.Name : "<absent>";
+            var badge = lastExpected is not null && lastExpected.Contains("PersonCategoryLabel")
+                ? lastExpected["PersonCategoryLabel"].Cached.BoundingRectangle : Rect.Empty;
+            var heading = lastExpected is not null && lastExpected.Contains("ProfileHeading")
+                ? lastExpected.Bounds("ProfileHeading") : Rect.Empty;
+            var photo = lastExpected is not null && lastExpected.Contains("Photo")
+                ? lastExpected.Bounds("Photo") : Rect.Empty;
+            throw new InvalidOperationException(
+                $"The read-only {expected} badge must be accessible and readable beside the name within anchored identity: " +
+                $"email='{email}', actualName='{actualName}', badge={badge}, heading={heading}, photo={photo}.", error);
+        }
     }
 
     private static void AssertOwnedTeamNameEditing(AutomationElement window, string workspace)
