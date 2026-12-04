@@ -327,6 +327,73 @@ rm -- "`$PWD/hooks/pre-receive"
         Set-Location -LiteralPath $previousDirectory
         foreach ($name in $previousEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name]) }
     }
+
+    # Regression: Publish-HealthRecords must validate only new records in $Records and never
+    # re-validate already-loaded $History.records (including across retries and synthetic handles),
+    # while still rejecting duplicate paths and forged new writes.
+    . "$root\eng\FilesystemHealth.ps1"
+    $publishRemote = Join-Path $fixture 'publish-no-revalidate.git'
+    git init --bare --quiet $publishRemote
+    $validateCounts = @{}
+    $customTypes = @{
+        'test-entry' = @{
+            PathPattern = '^test-entries/[1-9][0-9]*\.json$'
+            GetPath = { param($record) "test-entries/$($record.id).json" }
+            Validate = {
+                param($record, $path)
+                if (!$validateCounts.ContainsKey($path)) { $validateCounts[$path] = 0 }
+                $validateCounts[$path]++
+                if ($record.Contains('forged') -and $record.forged) { throw 'Forged test entry rejected.' }
+            }
+        }
+    }
+    $pubHistory = Open-HealthHistory (Join-Path $fixture 'pub-h1.git') $publishRemote -AllowLocalFixture -RecordTypes $customTypes
+    Assert ($pubHistory.Contains('paths') -and $pubHistory.paths.Count -eq 0) 'Open-HealthHistory did not initialize validated paths.'
+    $rec1 = @{ recordType = 'test-entry'; id = '1'; authority = 'trusted-main-push' }
+    $rec2 = @{ recordType = 'test-entry'; id = '2'; authority = 'trusted-main-push' }
+    $null = Publish-HealthRecords $pubHistory @($rec1)
+    Assert ($validateCounts['test-entries/1.json'] -eq 1 -and $pubHistory.paths.Contains('test-entries/1.json')) `
+        'First publication did not validate the new record or track its path.'
+    $null = Publish-HealthRecords $pubHistory @($rec2)
+    Assert ($validateCounts['test-entries/1.json'] -eq 1 -and $validateCounts['test-entries/2.json'] -eq 1 -and
+        $pubHistory.paths.Count -eq 2) 'Publish-HealthRecords re-validated already-loaded historical records.'
+    Rejects { $null = Publish-HealthRecords $pubHistory @($rec1) } 'Publish-HealthRecords allowed overwriting an already-recorded path.'
+    Assert ($validateCounts['test-entries/2.json'] -eq 1) 'Duplicate-path rejection re-validated unrelated historical records.'
+    $forgedRec = @{ recordType = 'test-entry'; id = '3'; authority = 'trusted-main-push'; forged = $true }
+    Rejects { $null = Publish-HealthRecords $pubHistory @($forgedRec) } 'Publish-HealthRecords accepted a forged new record.'
+    Assert ($validateCounts['test-entries/1.json'] -eq 2 -and $validateCounts['test-entries/2.json'] -eq 1 -and
+        $validateCounts['test-entries/3.json'] -eq 1) 'Forged-record rejection re-validated existing history or skipped new-record validation.'
+    # Push-conflict retry: another writer advances remote with entry 3; publishing entry 4 from stale handle
+    # re-opens history once (validating 1, 2, 3 once each) without re-validating during the retry collision check.
+    $concurrentHistory = Open-HealthHistory (Join-Path $fixture 'pub-h2.git') $publishRemote -AllowLocalFixture -RecordTypes $customTypes
+    $rec3 = @{ recordType = 'test-entry'; id = '3'; authority = 'trusted-main-push' }
+    $null = Publish-HealthRecords $concurrentHistory @($rec3)
+    $count1BeforeRetry = $validateCounts['test-entries/1.json']
+    $count2BeforeRetry = $validateCounts['test-entries/2.json']
+    $count3BeforeRetry = $validateCounts['test-entries/3.json']
+    $rec4 = @{ recordType = 'test-entry'; id = '4'; authority = 'trusted-main-push' }
+    $null = Publish-HealthRecords $pubHistory @($rec4)
+    Assert ($validateCounts['test-entries/1.json'] -eq ($count1BeforeRetry + 1) -and
+        $validateCounts['test-entries/2.json'] -eq ($count2BeforeRetry + 1) -and
+        $validateCounts['test-entries/3.json'] -eq ($count3BeforeRetry + 1) -and
+        $validateCounts['test-entries/4.json'] -eq 1 -and
+        $pubHistory.paths.Count -eq 4 -and $pubHistory.paths.Contains('test-entries/3.json') -and
+        $pubHistory.paths.Contains('test-entries/4.json')) `
+        'Push-conflict retry re-validated historical records beyond the single Open-HealthHistory reload.'
+    # Synthetic $History without a paths HashSet still detects duplicates via path-only lookup without re-validating.
+    $syntheticHistory = @{
+        directory = $pubHistory.directory; tip = $pubHistory.tip; records = @($pubHistory.records)
+        remote = $pubHistory.remote; localFixture = $true; recordTypes = $customTypes; observationWriterAuthorized = $false
+    }
+    $count2BeforeSynthetic = $validateCounts['test-entries/2.json']
+    $count3BeforeSynthetic = $validateCounts['test-entries/3.json']
+    $count4BeforeSynthetic = $validateCounts['test-entries/4.json']
+    Rejects { $null = Publish-HealthRecords $syntheticHistory @($rec1) } 'Synthetic history without paths allowed duplicate overwrite.'
+    Assert ($validateCounts['test-entries/2.json'] -eq $count2BeforeSynthetic -and
+        $validateCounts['test-entries/3.json'] -eq $count3BeforeSynthetic -and
+        $validateCounts['test-entries/4.json'] -eq $count4BeforeSynthetic) `
+        'Synthetic history duplicate check re-validated existing records instead of using path-only lookup.'
+
     Write-Host "PASS: $checks filesystem result-to-history-to-summary assertions."
 } finally {
     Remove-Variable -Name FilesystemHealthFixture -Scope Global

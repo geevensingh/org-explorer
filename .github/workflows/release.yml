@@ -73,6 +73,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
           persist-credentials: false
           path: controller
       - uses: actions/checkout@v4

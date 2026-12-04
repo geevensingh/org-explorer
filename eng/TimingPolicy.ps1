@@ -14,15 +14,58 @@ function Get-SourcePolicyText {
         [string]$Repository = 'geevensingh/org-explorer'
     )
     if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Source policy requires an exact authenticated revision.' }
+    $readContextVar = Get-Variable -Name HealthHistoryReadContext -Scope Script -ErrorAction SilentlyContinue
+    $readContext = if ($null -ne $readContextVar) { $readContextVar.Value } else { $null }
     if ($ReadApi) {
-        $tree = & $ReadApi "repos/$Repository/git/trees/$Revision`?recursive=1" $false
-        if ($tree.truncated) { throw 'Truncated source tree cannot establish source policy.' }
+        if ($null -ne $readContext -and $readContext.useLocalGit -and $Repository -ceq 'geevensingh/org-explorer') {
+            $localDir = if ($GitDirectory) { $GitDirectory } else { $SourceDirectory }
+            $commitKey = "$localDir|$Revision"
+            $pathKey = "$commitKey|$Path"
+            if ($readContext.localPolicyText.ContainsKey($pathKey)) {
+                return $readContext.localPolicyText[$pathKey]
+            }
+            if (!$readContext.localCommitMissing.ContainsKey($commitKey)) {
+                [string[]]$localGitArgs = if ($GitDirectory) { @("--git-dir=$GitDirectory") } else { @('-C', $SourceDirectory) }
+                $entry = @(git @localGitArgs ls-tree "${Revision}^{commit}" -- $Path 2>$null)
+                if ($LASTEXITCODE -eq 0) {
+                    if (!$entry.Count) {
+                        $readContext.localPolicyText[$pathKey] = $null
+                        return $null
+                    }
+                    if ($entry.Count -ne 1 -or $entry[0] -cnotmatch '^100(644|755) blob [0-9a-f]{40}\t') {
+                        throw 'Invalid source policy entry.'
+                    }
+                    $text = git @localGitArgs show "${Revision}:$Path" 2>$null
+                    if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy cannot be read.' }
+                    $joined = ($text -join "`n")
+                    $readContext.localPolicyText[$pathKey] = $joined
+                    return $joined
+                }
+                $readContext.localCommitMissing[$commitKey] = $true
+                $global:LASTEXITCODE = 0
+            }
+        }
+        $treeKey = "$Repository|$Revision"
+        $tree = if ($null -ne $readContext -and $readContext.trees.ContainsKey($treeKey)) {
+            $readContext.trees[$treeKey]
+        } else {
+            $fetchedTree = & $ReadApi "repos/$Repository/git/trees/$Revision`?recursive=1" $false
+            if ($fetchedTree.truncated) { throw 'Truncated source tree cannot establish source policy.' }
+            if ($null -ne $readContext) { $readContext.trees[$treeKey] = $fetchedTree }
+            $fetchedTree
+        }
         $entries = @($tree.tree | Where-Object path -CEQ $Path)
         if (!$entries.Count) { return $null }
         if ($entries.Count -ne 1 -or $entries[0].type -cne 'blob') { throw 'Invalid source policy entry.' }
+        $blobKey = "$Repository|$($entries[0].sha)"
+        if ($null -ne $readContext -and $readContext.blobs.ContainsKey($blobKey)) {
+            return $readContext.blobs[$blobKey]
+        }
         $blob = & $ReadApi "repos/$Repository/git/blobs/$($entries[0].sha)" $false
         if ($blob.encoding -cne 'base64') { throw 'Unsupported source policy encoding.' }
-        return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
+        $decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
+        if ($null -ne $readContext) { $readContext.blobs[$blobKey] = $decoded }
+        return $decoded
     }
     [string[]]$gitArguments = if ($GitDirectory) { @("--git-dir=$GitDirectory") } else { @('-C', $SourceDirectory) }
     $entry = @(git @gitArguments ls-tree $Revision -- $Path 2>$null)
