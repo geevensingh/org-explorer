@@ -17,57 +17,48 @@ function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
 
 function Get-DiscoveredTestsMap([string]$TargetAssembly, [string[]]$Filters) {
     $dotnetExe = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
-    $launched = [Collections.Generic.List[object]]::new()
-    try {
-        foreach ($filter in $Filters) {
-            $start = [Diagnostics.ProcessStartInfo]::new($dotnetExe)
-            $start.UseShellExecute = $false
-            $start.CreateNoWindow = $true
-            $start.RedirectStandardOutput = $true
-            $start.RedirectStandardError = $true
-            $start.ArgumentList.Add('test')
-            $start.ArgumentList.Add($TargetAssembly)
-            $start.ArgumentList.Add('--list-tests')
-            if ($filter) {
-                $start.ArgumentList.Add('--filter')
-                $start.ArgumentList.Add($filter)
-            }
-            $process = [Diagnostics.Process]::Start($start)
-            $launched.Add(@{
-                filter = $filter
-                process = $process
-                stdout = $process.StandardOutput.ReadToEndAsync()
-                stderr = $process.StandardError.ReadToEndAsync()
-            })
+    $results = @{}
+    foreach ($filter in $Filters) {
+        $start = [Diagnostics.ProcessStartInfo]::new($dotnetExe)
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.ArgumentList.Add('test')
+        $start.ArgumentList.Add($TargetAssembly)
+        $start.ArgumentList.Add('--list-tests')
+        if ($filter) {
+            $start.ArgumentList.Add('--filter')
+            $start.ArgumentList.Add($filter)
         }
-        $results = @{}
-        foreach ($item in $launched) {
-            if (!$item.process.WaitForExit(120000)) {
-                $item.process.Kill($true)
-                $item.process.WaitForExit()
-                throw "dotnet test --list-tests timed out (filter='$($item.filter)')."
+        $process = [Diagnostics.Process]::Start($start)
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        try {
+            if (!$process.WaitForExit(120000)) {
+                $process.Kill($true)
+                $process.WaitForExit()
+                throw "dotnet test --list-tests timed out (filter='$filter')."
             }
-            $outText = $item.stdout.GetAwaiter().GetResult()
-            $errText = $item.stderr.GetAwaiter().GetResult()
-            if ($item.process.ExitCode -ne 0) {
-                throw "dotnet test --list-tests failed (filter='$($item.filter)'): $outText`n$errText"
+            $outText = $stdoutTask.GetAwaiter().GetResult()
+            $errText = $stderrTask.GetAwaiter().GetResult()
+            if ($process.ExitCode -ne 0) {
+                throw "dotnet test --list-tests failed (filter='$filter'): $outText`n$errText"
             }
             $lines = @($outText -split '\r?\n')
             $marker = [Array]::IndexOf($lines, 'The following Tests are available:')
-            if ($marker -lt 0) { throw "Test discovery header missing (filter='$($item.filter)'): $outText`n$errText" }
+            if ($marker -lt 0) { throw "Test discovery header missing (filter='$filter'): $outText`n$errText" }
             $discovered = [Collections.Generic.List[string]]::new()
             for ($i = $marker + 1; $i -lt $lines.Count; $i++) {
                 if ($lines[$i] -match '^\s{4}(\S.*)$') { $discovered.Add($Matches[1].Trim()) }
             }
-            $results[$item.filter] = @($discovered.ToArray())
-        }
-        return $results
-    } finally {
-        foreach ($item in $launched) {
-            if (!$item.process.HasExited) { $item.process.Kill($true); $item.process.WaitForExit() }
-            $item.process.Dispose()
+            $results[$filter] = @($discovered.ToArray())
+        } finally {
+            if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+            $process.Dispose()
         }
     }
+    return $results
 }
 
 function Start-GraphRunnerProbe([string]$ScriptPath, [string[]]$Arguments, [string]$Log, [hashtable]$ExtraEnvironment = @{}) {
@@ -130,11 +121,8 @@ try {
     New-Item -ItemType Directory -Path $probe | Out-Null
     '{"outcome":"success","revision":"stale"}' | Set-Content -LiteralPath (Join-Path $probe 'result.json')
     $expired = Join-Path $work 'expired-probe'
-    $revHandle = Start-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ExpectedRevision', ('0' * 40), '-ResultsDirectory', $probe) (Join-Path $work 'rev-probe.log')
-    $expHandle = Start-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ResultsDirectory', $expired) (Join-Path $work 'exp-probe.log') `
-        @{ SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddMinutes(-12).ToString('O') }
 
-    # Prepare isolated v1 and v2 git fixtures and launch both probes in parallel.
+    # Prepare isolated v1 and v2 git fixtures (run probes sequentially to avoid 4-vCPU oversubscription).
     $fixtureV1 = Join-Path $work 'fixture-v1'
     $fixtureV2 = Join-Path $work 'fixture-v2'
     New-Item -ItemType Directory -Path (Join-Path $fixtureV1 'eng'), (Join-Path $fixtureV1 'tests\OrgExplorer.Core.Tests') -Force | Out-Null
@@ -183,10 +171,6 @@ public class ReportingImportTests {
 
     $v1Results = Join-Path $fixtureV1 '.ci-results\v1-refused'
     $v2Results = Join-Path $fixtureV2 '.ci-results\higher-tier-graph'
-    $v1Handle = Start-GraphRunnerProbe (Join-Path $fixtureV1 'eng\Run-HigherTierGraph.ps1') `
-        @('-ExpectedRevision', $v1Sha, '-RunId', '77', '-RunAttempt', '1', '-ResultsDirectory', '.ci-results\v1-refused') (Join-Path $work 'v1-fixture.log')
-    $v2Handle = Start-GraphRunnerProbe (Join-Path $fixtureV2 'eng\Run-HigherTierGraph.ps1') `
-        @('-ExpectedRevision', $v2Sha, '-RunId', '77', '-RunAttempt', '1', '-ResultsDirectory', '.ci-results\higher-tier-graph') (Join-Path $work 'v2-fixture.log')
 
     # 1. Prove disjointness and completeness on the real compiled OrgExplorer.Core.Tests assembly (discovery only, no 10,001-Person execution).
     $assemblyPath = $null
@@ -295,9 +279,10 @@ public class ReportingImportTests {
     Assert-LowerTierCoreTrxResults -Directory $lowerTrxDir -ExpectedSelector 'all'
     Write-Host 'PASS: higher-tier graph TRX validator and lower-tier core exclusion guard enforce exact disjoint coverage.'
 
-    # 3. Verify candidate mismatch and budget expiry probes launched at start.
-    $exitCode = Wait-GraphRunnerProbe $revHandle; $revHandle = $null
-    $expExitCode = Wait-GraphRunnerProbe $expHandle; $expHandle = $null
+    # 3. Verify candidate mismatch and budget expiry probes sequentially.
+    $exitCode = Invoke-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ExpectedRevision', ('0' * 40), '-ResultsDirectory', $probe) (Join-Path $work 'rev-probe.log')
+    $expExitCode = Invoke-GraphRunnerProbe "$root\eng\Run-HigherTierGraph.ps1" @('-ResultsDirectory', $expired) (Join-Path $work 'exp-probe.log') `
+        @{ SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddMinutes(-12).ToString('O') }
     $status = Get-Content -LiteralPath (Join-Path $probe 'result.json') -Raw | ConvertFrom-Json
     Assert ($exitCode -ne 0 -and $status.outcome -ceq 'failure' -and $status.revision -cmatch '^[0-9a-f]{40}$' -and
         $status.expectedRevision -ceq ('0' * 40) -and $status.steps.Count -eq 0) `
@@ -308,12 +293,12 @@ public class ReportingImportTests {
     Write-Host 'PASS: Run-HigherTierGraph.ps1 refuses candidate mismatch and expired budget before execution.'
 
     # 4. Verify v1 refusal and v2 end-to-end execution + suite result validator.
-    $v1ExitCode = Wait-GraphRunnerProbe $v1Handle; $v1Handle = $null
+    $v1ExitCode = Invoke-GraphRunnerProbe (Join-Path $fixtureV1 'eng\Run-HigherTierGraph.ps1') `
+        @('-ExpectedRevision', $v1Sha, '-RunId', '77', '-RunAttempt', '1', '-ResultsDirectory', '.ci-results\v1-refused') (Join-Path $work 'v1-fixture.log')
     $v1Report = Get-Content -LiteralPath (Join-Path $v1Results 'result.json') -Raw | ConvertFrom-Json
     Assert ($v1ExitCode -ne 0 -and $v1Report.outcome -ceq 'failure' -and $v1Report.steps.Count -eq 0) `
         'Higher-tier graph runner accepted a historical ci-retry-v1 source.'
 
-    # Overlap Step 5 cleanup contract while v2-fixture finishes if still running.
     $runnerSource = Get-Content -LiteralPath (Join-Path $root 'eng\Run-HigherTierGraph.ps1') -Raw
     Assert ($runnerSource.Contains('-ShortBuildPath') -and !$runnerSource.Contains('Remove-Item')) `
         'Run-HigherTierGraph.ps1 must use Invoke-ScaleSuite -ShortBuildPath instead of raw Remove-Item cleanup inside -Verify.'
@@ -364,7 +349,8 @@ public class ReportingImportTests {
         }
     }
 
-    $v2ExitCode = Wait-GraphRunnerProbe $v2Handle; $v2Handle = $null
+    $v2ExitCode = Invoke-GraphRunnerProbe (Join-Path $fixtureV2 'eng\Run-HigherTierGraph.ps1') `
+        @('-ExpectedRevision', $v2Sha, '-RunId', '77', '-RunAttempt', '1', '-ResultsDirectory', '.ci-results\higher-tier-graph') (Join-Path $work 'v2-fixture.log')
     Assert ($v2ExitCode -eq 0) "Fixture Run-HigherTierGraph.ps1 failed (exit $v2ExitCode): $(Get-Content (Join-Path $work 'v2-fixture.log') -Raw)`n$(Get-Content (Join-Path $work 'v2-fixture.log-errors') -Raw)"
 
     $validated = Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $v2Sha -RunId '77' -RunAttempt '1' -SourceDirectory $fixtureV2
@@ -374,116 +360,56 @@ public class ReportingImportTests {
         $validated.report.excludedFromLowerTierFilter -ceq 'Category!=HigherTierGraph') `
         'Validated higher-tier graph result lost its source-authenticated tier/selection bindings.'
 
-    # Verify Assert-HigherTierGraphSuiteResult rejects tampered/mismatched provenance across bounded parallel workers.
+    # Verify Assert-HigherTierGraphSuiteResult rejects all 14 tampered/mismatched provenance cases sequentially in-process.
     $originalReportText = Get-Content -LiteralPath (Join-Path $v2Results 'result.json') -Raw
     $runRel = [IO.Path]::GetRelativePath($v2Results, $validated.run)
-    $refusalBatches = @(
-        @(
-            @{ kind = 'mismatch'; rev = $v1Sha; runId = '77'; attempt = '1'; reason = 'historical v1 source' },
-            @{ kind = 'mismatch'; rev = $v2Sha; runId = '78'; attempt = '1'; reason = 'mismatched runId' },
-            @{ kind = 'mismatch'; rev = $v2Sha; runId = '77'; attempt = '2'; reason = 'mismatched runAttempt' }
-        ),
-        @(
-            @{ kind = 'tamper'; field = 'tier'; value = 'lower-tier-ci' },
-            @{ kind = 'tamper'; field = 'contractVersion'; value = 'ci-retry-v1' },
-            @{ kind = 'tamper'; field = 'selectionId'; value = 'lower-tier-core-v1' }
-        ),
-        @(
-            @{ kind = 'tamper'; field = 'filter'; value = 'Category!=HigherTierGraph' },
-            @{ kind = 'tamper'; field = 'excludedFromLowerTierFilter'; value = 'all' },
-            @{ kind = 'tamper'; field = 'diagnosticOnly'; value = $true }
-        ),
-        @(
-            @{ kind = 'tamper'; field = 'trackedChanges'; value = $true },
-            @{ kind = 'tamper'; field = 'outcome'; value = 'failure' },
-            @{ kind = 'tamperMulti'; label = 'inflated-ceiling-and-duration'; fields = @{ executionSeconds = 700; ceilingSeconds = 900 } },
-            @{ kind = 'tamperMulti'; label = 'inflated-ceiling-only'; fields = @{ ceilingSeconds = 900 } },
-            @{ kind = 'tamperMulti'; label = 'wall-clock-over-660'; fields = @{ startedAt = '2026-12-01T10:00:00Z'; completedAt = '2026-12-01T10:11:30Z' } }
-        )
+    $refusalItems = @(
+        @{ kind = 'mismatch'; rev = $v1Sha; runId = '77'; attempt = '1'; reason = 'historical v1 source' },
+        @{ kind = 'mismatch'; rev = $v2Sha; runId = '78'; attempt = '1'; reason = 'mismatched runId' },
+        @{ kind = 'mismatch'; rev = $v2Sha; runId = '77'; attempt = '2'; reason = 'mismatched runAttempt' },
+        @{ kind = 'tamper'; field = 'tier'; value = 'lower-tier-ci' },
+        @{ kind = 'tamper'; field = 'contractVersion'; value = 'ci-retry-v1' },
+        @{ kind = 'tamper'; field = 'selectionId'; value = 'lower-tier-core-v1' },
+        @{ kind = 'tamper'; field = 'filter'; value = 'Category!=HigherTierGraph' },
+        @{ kind = 'tamper'; field = 'excludedFromLowerTierFilter'; value = 'all' },
+        @{ kind = 'tamper'; field = 'diagnosticOnly'; value = $true },
+        @{ kind = 'tamper'; field = 'trackedChanges'; value = $true },
+        @{ kind = 'tamper'; field = 'outcome'; value = 'failure' },
+        @{ kind = 'tamperMulti'; label = 'inflated-ceiling-and-duration'; fields = @{ executionSeconds = 700; ceilingSeconds = 900 } },
+        @{ kind = 'tamperMulti'; label = 'inflated-ceiling-only'; fields = @{ ceilingSeconds = 900 } },
+        @{ kind = 'tamperMulti'; label = 'wall-clock-over-660'; fields = @{ startedAt = '2026-12-01T10:00:00Z'; completedAt = '2026-12-01T10:11:30Z' } }
     )
-    $prevNoSys = $env:GIT_CONFIG_NOSYSTEM
-    $prevGlobal = $env:GIT_CONFIG_GLOBAL
-    $env:GIT_CONFIG_NOSYSTEM = '1'
-    $env:GIT_CONFIG_GLOBAL = 'NUL'
-    $pool = [RunspaceFactory]::CreateRunspacePool(1, 4)
-    $pool.Open()
-    $jobs = [Collections.Generic.List[object]]::new()
-    try {
-        $batchIndex = 0
-        foreach ($batch in $refusalBatches) {
-            $batchIndex++
-            $ps = [PowerShell]::Create()
-            $ps.RunspacePool = $pool
-            $null = $ps.AddScript(@'
-param($rootPath, $workPath, $v2ResultsPath, $runRelPath, $origText, $fixturePath, $v2ShaVal, $items, $idx)
-$ErrorActionPreference = 'Stop'
-Set-StrictMode -Version Latest
-. "$rootPath\eng\HigherTierGraphSuite.ps1"
-$checked = 0
-$copyDir = $null
-foreach ($item in $items) {
-    if ($item.kind -ceq 'mismatch') {
-        $rejected = $false
-        try { $null = Assert-HigherTierGraphSuiteResult -Directory $v2ResultsPath -ExpectedRevision $item.rev -RunId $item.runId -RunAttempt $item.attempt -SourceDirectory $fixturePath }
-        catch { $rejected = $true }
-        if (!$rejected) { throw "Higher-tier graph contract accepted $($item.reason)." }
-    } else {
-        if (!$copyDir) {
-            $copyDir = Join-Path $workPath "tamper-$idx"
-            Copy-Item -LiteralPath $v2ResultsPath -Destination $copyDir -Recurse
-        }
-        $tampered = $origText | ConvertFrom-Json -AsHashtable -Depth 20
-        if ($item.kind -ceq 'tamperMulti') {
-            foreach ($kv in $item.fields.GetEnumerator()) { $tampered[$kv.Key] = $kv.Value }
-            $tamperLabel = $item.label
+    $copyDir = Join-Path $work 'tamper-check'
+    Copy-Item -LiteralPath $v2Results -Destination $copyDir -Recurse
+    $refusalCount = 0
+    foreach ($item in $refusalItems) {
+        if ($item.kind -ceq 'mismatch') {
+            Assert-Rejected {
+                $null = Assert-HigherTierGraphSuiteResult -Directory $v2Results -ExpectedRevision $item.rev -RunId $item.runId -RunAttempt $item.attempt -SourceDirectory $fixtureV2
+            } $item.reason
         } else {
-            $tampered[$item.field] = $item.value
-            $tamperLabel = $item.field
+            $tampered = $originalReportText | ConvertFrom-Json -AsHashtable -Depth 20
+            if ($item.kind -ceq 'tamperMulti') {
+                foreach ($kv in $item.fields.GetEnumerator()) { $tampered[$kv.Key] = $kv.Value }
+                $tamperLabel = $item.label
+            } else {
+                $tampered[$item.field] = $item.value
+                $tamperLabel = $item.field
+            }
+            $json = $tampered | ConvertTo-Json -Depth 20
+            $json | Set-Content -LiteralPath (Join-Path $copyDir 'result.json')
+            $json | Set-Content -LiteralPath (Join-Path (Join-Path $copyDir $runRel) 'result.json')
+            Assert-Rejected {
+                $null = Assert-HigherTierGraphSuiteResult -Directory $copyDir -ExpectedRevision $v2Sha -RunId '77' -RunAttempt '1' -SourceDirectory $fixtureV2
+            } "tampered $tamperLabel"
         }
-        $json = $tampered | ConvertTo-Json -Depth 20
-        $json | Set-Content -LiteralPath (Join-Path $copyDir 'result.json')
-        $json | Set-Content -LiteralPath (Join-Path (Join-Path $copyDir $runRelPath) 'result.json')
-        $rejected = $false
-        try { $null = Assert-HigherTierGraphSuiteResult -Directory $copyDir -ExpectedRevision $v2ShaVal -RunId '77' -RunAttempt '1' -SourceDirectory $fixturePath }
-        catch { $rejected = $true }
-        if (!$rejected) { throw "Higher-tier graph contract accepted tampered $tamperLabel." }
+        $refusalCount++
     }
-    $checked++
-}
-return $checked
-'@).AddArgument($root).AddArgument($work).AddArgument($v2Results).AddArgument($runRel).AddArgument($originalReportText).AddArgument($fixtureV2).AddArgument($v2Sha).AddArgument($batch).AddArgument($batchIndex)
-            $jobs.Add(@{ ps = $ps; ar = $ps.BeginInvoke() })
-        }
-        $refusalCount = 0
-        foreach ($job in $jobs) {
-            try {
-                $out = $job.ps.EndInvoke($job.ar)
-                if ($job.ps.InvocationStateInfo.State -eq [Management.Automation.PSInvocationState]::Failed) {
-                    throw $job.ps.InvocationStateInfo.Reason
-                }
-                if ($job.ps.Streams.Error.Count -gt 0) {
-                    throw $job.ps.Streams.Error[0].Exception
-                }
-                foreach ($v in $out) { $refusalCount += [int]$v }
-            } finally { $job.ps.Dispose() }
-        }
-        Assert ($refusalCount -eq 14) "Expected 14 higher-tier graph provenance refusal checks, got $refusalCount."
-    } finally {
-        $pool.Close()
-        $pool.Dispose()
-        $env:GIT_CONFIG_NOSYSTEM = $prevNoSys
-        $env:GIT_CONFIG_GLOBAL = $prevGlobal
-    }
+    Assert ($refusalCount -eq 14) "Expected 14 higher-tier graph provenance refusal checks, got $refusalCount."
     Write-Host 'PASS: source-authenticated higher-tier graph runner and suite validator enforce exact tier/selection bindings.'
     if ($cleanupPassed) {
         Write-Host 'PASS: Run-HigherTierGraph.ps1 uses ScaleRunner.ps1 -ShortBuildPath cleanup-failure contract without masking failures.'
     }
 } finally {
-    foreach ($handle in @($revHandle, $expHandle, $v1Handle, $v2Handle)) {
-        if ($null -ne $handle) {
-            if (!$handle.process.HasExited) { $handle.process.Kill($true); $handle.process.WaitForExit() }
-            $handle.process.Dispose()
-        }
-    }
     Remove-Item -LiteralPath $work -Recurse -Force
 }

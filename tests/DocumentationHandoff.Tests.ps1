@@ -294,7 +294,8 @@ return $checks
 '@
     )
 
-    $maxWorkers = [Math]::Min(4, [Math]::Max(2, [Environment]::ProcessorCount))
+    # Run batches sequentially so CoreContracts' 4-slot outer runner does not oversubscribe 4-vCPU hosted VMs.
+    $maxWorkers = 1
     $pool = [RunspaceFactory]::CreateRunspacePool(1, $maxWorkers)
     $pool.Open()
     $jobs = [Collections.Generic.List[object]]::new()

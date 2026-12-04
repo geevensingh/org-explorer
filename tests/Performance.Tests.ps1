@@ -7,30 +7,29 @@ $results = Join-Path $root ".ci-results\performance-contract-$([guid]::NewGuid()
 New-Item -ItemType Directory $results | Out-Null
 $mainValidationSmokes = @()
 try {
-    # Run MainValidation and MainValidationQueue -CoreSmoke in isolated child processes while this
-    # script executes its sleep-bound heartbeat/deadline checks, keeping every assertion intact.
+    # Run MainValidation and MainValidationQueue -CoreSmoke sequentially in ONE isolated child process
+    # while this script executes its sleep-bound heartbeat/deadline checks (avoids oversubscribing 4-vCPU runners).
     $pwshExe = (Get-Command pwsh -CommandType Application).Source
-    foreach ($smokeScript in @('MainValidation.Tests.ps1', 'MainValidationQueue.Tests.ps1')) {
-        $smokeStart = [Diagnostics.ProcessStartInfo]::new($pwshExe)
-        $smokeStart.UseShellExecute = $false
-        $smokeStart.CreateNoWindow = $true
-        $smokeStart.RedirectStandardOutput = $true
-        $smokeStart.RedirectStandardError = $true
-        $smokeStart.WorkingDirectory = $root
-        foreach ($key in @('SCALE_STARTED_AT', 'SCALE_TIMING_FILE', 'SCALE_DEADLINE_AT', 'LANE_STARTED_AT',
-            'GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
-            $null = $smokeStart.Environment.Remove($key)
-        }
-        foreach ($argument in @('-NoProfile', '-File', (Join-Path $PSScriptRoot $smokeScript), '-CoreSmoke')) {
-            $smokeStart.ArgumentList.Add($argument)
-        }
-        $smokeProcess = [Diagnostics.Process]::Start($smokeStart)
-        $mainValidationSmokes += @{
-            name = $smokeScript
-            process = $smokeProcess
-            stdout = $smokeProcess.StandardOutput.ReadToEndAsync()
-            stderr = $smokeProcess.StandardError.ReadToEndAsync()
-        }
+    $smokeCmd = "`$ErrorActionPreference = 'Stop'; & '$($PSScriptRoot.Replace("'", "''"))\MainValidation.Tests.ps1' -CoreSmoke; & '$($PSScriptRoot.Replace("'", "''"))\MainValidationQueue.Tests.ps1' -CoreSmoke"
+    $smokeStart = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+    $smokeStart.UseShellExecute = $false
+    $smokeStart.CreateNoWindow = $true
+    $smokeStart.RedirectStandardOutput = $true
+    $smokeStart.RedirectStandardError = $true
+    $smokeStart.WorkingDirectory = $root
+    foreach ($key in @('SCALE_STARTED_AT', 'SCALE_TIMING_FILE', 'SCALE_DEADLINE_AT', 'LANE_STARTED_AT',
+        'GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
+        $null = $smokeStart.Environment.Remove($key)
+    }
+    foreach ($argument in @('-NoProfile', '-NonInteractive', '-Command', $smokeCmd)) {
+        $smokeStart.ArgumentList.Add($argument)
+    }
+    $smokeProcess = [Diagnostics.Process]::Start($smokeStart)
+    $mainValidationSmokes += @{
+        name = 'MainValidation+Queue'
+        process = $smokeProcess
+        stdout = $smokeProcess.StandardOutput.ReadToEndAsync()
+        stderr = $smokeProcess.StandardError.ReadToEndAsync()
     }
     function Write-Result([string] $Outcome = 'Passed', [int] $Total = 1, [string] $Name = $PerformanceTests[0]) {
         @"
