@@ -11,10 +11,20 @@ save retains the previous setting and reports the failure.
 Checks are asynchronous, coalesced while in flight, bounded to 15 seconds and
 64 KiB of metadata, and never acquire the Workspace work gate. Offline, HTTP,
 rate-limit, malformed/untrusted/expired metadata and configuration failures remain
-explicit; they do not mean "up to date." There is no client token or Workspace
-data in these requests. Discovery downloads only the small signed envelope.
-An authorized newer result automatically starts the full-package workflow below;
-there is no second confirmation button or unsigned package-selection feed.
+explicit in Settings; they do not mean "up to date." Under the December 2, 2026
+operational-feedback amendment in
+[visual-refresh-design.md](visual-refresh-design.md#operational-feedback-and-safety)
+(approved design; implementation pending), routine checks (`Checking…`,
+`UpToDate`) and automatic-startup `Offline` or `RateLimited` results stay in
+Settings → Updates without opening a main-window notice, while active installs
+(`Downloading…`, `Verifying…`, `Waiting for local saves…`, `Restarting…`) and
+actionable/trust failures (cryptographic/signature verification failures,
+invalid verification config, download/install/local-work-blocked failures, and
+failed restart recovery) surface in the unified infobar even with Settings
+closed. There is no client token or Workspace data in these requests. Discovery
+downloads only the small signed envelope. An authorized newer result
+automatically starts the full-package workflow below; there is no second
+confirmation button or unsigned package-selection feed.
 
 Unresolved local transaction outcomes and retained divergence block safe updater
 restart. Generic draft discard or unrelated successful work cannot reconcile

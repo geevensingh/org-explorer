@@ -950,6 +950,50 @@ public sealed class WorkspaceStartupTests : IDisposable
     }
 
     [Fact]
+    public void Successful_workspace_preference_save_clears_other_shared_file_write_feedback_without_clearing_validation_errors()
+    {
+        var workspace = Path.Combine(root, "shared-pref-reconcile");
+        WorkspaceFixtures.CopyCurrent(workspace);
+        var settings = new WorkspaceSettings(Preferences);
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), settings);
+        Assert.True(settings.OpenWorkspace(app, workspace));
+        Assert.True(app.NavigatePerson("avery@example.com"));
+
+        // 1. Locked pane-preference write failure is cleared by a subsequent successful Person navigation (SetLastView).
+        using (File.Open(Preferences, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.False(app.SavePaneProportions(32, 40));
+            Assert.Contains("NOT saved", app.LayoutPreferenceFeedback);
+        }
+        Assert.True(app.NavigatePerson("casey@example.com"));
+        Assert.Null(settings.PreferenceError);
+        Assert.Null(app.ViewPreferenceFeedback);
+        Assert.Null(app.LayoutPreferenceFeedback);
+
+        // 2. Reverse sequence: locked view-preference write failure is cleared by a subsequent successful pane-proportion save.
+        using (File.Open(Preferences, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.True(app.NavigatePerson("avery@example.com"));
+            Assert.Contains("NOT remembered", app.ViewPreferenceFeedback);
+        }
+        Assert.True(app.SavePaneProportions(34, 40));
+        Assert.Null(settings.PreferenceError);
+        Assert.Null(app.LayoutPreferenceFeedback);
+        Assert.Null(app.ViewPreferenceFeedback);
+
+        // 3. Independent validation failure on SavePaneProportions is NOT suppressed by a later successful SetLastView,
+        //    but IS cleared by a subsequent valid SavePaneProportions.
+        Assert.False(app.SavePaneProportions(double.NaN, 40));
+        Assert.Contains("NOT saved", app.LayoutPreferenceFeedback);
+        Assert.True(app.NavigatePerson("casey@example.com"));
+        Assert.Null(app.ViewPreferenceFeedback);
+        Assert.Contains("NOT saved", app.LayoutPreferenceFeedback);
+        Assert.True(app.SavePaneProportions(36, 40));
+        Assert.Null(app.LayoutPreferenceFeedback);
+        Assert.Null(app.ViewPreferenceFeedback);
+    }
+
+    [Fact]
     public void Unreadable_preferences_keep_manual_Workspace_access_without_claiming_an_ongoing_choice_was_restored()
     {
         var workspace = Path.Combine(root, "workspace");
@@ -1336,6 +1380,8 @@ public sealed class WorkspaceStartupTests : IDisposable
         var settings = new WorkspaceSettings(Preferences);
         Assert.Null(settings.LastWorkspacePath);
         Assert.Contains("could not be read", settings.PreferenceError);
+        var readGen = settings.PreferenceErrorGeneration;
+        Assert.True(readGen > 0);
         using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
         Assert.False(settings.RestoreWorkspace(app));
         Assert.Equal(WorkspaceCompatibilityState.NotOpened, app.Compatibility.State);
@@ -1344,10 +1390,12 @@ public sealed class WorkspaceStartupTests : IDisposable
         var first = Path.Combine(root, "first");
         Assert.True(settings.OpenWorkspace(app, first), app.Status);
         Assert.Contains("NOT saved", settings.PreferenceError);
+        Assert.True(settings.PreferenceErrorGeneration > readGen);
         Assert.Equal(corrupt, File.ReadAllText(Preferences));
         File.Delete(Preferences);
         Assert.True(settings.OpenWorkspace(app, first), app.Status);
         Assert.Null(settings.PreferenceError);
+        Assert.Equal(0, settings.PreferenceErrorGeneration);
         var accepted = File.ReadAllBytes(Preferences);
         var alternate = Path.Combine(root, "alternate");
         using (File.Open(Preferences, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -1357,11 +1405,16 @@ public sealed class WorkspaceStartupTests : IDisposable
             Assert.Equal(alternate, app.Compatibility.WorkspacePath);
             Assert.Equal(first, settings.LastWorkspacePath);
             Assert.Contains("NOT saved", settings.PreferenceError);
+            var firstLockedGen = settings.PreferenceErrorGeneration;
+            Assert.True(firstLockedGen > 0);
+            Assert.True(settings.OpenWorkspace(app, alternate), app.Status);
+            Assert.True(settings.PreferenceErrorGeneration > firstLockedGen);
             Assert.Equal(accepted, File.ReadAllBytes(Preferences));
             Assert.Equal(first, new WorkspaceSettings(Preferences).LastWorkspacePath);
         }
         Assert.True(settings.OpenWorkspace(app, alternate), app.Status);
         Assert.Null(settings.PreferenceError);
+        Assert.Equal(0, settings.PreferenceErrorGeneration);
         Assert.Equal(alternate, new WorkspaceSettings(Preferences).LastWorkspacePath);
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(Preferences)!, "*.pending"));
     }

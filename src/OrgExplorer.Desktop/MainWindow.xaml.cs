@@ -17,6 +17,8 @@ public partial class MainWindow : Window
     private Guid? preview;
     private string? selectedEmail;
     private bool loading;
+    private LocalSavePhase lastNoteControlLocalSavePhase;
+    private bool syncingNoteControls;
     private readonly HashSet<string> expandedPeople = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TreeViewItem, object> treeRestorers = new();
 
@@ -60,6 +62,7 @@ public partial class MainWindow : Window
         Title = $"Org explorer {version} (Windows x64 / win)";
         PersonNotes.Attach(workflow, () =>
         {
+            if (syncingNoteControls) return;
             ApplyButton.IsEnabled = false;
             preview = null;
             ShowStatus();
@@ -73,8 +76,7 @@ public partial class MainWindow : Window
                 externalRefreshPending = true;
                 if (workflow.LocalSave.EditsPaused)
                 {
-                    PersonNotes.RefreshExternalWorkspace();
-                    TeamNotes.RefreshExternalWorkspace();
+                    RefreshNoteControlsForLocalSave();
                     ShowStatus();
                 }
             }
@@ -91,6 +93,7 @@ public partial class MainWindow : Window
     private void ChooseImport(object sender, RoutedEventArgs e)
     {
         if (!TryLeaveLocalEdits(forImport: true)) return;
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         var dialog = new OpenFileDialog { Filter = "Import JSON|*.json", Title = "Choose a version-1 Import batch" };
         if (dialog.ShowDialog(this) == true) ImportPath.Text = dialog.FileName;
     }
@@ -101,9 +104,10 @@ public partial class MainWindow : Window
         if (workflow.IsImportOpen || !TryLeaveLocalEdits(forImport: true)) return;
         if (!workflow.TryOpenImport())
         {
-            ShowNavigationBlocked("Navigation blocked: " + workflow.Status);
+            ShowNavigationBlocked("Navigation blocked: " + workflow.Status, category: OperationalNoticeCategory.BlockedAction);
             return;
         }
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction, OperationalNoticeCategory.NavigationOrTarget);
         ShowStatus();
     }
     private void ShowPeopleView(object sender, RoutedEventArgs e)
@@ -111,6 +115,7 @@ public partial class MainWindow : Window
         if (!TryLeaveLocalEdits(browsing: true)) return;
         workflow.ShowPeople();
         ClearImportPreview();
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction, OperationalNoticeCategory.NavigationOrTarget);
         RefreshPeople();
         ShowStatus();
     }
@@ -133,15 +138,30 @@ public partial class MainWindow : Window
         PreviewText.ItemsSource = new[] { guidance };
         System.Windows.Automation.AutomationProperties.SetName(PreviewText, guidance);
     }
+
+    private void ShowImportReadError(string message)
+    {
+        preview = null;
+        ApplyButton.IsEnabled = false;
+        ImportDiagnostics.Text = message;
+        ImportDiagnostics.Visibility = Visibility.Visible;
+        System.Windows.Automation.AutomationProperties.SetName(ImportDiagnostics, message);
+        ImportImpactText.Visibility = ImportActionsText.Visibility = ImportObservationText.Visibility = Visibility.Collapsed;
+        ImportImpactText.Text = ImportActionsText.Text = ImportObservationText.Text = "";
+        PreviewText.ItemsSource = Array.Empty<object>();
+        System.Windows.Automation.AutomationProperties.SetName(PreviewText, message);
+    }
     private void DiscardImportChanges(object sender, RoutedEventArgs e)
     {
         if (workPending)
         {
-            ShowNavigationBlocked("Import discard blocked: local work is in progress. Please wait for it to finish.");
+            ShowNavigationBlocked("Import discard blocked: local work is in progress. Please wait for it to finish.",
+                category: OperationalNoticeCategory.BlockedAction);
             return;
         }
         workflow.DiscardImportChanges();
         ClearImportPreview();
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         ShowStatus();
     }
     private async void OpenWorkspace(object sender, RoutedEventArgs e)
@@ -160,6 +180,7 @@ public partial class MainWindow : Window
 
     private void PresentWorkspaceOpen()
     {
+        ResetTransientNoticesForWorkspaceOpen();
         var destination = workflow.PeopleNavigation;
         if (destination.SelectedEmail is null)
         {
@@ -167,6 +188,7 @@ public partial class MainWindow : Window
             TeamNotes.OpenPerson(null);
         }
         ClearImportPreview();
+        failedProfileEdits.Clear();
         selectedEmail = null;
         ClearSearchContext(clearSelection: false);
         FavoriteButton.IsEnabled = false;
@@ -174,6 +196,7 @@ public partial class MainWindow : Window
         expandedPeople.Clear();
         reportingRows.Clear();
         pendingPeopleRevealEmail = null;
+        ClearAutoReveal();
         ShowTreeExpansion();
         peopleBrowseRequest++;
         workflow.ShowArchivedPeople(ShowArchivedPeople.IsChecked == true);
@@ -222,12 +245,20 @@ public partial class MainWindow : Window
     private async void PreviewImport(object sender, RoutedEventArgs e)
     {
         if (!TryLeaveLocalEdits(forImport: true)) return;
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         preview = null;
         ApplyButton.IsEnabled = false;
         try
         {
             var path = ImportPath.Text;
-            var result = await RunWorkflowAsync(() => workflow.PreviewImportFile(path), "Validating Import preview…", isImport: true);
+            var result = await RunWorkflowCoreAsync(() => workflow.PreviewImportFile(path), "Validating Import preview…",
+                isImport: true, ordinarySave: false, browseSafeRecovery: false,
+                showsSaveSpinner: false, validatingWorkspace: false,
+                beforeCompletionRefresh: previewResult =>
+                {
+                    if (previewResult.IsFileReadError && workflow.OperationError is { } readError)
+                        handledInlineImportReadError = (workflow.OperationErrorGeneration, readError);
+                });
             ShowImportReview(result);
             preview = result.CanApply ? result.Id : null;
             ApplyButton.IsEnabled = result.CanApply;
@@ -235,12 +266,14 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            StatusText.Text = "Import file could not be read: " + ex.Message;
+            ShowImportReadError("Import file could not be read: " + ex.Message);
+            ShowOperationalNotice();
         }
     }
     private async void ApplyImport(object sender, RoutedEventArgs e)
     {
         if (!TryLeaveLocalEdits(forImport: true)) return;
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         if (preview is { } id) await RunWorkflowAsync(() => workflow.ApplyImport(id), "Applying reviewed Import…", isImport: true);
         ApplyButton.IsEnabled = false;
         preview = null;
@@ -303,6 +336,7 @@ public partial class MainWindow : Window
         if (changedPerson)
         {
             pendingPeopleRevealEmail = null;
+            ClearAutoReveal();
             peopleBrowseRequest++;
             HistoryAccess.IsExpanded = false;
             PersonScroll.ScrollToTop();
@@ -317,6 +351,11 @@ public partial class MainWindow : Window
         UpdateStartView();
         RefreshSearchAndFavorites();
         UpdatePeopleNavigation();
+        if (navigation)
+        {
+            ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
+            ShowOperationalNotice();
+        }
         return true;
     }
     private bool RefreshPeople()
@@ -439,7 +478,11 @@ public partial class MainWindow : Window
             RefreshPeople();
             return false;
         }
-        if (searchNavigation) CancelOutstandingTreeExpansion();
+        if (searchNavigation)
+        {
+            CancelOutstandingTreeExpansion();
+            ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
+        }
         RefreshPeople();
         RestoreRealizedTreeState(PeopleList);
         return true;
@@ -542,6 +585,32 @@ public partial class MainWindow : Window
         preview = null;
         ShowStatus();
     }
+    private void RefreshNoteControlsForLocalSave()
+    {
+        syncingNoteControls = true;
+        try
+        {
+            lastNoteControlLocalSavePhase = workflow.LocalSave.Phase;
+            PersonNotes.RefreshExternalWorkspace();
+            TeamNotes.RefreshExternalWorkspace();
+        }
+        finally { syncingNoteControls = false; }
+    }
+
+    private void SyncNoteControlsForLocalSaveTransition(LocalSaveStatus? observed = null)
+    {
+        if (syncingNoteControls) return;
+        var localSave = observed ?? workflow.LocalSave;
+        var phase = localSave.Phase;
+        var previous = lastNoteControlLocalSavePhase;
+        if (phase == previous) return;
+        lastNoteControlLocalSavePhase = phase;
+        var previousRequiredRefresh = previous is LocalSavePhase.Stalled or LocalSavePhase.Failed or
+            LocalSavePhase.Indeterminate or LocalSavePhase.Recovered;
+        if (localSave.EditsPaused || phase == LocalSavePhase.Recovered || previousRequiredRefresh)
+            RefreshNoteControlsForLocalSave();
+    }
+
     private void RefreshExternalWorkspace()
     {
         queryDirty = true;
@@ -549,8 +618,7 @@ public partial class MainWindow : Window
         ApplyButton.IsEnabled = false;
         preview = null;
         UpdateProfileMode();
-        PersonNotes.RefreshExternalWorkspace();
-        TeamNotes.RefreshExternalWorkspace();
+        RefreshNoteControlsForLocalSave();
         PresentPreparedContext(prepared);
         ShowStatus();
     }
@@ -564,8 +632,8 @@ public partial class MainWindow : Window
 
     private void ShowStatus()
     {
-        ShowViewPreferenceStatus();
-        ShowPanePreferenceStatus();
+        SyncNoteControlsForLocalSaveTransition();
+        ShowWorkspaceStartup();
         var path = workflow.Compatibility.WorkspacePath;
         WorkspaceName.Text = path is null ? "No Workspace open" : new DirectoryInfo(path).Name;
         WorkspaceName.ToolTip = WorkspaceName.Text;
@@ -576,6 +644,12 @@ public partial class MainWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(WorkspacePath, WorkspacePath.Text);
         UpdateMainViews();
         RefreshSearchAndFavorites();
+        if (transientActionNotice is { } retained && retained.Message == retainedWritingNavigationFeedback &&
+            workflow.LocalSaveError is null)
+        {
+            transientActionNotice = null;
+            retainedWritingNavigationFeedback = null;
+        }
         StatusText.Text = workflow.Status;
         System.Windows.Automation.AutomationProperties.SetItemStatus(OperationalNotice,
             $"Local save: {workflow.LocalSave.Phase}; outcome: {workflow.LocalSave.Outcome}");
@@ -590,12 +664,13 @@ public partial class MainWindow : Window
             : workflow.Compatibility.State == WorkspaceCompatibilityState.NotOpened || startupRestorePath is not null
                 ? "No Workspace is open. Choose a folder or retry the previous Workspace."
                 : "STALE / unavailable — displayed information is the last valid local state, not current data.";
-        RetryProfileButton.IsEnabled = !workPending &&
-            (workflow.ProfileEdit is not null || HasUnsavedRelationship);
-        DiscardProfileButton.IsEnabled = !workPending &&
-            (workflow.ProfileEdit is not null || HasUnsavedRelationship);
-        RetryProfileButton.Visibility = RetryProfileButton.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
-        DiscardProfileButton.Visibility = DiscardProfileButton.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        var hasFailedProfileOrQuickAction = HasUnsavedRelationship ||
+            workflow.ProfileEdit is not null && selectedEmail is not null &&
+            (workflow.HasFailedProfileEdit(selectedEmail) || failedProfileEdits.Contains(selectedEmail));
+        RetryProfileButton.Visibility = DiscardProfileButton.Visibility =
+            hasFailedProfileOrQuickAction ? Visibility.Visible : Visibility.Collapsed;
+        RetryProfileButton.IsEnabled = DiscardProfileButton.IsEnabled =
+            !workPending && hasFailedProfileOrQuickAction;
         DiscardImportButton.Visibility = workflow.HasFailedImport ? Visibility.Visible : Visibility.Collapsed;
         DiscardImportButton.IsEnabled = !workPending && workflow.HasFailedImport;
         UpdateProfileMode();
@@ -612,10 +687,8 @@ public partial class MainWindow : Window
 
     internal void ShowViewPreferenceStatus()
     {
-        ViewPreferenceStatus.Text = string.Join("\n", new[] { workflow.ViewRecoveryFeedback, workflow.ViewPreferenceFeedback }
-            .Where(text => !string.IsNullOrEmpty(text)));
-        ViewPreferenceStatus.Visibility = ViewPreferenceStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         ShowWorkspaceStartup();
+        ShowOperationalNotice();
     }
 
     private void UpdateMainViews()
@@ -651,7 +724,8 @@ public partial class MainWindow : Window
         if (browsing) return true;
         if (workPending)
         {
-            ShowNavigationBlocked("Navigation blocked: local work is in progress. Please wait for it to finish.");
+            ShowNavigationBlocked("Navigation blocked: local work is in progress. Please wait for it to finish.",
+                category: OperationalNoticeCategory.BlockedAction);
             return false;
         }
         if (workflow.ProfileEdit is { IsDirty: true } && !DecideProfileLeave()) return false;
@@ -672,9 +746,10 @@ public partial class MainWindow : Window
         return false;
     }
 
-    internal void ShowNavigationBlocked(string message, bool retainedFailure = false)
+    private void ShowNavigationBlocked(string message, bool retainedFailure = false,
+        OperationalNoticeCategory category = OperationalNoticeCategory.NavigationOrTarget)
     {
         retainedWritingNavigationFeedback = retainedFailure ? message : null;
-        StatusText.Text = message;
+        ShowActionNotice(message, category);
     }
 }

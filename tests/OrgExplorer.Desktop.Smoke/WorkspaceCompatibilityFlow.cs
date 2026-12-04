@@ -267,11 +267,14 @@ internal static partial class Program
     {
         var recovery = window.FindFirst(TreeScope.Descendants,
             new PropertyCondition(AutomationElement.AutomationIdProperty, "WorkspaceStartupStatus"));
-        var viewRecovery = window.FindFirst(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.AutomationIdProperty, "ViewPreferenceStatus"));
+        var noticeSummary = window.FindFirst(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.AutomationIdProperty, "NoticeSummary"));
+        var viewRecoveryVisible = noticeSummary is not null && !noticeSummary.Current.IsOffscreen &&
+            (noticeSummary.Current.Name.Contains("remembered", StringComparison.OrdinalIgnoreCase) ||
+             noticeSummary.Current.Name.Contains("no replacement was opened", StringComparison.OrdinalIgnoreCase));
         return new(Find(window, "WorkspaceName").Current.HelpText, Activity(window),
             Freshness(window), CurrentPersonEmail(window),
-            viewRecovery?.Current.IsOffscreen == false ? false : recovery?.Current.IsOffscreen);
+            viewRecoveryVisible ? false : recovery?.Current.IsOffscreen);
     }
 
     private static WorkspaceSettings ReadSmokeWorkspacePreferences()
@@ -297,8 +300,9 @@ internal static partial class Program
             Freshness(window) == "Current validated local Workspace." &&
             CurrentPersonEmail(window) == expectedEmail &&
             !IsVisible(window, "WorkspaceStart") &&
-            !Find(window, "ViewPreferenceStatus").Current.IsOffscreen &&
-            Find(window, "ViewPreferenceStatus").Current.Name.Contains("unavailable or archived"));
+            IsVisible(window, "OperationalNotice") &&
+            IsVisible(window, "DismissNotice") &&
+            Find(window, "NoticeSummary").Current.Name.Contains("unavailable or archived"));
         AssertSelectedPeopleRow(window, expectedEmail, ancestors);
         var startup = window.FindFirst(TreeScope.Descendants,
             new PropertyCondition(AutomationElement.AutomationIdProperty, "WorkspaceStartupStatus"));
@@ -448,6 +452,9 @@ internal static partial class Program
         });
         if (HasObservedPersonIdentity(window) || IsVisible(window, "WorkspaceOpening"))
             throw new InvalidOperationException("Failed opening retained a Person or the loading gate instead of Settings recovery.");
+        if (IsVisible(window, "OperationalNotice") ||
+            Find(window, "WorkspaceSaveStatus").Current.ItemStatus != "Warning")
+            throw new InvalidOperationException("Failed opening displayed in Settings must not duplicate OperationalNotice and must show Warning save status.");
         var disclosure = ControlReadiness.AwaitPattern(() => Find(window, "WorkspaceOpeningFailureDetails"),
             control => control.Current.IsEnabled && !control.Current.IsOffscreen,
             control => (ExpandCollapsePattern)control.GetCurrentPattern(ExpandCollapsePattern.Pattern), Await);

@@ -4,7 +4,8 @@ public enum LocalSavePhase { Ready, Pending, Stalled, Failed, Indeterminate, Rec
 public enum LocalSaveOutcome { None, NotCommitted, Unknown, Committed, Rejected }
 
 public sealed record LocalSaveStatus(LocalSavePhase Phase, LocalSaveOutcome Outcome,
-    int OutstandingRequests = 0, string? CommittedRevision = null, string? Error = null)
+    int OutstandingRequests = 0, string? CommittedRevision = null, string? Error = null,
+    bool IsReadOnly = false)
 {
     public bool EditsPaused => Phase is LocalSavePhase.Stalled or LocalSavePhase.Failed or LocalSavePhase.Indeterminate;
     public bool HasUnresolvedOutcome => Outcome == LocalSaveOutcome.Unknown;

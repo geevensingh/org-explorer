@@ -324,7 +324,8 @@ public sealed partial class ApplicationWorkflow
                 CommittedRevision: committedRevision, Error:
                 $"Validated local Workspace is read-only: WAL mode is unavailable ({error.GetType().Name}). " +
                 "No ordinary write was attempted. Browsing remains available. Explicitly reconcile local storage before editing. " +
-                error.Message);
+                error.Message,
+                IsReadOnly: true);
         }
         ObservePreparationCancellation();
         if (revision != committedRevision) pending = null;

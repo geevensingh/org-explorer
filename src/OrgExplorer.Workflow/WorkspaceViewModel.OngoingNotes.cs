@@ -182,6 +182,7 @@ public sealed partial class WorkspaceViewModel
             return false;
         }
         if (settings is null) ongoingNotes[OngoingKey(scope, owner)] = id;
+        else ClearSharedPreferenceWriteFeedback();
         ongoingPreferenceError = null;
         if (Compatibility.SupportsNonblockingNoteAutosave &&
             !string.Equals(view.Owner, owner, StringComparison.OrdinalIgnoreCase))

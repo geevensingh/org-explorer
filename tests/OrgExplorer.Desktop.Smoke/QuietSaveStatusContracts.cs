@@ -1,0 +1,1091 @@
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Data.Sqlite;
+using OrgExplorer.TestFixtures;
+using OrgExplorer.Workflow;
+
+namespace OrgExplorer.Desktop.Smoke;
+
+internal static partial class Program
+{
+    private sealed class SaveStatusObserver : IWorkspaceFileObserver, IDisposable
+    {
+        private string? phaseToHold;
+        public ManualResetEventSlim Entered { get; } = new();
+        public ManualResetEventSlim Release { get; } = new();
+
+        public void Hold(string phaseName)
+        {
+            Entered.Reset();
+            Release.Reset();
+            Volatile.Write(ref phaseToHold, phaseName);
+        }
+
+        public void ClearHold()
+        {
+            Volatile.Write(ref phaseToHold, null);
+            Release.Set();
+        }
+
+        public void Observe(WorkspaceFileEffect effect) { }
+
+        public void ObservePhase(WorkspaceStoragePhase phase)
+        {
+            if (phase.Kind != WorkspaceStoragePhaseKind.Begin) return;
+            var target = Volatile.Read(ref phaseToHold);
+            if (target is null || phase.Name != target) return;
+            Entered.Set();
+            if (!Release.Wait(TimeSpan.FromSeconds(15)))
+                throw new TimeoutException("Quiet save-status test did not release held phase: " + target);
+        }
+
+        public void Dispose()
+        {
+            ClearHold();
+            Entered.Dispose();
+            Release.Dispose();
+        }
+    }
+
+    private static void VerifyQuietSaveStatusContracts(Type windowType, string root)
+    {
+        var previousSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
+        try
+        {
+            void UseIsolatedSettings(string name)
+            {
+                var dir = Path.Combine(root, "settings-" + name);
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "update-settings.json"),
+                    """{"schemaVersion":1,"checkOnStartup":false}""");
+                Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", dir);
+            }
+            UseIsolatedSettings("icon-matrix");
+            VerifyWorkspaceSaveStatusIconMatrixAndFootprint(windowType, root);
+            UseIsolatedSettings("notice-admission");
+            VerifyProblemOnlyNoticeAdmission(windowType, root);
+            UseIsolatedSettings("quiet-notes");
+            VerifyQuietNoteEditorsAndFailureDeDuplication(windowType, root);
+            UseIsolatedSettings("recovered-clean-draft");
+            VerifyRecoveredCleanRetainedNoteDraft(windowType, root);
+            UseIsolatedSettings("readonly-validated-workspace");
+            VerifyReadOnlyValidatedWorkspaceNoticeAndTooltip(windowType, root);
+            UseIsolatedSettings("reveal-vertical-shrink");
+            VerifyStartupRevealSurvivesVerticalViewportShrink(windowType, root);
+            Console.WriteLine("PASS: fixed-footprint Workspace save-status icon states, tooltips, accessible names, problem-only infobar admission, quiet zero-shift note editors and failure deduplication verified without a native window.");
+        }
+        finally { Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettings); }
+    }
+
+    private static void VerifyWorkspaceSaveStatusIconMatrixAndFootprint(Type windowType, string root)
+    {
+        var workspace = Path.Combine(root, "icon-matrix");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(workspace) || !seed.ApplyImport(seed.PreviewImport("""
+                {"schemaVersion":1,"batchId":"97000000-0000-4000-8000-000000000001",
+                 "observedAt":"2026-11-01T17:00:00Z","people":[
+                 {"email":"casey@example.com","displayName":"Casey Example","managerEmail":null},
+                 {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"casey@example.com"}]}
+                """).Id) ||
+                seed.CreatePersonNote("avery@example.com", "Daily note", "Saved body") is null)
+                throw new InvalidOperationException("Could not seed icon-matrix workspace: " + seed.Status);
+        }
+
+        using var observer = new SaveStatusObserver();
+        var nextFolder = (string?)workspace;
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: observer), (Func<Window, string?>)(_ => nextFolder),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
+            ?? throw new InvalidOperationException("Missing control: " + name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        var content = (FrameworkElement)window.Content;
+        void Layout(double width, double height)
+        {
+            content.Measure(new Size(width, height));
+            content.Arrange(new Rect(0, 0, width, height));
+            content.UpdateLayout();
+        }
+        Rect BoundsOf(FrameworkElement element) =>
+            element.TransformToAncestor(content).TransformBounds(new Rect(new Size(element.ActualWidth, element.ActualHeight)));
+        (Rect Workspace, Rect Icon, Rect Search, Rect Settings) ToolbarGeometry(double width, double height)
+        {
+            Layout(width, height);
+            return (BoundsOf(Control<FrameworkElement>("WorkspaceName")),
+                BoundsOf(Control<FrameworkElement>("WorkspaceSaveStatus")),
+                BoundsOf(Control<FrameworkElement>("SearchQuery")),
+                BoundsOf(Control<FrameworkElement>("OpenSettingsButton")));
+        }
+        void AssertIconState(string expectedState, bool expectTooltip, string context)
+        {
+            var icon = Control<FrameworkElement>("WorkspaceSaveStatus");
+            var actualState = AutomationProperties.GetItemStatus(icon);
+            var accessibleName = AutomationProperties.GetName(icon);
+            var tooltip = icon.ToolTip as string;
+            if (actualState != expectedState)
+                throw new InvalidOperationException($"{context}: expected icon state '{expectedState}', got '{actualState}' (name='{accessibleName}', tooltip='{tooltip}').");
+            if (string.IsNullOrWhiteSpace(accessibleName))
+                throw new InvalidOperationException($"{context}: screen-reader AutomationProperties.Name must be populated in state '{expectedState}'.");
+            if (expectTooltip)
+            {
+                if (string.IsNullOrWhiteSpace(tooltip))
+                    throw new InvalidOperationException($"{context}: Warning state must expose a concise explanatory hover ToolTip.");
+            }
+            else if (icon.ToolTip is not null)
+                throw new InvalidOperationException($"{context}: state '{expectedState}' must not show a visual hover ToolTip, got '{icon.ToolTip}'.");
+        }
+        void AssertSameGeometry((Rect Workspace, Rect Icon, Rect Search, Rect Settings) baseline,
+            (Rect Workspace, Rect Icon, Rect Search, Rect Settings) current, string context)
+        {
+            static bool Close(Rect a, Rect b) =>
+                Math.Abs(a.X - b.X) < 0.5 && Math.Abs(a.Y - b.Y) < 0.5 &&
+                Math.Abs(a.Width - b.Width) < 0.5 && Math.Abs(a.Height - b.Height) < 0.5;
+            if (!Close(baseline.Workspace, current.Workspace) || !Close(baseline.Icon, current.Icon) ||
+                !Close(baseline.Search, current.Search) || !Close(baseline.Settings, current.Settings))
+                throw new InvalidOperationException($"{context}: toolbar shifted! baseline={baseline}, current={current}.");
+            if (current.Icon.Left < current.Workspace.Right - 1 || current.Icon.Right > current.Search.Left + 1)
+                throw new InvalidOperationException($"{context}: save-status icon must sit directly between WorkspaceName and SearchQuery: {current}.");
+        }
+
+        try
+        {
+            // 1. No Workspace open -> Blank reserved slot, null ToolTip, accessible Name.
+            AssertIconState("Blank", expectTooltip: false, "no-workspace");
+            var wideNoWorkspace = ToolbarGeometry(1100, 900);
+            var compactNoWorkspace = ToolbarGeometry(700, 500);
+            if (wideNoWorkspace.Icon.Width != compactNoWorkspace.Icon.Width ||
+                wideNoWorkspace.Icon.Height != compactNoWorkspace.Icon.Height ||
+                wideNoWorkspace.Icon.Width < 14 || wideNoWorkspace.Icon.Height < 14)
+                throw new InvalidOperationException($"Save-status icon footprint changed between wide and compact: wide={wideNoWorkspace.Icon}, compact={compactNoWorkspace.Icon}.");
+
+            // 2. Open healthy Workspace -> Saved muted checkmark, null ToolTip.
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            AssertIconState("Saved", expectTooltip: false, "healthy-open");
+            var wideSaved = ToolbarGeometry(1100, 900);
+            var compactSaved = ToolbarGeometry(700, 500);
+
+            // Select Avery.
+            var avery = model.ReportingRoots.Single().Reports.Single();
+            Control<TreeView>("PeopleList").RaiseEvent(
+                new RoutedPropertyChangedEventArgs<object>(null!, avery, TreeView.SelectedItemChangedEvent));
+
+            // 3. Healthy explicit Edit profile: clean stays Saved; dirty transitions to Blank (even when browsing another Person).
+            Invoke("EditProfileButton");
+            AssertIconState("Saved", expectTooltip: false, "profile-edit-clean");
+            Control<TextBox>("Department").Text = "Unsubmitted department";
+            AssertIconState("Blank", expectTooltip: false, "profile-edit-dirty");
+            AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-profile-dirty");
+            AssertSameGeometry(compactSaved, ToolbarGeometry(700, 500), "compact-profile-dirty");
+            var casey = model.ReportingRoots.Single();
+            Control<TreeView>("PeopleList").RaiseEvent(
+                new RoutedPropertyChangedEventArgs<object>(null!, casey, TreeView.SelectedItemChangedEvent));
+            AssertIconState("Blank", expectTooltip: false, "profile-edit-dirty-other-person");
+            Control<TreeView>("PeopleList").RaiseEvent(
+                new RoutedPropertyChangedEventArgs<object>(null!, avery, TreeView.SelectedItemChangedEvent));
+            Invoke("CancelProfileButton");
+            AssertIconState("Saved", expectTooltip: false, "profile-edit-cancelled");
+
+            // 4. Healthy explicit Preferred name: open clean stays Saved; dirty transitions to Blank; Cancel returns Saved.
+            Invoke("EditPreferredNameButton");
+            AssertIconState("Saved", expectTooltip: false, "preferred-name-clean");
+            Control<TextBox>("PreferredName").Text = "Ave";
+            AssertIconState("Blank", expectTooltip: false, "preferred-name-dirty");
+            AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-preferred-dirty");
+            Invoke("CancelPreferredNameButton");
+            AssertIconState("Saved", expectTooltip: false, "preferred-name-cancelled");
+
+            // 5. Pending/committing Person-note autosave -> Saving spinner, null ToolTip, invariant toolbar geometry.
+            var personNotes = Control<UserControl>("PersonNotes");
+            ((TabControl)personNotes.FindName("Views")).SelectedItem = personNotes.FindName("EditTab");
+            observer.Hold("local-sqlite-commit");
+            try
+            {
+                ((TextBox)personNotes.FindName("MarkdownEditor")).Text = "Saved body + autosave typing";
+                AssertIconState("Saving", expectTooltip: false, "note-autosave-pending-debounce");
+                AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-note-saving");
+                AssertSameGeometry(compactSaved, ToolbarGeometry(700, 500), "compact-note-saving");
+                PumpUntil(() => observer.Entered.IsSet);
+                AssertIconState("Saving", expectTooltip: false, "note-autosave-committing");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            AssertIconState("Saved", expectTooltip: false, "note-autosave-committed");
+            AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-after-note-save");
+
+            // 6. Non-diverged sync failure keeps local save icon healthy (Saved, null ToolTip).
+            var syncFolder = Path.Combine(root, "sync-folder");
+            Directory.CreateDirectory(syncFolder);
+            if (!model.ConfigureSynchronizationFolder(syncFolder))
+                throw new InvalidOperationException("Failed to configure sync folder: " + model.Status);
+            var blockedSyncFile = Path.Combine(syncFolder, "sync-blocker");
+            Directory.Delete(syncFolder, recursive: true);
+            File.WriteAllText(syncFolder, "file blocking sync directory");
+            try
+            {
+                if (model.SyncNow())
+                    throw new InvalidOperationException("Sync should fail when sync folder is replaced by a file.");
+                PumpUntil(() => model.Synchronization.Error is not null);
+                AssertIconState("Saved", expectTooltip: false, "non-diverged-sync-failure");
+            }
+            finally
+            {
+                File.Delete(syncFolder);
+                Directory.CreateDirectory(syncFolder);
+                model.SyncNow();
+            }
+
+            // 7. Actual note save failure (blank title) -> Warning icon with explanatory hover ToolTip, invariant toolbar geometry.
+            ((TextBox)personNotes.FindName("NoteTitle")).Text = "";
+            PumpUntil(() => model.HasFailedLocalNoteDrafts);
+            AssertIconState("Warning", expectTooltip: true, "note-save-failed-blank-title");
+            AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-warning");
+            AssertSameGeometry(compactSaved, ToolbarGeometry(700, 500), "compact-warning");
+            ((Button)personNotes.FindName("DiscardButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => model.CanSafelyClose);
+            AssertIconState("Saved", expectTooltip: false, "note-discarded-healthy");
+
+            // 8. Diverged synchronization (edits paused) -> Warning icon with explanatory hover ToolTip.
+            var secondWorkspace = Path.Combine(root, "diverged-peer");
+            using (var peer = ApplicationWorkflow.CreateFileBacked())
+            {
+                if (!peer.OpenWorkspace(secondWorkspace) ||
+                    !peer.ConfigureSynchronizationFolder(syncFolder, joinExistingWorkspace: true) ||
+                    !peer.SyncNow())
+                    throw new InvalidOperationException("Peer join failed: " + peer.Status);
+                if (!model.EditFavorite("avery@example.com", true))
+                    throw new InvalidOperationException(model.Status);
+                if (!peer.EditFavorite("casey@example.com", true) || !peer.SyncNow())
+                    throw new InvalidOperationException("Peer sync failed: " + peer.Status);
+            }
+            model.SyncNow();
+            PumpUntil(() => model.Synchronization.Diverged);
+            AssertIconState("Warning", expectTooltip: true, "sync-diverged");
+            var review = model.GetWorkspaceVersionReview()!;
+            if (!model.ChooseWorkspaceVersion(review.Id, review.Versions.First(v => v.IsLocal).Revision))
+                throw new InvalidOperationException("Failed to resolve divergence: " + model.Status);
+            PumpUntil(() => !model.Synchronization.Diverged);
+            AssertIconState("Saved", expectTooltip: false, "sync-divergence-resolved");
+
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Quiet save-status verification created a native window.");
+        }
+        finally
+        {
+            observer.ClearHold();
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+
+    private static void VerifyProblemOnlyNoticeAdmission(Type windowType, string root)
+    {
+        var workspace = Path.Combine(root, "notice-admission");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(workspace) || !seed.ApplyImport(seed.PreviewImport("""
+                {"schemaVersion":1,"batchId":"97000000-0000-4000-8000-000000000002",
+                 "observedAt":"2026-11-01T17:00:00Z","people":[
+                 {"email":"casey@example.com","displayName":"Casey Example","managerEmail":null},
+                 {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"casey@example.com"}]}
+                """).Id) ||
+                seed.CreatePersonNote("avery@example.com", "Note", "Initial body") is null)
+                throw new InvalidOperationException("Could not seed notice-admission workspace: " + seed.Status);
+        }
+
+        using var observer = new SaveStatusObserver();
+        var nextFolder = (string?)workspace;
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: observer), (Func<Window, string?>)(_ => nextFolder),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
+            ?? throw new InvalidOperationException("Missing control: " + name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        void RequireNoticeCollapsed(string stage)
+        {
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException($"{stage}: OperationalNotice must stay Collapsed, got summary='{Control<TextBlock>("NoticeSummary").Text}'.");
+        }
+        void RequireProfileRetryCollapsed(string stage)
+        {
+            if (Control<Button>("RetryProfileButton").Visibility != Visibility.Collapsed ||
+                Control<Button>("DiscardProfileButton").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException($"{stage}: RetryProfileButton and DiscardProfileButton must stay Collapsed during healthy editing.");
+        }
+
+        try
+        {
+            // Open healthy workspace.
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            RequireNoticeCollapsed("healthy-open");
+            RequireProfileRetryCollapsed("healthy-open");
+
+            var avery = model.ReportingRoots.Single().Reports.Single();
+            Control<TreeView>("PeopleList").RaiseEvent(
+                new RoutedPropertyChangedEventArgs<object>(null!, avery, TreeView.SelectedItemChangedEvent));
+
+            // 1. Healthy Edit profile (clean, dirty, held mid-save, and completed) must never open OperationalNotice or Retry/Discard profile buttons.
+            Invoke("EditProfileButton");
+            RequireNoticeCollapsed("profile-edit-clean");
+            RequireProfileRetryCollapsed("profile-edit-clean");
+            Control<TextBox>("Department").Text = "Research";
+            RequireNoticeCollapsed("profile-edit-dirty");
+            RequireProfileRetryCollapsed("profile-edit-dirty");
+            if (!Control<TextBlock>("WorkflowActivity").Text.StartsWith("Pending", StringComparison.Ordinal))
+                throw new InvalidOperationException("Machine-readable WorkflowActivity lost Pending signal for dirty profile edit.");
+            observer.Hold("local-sqlite-commit");
+            try
+            {
+                Invoke("SaveProfileButton");
+                PumpUntil(() => observer.Entered.IsSet);
+                RequireNoticeCollapsed("profile-save-in-flight");
+                RequireProfileRetryCollapsed("profile-save-in-flight");
+                if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saving")
+                    throw new InvalidOperationException("SaveProfileButton in-flight did not show Saving spinner.");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => model.ProfileEdit is null && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            RequireNoticeCollapsed("profile-save-completed");
+            RequireProfileRetryCollapsed("profile-save-completed");
+
+            // 2. Healthy Preferred name typing and held Save must never open OperationalNotice.
+            Invoke("EditPreferredNameButton");
+            Control<TextBox>("PreferredName").Text = "Ave";
+            RequireNoticeCollapsed("preferred-name-dirty");
+            RequireProfileRetryCollapsed("preferred-name-dirty");
+            observer.Hold("local-sqlite-commit");
+            try
+            {
+                Invoke("SavePreferredNameButton");
+                PumpUntil(() => observer.Entered.IsSet);
+                RequireNoticeCollapsed("preferred-name-save-in-flight");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => Control<FrameworkElement>("PreferredNameEditorPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            RequireNoticeCollapsed("preferred-name-saved");
+
+            // 3. Healthy Favorite toggle must never open OperationalNotice.
+            observer.Hold("local-sqlite-commit");
+            try
+            {
+                Invoke("FavoriteButton");
+                PumpUntil(() => observer.Entered.IsSet);
+                RequireNoticeCollapsed("favorite-save-in-flight");
+                if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saving")
+                    throw new InvalidOperationException("Favorite save in-flight did not show Saving spinner.");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" && model.CanSafelyClose);
+            RequireNoticeCollapsed("favorite-saved");
+
+            // 4. Healthy Workspace validation (RefreshWorkspace) must never open OperationalNotice.
+            observer.Hold("local-sqlite-read-snapshot");
+            try
+            {
+                Invoke("RetryWorkspaceButton");
+                PumpUntil(() => observer.Entered.IsSet);
+                RequireNoticeCollapsed("workspace-validation-in-flight");
+                if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saving")
+                    throw new InvalidOperationException("Workspace validation in-flight did not show Saving spinner.");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            RequireNoticeCollapsed("workspace-validated");
+
+            // 5. Import path editing, valid Preview, valid Apply (in-flight & done), and unreadable Import file inline diagnostics.
+            Invoke("OpenSettingsButton");
+            Invoke("OpenImportButton");
+            var validImport = Path.Combine(root, "valid-import.json");
+            File.WriteAllText(validImport, """
+                {"schemaVersion":1,"batchId":"97000000-0000-4000-8000-000000000003",
+                 "observedAt":"2026-11-02T17:00:00Z","people":[
+                 {"email":"avery@example.com","officeBuilding":"Oak"}]}
+                """);
+            Control<TextBox>("ImportPath").Text = validImport;
+            RequireNoticeCollapsed("import-path-changed");
+            Invoke("PreviewButton");
+            PumpUntil(() => Control<Button>("ApplyButton").IsEnabled);
+            RequireNoticeCollapsed("import-previewed");
+            observer.Hold("local-sqlite-commit");
+            try
+            {
+                Invoke("ApplyButton");
+                PumpUntil(() => observer.Entered.IsSet);
+                RequireNoticeCollapsed("import-apply-in-flight");
+                if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saving")
+                    throw new InvalidOperationException("Import apply in-flight did not show Saving spinner.");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
+                model.GetRelationships("avery@example.com")!.Person.OfficeBuilding == "Oak");
+            RequireNoticeCollapsed("import-applied");
+
+            // Unreadable Import file -> inline ImportDiagnostics Visible & accessible, OperationalNotice NEVER flashes Visible across preview, path edit, or return to People!
+            var noticeControl = Control<FrameworkElement>("OperationalNotice");
+            var visibilityDescriptor = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+                UIElement.VisibilityProperty, typeof(UIElement));
+            var flashedDuringInlineImport = false;
+            string? flashedSummary = null;
+            EventHandler observeNoticeFlash = (_, _) =>
+            {
+                if (noticeControl.Visibility == Visibility.Visible)
+                {
+                    flashedDuringInlineImport = true;
+                    flashedSummary = Control<TextBlock>("NoticeSummary").Text;
+                }
+            };
+            visibilityDescriptor.AddValueChanged(noticeControl, observeNoticeFlash);
+            try
+            {
+                Control<TextBox>("ImportPath").Text = Path.Combine(root, "does-not-exist-import.json");
+                RequireNoticeCollapsed("import-missing-path-changed");
+                Invoke("PreviewButton");
+                PumpUntil(() => Control<TextBox>("ImportDiagnostics").Visibility == Visibility.Visible &&
+                    Control<TextBlock>("WorkflowActivity").Text == "Ready");
+                var importDiagnostics = Control<TextBox>("ImportDiagnostics");
+                if (!importDiagnostics.Text.Contains("Import file could not be read", StringComparison.Ordinal) ||
+                    !AutomationProperties.GetName(importDiagnostics).Contains("Import file could not be read", StringComparison.Ordinal) ||
+                    Control<Button>("ApplyButton").IsEnabled)
+                    throw new InvalidOperationException($"Unreadable Import file must populate accessible inline ImportDiagnostics: text='{importDiagnostics.Text}'.");
+                RequireNoticeCollapsed("import-unreadable-file");
+
+                // Changing ImportPath or returning to People must NOT let the handled inline read error resurface globally!
+                Control<TextBox>("ImportPath").Text = Path.Combine(root, "another-path-after-unreadable.json");
+                RequireNoticeCollapsed("import-unreadable-path-changed");
+
+                // Return to People.
+                var backButton = LogicalDescendants(Control<FrameworkElement>("ImportPanel")).OfType<Button>()
+                    .Single(b => AutomationProperties.GetAutomationId(b) == "BackToPeople");
+                backButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                RequireNoticeCollapsed("import-unreadable-returned-to-people");
+            }
+            finally { visibilityDescriptor.RemoveValueChanged(noticeControl, observeNoticeFlash); }
+            if (flashedDuringInlineImport)
+                throw new InvalidOperationException($"Unreadable Import preview transiently flashed OperationalNotice Visible: '{flashedSummary}'.");
+
+            // 6. Unrelated note failure + healthy Edit profile -> OperationalNotice Visible for note, but RetryProfile/DiscardProfile stay Collapsed!
+            var personNotes = Control<UserControl>("PersonNotes");
+            ((TabControl)personNotes.FindName("Views")).SelectedItem = personNotes.FindName("EditTab");
+            ((TextBox)personNotes.FindName("NoteTitle")).Text = "";
+            PumpUntil(() => model.HasFailedLocalNoteDrafts);
+            Invoke("EditProfileButton");
+            Control<TextBox>("OfficeNumber").Text = "Healthy edit while note failed";
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("OperationalNotice must remain visible for the active failed Person note.");
+            RequireProfileRetryCollapsed("healthy-profile-while-note-failed");
+            Invoke("CancelProfileButton");
+            ((Button)personNotes.FindName("DiscardButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => model.CanSafelyClose);
+            RequireNoticeCollapsed("after-clearing-note-failure");
+
+            // 7. Actual failed Profile save -> OperationalNotice opens AND RetryProfileButton/DiscardProfileButton become Visible!
+            Invoke("EditProfileButton");
+            Control<TextBox>("OfficeNumber").Text = "Failing profile save";
+            using (WorkspaceFixtures.LockLocalStore(workspace))
+            {
+                Invoke("SaveProfileButton");
+                PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Failed &&
+                    Control<Button>("NoticeRetryButton").IsEnabled);
+                if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
+                    Control<Button>("RetryProfileButton").Visibility != Visibility.Visible ||
+                    Control<Button>("DiscardProfileButton").Visibility != Visibility.Visible)
+                    throw new InvalidOperationException("Actual failed profile save must show OperationalNotice and RetryProfile/DiscardProfile buttons.");
+            }
+            Invoke("NoticeRetryButton");
+            PumpUntil(() => model.CanEditLocalWorkspace);
+            Invoke("CancelProfileButton");
+            PumpUntil(() => model.CanSafelyClose);
+            RequireNoticeCollapsed("after-failed-profile-cancel");
+
+            // 8. #191 failed opening stays in Settings WorkspaceStartupPanel (NOT duplicated in OperationalNotice while Settings is open);
+            // closing Settings shows OperationalNotice + NoticeRetryButton.
+            var invalid = Path.Combine(root, "invalid-open");
+            Directory.CreateDirectory(invalid);
+            File.WriteAllText(Path.Combine(invalid, "workspace.json"), "{invalid");
+            nextFolder = invalid;
+            Invoke("OpenSettingsButton");
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            if (Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible ||
+                Control<FrameworkElement>("WorkspaceStartupPanel").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Failed opening must display WorkspaceStartupPanel inside Settings.");
+            RequireNoticeCollapsed("failed-open-while-settings-displays-startup-panel");
+            if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Warning")
+                throw new InvalidOperationException("Failed incompatible/unavailable open must show Warning on WorkspaceSaveStatus.");
+            Invoke("OpenSettingsButton");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
+                Control<Button>("NoticeRetryButton").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Closing Settings after failed open must expose OperationalNotice with NoticeRetryButton.");
+
+            // Reopen valid workspace so teardown closes cleanly.
+            nextFolder = workspace;
+            Invoke("OpenSettingsButton");
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            RequireNoticeCollapsed("reopened-valid-workspace");
+        }
+        finally
+        {
+            observer.ClearHold();
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+
+    private static void VerifyQuietNoteEditorsAndFailureDeDuplication(Type windowType, string root)
+    {
+        var workspace = Path.Combine(root, "quiet-notes");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(workspace) || !seed.ApplyImport(seed.PreviewImport("""
+                {"schemaVersion":1,"batchId":"97000000-0000-4000-8000-000000000004",
+                 "observedAt":"2026-11-01T17:00:00Z","people":[
+                 {"email":"morgan@example.com","displayName":"Morgan Example","managerEmail":null},
+                 {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"morgan@example.com"}]}
+                """).Id) ||
+                seed.CreatePersonNote("morgan@example.com", "Morgan personal", "Initial personal writing") is null ||
+                seed.CreateTeamNote("morgan@example.com", "Morgan team", "Initial team writing") is null)
+                throw new InvalidOperationException("Could not seed quiet-notes workspace: " + seed.Status);
+        }
+
+        using var observer = new SaveStatusObserver();
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: observer), (Func<Window, string?>)(_ => workspace),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
+            ?? throw new InvalidOperationException("Missing control: " + name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        var content = (FrameworkElement)window.Content;
+        void Layout(double width = 1100, double height = 900)
+        {
+            content.Measure(new Size(width, height));
+            content.Arrange(new Rect(0, 0, width, height));
+            content.UpdateLayout();
+        }
+        Rect BoundsOf(FrameworkElement element) =>
+            element.TransformToAncestor(content).TransformBounds(new Rect(new Size(element.ActualWidth, element.ActualHeight)));
+
+        try
+        {
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            var morgan = model.ReportingRoots.Single();
+            Control<TreeView>("PeopleList").RaiseEvent(
+                new RoutedPropertyChangedEventArgs<object>(null!, morgan, TreeView.SelectedItemChangedEvent));
+
+            var personNotes = Control<UserControl>("PersonNotes");
+            var teamNotes = Control<UserControl>("TeamNotes");
+            T Note<T>(UserControl surface, string name) where T : FrameworkElement => (T)surface.FindName(name);
+
+            // 1. Healthy typing & autosave in PersonNotes and TeamNotes: zero vertical shift, zero button/status flash!
+            foreach (var (scopeName, surface) in new[] { ("Person", personNotes), ("Team", teamNotes) })
+            {
+                Note<TabControl>(surface, "Views").SelectedItem = Note<TabItem>(surface, "EditTab");
+                Layout(1100, 900);
+                var titleBefore = BoundsOf(Note<TextBox>(surface, "NoteTitle"));
+                var bodyBefore = BoundsOf(Note<TextBox>(surface, "MarkdownEditor"));
+                observer.Hold("local-sqlite-commit");
+                try
+                {
+                    Note<TextBox>(surface, "MarkdownEditor").Text = $"Quiet healthy {scopeName} typing pass 1";
+                    Layout(1100, 900);
+                    void AssertQuietAndUnshifted(string phase)
+                    {
+                        if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
+                            throw new InvalidOperationException($"{scopeName} ({phase}): OperationalNotice opened during healthy autosave.");
+                        if (Note<TextBlock>(surface, "NoteStatus").Visibility != Visibility.Collapsed ||
+                            Note<Button>(surface, "RetryButton").Visibility != Visibility.Collapsed ||
+                            Note<Button>(surface, "DiscardButton").Visibility != Visibility.Collapsed)
+                            throw new InvalidOperationException($"{scopeName} ({phase}): note status or Retry/Discard flashed during healthy autosave.");
+                        var titleNow = BoundsOf(Note<TextBox>(surface, "NoteTitle"));
+                        var bodyNow = BoundsOf(Note<TextBox>(surface, "MarkdownEditor"));
+                        if (Math.Abs(titleNow.Top - titleBefore.Top) > 0.01 || Math.Abs(bodyNow.Top - bodyBefore.Top) > 0.01)
+                            throw new InvalidOperationException($"{scopeName} ({phase}): note editor shifted vertically! titleBefore={titleBefore.Top}, titleNow={titleNow.Top}, bodyBefore={bodyBefore.Top}, bodyNow={bodyNow.Top}.");
+                    }
+                    AssertQuietAndUnshifted("debounce-window");
+                    if (!AutomationProperties.GetItemStatus(surface).StartsWith("Pending", StringComparison.Ordinal))
+                        throw new InvalidOperationException($"{scopeName}: surface ItemStatus must remain machine-readable Pending during autosave.");
+                    PumpUntil(() => observer.Entered.IsSet);
+                    Layout(1100, 900);
+                    AssertQuietAndUnshifted("during-sqlite-commit");
+                }
+                finally { observer.ClearHold(); }
+                PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+                Layout(1100, 900);
+                if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed ||
+                    Note<TextBlock>(surface, "NoteStatus").Visibility != Visibility.Collapsed ||
+                    Note<Button>(surface, "RetryButton").Visibility != Visibility.Collapsed ||
+                    Note<Button>(surface, "DiscardButton").Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException($"{scopeName}: healthy post-commit state left visible status or Retry/Discard.");
+                var bodyAfter = BoundsOf(Note<TextBox>(surface, "MarkdownEditor"));
+                if (Math.Abs(bodyAfter.Top - bodyBefore.Top) > 0.01)
+                    throw new InvalidOperationException($"{scopeName}: editor shifted after healthy commit ({bodyBefore.Top} -> {bodyAfter.Top}).");
+                if (!AutomationProperties.GetItemStatus(surface).Contains("saved locally", StringComparison.Ordinal))
+                    throw new InvalidOperationException($"{scopeName}: surface ItemStatus lost post-save confirmation.");
+            }
+
+            // 2. Actual SQLite lock failure on Person note: single-line Workspace summary in OperationalNotice, concise distinct failure in PersonNotes, TeamNotes stays quiet!
+            using (WorkspaceFixtures.LockLocalStore(workspace))
+            {
+                Note<TextBox>(personNotes, "MarkdownEditor").Text = "Failing locked Person note draft";
+                PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Failed && model.HasFailedLocalNoteDrafts &&
+                    Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible);
+                var noticeSummary = Control<TextBlock>("NoticeSummary").Text;
+                var personNoteStatus = Note<TextBlock>(personNotes, "NoteStatus");
+                var details = Control<TextBlock>("LocalWritingDetails").Text;
+                if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
+                    noticeSummary.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length != 1 ||
+                    !noticeSummary.Contains("NOT saved", StringComparison.Ordinal) ||
+                    string.IsNullOrWhiteSpace(details))
+                    throw new InvalidOperationException($"Locked note failure must show single-line Workspace summary in NoticeSummary and full text in Details: summary='{noticeSummary}', details='{details}'.");
+                if (personNoteStatus.Visibility != Visibility.Visible ||
+                    personNoteStatus.Text.Contains('\n') ||
+                    !personNoteStatus.Text.Contains("NOT saved", StringComparison.Ordinal) ||
+                    string.Equals(personNoteStatus.Text, noticeSummary, StringComparison.Ordinal) ||
+                    Note<Button>(personNotes, "RetryButton").Visibility != Visibility.Visible ||
+                    Note<Button>(personNotes, "DiscardButton").Visibility != Visibility.Visible)
+                    throw new InvalidOperationException($"Affected Person note must show concise non-duplicated failure status and Retry/Discard: noteStatus='{personNoteStatus.Text}', noticeSummary='{noticeSummary}'.");
+                if (Note<TextBlock>(teamNotes, "NoteStatus").Visibility != Visibility.Collapsed ||
+                    Note<Button>(teamNotes, "RetryButton").Visibility != Visibility.Collapsed ||
+                    Note<Button>(teamNotes, "DiscardButton").Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("Unaffected Team note must remain quiet while Person note failed.");
+            }
+            Invoke("NoticeRetryButton");
+            PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Recovered &&
+                Note<Button>(personNotes, "RetryButton").IsEnabled);
+            if (Note<TextBlock>(personNotes, "NoteStatus").Visibility != Visibility.Visible ||
+                Note<Button>(personNotes, "RetryButton").Visibility != Visibility.Visible ||
+                Note<Button>(personNotes, "DiscardButton").Visibility != Visibility.Visible ||
+                AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Warning")
+                throw new InvalidOperationException("Recovered Workspace with retained failed Person note must keep note recovery controls and Warning icon visible.");
+            Note<Button>(personNotes, "RetryButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed ||
+                Note<TextBlock>(personNotes, "NoteStatus").Visibility != Visibility.Collapsed ||
+                Note<Button>(personNotes, "RetryButton").Visibility != Visibility.Collapsed ||
+                Note<Button>(personNotes, "DiscardButton").Visibility != Visibility.Collapsed ||
+                AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saved")
+                throw new InvalidOperationException("Successful note retry did not restore quiet note editor and Saved icon.");
+
+            // 3. Stalled Team note (>3 s): concise single-line NoticeSummary, distinct concise TeamNoteStatus, Retry/Discard visible & disabled while saving, PersonNotes quiet!
+            observer.Hold("local-sqlite-commit");
+            try
+            {
+                Note<TextBox>(teamNotes, "MarkdownEditor").Text = "Stalled Team note writing";
+                PumpUntil(() => observer.Entered.IsSet);
+                PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Stalled &&
+                    Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Visible);
+                var stallSummary = Control<TextBlock>("NoticeSummary").Text;
+                var teamNoteStatus = Note<TextBlock>(teamNotes, "NoteStatus");
+                if (stallSummary.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length != 1 ||
+                    !stallSummary.Contains("3 seconds", StringComparison.Ordinal))
+                    throw new InvalidOperationException($"Stalled save must show concise single-line NoticeSummary: '{stallSummary}'.");
+                if (teamNoteStatus.Visibility != Visibility.Visible ||
+                    teamNoteStatus.Text.Contains('\n') ||
+                    !teamNoteStatus.Text.Contains("3 seconds", StringComparison.Ordinal) ||
+                    string.Equals(teamNoteStatus.Text, stallSummary, StringComparison.Ordinal) ||
+                    Note<Button>(teamNotes, "RetryButton").Visibility != Visibility.Visible ||
+                    Note<Button>(teamNotes, "RetryButton").IsEnabled ||
+                    Note<Button>(teamNotes, "DiscardButton").Visibility != Visibility.Visible ||
+                    Note<Button>(teamNotes, "DiscardButton").IsEnabled)
+                    throw new InvalidOperationException($"Stalled Team note must show concise distinct stall status and disabled Retry/Discard: noteStatus='{teamNoteStatus.Text}', summary='{stallSummary}'.");
+                if (Note<TextBlock>(personNotes, "NoteStatus").Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("Unaffected Person note must stay quiet during Team-note stall.");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed ||
+                Note<TextBlock>(teamNotes, "NoteStatus").Visibility != Visibility.Collapsed ||
+                Note<Button>(teamNotes, "RetryButton").Visibility != Visibility.Collapsed ||
+                Note<Button>(teamNotes, "DiscardButton").Visibility != Visibility.Collapsed ||
+                AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saved")
+                throw new InvalidOperationException("Late stalled commit completion did not restore quiet Team editor and Saved icon.");
+
+            // 4. Team-note review warnings remain conspicuous while healthy TeamNoteStatus stays collapsed.
+            Invoke("EditProfileButton");
+            Control<TextBox>("JobTitle").Text = "Director";
+            Invoke("SaveProfileButton");
+            PumpUntil(() => model.ProfileEdit is null && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            if (Note<TextBlock>(teamNotes, "OwnedReviewWarnings").Visibility != Visibility.Visible ||
+                Note<TextBlock>(teamNotes, "NoteStatus").Visibility != Visibility.Collapsed ||
+                Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Team-note review warning must remain visible while healthy note status and infobar stay collapsed.");
+
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Quiet note-editor verification created a native window.");
+        }
+        finally
+        {
+            observer.ClearHold();
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+
+    private sealed class UnknownCommitAfterWriteObserver(string workspace) : IWorkspaceFileObserver, IDisposable
+    {
+        private int armed;
+        private FileStream? readLock;
+        public ManualResetEventSlim Entered { get; } = new();
+        public ManualResetEventSlim Release { get; } = new();
+
+        public void Arm()
+        {
+            ReleaseReadLock();
+            Entered.Reset();
+            Release.Reset();
+            Interlocked.Exchange(ref armed, 1);
+        }
+
+        public void ReleaseReadLock()
+        {
+            readLock?.Dispose();
+            readLock = null;
+        }
+
+        public void Observe(WorkspaceFileEffect effect) { }
+
+        public void ObservePhase(WorkspaceStoragePhase phase)
+        {
+            if (phase.Name != "local-sqlite-commit" || Volatile.Read(ref armed) == 0) return;
+            if (phase.Kind == WorkspaceStoragePhaseKind.Begin)
+            {
+                Entered.Set();
+                if (!Release.Wait(TimeSpan.FromSeconds(15)))
+                    throw new TimeoutException("Unknown-commit test did not release held commit.");
+            }
+            else if (phase.Kind == WorkspaceStoragePhaseKind.End && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                readLock = new FileStream(Path.Combine(workspace, "workspace.sqlite"),
+                    FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+                readLock.Lock(0, 100);
+                throw new IOException("Simulated post-commit acknowledgment drop.");
+            }
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref armed, 0);
+            Release.Set();
+            ReleaseReadLock();
+            Entered.Dispose();
+            Release.Dispose();
+        }
+    }
+
+    private static void VerifyRecoveredCleanRetainedNoteDraft(Type windowType, string root)
+    {
+        var workspace = Path.Combine(root, "recovered-clean-draft");
+        Guid personNoteId, teamNoteId;
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(workspace) || !seed.ApplyImport(seed.PreviewImport("""
+                {"schemaVersion":1,"batchId":"97000000-0000-4000-8000-000000000008",
+                 "observedAt":"2026-11-01T17:00:00Z","people":[
+                 {"email":"morgan@example.com","displayName":"Morgan Example","managerEmail":null}]}
+                """).Id))
+                throw new InvalidOperationException("Seed failed: " + seed.Status);
+            personNoteId = seed.CreatePersonNote("morgan@example.com", "Personal draft", "Initial body")!.Id;
+            teamNoteId = seed.CreateTeamNote("morgan@example.com", "Team draft", "Initial team body")!.Id;
+        }
+
+        using var observer = new UnknownCommitAfterWriteObserver(workspace);
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: observer), (Func<Window, string?>)(_ => workspace),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
+            ?? throw new InvalidOperationException("Missing control: " + name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        T Note<T>(UserControl surface, string name) where T : FrameworkElement => (T)surface.FindName(name);
+
+        void VerifyScope(NoteScope scope, UserControl surface, Guid noteId, bool retry)
+        {
+            Note<TabControl>(surface, "Views").SelectedItem = Note<TabItem>(surface, "EditTab");
+            observer.Arm();
+            var firstCommitted = $"Committed first {scope} generation";
+            var newerRetained = $"Newer unsaved {scope} generation after unknown commit";
+            Note<TextBox>(surface, "MarkdownEditor").Text = firstCommitted;
+            PumpUntil(() => observer.Entered.IsSet);
+            Note<TextBox>(surface, "MarkdownEditor").Text = newerRetained;
+            observer.Release.Set();
+            PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Indeterminate &&
+                Control<Button>("NoticeRetryButton").IsEnabled);
+            observer.ReleaseReadLock();
+            Invoke("NoticeRetryButton");
+            PumpUntil(() => model.LocalSave.Phase == LocalSavePhase.Recovered &&
+                Control<Button>("OpenWorkspaceButton").IsEnabled);
+
+            var retained = model.GetRetainedNoteDraft(scope, noteId)
+                ?? throw new InvalidOperationException($"{scope}: newer draft was not retained after reconciling unknown commit.");
+            if (retained.Error is not null || retained.IsSaving || retained.Markdown != newerRetained || model.CanSafelyClose)
+                throw new InvalidOperationException($"{scope}: expected clean retained draft with !CanSafelyClose; error='{retained.Error}', saving={retained.IsSaving}, canClose={model.CanSafelyClose}.");
+
+            var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+            if (AutomationProperties.GetItemStatus(saveIcon) != "Warning" ||
+                saveIcon.ToolTip is not string tooltip || string.IsNullOrWhiteSpace(tooltip))
+                throw new InvalidOperationException($"{scope}: recovered clean retained draft must show Warning icon with tooltip (got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}').");
+
+            var notice = Control<GroupBox>("OperationalNotice");
+            var noticeBg = (notice.Background as SolidColorBrush)?.Color;
+            var summary = Control<TextBlock>("NoticeSummary").Text;
+            if (notice.Visibility != Visibility.Visible ||
+                noticeBg != Color.FromRgb(0xFF, 0xF4, 0xDC) ||
+                Control<Button>("DismissNoticeButton").Visibility != Visibility.Collapsed ||
+                !summary.Contains("Local saving recovered", StringComparison.Ordinal) ||
+                !summary.Contains("retained drafts", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"{scope}: recovered clean retained draft must show non-dismissible warm-amber OperationalNotice (visible={notice.Visibility}, bg={noticeBg}, dismiss={Control<Button>("DismissNoticeButton").Visibility}, summary='{summary}').");
+
+            if (Note<TextBlock>(surface, "NoteStatus").Visibility != Visibility.Visible ||
+                Note<Button>(surface, "RetryButton").Visibility != Visibility.Visible ||
+                !Note<Button>(surface, "RetryButton").IsEnabled ||
+                Note<Button>(surface, "DiscardButton").Visibility != Visibility.Visible ||
+                !Note<Button>(surface, "DiscardButton").IsEnabled)
+                throw new InvalidOperationException($"{scope}: note editor must expose NoteStatus and enabled Retry/Discard for recovered clean retained draft.");
+
+            Note<Button>(surface, retry ? "RetryButton" : "DiscardButton")
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed ||
+                AutomationProperties.GetItemStatus(saveIcon) != "Saved" ||
+                saveIcon.ToolTip is not null ||
+                Note<TextBlock>(surface, "NoteStatus").Visibility != Visibility.Collapsed ||
+                Note<Button>(surface, "RetryButton").Visibility != Visibility.Collapsed ||
+                Note<Button>(surface, "DiscardButton").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException($"{scope}: {(retry ? "Retry" : "Discard")} did not clear recovered draft blocker and restore quiet Saved state.");
+
+            using var reopened = ApplicationWorkflow.CreateFileBacked();
+            if (!reopened.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly))
+                throw new InvalidOperationException(reopened.Status);
+            var durableMarkdown = scope == NoteScope.Person
+                ? reopened.GetPersonNotes("morgan@example.com").Single(n => n.Id == noteId).Markdown
+                : reopened.GetTeamNotes("morgan@example.com").Single(n => n.Id == noteId).Markdown;
+            var expectedMarkdown = retry ? newerRetained : firstCommitted;
+            if (durableMarkdown != expectedMarkdown)
+                throw new InvalidOperationException($"{scope}: expected durable markdown '{expectedMarkdown}', got '{durableMarkdown}'.");
+        }
+
+        try
+        {
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            var morgan = model.ReportingRoots.Single();
+            Control<TreeView>("PeopleList").RaiseEvent(
+                new RoutedPropertyChangedEventArgs<object>(null!, morgan, TreeView.SelectedItemChangedEvent));
+
+            VerifyScope(NoteScope.Person, Control<UserControl>("PersonNotes"), personNoteId, retry: true);
+
+            // After recovery has cleared, an ordinary unsubmitted explicit edit must still show Blank (never false Warning/infobar).
+            Invoke("EditProfileButton");
+            Control<TextBox>("Department").Text = "Post-recovery explicit draft";
+            if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Blank" ||
+                Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Healthy unsubmitted profile edit after past recovery must show Blank icon and keep OperationalNotice Collapsed.");
+            Invoke("CancelProfileButton");
+            if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saved")
+                throw new InvalidOperationException("Cancelling post-recovery explicit profile edit did not return to Saved.");
+
+            VerifyScope(NoteScope.Team, Control<UserControl>("TeamNotes"), teamNoteId, retry: false);
+        }
+        finally
+        {
+            observer.Dispose();
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+
+    private static void VerifyReadOnlyValidatedWorkspaceNoticeAndTooltip(Type windowType, string root)
+    {
+        var workspace = Path.Combine(root, "readonly-validated");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(workspace) || !seed.ApplyImport(seed.PreviewImport("""
+                {"schemaVersion":1,"batchId":"97000000-0000-4000-8000-000000000009",
+                 "observedAt":"2026-11-01T17:00:00Z","people":[
+                 {"email":"morgan@example.com","displayName":"Morgan Example","managerEmail":null},
+                 {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"morgan@example.com"}]}
+                """).Id))
+                throw new InvalidOperationException("Seed failed: " + seed.Status);
+        }
+
+        using var external = new SqliteConnection($"Data Source={Path.Combine(workspace, "workspace.sqlite")};Pooling=False");
+        external.Open();
+        using var command = external.CreateCommand();
+        command.CommandText = "PRAGMA journal_mode=DELETE;";
+        if (!string.Equals(command.ExecuteScalar() as string, "delete", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Could not switch seeded Workspace to DELETE journal mode.");
+        SqliteTransaction? reader = external.BeginTransaction(deferred: true);
+        command.Transaction = reader;
+        command.CommandText = "PRAGMA schema_version;";
+        command.ExecuteScalar();
+
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
+            ?? throw new InvalidOperationException("Missing control: " + name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        try
+        {
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent &&
+                Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<Button>("OpenWorkspaceButton").IsEnabled);
+
+            if (Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Collapsed ||
+                Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Visible ||
+                model.CanEditLocalWorkspace)
+                throw new InvalidOperationException("Validated read-only Workspace must enter normal Explorer with edits paused.");
+
+            var summary = Control<TextBlock>("NoticeSummary").Text;
+            var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+            var tooltip = saveIcon.ToolTip as string ?? "";
+            var helpText = UIElementAutomationPeer.CreatePeerForElement(saveIcon)!.GetHelpText();
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
+                Control<Button>("DismissNoticeButton").Visibility != Visibility.Collapsed ||
+                Control<Button>("NoticeRetryButton").Visibility != Visibility.Visible ||
+                !Control<Button>("NoticeRetryButton").IsEnabled ||
+                Control<Expander>("OperationalDetails").Visibility != Visibility.Visible ||
+                !summary.Contains("read-only", StringComparison.OrdinalIgnoreCase) ||
+                summary.Contains("Local save failed", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    $"Read-only validated Workspace must indicate its read-only access limitation without mislabelling it as a failed local save: summary='{summary}'.");
+
+            if (AutomationProperties.GetItemStatus(saveIcon) != "Warning" ||
+                !tooltip.Contains("read-only", StringComparison.OrdinalIgnoreCase) ||
+                tooltip.Contains("Local save failed", StringComparison.OrdinalIgnoreCase) ||
+                !helpText.Contains("read-only", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    $"Read-only validated Workspace save-status tooltip/HelpText must indicate read-only limitation: state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{tooltip}', helpText='{helpText}'.");
+
+            reader.Rollback();
+            reader.Dispose();
+            reader = null;
+            external.Dispose();
+
+            Invoke("NoticeRetryButton");
+            PumpUntil(() => model.CanEditLocalWorkspace &&
+                Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Collapsed);
+            if (AutomationProperties.GetItemStatus(saveIcon) != "Saved" ||
+                saveIcon.ToolTip is not null ||
+                !string.IsNullOrEmpty(UIElementAutomationPeer.CreatePeerForElement(saveIcon)!.GetHelpText()))
+                throw new InvalidOperationException("Reconciling read-only Workspace after releasing external reader did not restore Saved status.");
+        }
+        finally
+        {
+            reader?.Dispose();
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+
+    private static void VerifyStartupRevealSurvivesVerticalViewportShrink(Type windowType, string root)
+    {
+        var workspace = Path.Combine(root, "reveal-vertical-shrink");
+        var records = """
+            {"email":"z-context@example.com","displayName":"Z single-report ancestor","managerEmail":null},
+            {"email":"morgan@example.com","displayName":"Morgan Example","managerEmail":"z-context@example.com"},
+            {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"morgan@example.com"},
+            """ + string.Join(",", Enumerable.Range(0, 24).Select(i =>
+                $$"""{"email":"context{{i:00}}@example.com","displayName":"A context {{i:00}}","managerEmail":null}"""));
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            var settings = ReadSmokeWorkspacePreferences();
+            if (!seed.OpenWorkspace(workspace) ||
+                !seed.ApplyImport(seed.PreviewImport(SearchImport(records, 951)).Id) ||
+                !seed.EditFavorite("avery@example.com", true) ||
+                !settings.OpenWorkspace(seed, workspace) ||
+                !settings.SetLastView(workspace, new RememberedView("avery@example.com", null, null, null)))
+                throw new InvalidOperationException("Seed failed: " + seed.Status + " / " + settings.PreferenceError);
+        }
+
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
+            ?? throw new InvalidOperationException("Missing control: " + name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var content = (FrameworkElement)window.Content;
+        var tree = Control<TreeView>("PeopleList");
+        var model = (WorkspaceViewModel)tree.DataContext;
+        void Settle()
+        {
+            var settled = false;
+            window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.ContextIdle);
+            PumpUntil(() => settled);
+        }
+        void Layout(Size size)
+        {
+            content.Measure(size);
+            content.Arrange(new Rect(size));
+            content.UpdateLayout();
+            Settle();
+            content.UpdateLayout();
+            Settle();
+        }
+        try
+        {
+            // Layout at unmaximized 1044x788 client size (1028x749) BEFORE opening, matching real startup on 1024x768.
+            Layout(new Size(1028, 749));
+            Invoke("OpenSettingsButton");
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent &&
+                Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("Email").Text == "avery@example.com" &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            Layout(new Size(1028, 749));
+
+            // Maximize onto the 1024x720 hosted work area (689px client height): PeopleList shrinks vertically after initial reveal.
+            Layout(new Size(1024, 689));
+
+            var row = VisualDescendants(tree).OfType<TreeViewItem>().SingleOrDefault(item =>
+                item.DataContext is ReportingNode node && node.Person.Email == "avery@example.com")
+                ?? throw new InvalidOperationException("Selected People row for avery@example.com was not realized after vertical shrink.");
+            var peer = UIElementAutomationPeer.CreatePeerForElement(row);
+            var headerPeer = (UIElementAutomationPeer)(peer.GetChildren() ?? []).Single(child =>
+                child.GetAutomationControlType() == AutomationControlType.Text);
+            var header = (FrameworkElement)headerPeer.Owner;
+            var viewport = tree.TransformToAncestor(content).TransformBounds(new Rect(tree.RenderSize));
+            var headerBounds = header.TransformToAncestor(content).TransformBounds(new Rect(header.RenderSize));
+            if (headerBounds.IsEmpty || headerBounds.Top < viewport.Top || headerBounds.Bottom > viewport.Bottom)
+                throw new InvalidOperationException(
+                    $"Selected People header fell outside viewport after vertical shrink: viewport={viewport}; headerBounds={headerBounds}.");
+            var treeScroll = VisualDescendants(tree).OfType<ScrollViewer>().First();
+            if (Math.Abs(model.PeopleNavigation.BrowseOffset - treeScroll.VerticalOffset) >= 1)
+                throw new InvalidOperationException(
+                    $"Remembered browsing offset did not match post-shrink scroll: remembered={model.PeopleNavigation.BrowseOffset}; actual={treeScroll.VerticalOffset}.");
+
+            // Manual user scroll away from the auto-revealed offset must NOT be overridden by a subsequent vertical shrink.
+            treeScroll.ScrollToVerticalOffset(0);
+            treeScroll.UpdateLayout();
+            Settle();
+            Layout(new Size(1024, 620));
+            if (treeScroll.VerticalOffset != 0)
+                throw new InvalidOperationException(
+                    $"Subsequent vertical shrink overrode manual user scroll offset: actual={treeScroll.VerticalOffset}.");
+
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Vertical-shrink reveal verification created a native window.");
+        }
+        finally
+        {
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+}

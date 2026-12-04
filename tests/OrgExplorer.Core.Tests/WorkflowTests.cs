@@ -173,4 +173,37 @@ public class WorkflowTests
         Assert.True(preview.CanApply, app.Status);
         Assert.Contains("no-op", Assert.Single(preview.Changes));
     }
+
+    [Fact]
+    public void Repeated_identical_operation_and_navigation_errors_advance_generation_and_clear_on_success()
+    {
+        using var vm = new WorkspaceViewModel(ApplicationWorkflow.CreateInMemory());
+        Assert.True(vm.OpenWorkspace("fictitious"));
+        Assert.True(vm.ApplyImport(vm.PreviewImport(Batch).Id));
+        Assert.Null(vm.OperationError);
+        Assert.Equal(0, vm.OperationErrorGeneration);
+
+        Assert.False(vm.NavigatePerson("missing@example.com"));
+        var firstError = vm.OperationError;
+        var firstGen = vm.OperationErrorGeneration;
+        Assert.NotNull(firstError);
+        Assert.True(firstGen > 0);
+
+        Assert.False(vm.NavigatePerson("missing@example.com"));
+        Assert.Equal(firstError, vm.OperationError);
+        Assert.True(vm.OperationErrorGeneration > firstGen);
+
+        Assert.True(vm.NavigatePerson("avery@example.com"));
+        Assert.Null(vm.OperationError);
+
+        Assert.False(vm.OpenLinkedInProfile("avery@example.com"));
+        var linkError = vm.OperationError;
+        var linkGen1 = vm.OperationErrorGeneration;
+        Assert.NotNull(linkError);
+        Assert.True(linkGen1 > firstGen);
+
+        Assert.False(vm.OpenLinkedInProfile("avery@example.com"));
+        Assert.Equal(linkError, vm.OperationError);
+        Assert.True(vm.OperationErrorGeneration > linkGen1);
+    }
 }

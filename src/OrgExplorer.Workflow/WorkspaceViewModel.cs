@@ -11,11 +11,23 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
 {
     private readonly IApplicationWorkflow workflow;
     private readonly WorkspaceSettings? settings;
-    private string? navigationError;
+    private string? navigationErrorField;
+    private long navigationErrorGeneration;
+    private string? navigationError
+    {
+        get => navigationErrorField;
+        set
+        {
+            navigationErrorField = value;
+            navigationErrorGeneration = value is null ? 0 : ApplicationWorkflow.NextOperationErrorGeneration();
+        }
+    }
     private readonly object personTextDraftGate = new();
     private readonly Dictionary<(string Email, PersonTextField Field), RetainedPersonTextDraft> personTextDrafts = [];
     private readonly Dictionary<(string Email, PersonTextField Field), int> personTextSaveRequests = [];
     private bool HasLocalPersonTextDrafts { get { lock (personTextDraftGate) return personTextDrafts.Count != 0; } }
+    public bool HasUnsubmittedPersonTextDrafts { get { lock (personTextDraftGate) return personTextDrafts.Values.Any(draft => draft.Error is null && !draft.Submitted); } }
+    public bool HasFailedPersonTextDrafts { get { lock (personTextDraftGate) return personTextDrafts.Values.Any(draft => draft.Error is not null); } }
     public WorkspaceViewModel(IApplicationWorkflow workflow, WorkspaceSettings? settings = null, TimeProvider? timeProvider = null,
         TimeProvider? synchronizationTimeProvider = null, TimeProvider? openingTimeProvider = null)
     {
@@ -106,6 +118,7 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
             "Pending Preferred-name drafts - not yet saved. Choose explicit Save or Cancel on the owner.") +
             (workflow.LocalSaveError is { } error ? "\n" + error : "") : workflow.Status);
     public string? OperationError => navigationError ?? workflow.OperationError;
+    public long OperationErrorGeneration => navigationError is not null ? navigationErrorGeneration : workflow.OperationErrorGeneration;
     public bool IsImportOpen { get; private set; }
     public bool TryOpenImport() => Observe(() =>
     {

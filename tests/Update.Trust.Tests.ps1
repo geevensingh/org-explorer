@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $compiled = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Assembly).Path))
 foreach ($testType in @(
     'OrgExplorer.Desktop.ControlledUpdateEffectsMarker',
+    'OrgExplorer.Desktop.UpdateBoundary',
     'OrgExplorer.TestFixtures.WorkspacePublicState',
     'OrgExplorer.TestFixtures.InstallerPreservationEvidence',
     'OrgExplorer.TestFixtures.InstallerImportReplay',

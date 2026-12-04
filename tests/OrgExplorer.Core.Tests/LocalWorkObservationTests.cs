@@ -115,12 +115,52 @@ public sealed class LocalWorkObservationTests
         Assert.Equal(1, snapshots);
     }
 
+    [Fact]
+    public void Settled_Settings_opening_recovery_panel_can_close_without_duplicating_the_top_notice()
+    {
+        var snapshots = 0;
+        Assert.True(LocalWorkObservation.Observe(() => "Ready",
+            () => "Workspace could not be opened: missing store.",
+            () => { snapshots++; return SettingsOpeningRecoveryControls(); }));
+        Assert.Equal(1, snapshots);
+    }
+
     [Theory]
     [InlineData("SettingsTitle", "missing")]
     [InlineData("SettingsTitle", "offscreen")]
-    [InlineData("NoticeRecovery", "missing")]
-    [InlineData("NoticeRecovery", "offscreen")]
-    [InlineData("NoticeRecovery", "disabled")]
+    [InlineData("RetryStartupWorkspace", "missing")]
+    [InlineData("RetryStartupWorkspace", "offscreen")]
+    [InlineData("RetryStartupWorkspace", "disabled")]
+    [InlineData("ChooseAnotherWorkspace", "missing")]
+    [InlineData("ChooseAnotherWorkspace", "offscreen")]
+    [InlineData("ChooseAnotherWorkspace", "disabled")]
+    public void Settings_opening_recovery_requires_visible_Settings_and_usable_startup_actions(string id, string fault)
+    {
+        var controls = SettingsOpeningRecoveryControls().Where(control => control.Id != id || fault != "missing")
+            .Select(control => control.Id == id
+                ? control with { Offscreen = fault == "offscreen", Enabled = fault != "disabled" }
+                : control).ToArray();
+        if (fault == "missing")
+            Assert.Equal("Missing actual UI control: " + id, Assert.Throws<InvalidOperationException>(() =>
+                LocalWorkObservation.Observe(() => "Ready", () => "", () => controls)).Message);
+        else
+            Assert.False(LocalWorkObservation.Observe(() => "Ready", () => "", () => controls));
+    }
+
+    private static IReadOnlyList<LocalWorkObservation.Control> SettingsOpeningRecoveryControls() =>
+    [
+        new("SettingsTitle", "Settings"),
+        new("WorkspaceStartupStatus", "Workspace could not be opened: invalid\nFailed step: Reading and validating saved data"),
+        new("RetryStartupWorkspace", "Retry", Enabled: true),
+        new("ChooseAnotherWorkspace", "Choose another workspace...", Enabled: true)
+    ];
+
+    [Theory]
+    [InlineData("SettingsTitle", "missing")]
+    [InlineData("SettingsTitle", "offscreen")]
+    [InlineData("NoticeChooseWorkspace", "missing")]
+    [InlineData("NoticeChooseWorkspace", "offscreen")]
+    [InlineData("NoticeChooseWorkspace", "disabled")]
     [InlineData("NoticeRetry", "missing")]
     [InlineData("NoticeRetry", "offscreen")]
     [InlineData("NoticeRetry", "disabled")]
@@ -171,7 +211,7 @@ public sealed class LocalWorkObservationTests
         new("SettingsTitle", "Settings"),
         new("NoticeSummary", "Workspace unavailable. Showing last validated information, if any.\n" +
             "Workspace could not be opened: Readable-file Workspaces are no longer supported."),
-        new("NoticeRecovery", "Settings", Enabled: true),
+        new("NoticeChooseWorkspace", "Choose another folder\u2026", Enabled: true),
         new("NoticeRetry", "Retry", Enabled: true)
     ];
 

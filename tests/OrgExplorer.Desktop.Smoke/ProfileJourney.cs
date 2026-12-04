@@ -134,14 +134,25 @@ internal static partial class Program
             Set(window, "ImportPath", import + ".missing");
             Await(() => !Find(window, "ApplyImport").Current.IsEnabled &&
                 Status(window).Contains("Preview again"));
+            if (IsVisible(window, "OperationalNotice"))
+                throw new InvalidOperationException("Changing the Import path must not open OperationalNotice.");
+            Click(window, "PreviewImport");
+            Await(() => IsVisible(window, "ImportDiagnostics") &&
+                Find(window, "ImportDiagnostics").Current.Name.Contains("Import file could not be read", StringComparison.Ordinal));
+            if (Find(window, "ApplyImport").Current.IsEnabled || IsVisible(window, "OperationalNotice"))
+                throw new InvalidOperationException("Unreadable Import files must report inline in ImportDiagnostics without opening OperationalNotice.");
             Set(window, "ImportPath", import);
             Click(window, "PreviewImport");
             Await(() => Find(window, "ApplyImport").Current.IsEnabled);
+            if (IsVisible(window, "OperationalNotice"))
+                throw new InvalidOperationException("Healthy Import preview must not open OperationalNotice.");
             using (WorkspaceFixtures.LockLocalStore(workspace))
             {
                 Click(window, "ApplyImport");
                 Await(() => Status(window).Contains("NOT saved") &&
                     Find(window, "DiscardImport").Current.IsEnabled);
+                if (IsVisible(window, "DismissNotice") || IsVisible(window, "NoticeRecovery"))
+                    throw new InvalidOperationException("Failed Import blocker must hide DismissNotice and never render removed NoticeRecovery.");
                 ReturnToPeople(window);
                 Click(window, "DiscardImport");
                 Await(() => SmokeImportDiscardComplete(window));
@@ -191,12 +202,21 @@ internal static partial class Program
             BeginProfileEditing(window);
             if (IsVisible(window, "TeamNameEditor"))
                 throw new InvalidOperationException("A Person without current direct reports can edit a Team name.");
+            if (IsVisible(window, "OperationalNotice") || IsVisible(window, "RetryProfileSave") || IsVisible(window, "DiscardProfileDraft"))
+                throw new InvalidOperationException("Entering healthy Edit profile must not open OperationalNotice or profile Retry/Discard buttons.");
+            var toolbarBeforeProfileEdit = CaptureToolbarGeometry(window);
             AssertProfileFieldKeyboard(window, workspace);
             Set(window, "OfficeNumber", "Cancelled office");
+            Await(() => Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Blank");
+            if (IsVisible(window, "OperationalNotice") || IsVisible(window, "RetryProfileSave") || IsVisible(window, "DiscardProfileDraft"))
+                throw new InvalidOperationException("Modifying fields in healthy Edit profile must not open OperationalNotice or profile Retry/Discard buttons.");
+            AssertToolbarGeometryUnchanged(window, toolbarBeforeProfileEdit, "profile-edit-dirty");
             StageProfilePhotoClear(window);
             CaptureVisualEvidence(window, "profile-inline-photo-clear-staged");
             CancelProfileEditing(window);
             AwaitLocalWorkIdle(window);
+            Await(() => Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Saved");
+            AssertToolbarGeometryUnchanged(window, toolbarBeforeProfileEdit, "profile-edit-cancelled");
             AssertProfileValue(window, "OfficeNumber", "007B");
             AssertPhotoVisible(window);
             if (Find(window, "Email").Current.ControlType != ControlType.Text)
@@ -248,6 +268,9 @@ internal static partial class Program
             entry = PreferredNameEntry(window);
             AssertValue(entry, "PreferredName", "Avery Example");
             Set(entry, "PreferredName", "Unconfirmed name");
+            Await(() => Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Blank");
+            if (IsVisible(window, "OperationalNotice"))
+                throw new InvalidOperationException("Typing an unsubmitted Preferred name must not open OperationalNotice.");
             Find(entry, "PreferredName").SetFocus();
             PressCopyKey(0x09);
             Await(() => Find(entry, "SavePreferredName").Current.HasKeyboardFocus);
@@ -1263,11 +1286,22 @@ internal static partial class Program
             PrimaryClick(() => Find(window, "Email"));
             Await(() => IsVisible(window, "OperationalNotice") &&
                 Find(window, "NoticeSummary").Current.Name.Contains("Copy failed", StringComparison.Ordinal));
+            if (IsVisible(window, "NoticeRecovery") || IsVisible(window, "OperationalDetails") ||
+                !IsVisible(window, "DismissNotice"))
+                throw new InvalidOperationException("Simple clipboard copy failure must show DismissNotice, omit NoticeRecovery, and hide OperationalDetails.");
             if (IsVisible(window, "ProfileCopyFeedback") || !IsVisible(window, "ProfileEditingState") ||
                 Value(window, "OfficeNumber") != "Retained clipboard-failure draft" ||
                 Find(window, "Email").Current.Name != "avery@example.com")
                 throw new InvalidOperationException("Actual OS clipboard failure claimed success or displaced the Person/profile draft.");
             CaptureVisualEvidence(window, "profile-copy-clipboard-failure");
+            Click(window, "DismissNotice");
+            Await(() => !IsVisible(window, "OperationalNotice"));
+            if (Value(window, "OfficeNumber") != "Retained clipboard-failure draft" ||
+                Find(window, "Email").Current.Name != "avery@example.com")
+                throw new InvalidOperationException("Dismissing copy failure displaced the Person or retained profile draft.");
+            PrimaryClick(() => Find(window, "Email"));
+            Await(() => IsVisible(window, "OperationalNotice") &&
+                Find(window, "NoticeSummary").Current.Name.Contains("Copy failed", StringComparison.Ordinal));
         }
         finally
         {
@@ -1368,10 +1402,42 @@ internal static partial class Program
         }
     }
 
+    private readonly record struct ToolbarGeometry(Rect WorkspaceName, Rect SaveStatus, Rect SearchQuery, Rect OpenSettings);
+
+    private static ToolbarGeometry CaptureToolbarGeometry(AutomationElement window)
+    {
+        var controls = ControlObservation.Capture(window, "WorkspaceName", "WorkspaceSaveStatus", "SearchQuery", "OpenSettings");
+        return new(controls.Bounds("WorkspaceName"), controls.Bounds("WorkspaceSaveStatus"),
+            controls.Bounds("SearchQuery"), controls.Bounds("OpenSettings"));
+    }
+
+    private static void AssertToolbarGeometryUnchanged(AutomationElement window, ToolbarGeometry before, string context)
+    {
+        var after = CaptureToolbarGeometry(window);
+        static bool Same(Rect a, Rect b) =>
+            Math.Abs(a.Left - b.Left) <= 1.5 && Math.Abs(a.Top - b.Top) <= 1.5 &&
+            Math.Abs(a.Width - b.Width) <= 1.5 && Math.Abs(a.Height - b.Height) <= 1.5;
+        if (!Same(before.WorkspaceName, after.WorkspaceName) || !Same(before.SaveStatus, after.SaveStatus) ||
+            !Same(before.SearchQuery, after.SearchQuery) || !Same(before.OpenSettings, after.OpenSettings))
+            throw new InvalidOperationException($"Toolbar layout shifted during {context}: before={before}, after={after}.");
+    }
+
     private static void AssertEverydayChrome(AutomationElement window, string workspaceName)
     {
         Await(() => Find(window, "WorkspaceName").Current.Name == workspaceName &&
-            !Find(window, "SearchQuery").Current.IsOffscreen && !Find(window, "OpenSettings").Current.IsOffscreen);
+            !Find(window, "SearchQuery").Current.IsOffscreen && !Find(window, "OpenSettings").Current.IsOffscreen &&
+            !Find(window, "WorkspaceSaveStatus").Current.IsOffscreen &&
+            Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Saved");
+        var toolbar = ControlObservation.Capture(window, "WorkspaceName", "WorkspaceSaveStatus", "SearchQuery");
+        var icon = toolbar["WorkspaceSaveStatus"].Cached;
+        var scale = DpiScale(window);
+        if (icon.IsKeyboardFocusable || string.IsNullOrWhiteSpace(icon.Name) ||
+            icon.BoundingRectangle.IsEmpty || icon.BoundingRectangle.Width <= 0 ||
+            icon.BoundingRectangle.Left < toolbar.Bounds("WorkspaceName").Right - scale ||
+            icon.BoundingRectangle.Right > toolbar.Bounds("SearchQuery").Left + scale)
+            throw new InvalidOperationException("WorkspaceSaveStatus must be a non-interactive, named fixed-footprint icon beside WorkspaceName: " +
+                $"name='{icon.Name}', focusable={icon.IsKeyboardFocusable}, icon={icon.BoundingRectangle}, " +
+                $"workspace={toolbar.Bounds("WorkspaceName")}, search={toolbar.Bounds("SearchQuery")}.");
         foreach (var id in new[] { "WorkspacePath", "OpenWorkspace", "ChooseWorkspace", "OpenImport" })
         {
             var control = window.FindFirst(TreeScope.Descendants,

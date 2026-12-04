@@ -162,7 +162,7 @@ public sealed partial class ApplicationWorkflow
                         if (command.ExecuteNonQuery() != 1)
                             throw new IOException("The local revision changed before selection could be finalized. Editing remains paused.");
                         transaction.Commit();
-                        synchronization = Synchronization with { Diverged = false, Error = null };
+                        synchronization = Synchronization with { Diverged = false, Error = null, ErrorGeneration = 0 };
                         compatibility = Compatibility with { SupportsOrdinaryEdits = true, SupportsNoteEdits = true };
                         Status = "Complete Workspace version selected. Other versions remain retained for recovery; publish the new continuation with Sync now.";
                         result = true;
@@ -198,7 +198,7 @@ public sealed partial class ApplicationWorkflow
                     RetireInventoriedSnapshot(Path.Combine(workspace!, "snapshot-conflicts", $"{revision:D}.oesnapshot"),
                         selected.ContentHash);
                 }
-                synchronization = Synchronization with { Error = null };
+                synchronization = Synchronization with { Error = null, ErrorGeneration = 0 };
                 Status = "The selected retained recovery copy was explicitly deleted. Routine current/previous snapshots and provider copies are unchanged.";
                 return true;
             }

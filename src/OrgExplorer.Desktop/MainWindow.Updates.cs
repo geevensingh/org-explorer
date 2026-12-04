@@ -16,7 +16,9 @@ public partial class MainWindow
     private string? updateConfigurationError;
     private bool updateCheckPending;
     private bool manualUpdateCheck;
-    private bool showInstallProgress;
+    private volatile bool showInstallProgress;
+    private long updateCheckNoticeGeneration;
+    private long updateInstallNoticeGeneration;
     private bool updateHandoffPending;
     private UpdateInstaller? updateInstaller;
     private UpdateRestartJournal? updateJournal;
@@ -40,6 +42,7 @@ public partial class MainWindow
                 Path.Combine(directory, "staged-updates"), installedVersion);
             updateInstaller.Changed += (_, _) =>
             {
+                Interlocked.Increment(ref updateInstallNoticeGeneration);
                 if (!updateLifetime.IsCancellationRequested) _ = Dispatcher.BeginInvoke(ShowUpdates);
             };
             updates = new(new UpdateChecker(new HttpReleaseFeed(updateHttp, trust.ManifestUrl), trust, installedVersion),
@@ -82,6 +85,7 @@ public partial class MainWindow
         finally
         {
             updateCheckPending = false;
+            updateCheckNoticeGeneration++;
             if (!lifetime.IsCancellationRequested) ShowUpdates();
         }
         if (updateInstaller?.Status == UpdateInstallStatus.Restarting && !lifetime.IsCancellationRequested) Close();
@@ -139,12 +143,83 @@ public partial class MainWindow
             : updates?.Result.Message;
         UpdateGuidance.Text = updateConfigurationError ??
             string.Join("\n", new[] { message, updates?.PreferenceError, updateRecoveryError, updateJournal?.Message }.Where(text => !string.IsNullOrEmpty(text)));
-        UpdateSummary.Text = string.Join("\n", new[] { updateConfigurationError, message, updates?.PreferenceError,
-                updateRecoveryError, updateJournal?.Message }.Where(text => !string.IsNullOrEmpty(text))
-            .Select(text => text!.Split('\n')[0]).Distinct());
-        UpdateSummary.Visibility = updateConfigurationError is not null || updateCheckPending || showInstallProgress ||
-            updates?.PreferenceError is not null || updateRecoveryError is not null || updateJournal?.RequiresAttention == true ||
-            updates?.Result.Status is not (null or ReleaseCheckStatus.NotChecked or ReleaseCheckStatus.UpToDate)
-            ? Visibility.Visible : Visibility.Collapsed;
+        ShowOperationalNotice();
+    }
+
+    private void CollectUpdateNoticeItems(List<OperationalNoticeItem> items)
+    {
+        static void AddUpdateItem(List<OperationalNoticeItem> target, string message, OperationalNoticeSeverity severity,
+            bool dismissible, OperationalNoticeCategory category)
+        {
+            var lines = message.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var summary = lines.FirstOrDefault() ?? message;
+            target.Add(new(summary, severity, dismissible, category, Details: lines.Length > 1 ? message : null));
+        }
+
+        if (!dismissedNotices.IsDismissed(NoticeKeys.UpdateConfig, 0, updateConfigurationError) &&
+            updateConfigurationError is { } configError)
+            AddUpdateItem(items, configError, OperationalNoticeSeverity.Warning, dismissible: true,
+                OperationalNoticeCategory.UpdateError);
+
+        if (!dismissedNotices.IsDismissed(NoticeKeys.UpdateRecovery, 0, updateRecoveryError) &&
+            updateRecoveryError is { } recoveryError)
+            AddUpdateItem(items, recoveryError, OperationalNoticeSeverity.Warning, dismissible: true,
+                OperationalNoticeCategory.UpdateError);
+
+        var journalMessage = updateJournal is { RequiresAttention: true } ? updateJournal.Message : null;
+        if (!dismissedNotices.IsDismissed(NoticeKeys.UpdateJournal, 0, journalMessage) &&
+            !string.IsNullOrEmpty(journalMessage))
+            AddUpdateItem(items, journalMessage, OperationalNoticeSeverity.Warning, dismissible: true,
+                OperationalNoticeCategory.UpdateError);
+
+        if (showInstallProgress && updateInstaller is not null && !string.IsNullOrEmpty(updateInstaller.Message))
+        {
+            var kind = UpdateNoticeClassifier.Classify(updateInstaller.Status);
+            var installMessage = updateInstaller.Message;
+            var installGen = Volatile.Read(ref updateInstallNoticeGeneration);
+            if (kind == UpdateNoticeKind.Progress)
+            {
+                dismissedNotices.Clear(NoticeKeys.UpdateInstall);
+                AddUpdateItem(items, installMessage, OperationalNoticeSeverity.Info, dismissible: false,
+                    OperationalNoticeCategory.UpdateProgress);
+            }
+            else if (kind == UpdateNoticeKind.Failure)
+            {
+                if (!dismissedNotices.IsDismissed(NoticeKeys.UpdateInstall, installGen, installMessage))
+                    AddUpdateItem(items, installMessage, OperationalNoticeSeverity.Warning, dismissible: true,
+                        OperationalNoticeCategory.UpdateError);
+            }
+            else
+            {
+                dismissedNotices.Clear(NoticeKeys.UpdateInstall);
+            }
+            return;
+        }
+        dismissedNotices.Clear(NoticeKeys.UpdateInstall);
+
+        if (!updateCheckPending && updates is not null)
+        {
+            var result = updates.Result;
+            var checkError = UpdateNoticeClassifier.Classify(result.Status) == UpdateNoticeKind.Failure
+                ? result.Message : null;
+            if (!dismissedNotices.IsDismissed(NoticeKeys.UpdateCheck, updateCheckNoticeGeneration, checkError) &&
+                !string.IsNullOrEmpty(checkError))
+                AddUpdateItem(items, checkError, OperationalNoticeSeverity.Warning, dismissible: true,
+                    OperationalNoticeCategory.UpdateError);
+        }
+    }
+
+    private void DismissUpdateNotices()
+    {
+        dismissedNotices.Dismiss(NoticeKeys.UpdateConfig, 0, updateConfigurationError);
+        dismissedNotices.Dismiss(NoticeKeys.UpdateRecovery, 0, updateRecoveryError);
+        if (updateJournal is { RequiresAttention: true })
+            dismissedNotices.Dismiss(NoticeKeys.UpdateJournal, 0, updateJournal.Message);
+        if (showInstallProgress && updateInstaller is not null &&
+            UpdateNoticeClassifier.Classify(updateInstaller.Status) == UpdateNoticeKind.Failure)
+            dismissedNotices.Dismiss(NoticeKeys.UpdateInstall, Volatile.Read(ref updateInstallNoticeGeneration), updateInstaller.Message);
+        if (!updateCheckPending && updates is not null &&
+            UpdateNoticeClassifier.Classify(updates.Result.Status) == UpdateNoticeKind.Failure)
+            dismissedNotices.Dismiss(NoticeKeys.UpdateCheck, updateCheckNoticeGeneration, updates.Result.Message);
     }
 }
