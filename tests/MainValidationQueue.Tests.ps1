@@ -4,7 +4,10 @@ Set-StrictMode -Version Latest
 
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root ('.test-workspaces\mv-queue-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
-New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+$gitTemplate = Join-Path $fixture 'git-template'
+New-Item -ItemType Directory -Path $fixture, (Join-Path $gitTemplate 'hooks') -Force | Out-Null
+$previousGitTemplateDir = $env:GIT_TEMPLATE_DIR
+$env:GIT_TEMPLATE_DIR = $gitTemplate
 
 $checks = 0
 function Assert([bool]$Condition, [string]$Reason) {
@@ -1620,5 +1623,6 @@ try {
         Remove-Variable MvQueueE2e -Scope Global -ErrorAction SilentlyContinue
     }
 } finally {
+    $env:GIT_TEMPLATE_DIR = $previousGitTemplateDir
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
 }
