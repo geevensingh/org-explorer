@@ -13,6 +13,7 @@ public sealed record PersonCategory
     public string Id { get; }
     public string DisplayName { get; }
     public string PluralDisplayName { get; }
+    public bool IsDefault => EmailPrefix is null;
     internal string? EmailPrefix { get; }
 }
 

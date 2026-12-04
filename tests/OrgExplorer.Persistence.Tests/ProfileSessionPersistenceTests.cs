@@ -135,8 +135,8 @@ public sealed class ProfileSessionPersistenceTests : IDisposable
     {
         var summary = Assert.IsType<ReportingSummary>(app.GetRelationships(email)!.ReportingSummary);
         Assert.Equal(total, summary.Total);
-        Assert.Equal(new[] { ("Employees", employees), ("Vendors", vendors) },
-            summary.Categories.Select(count => (count.Category.PluralDisplayName, count.Count)));
+        Assert.Equal(new[] { ("Employees", true, employees), ("Vendors", false, vendors) },
+            summary.Categories.Select(count => (count.Category.PluralDisplayName, count.Category.IsDefault, count.Count)));
     }
 
     [Fact]
@@ -160,13 +160,14 @@ public sealed class ProfileSessionPersistenceTests : IDisposable
         }
         using var reopened = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
         Assert.True(reopened.OpenWorkspace(Folder, WorkspaceOpenMode.ExistingOnly), reopened.Status);
-        foreach (var (email, category) in new[] { ("V-manager@example.com", "Vendor"),
-            ("v-contributor@example.com", "Vendor"), (Email, "Employee") })
+        foreach (var (email, category, isDefault) in new[] { ("V-manager@example.com", "Vendor", false),
+            ("v-contributor@example.com", "Vendor", false), (Email, "Employee", true) })
         {
             Assert.True(reopened.NavigatePerson(email), reopened.Status);
             var profile = reopened.GetRelationships(reopened.PeopleNavigation.SelectedEmail!)!;
             Assert.Equal(email, profile.Person.Email);
             Assert.Equal(category, profile.Category.DisplayName);
+            Assert.Equal(isDefault, profile.Category.IsDefault);
         }
         Assert.True(reopened.GetRelationships("v-contributor@example.com")!.Person.Archived);
         Assert.Equal(Email, Assert.Single(reopened.GetRelationships("V-manager@example.com")!.ImportedReports).Email);
@@ -206,21 +207,28 @@ public sealed class ProfileSessionPersistenceTests : IDisposable
         Assert.True(app.SyncNow(), app.Synchronization.Error);
         var selected = app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!;
         Assert.Equal("employee", selected.Category.Id);
+        Assert.True(selected.Category.IsDefault);
         Assert.Equal("v-Delivered name", selected.Person.DirectoryName);
         Assert.Equal("V-delivered@example.com", selected.Manager!.Email);
         draft = app.BeginNoteDraft(NoteScope.Person, Email, note.Id)!;
         app.RetainNoteDraft(draft);
         Assert.NotNull(app.SaveNoteDraft(draft, "Private", "# Retained writing"));
         Assert.True(app.NavigatePerson("V-delivered@example.com"), app.Status);
-        Assert.Equal("Vendor", app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category.DisplayName);
+        var deliveredVendor = app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category;
+        Assert.Equal("Vendor", deliveredVendor.DisplayName);
+        Assert.False(deliveredVendor.IsDefault);
         Assert.True(app.NavigatePerson("t-delivered@example.com"), app.Status);
         Assert.True(app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Person.Archived);
-        Assert.Equal("Employee", app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category.DisplayName);
+        var deliveredFallback = app.GetRelationships(app.PeopleNavigation.SelectedEmail!)!.Category;
+        Assert.Equal("Employee", deliveredFallback.DisplayName);
+        Assert.True(deliveredFallback.IsDefault);
         Assert.True(notifications > 0);
         using var reopened = ApplicationWorkflow.CreateFileBacked();
         Assert.True(reopened.OpenWorkspace(destination, WorkspaceOpenMode.ExistingOnly), reopened.Status);
         Assert.Equal("# Retained writing", Assert.Single(reopened.GetPersonNotes(Email)).Markdown);
-        Assert.Equal("vendor", reopened.GetRelationships("V-delivered@example.com")!.Category.Id);
+        var reopenedVendor = reopened.GetRelationships("V-delivered@example.com")!.Category;
+        Assert.Equal("vendor", reopenedVendor.Id);
+        Assert.False(reopenedVendor.IsDefault);
     }
 
     [Fact]

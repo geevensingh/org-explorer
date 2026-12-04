@@ -123,11 +123,17 @@ Keep the photo/placeholder, identity, and principal actions together rather than
 stacking each into a separate full-width row. Preserve Preferred name versus
 Directory name and non-editable email identity.
 
-Show a compact, read-only Person category badge beside the name in identity,
-including on archived profiles. Initially the labels are `Employee` and `Vendor`;
-provide an accessible category label rather than relying on badge color.
-Keep the name primary and preserve the anchored header's photo footprint,
-full accessible text, and narrow-window behavior.
+Omit the Person category badge for the default `Employee` category—including on
+archived profiles—visually, from keyboard tab order, and from the accessibility
+tree, matching the unbadged non-archived convention. Show a compact, read-only
+neutral pill badge beside the name in identity only for non-default categories
+(initially `Vendor`), including on archived profiles alongside the existing
+`Archived` indicator beside email. When shown, retain its existing placement,
+tooltip, keyboard focusability, and accessible category label (for example
+`Person category: Vendor`) rather than relying on badge color. Do not add
+category badges to the reporting tree, search results, Favorites, or
+direct-reports list. Keep the name primary and preserve the anchored header's
+photo footprint, full accessible text, and narrow-window behavior.
 
 The approved November 14 photo-size amendment (#81) specifies a permanent
 144-logical-unit circular photo or initials placeholder at every supported
@@ -167,7 +173,8 @@ content-sized spacing. Let the text wrap at narrow widths
 without reserving a separate row for each category. Add the scope hint
 `Known current reports, all levels`: counts cover imported Reporting descendants,
 exclude the selected manager, and do not establish company-directory completeness.
-Hide this fact when there are no current reports; retain the category badge.
+Hide this fact when there are no current reports; retain any applicable
+non-default category badge.
 The existing direct-reports list and its direct-only count remain distinct.
 See [Person categories and reporting counts](design.md#person-categories-and-reporting-counts)
 for classification and population rules.
