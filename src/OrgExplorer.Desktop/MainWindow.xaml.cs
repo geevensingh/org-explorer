@@ -17,6 +17,8 @@ public partial class MainWindow : Window
     private Guid? preview;
     private string? selectedEmail;
     private bool loading;
+    private LocalSavePhase lastNoteControlLocalSavePhase;
+    private bool syncingNoteControls;
     private readonly HashSet<string> expandedPeople = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TreeViewItem, object> treeRestorers = new();
 
@@ -60,6 +62,7 @@ public partial class MainWindow : Window
         Title = $"Org explorer {version} (Windows x64 / win)";
         PersonNotes.Attach(workflow, () =>
         {
+            if (syncingNoteControls) return;
             ApplyButton.IsEnabled = false;
             preview = null;
             ShowStatus();
@@ -73,8 +76,7 @@ public partial class MainWindow : Window
                 externalRefreshPending = true;
                 if (workflow.LocalSave.EditsPaused)
                 {
-                    PersonNotes.RefreshExternalWorkspace();
-                    TeamNotes.RefreshExternalWorkspace();
+                    RefreshNoteControlsForLocalSave();
                     ShowStatus();
                 }
             }
@@ -566,6 +568,32 @@ public partial class MainWindow : Window
         preview = null;
         ShowStatus();
     }
+    private void RefreshNoteControlsForLocalSave()
+    {
+        syncingNoteControls = true;
+        try
+        {
+            lastNoteControlLocalSavePhase = workflow.LocalSave.Phase;
+            PersonNotes.RefreshExternalWorkspace();
+            TeamNotes.RefreshExternalWorkspace();
+        }
+        finally { syncingNoteControls = false; }
+    }
+
+    private void SyncNoteControlsForLocalSaveTransition()
+    {
+        if (syncingNoteControls) return;
+        var localSave = workflow.LocalSave;
+        var phase = localSave.Phase;
+        var previous = lastNoteControlLocalSavePhase;
+        if (phase == previous) return;
+        lastNoteControlLocalSavePhase = phase;
+        var previousRequiredRefresh = previous is LocalSavePhase.Stalled or LocalSavePhase.Failed or
+            LocalSavePhase.Indeterminate or LocalSavePhase.Recovered;
+        if (localSave.EditsPaused || phase == LocalSavePhase.Recovered || previousRequiredRefresh)
+            RefreshNoteControlsForLocalSave();
+    }
+
     private void RefreshExternalWorkspace()
     {
         queryDirty = true;
@@ -573,8 +601,7 @@ public partial class MainWindow : Window
         ApplyButton.IsEnabled = false;
         preview = null;
         UpdateProfileMode();
-        PersonNotes.RefreshExternalWorkspace();
-        TeamNotes.RefreshExternalWorkspace();
+        RefreshNoteControlsForLocalSave();
         PresentPreparedContext(prepared);
         ShowStatus();
     }
@@ -588,6 +615,7 @@ public partial class MainWindow : Window
 
     private void ShowStatus()
     {
+        SyncNoteControlsForLocalSaveTransition();
         ShowWorkspaceStartup();
         var path = workflow.Compatibility.WorkspacePath;
         WorkspaceName.Text = path is null ? "No Workspace open" : new DirectoryInfo(path).Name;

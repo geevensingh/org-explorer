@@ -349,6 +349,7 @@ public partial class MainWindow
 
     private void ShowOperationalNotice()
     {
+        SyncNoteControlsForLocalSaveTransition();
         var items = CollectOperationalNoticeItems();
         var summaryText = string.Join("\n", items.Select(item => item.Summary).Distinct(StringComparer.Ordinal));
         NoticeSummary.Text = summaryText;
