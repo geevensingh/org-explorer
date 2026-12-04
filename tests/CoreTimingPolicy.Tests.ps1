@@ -74,8 +74,7 @@ try {
     $prevGlobal = $env:GIT_CONFIG_GLOBAL
     $env:GIT_CONFIG_NOSYSTEM = '1'
     $env:GIT_CONFIG_GLOBAL = 'NUL'
-    # Keep CoreTimingPolicy single-threaded so CoreContracts' 4-slot outer runner does not oversubscribe 4-vCPU hosted VMs.
-    $pool = [RunspaceFactory]::CreateRunspacePool(1, 1)
+    $pool = [RunspaceFactory]::CreateRunspacePool(1, 2)
     $pool.Open()
     $jobs = [Collections.Generic.List[object]]::new()
     try {

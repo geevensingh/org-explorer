@@ -795,54 +795,70 @@ function Get-LiveDiagnosticMainValidationRun {
         [string]$Repository = $FilesystemHealthRepository,
         [scriptblock]$ReadApi
     )
-    # Query repository-wide in-progress runs across ALL pages (not /workflows/main-validation.yml/runs,
-    # which 404s before main-validation.yml reaches main and misses ci.yml manual diagnostic bridges),
-    # failing closed if enumeration fails or returns malformed pages.
-    $runsEndpoint = "repos/$Repository/actions/runs?status=in_progress&per_page=100"
-    $runPagesRaw = if ($ReadApi) {
-        & $ReadApi $runsEndpoint $true
-    } else {
-        Invoke-HealthApi 'actions/runs?status=in_progress&per_page=100' @('--paginate', '--slurp')
-    }
-    if ($null -eq $runPagesRaw) {
-        throw 'Unable to enumerate in-progress workflow runs to verify single-active-cohort exclusivity.'
-    }
-    $runPages = if ($runPagesRaw -is [Collections.IDictionary]) { @($runPagesRaw) } else { @($runPagesRaw) }
-    $runs = [Collections.Generic.List[object]]::new()
-    foreach ($page in $runPages) {
-        if ($page -isnot [Collections.IDictionary] -or !$page.Contains('workflow_runs') -or $null -eq $page.workflow_runs) {
-            throw 'Malformed in-progress workflow runs response while verifying single-active-cohort exclusivity.'
-        }
-        foreach ($r in @($page.workflow_runs)) { $runs.Add($r) }
-    }
+    # Query repository-wide non-terminal runs across ALL pages (not /workflows/main-validation.yml/runs,
+    # which 404s before main-validation.yml reaches main and misses ci.yml manual diagnostic bridges and
+    # in-flight/queued legacy non-ui-cohorts.yml cutover runs), failing closed on enumeration errors.
     $cohortJobPattern = '(^| / )(Higher-tier graph correctness|Non-UI cohort sample \([1-9][0-9]*\)|Rich cohort (prefix|tail|union) \([1-9][0-9]*\)|decision-diagnostic|qualify-diagnostic|Main validation diagnostic qualification)$'
-    foreach ($run in $runs) {
-        if (!$run -or !$run.Contains('id') -or ($CurrentRunId -gt 0 -and [long]$run.id -eq $CurrentRunId)) { continue }
-        if ($run.status -cne 'in_progress' -or $run.event -cne 'workflow_dispatch') { continue }
-        $runPath = if ($run.Contains('path')) { [string]$run.path } else { '' }
-        if ($runPath -and $runPath -cnotin @('.github/workflows/main-validation.yml', '.github/workflows/ci.yml')) { continue }
-        # Skip main-branch main-validation.yml runs (which coordinate via ci-health-data claims),
-        # but NEVER skip ci.yml workflow_dispatch runs on main.
-        if ($runPath -cne '.github/workflows/ci.yml' -and $run.Contains('head_branch') -and $run.head_branch -ceq 'main') { continue }
-        $runId = [long]$run.id
-        $runAttempt = if ($run.Contains('run_attempt') -and [int]$run.run_attempt -gt 0) { [int]$run.run_attempt } else { 1 }
-        $jobsEndpoint = "repos/$Repository/actions/runs/$runId/attempts/$runAttempt/jobs?per_page=100"
-        $jobPages = if ($ReadApi) {
-            & $ReadApi $jobsEndpoint $true
+    foreach ($runStatus in @('in_progress', 'queued', 'waiting')) {
+        $runsEndpoint = "repos/$Repository/actions/runs?status=$runStatus&per_page=100"
+        $runPagesRaw = if ($ReadApi) {
+            & $ReadApi $runsEndpoint $true
         } else {
-            Invoke-HealthApi "actions/runs/$runId/attempts/$runAttempt/jobs?per_page=100" @('--paginate', '--slurp')
+            Invoke-HealthApi "actions/runs?status=$runStatus&per_page=100" @('--paginate', '--slurp')
         }
-        $jobs = @($jobPages | ForEach-Object { $_.jobs })
-        $activeCohortJobs = @($jobs | Where-Object {
-            $_.name -cmatch $cohortJobPattern -and $_.conclusion -cne 'skipped'
-        })
-        if ($activeCohortJobs.Count -gt 0) {
-            return [ordered]@{
-                runId = [string]$runId
-                runAttempt = [string]$runAttempt
-                headBranch = if ($run.Contains('head_branch')) { [string]$run.head_branch } else { '' }
-                headSha = if ($run.Contains('head_sha')) { [string]$run.head_sha } else { '' }
-                activeJob = [string]$activeCohortJobs[0].name
+        if ($null -eq $runPagesRaw) {
+            throw "Unable to enumerate $runStatus workflow runs to verify single-active-cohort exclusivity."
+        }
+        $runPages = if ($runPagesRaw -is [Collections.IDictionary]) { @($runPagesRaw) } else { @($runPagesRaw) }
+        $runs = [Collections.Generic.List[object]]::new()
+        foreach ($page in $runPages) {
+            if ($page -isnot [Collections.IDictionary] -or !$page.Contains('workflow_runs') -or $null -eq $page.workflow_runs) {
+                throw "Malformed $runStatus workflow runs response while verifying single-active-cohort exclusivity."
+            }
+            foreach ($r in @($page.workflow_runs)) { $runs.Add($r) }
+        }
+        foreach ($run in $runs) {
+            if (!$run -or !$run.Contains('id') -or ($CurrentRunId -gt 0 -and [long]$run.id -eq $CurrentRunId)) { continue }
+            $runPath = if ($run.Contains('path')) { [string]$run.path } else { '' }
+            # Cutover single-active-cohort exclusivity: wait for any non-terminal legacy Performance scale cohorts
+            # run (including workflow_run/queued/waiting/in_progress) before admitting a new Main validation cohort.
+            if ($runPath -ceq '.github/workflows/non-ui-cohorts.yml' -and
+                $run.status -cin @('in_progress', 'queued', 'waiting')) {
+                $runId = [long]$run.id
+                $runAttempt = if ($run.Contains('run_attempt') -and [int]$run.run_attempt -gt 0) { [int]$run.run_attempt } else { 1 }
+                return [ordered]@{
+                    runId = [string]$runId
+                    runAttempt = [string]$runAttempt
+                    headBranch = if ($run.Contains('head_branch')) { [string]$run.head_branch } else { '' }
+                    headSha = if ($run.Contains('head_sha')) { [string]$run.head_sha } else { '' }
+                    activeJob = "legacy Performance scale cohorts ($($run.status))"
+                }
+            }
+            if ($runStatus -cne 'in_progress' -or $run.status -cne 'in_progress' -or $run.event -cne 'workflow_dispatch') { continue }
+            if ($runPath -and $runPath -cnotin @('.github/workflows/main-validation.yml', '.github/workflows/ci.yml')) { continue }
+            # Skip main-branch main-validation.yml runs (which coordinate via ci-health-data claims),
+            # but NEVER skip ci.yml workflow_dispatch runs on main.
+            if ($runPath -cne '.github/workflows/ci.yml' -and $run.Contains('head_branch') -and $run.head_branch -ceq 'main') { continue }
+            $runId = [long]$run.id
+            $runAttempt = if ($run.Contains('run_attempt') -and [int]$run.run_attempt -gt 0) { [int]$run.run_attempt } else { 1 }
+            $jobsEndpoint = "repos/$Repository/actions/runs/$runId/attempts/$runAttempt/jobs?per_page=100"
+            $jobPages = if ($ReadApi) {
+                & $ReadApi $jobsEndpoint $true
+            } else {
+                Invoke-HealthApi "actions/runs/$runId/attempts/$runAttempt/jobs?per_page=100" @('--paginate', '--slurp')
+            }
+            $jobs = @($jobPages | ForEach-Object { $_.jobs })
+            $activeCohortJobs = @($jobs | Where-Object {
+                $_.name -cmatch $cohortJobPattern -and $_.conclusion -cne 'skipped'
+            })
+            if ($activeCohortJobs.Count -gt 0) {
+                return [ordered]@{
+                    runId = [string]$runId
+                    runAttempt = [string]$runAttempt
+                    headBranch = if ($run.Contains('head_branch')) { [string]$run.head_branch } else { '' }
+                    headSha = if ($run.Contains('head_sha')) { [string]$run.head_sha } else { '' }
+                    activeJob = [string]$activeCohortJobs[0].name
+                }
             }
         }
     }

@@ -979,7 +979,7 @@ try {
             }
             $global:MvE2e.blobCache[$shaKey]; return
         }
-        if ($ep -cmatch '/actions/runs\?status=in_progress(&per_page=100)?$') {
+        if ($ep -cmatch '/actions/runs\?status=(in_progress|queued|waiting)(&per_page=100)?$') {
             @{ total_count = 0; workflow_runs = @() } | ConvertTo-Json -Depth 10; return
         }
         if ($ep -cmatch '/actions/runs/(?<id>[0-9]+)/attempts/(?<att>[0-9]+)/jobs\?per_page=100$') {

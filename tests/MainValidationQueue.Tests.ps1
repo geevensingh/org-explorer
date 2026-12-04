@@ -262,6 +262,26 @@ try {
                 return @(@{ unexpected = 'malformed' })
             }
         } 'malformed in-progress runs page' 'Malformed'
+        # Cutover single-active-cohort exclusivity (PRRT_kwDOVlqEMs6_iFkz): in-progress or queued legacy
+        # Performance scale cohorts (non-ui-cohorts.yml, workflow_run) MUST also block new cohort admission!
+        $legacyInProgress = Get-LiveDiagnosticMainValidationRun -CurrentRunId 9001 -ReadApi {
+            param($ep, $pag)
+            if ($ep -ceq 'repos/geevensingh/org-explorer/actions/runs?status=in_progress&per_page=100') {
+                return @(@{ workflow_runs = @(@{ id = 9501; run_attempt = 1; status = 'in_progress'; event = 'workflow_run'; head_branch = 'main'; head_sha = $revC; path = '.github/workflows/non-ui-cohorts.yml' }) })
+            }
+            return @(@{ workflow_runs = @() })
+        }
+        Assert ($null -ne $legacyInProgress -and $legacyInProgress.runId -ceq '9501' -and $legacyInProgress.activeJob.Contains('legacy Performance scale cohorts')) `
+            'Get-LiveDiagnosticMainValidationRun ignored an in-progress legacy Performance scale cohorts workflow_run.'
+        $legacyQueued = Get-LiveDiagnosticMainValidationRun -CurrentRunId 9001 -ReadApi {
+            param($ep, $pag)
+            if ($ep -ceq 'repos/geevensingh/org-explorer/actions/runs?status=queued&per_page=100') {
+                return @(@{ workflow_runs = @(@{ id = 9502; run_attempt = 1; status = 'queued'; event = 'workflow_run'; head_branch = 'main'; head_sha = $revC; path = '.github/workflows/non-ui-cohorts.yml' }) })
+            }
+            return @(@{ workflow_runs = @() })
+        }
+        Assert ($null -ne $legacyQueued -and $legacyQueued.runId -ceq '9502' -and $legacyQueued.activeJob.Contains('queued')) `
+            'Get-LiveDiagnosticMainValidationRun ignored a queued legacy Performance scale cohorts workflow_run.'
         Write-Host "PASS: Main validation queue core smoke ($checks checks)."
         return
     }
@@ -703,8 +723,9 @@ try {
             $text = (& git "--git-dir=$($global:MvQueueE2e.remote)" cat-file blob $Matches.sha) -join "`n"
             @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) } | ConvertTo-Json; return
         }
-        if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs\?status=in_progress(&per_page=100)?$') {
-            ConvertTo-Json -InputObject @(@{ total_count = @($global:MvQueueE2e.liveRuns).Count; workflow_runs = @($global:MvQueueE2e.liveRuns) }) -Depth 15; return
+        if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs\?status=(?<st>in_progress|queued|waiting)(&per_page=100)?$') {
+            $runsForStatus = if ($Matches.st -ceq 'in_progress') { @($global:MvQueueE2e.liveRuns) } else { @() }
+            ConvertTo-Json -InputObject @(@{ total_count = $runsForStatus.Count; workflow_runs = $runsForStatus }) -Depth 15; return
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/workflows/ci\.yml/runs\?branch=main&event=push&status=success(?:&per_page=(?<pp>[0-9]+))?(?:&page=(?<pg>[0-9]+))?$') {
             $pp = if ($Matches.pp) { [int]$Matches.pp } else { 100 }
