@@ -222,7 +222,7 @@ public static class $typeName {
     if ($workflow -match '(?m)^\s*concurrency:') {
         throw 'Independent scale verification runs must not serialize or cancel one another on the same ref.'
     }
-    if ($workflow -match '(?m)^  (non-ui-performance|ui-scale-tail|ui-scale-union):') {
+    if ($workflow -match '(?m)^  (non-ui-performance|ui-scale|ui-scale-tail|ui-scale-union):') {
         throw 'scale-verification.yml must retain only specialized single-worker probes (cleanup-signing-probe, prefix-only/extended prefix); full two-worker tail/union orchestration lives exclusively in rich-cohort-sample.yml via main-validation.yml.'
     }
     $probeGuard = [regex]::Match($workflow, '(?ms)^  probe-guard:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value

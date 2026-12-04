@@ -74,7 +74,25 @@ function Run-Observation([string]$Lane, [int]$Attempt, [switch]$Unqualified) {
     if ($Unqualified) { $arguments.PublishObservations = $true } else { $arguments.Publish = $true }
     & "$root\eng\$script" @arguments
 }
+$ciHealthProc = $null
+$ciHealthOut = $null
+$ciHealthErr = $null
 try {
+    # Overlap independent CiHealth.Tests.ps1 in its own isolated pwsh process while MixedHealth runs its 5 fixture observations.
+    $ciHealthStart = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    $ciHealthStart.UseShellExecute = $false
+    $ciHealthStart.CreateNoWindow = $true
+    $ciHealthStart.RedirectStandardOutput = $true
+    $ciHealthStart.RedirectStandardError = $true
+    $ciHealthStart.WorkingDirectory = $root
+    $null = $ciHealthStart.Environment.Remove('GIT_TEMPLATE_DIR')
+    foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', "$PSScriptRoot\CiHealth.Tests.ps1")) {
+        $ciHealthStart.ArgumentList.Add($arg)
+    }
+    $ciHealthProc = [Diagnostics.Process]::Start($ciHealthStart)
+    $ciHealthOut = $ciHealthProc.StandardOutput.ReadToEndAsync()
+    $ciHealthErr = $ciHealthProc.StandardError.ReadToEndAsync()
+
     Run-Observation core 1
     Run-Observation filesystem 1
     Run-Observation core 3 -Unqualified
@@ -103,10 +121,25 @@ try {
     try { Run-Observation filesystem 2 } catch { $rejected = $true }
     if (!$rejected -or (git --git-dir=$remote rev-parse refs/heads/ci-health-data) -cne $tip) { throw 'Mixed history lost immutable-attempt protection.' }
     Write-Host 'PASS: both public observers retain complete mixed history and reject duplicate immutable publication.'
+
+    if (!$ciHealthProc.WaitForExit(300000)) {
+        $ciHealthProc.Kill($true)
+        $ciHealthProc.WaitForExit()
+        throw 'CiHealth.Tests.ps1 timed out.'
+    }
+    $ciOutText = $ciHealthOut.GetAwaiter().GetResult()
+    $ciErrText = $ciHealthErr.GetAwaiter().GetResult()
+    if ($ciOutText) { Write-Host $ciOutText.TrimEnd("`r", "`n") }
+    if ($ciHealthProc.ExitCode -ne 0) {
+        throw "CiHealth.Tests.ps1 failed (exit $($ciHealthProc.ExitCode)):`n$ciErrText"
+    }
 } finally {
+    if ($null -ne $ciHealthProc) {
+        if (!$ciHealthProc.HasExited) { $ciHealthProc.Kill($true); $ciHealthProc.WaitForExit() }
+        $ciHealthProc.Dispose()
+    }
     $env:GIT_TEMPLATE_DIR = $previousGitTemplateDir
     Remove-Item Function:\gh
     Remove-Variable MixedHealthFixture -Scope Global
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }
-& "$PSScriptRoot\CiHealth.Tests.ps1"

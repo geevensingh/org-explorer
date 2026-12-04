@@ -321,14 +321,12 @@ return 'ok'
         return
     }
 
-    $f3 = Join-Path $fixtureRoot 'slot 3'
-    Copy-Item -LiteralPath $template -Destination $f3 -Recurse
-
-    # Phase 1: overlap independent non-timing controls (1-CPU serial, compiled/report/child failures, terminal safety expiry).
-    $phase1Ctx = @{ root = $root; pwshExe = $pwshExe; holderDelayMs = $HolderStartupDelayMilliseconds; names = $names; f1 = $f1; f2 = $f2; f3 = $f3 }
+    # Phase 1: overlap independent non-timing controls across 2 balanced slots (1-CPU serial + compiled-failure +
+    # terminal-budget on slot 1 alongside failure + report-failure + terminal-reporting on slot 2).
+    $phase1Ctx = @{ root = $root; pwshExe = $pwshExe; holderDelayMs = $HolderStartupDelayMilliseconds; names = $names; f1 = $f1; f2 = $f2 }
     $phase1Slots = @(
         @{
-            name = 'serial'
+            name = 'slot1'
             body = @'
 $serial = Invoke-ControlledCore $ctx.f1 -Mode serial -ProcessorCount 1
 Assert ($serial.exitCode -eq 0 -and $serial.execution.complete -and $serial.execution.outcome -ceq 'success') "One-CPU serial execution failed: $($serial.errors)`n$($serial.output)"
@@ -350,19 +348,27 @@ for ($index = 2; $index -lt $serial.execution.steps.Count; $index++) {
 $projection = Export-LocalCoreHealth (Join-Path $ctx.f1 '.ci-results\core') (Join-Path $ctx.f1 'serial projection') $serial.exitCode
 Assert ($projection.validation -ceq 'success' -and $projection.tests.total -eq 1 -and
     $projection.configuration.coreContracts.maxParallelism -eq 1 -and !$projection.baselineEligible) 'Serial execution lost actual TRX validation or truthful local scheduling configuration.'
+
+$compiledFailure = Invoke-ControlledCore $ctx.f1 'compiled-failure' -ProcessorCount 2
+Assert ($compiledFailure.exitCode -ne 0 -and !$compiledFailure.execution.complete -and
+    $compiledFailure.execution.steps.Count -eq 2 -and $compiledFailure.execution.steps[1].status -ceq 'Failed' -and
+    !$compiledFailure.output.Contains('CONTROLLED-COMPANION ')) 'A failed compiled core selection launched companions or acquired success.'
+$projection = Export-LocalCoreHealth (Join-Path $ctx.f1 '.ci-results\core') (Join-Path $ctx.f1 'compiled failure projection') $compiledFailure.exitCode
+Assert ($projection.validation -ceq 'failure' -and $projection.tests.failed -eq 1) 'Real failed compiled test evidence lost its failure.'
+
+$terminal = Invoke-ControlledCore $ctx.f1 'terminal-budget' -ProcessorCount 2
+Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
+    $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
+Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and
+    @($terminal.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -eq 0) 'Terminal refusal lost earlier complete successful receipts.'
+$projection = Export-LocalCoreHealth (Join-Path $ctx.f1 '.ci-results\core') (Join-Path $ctx.f1 'terminal projection terminal-budget') $terminal.exitCode
+Assert ($projection.validation -cne 'success') 'Terminal expiry acquired successful local acceptance.'
 return 'ok'
 '@
         },
         @{
-            name = 'failures'
+            name = 'slot2'
             body = @'
-$compiledFailure = Invoke-ControlledCore $ctx.f2 'compiled-failure' -ProcessorCount 2
-Assert ($compiledFailure.exitCode -ne 0 -and !$compiledFailure.execution.complete -and
-    $compiledFailure.execution.steps.Count -eq 2 -and $compiledFailure.execution.steps[1].status -ceq 'Failed' -and
-    !$compiledFailure.output.Contains('CONTROLLED-COMPANION ')) 'A failed compiled core selection launched companions or acquired success.'
-$projection = Export-LocalCoreHealth (Join-Path $ctx.f2 '.ci-results\core') (Join-Path $ctx.f2 'compiled failure projection') $compiledFailure.exitCode
-Assert ($projection.validation -ceq 'failure' -and $projection.tests.failed -eq 1) 'Real failed compiled test evidence lost its failure.'
-
 $failure = Invoke-ControlledCore $ctx.f2 'failure' -ProcessorCount 2
 Assert ($failure.exitCode -ne 0 -and !$failure.execution.complete -and $failure.execution.outcome -ceq 'failure') 'A real required assertion failure became successful execution.'
 Assert (($failure.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $ctx.names) -join "`n")) 'Failure lost complete ordered receipts.'
@@ -382,27 +388,20 @@ try {
     Assert (($reportFailure.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $ctx.names) -join "`n") -and
         @($reportFailure.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -gt 0) 'Reporting failure lost ordered nonaccepting receipts.'
 } finally { Remove-Item -LiteralPath $blockedLog }
-return 'ok'
-'@
-        },
-        @{
-            name = 'terminal'
-            body = @'
-foreach ($mode in @('terminal-budget', 'terminal-reporting')) {
-    $terminal = Invoke-ControlledCore $ctx.f3 $mode -ProcessorCount 2
-    Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
-        $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
-    Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and
-        @($terminal.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -eq 0) 'Terminal refusal lost earlier complete successful receipts.'
-    $projection = Export-LocalCoreHealth (Join-Path $ctx.f3 '.ci-results\core') (Join-Path $ctx.f3 "terminal projection $mode") $terminal.exitCode
-    Assert ($projection.validation -cne 'success') 'Terminal expiry acquired successful local acceptance.'
-}
+
+$terminal = Invoke-ControlledCore $ctx.f2 'terminal-reporting' -ProcessorCount 2
+Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
+    $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
+Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and
+    @($terminal.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -eq 0) 'Terminal refusal lost earlier complete successful receipts.'
+$projection = Export-LocalCoreHealth (Join-Path $ctx.f2 '.ci-results\core') (Join-Path $ctx.f2 'terminal projection terminal-reporting') $terminal.exitCode
+Assert ($projection.validation -cne 'success') 'Terminal expiry acquired successful local acceptance.'
 return 'ok'
 '@
         }
     )
     $phase1Out = Invoke-ParallelSlots $phase1Slots $phase1Ctx
-    Assert ($phase1Out['serial'][0] -ceq 'ok' -and $phase1Out['failures'][0] -ceq 'ok' -and $phase1Out['terminal'][0] -ceq 'ok') 'Not all Phase 1 core contract controls completed.'
+    Assert ($phase1Out['slot1'][0] -ceq 'ok' -and $phase1Out['slot2'][0] -ceq 'ok') 'Not all Phase 1 core contract controls completed.'
     Write-Host 'PASS: one-CPU execution serializes every required companion with complete ordered receipts and successful local validation.'
 
     # Phase 2: run timing-sensitive 4-CPU overlap and deadline/owned-descendant cancellation solo on warm slot 2.
