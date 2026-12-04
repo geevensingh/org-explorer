@@ -2,121 +2,14 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $scriptPath = (Resolve-Path "$PSScriptRoot\..\eng\Test-ImplementationBaseline.ps1").Path
 $root = Join-Path $PSScriptRoot ("..\.test-workspaces\implementation-baseline-" + [guid]::NewGuid().ToString('N'))
-$dagBare = Join-Path $root 'origin-dag.git'
-$originV1 = Join-Path $root 'origin-v1.git'
-$originV2 = Join-Path $root 'origin-v2.git'
-$originV3 = Join-Path $root 'origin-v3.git'
-$clientV1 = Join-Path $root 'client-v1'
-$clientV2 = Join-Path $root 'client-v2'
-$notRepository = Join-Path $root 'not-a-repository'
+$origin = Join-Path $root 'origin.git'
+$seed = Join-Path $root 'seed'
+$client = Join-Path $root 'client'
+$checks = 0
 $git = (Get-Command git -CommandType Application | Select-Object -First 1).Source
-$pwsh = (Get-Process -Id $PID).Path
-$utf8NoBom = [Text.UTF8Encoding]::new($false)
 
-function Invoke-FixtureGit([string]$Repository, [string[]]$Arguments) {
+function Git([string]$Repository, [string[]]$Arguments) {
     $output = & $git -C $Repository @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "Fixture Git failed: $($Arguments -join ' ')." }
-    return $output
-}
-function New-BareRemoteFromDag([string]$Destination, [hashtable]$BranchHeads) {
-    Copy-Item -LiteralPath $dagBare -Destination $Destination -Recurse
-    Remove-Item -LiteralPath (Join-Path $Destination 'refs\dag') -Recurse -Force
-    foreach ($branch in $BranchHeads.Keys) {
-        $refPath = Join-Path $Destination ("refs\heads\" + $branch.Replace('/', '\'))
-        $refParent = Split-Path $refPath -Parent
-        if (!(Test-Path -LiteralPath $refParent)) { $null = New-Item -ItemType Directory -Path $refParent -Force }
-        [IO.File]::WriteAllText($refPath, "$($BranchHeads[$branch])`n", $utf8NoBom)
-    }
-    [IO.File]::WriteAllText((Join-Path $Destination 'HEAD'), "ref: refs/heads/main`n", $utf8NoBom)
-}
-
-New-Item $root, $notRepository -ItemType Directory -Force | Out-Null
-try {
-    $null = Invoke-FixtureGit $root @('init', '--quiet', '--bare', $dagBare)
-    $sb = [Text.StringBuilder]::new()
-    $addCommit = {
-        param([string]$Ref, [int]$Mark, [int]$ParentMark, [int]$Timestamp, [string]$Message)
-        $msgBytes = [Text.Encoding]::UTF8.GetByteCount($Message)
-        $null = $sb.Append("commit $Ref`nmark :$Mark`ncommitter Baseline Test <baseline@example.invalid> $Timestamp +0000`ndata $msgBytes`n$Message`n")
-        if ($ParentMark -gt 0) { $null = $sb.Append("from :$ParentMark`n") }
-    }
-    $addFile = {
-        param([string]$Path, [string]$Content)
-        $bytes = [Text.Encoding]::UTF8.GetByteCount($Content)
-        $null = $sb.Append("M 100644 inline $Path`ndata $bytes`n$Content`n")
-    }
-    & $addCommit 'refs/dag/initial' 1 0 1700000000 'current behavior'
-    & $addFile 'behavior.txt' "current behavior`n"
-    & $addCommit 'refs/dag/upstream' 2 1 1700000001 'upstream behavior supersedes old spec'
-    & $addFile 'behavior.txt' "upstream behavior supersedes old spec`n"
-    & $addCommit 'refs/dag/client-local' 3 1 1700000002 'independent work'
-    & $addFile 'local.txt' "independent work`n"
-    & $addCommit 'refs/dag/feature' 4 2 1700000003 'new feature'
-    & $addFile 'feature.txt' "new feature`n"
-    & $addCommit 'refs/dag/integration' 5 2 1700000004 'approved integration baseline'
-    & $addFile 'integration.txt' "approved integration baseline`n"
-    & $addCommit 'refs/dag/integration-next' 6 5 1700000005 'next integration baseline'
-    & $addFile 'integration.txt' "next integration baseline`n"
-    & $addCommit 'refs/dag/ticket' 7 5 1700000006 'ticket implementation'
-    & $addFile 'ticket.txt' "ticket implementation`n"
-    & $addCommit 'refs/dag/conflict-upstream' 8 2 1700000007 'conflicting upstream behavior'
-    & $addFile 'behavior.txt' "conflicting upstream behavior`n"
-    $null = $sb.Append("done`n")
-
-    $fiStart = [Diagnostics.ProcessStartInfo]::new($git)
-    $fiStart.UseShellExecute = $false
-    $fiStart.CreateNoWindow = $true
-    $fiStart.RedirectStandardInput = $true
-    $fiStart.RedirectStandardError = $true
-    foreach ($arg in @("--git-dir=$dagBare", 'fast-import', '--quiet', '--done')) { $fiStart.ArgumentList.Add($arg) }
-    $fiProc = [Diagnostics.Process]::Start($fiStart)
-    try {
-        $fiErr = $fiProc.StandardError.ReadToEndAsync()
-        $fiBytes = $utf8NoBom.GetBytes($sb.ToString())
-        $fiProc.StandardInput.BaseStream.Write($fiBytes, 0, $fiBytes.Length)
-        $fiProc.StandardInput.Close()
-        $fiProc.WaitForExit()
-        $errText = $fiErr.GetAwaiter().GetResult()
-        if ($fiProc.ExitCode -ne 0) { throw "Fixture fast-import failed: $errText" }
-    } finally { $fiProc.Dispose() }
-
-    $shas = @(& $git "--git-dir=$dagBare" rev-parse `
-        refs/dag/initial refs/dag/upstream refs/dag/client-local refs/dag/feature `
-        refs/dag/integration refs/dag/integration-next refs/dag/ticket refs/dag/conflict-upstream)
-    if ($LASTEXITCODE -ne 0 -or $shas.Count -ne 8) { throw 'Fixture rev-parse failed.' }
-    $initial = $shas[0].Trim()
-    $upstream = $shas[1].Trim()
-    $clientLocal = $shas[2].Trim()
-    $feature = $shas[3].Trim()
-    $integration = $shas[4].Trim()
-    $integrationNext = $shas[5].Trim()
-    $ticket = $shas[6].Trim()
-    $conflictUpstream = $shas[7].Trim()
-
-    New-BareRemoteFromDag $originV1 @{ 'main' = $initial }
-    New-BareRemoteFromDag $originV2 @{ 'main' = $upstream; 'integration/pushed' = $integration }
-    New-BareRemoteFromDag $originV3 @{ 'main' = $conflictUpstream; 'integration/pushed' = $integrationNext }
-
-    $null = Invoke-FixtureGit $root @('clone', '--quiet', '--branch', 'main', $originV1, $clientV1)
-    $null = Invoke-FixtureGit $root @('clone', '--quiet', '--branch', 'main', $originV2, $clientV2)
-    # Ensure templates have every DAG object locally so copies can switch directly without extra fetches.
-    Copy-Item -Path (Join-Path $dagBare 'objects\*') -Destination (Join-Path $clientV1 '.git\objects') -Recurse -Force
-    Copy-Item -Path (Join-Path $dagBare 'objects\*') -Destination (Join-Path $clientV2 '.git\objects') -Recurse -Force
-
-    $shared = @{
-        scriptPath = $scriptPath; git = $git; pwsh = $pwsh; root = $root
-        originV1 = $originV1; originV2 = $originV2; originV3 = $originV3
-        clientV1 = $clientV1; clientV2 = $clientV2; notRepository = $notRepository
-        initial = $initial; upstream = $upstream; clientLocal = $clientLocal
-        feature = $feature; integration = $integration; integrationNext = $integrationNext
-        ticket = $ticket
-    }
-
-    $preludeCode = @'
-$ErrorActionPreference = 'Stop'
-Set-StrictMode -Version Latest
-function Invoke-RepoGit([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Repository, [string[]]$Arguments) {
-    $output = & $ctx.git -C $Repository @Arguments
     if ($LASTEXITCODE -ne 0) { throw "Fixture Git failed: $($Arguments -join ' ')." }
     return $output
 }
@@ -125,33 +18,19 @@ function Assert($Condition, [string]$Message) {
 }
 function Commit([string]$Repository, [string]$File, [string]$Text) {
     Set-Content -LiteralPath (Join-Path $Repository $File) -Value $Text
-    $null = Invoke-RepoGit $Repository @('add', '--', $File)
-    $null = Invoke-RepoGit $Repository @('-c', 'user.name=Baseline Test', '-c', 'user.email=baseline@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', $Text)
-    return (Invoke-RepoGit $Repository @('rev-parse', 'HEAD')).Trim()
+    $null = Git $Repository @('add', '--', $File)
+    $null = Git $Repository @('-c', 'user.name=Baseline Test', '-c', 'user.email=baseline@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', $Text)
+    return Git $Repository @('rev-parse', 'HEAD')
 }
-function Copy-Client([string]$Template, [string]$Tag) {
-    $dest = Join-Path $ctx.root ("c-$Tag-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
-    Copy-Item -LiteralPath $Template -Destination $dest -Recurse
-    return $dest
-}
-function Get-RepoSnapshot([string]$Repository) {
-    $lines = @(Invoke-RepoGit $Repository @('status', '--porcelain=v2', '--branch', '--untracked-files=all'))
-    $oidLine = @($lines | Where-Object { $_.StartsWith('# branch.oid ') })[0]
-    $oid = $oidLine.Substring('# branch.oid '.Length)
-    $worktree = (@($lines | Where-Object { !$_.StartsWith('#') }) -join "`n")
-    return @{ oid = $oid; worktree = $worktree }
-}
-function Check([int]$Order, [string]$Name, [string[]]$Arguments, [string]$Failure = '', $Expected = $null, [string]$Repository, [switch]$WithoutFixtureOptIn) {
-    $before = Get-RepoSnapshot $Repository
-    $start = [Diagnostics.ProcessStartInfo]::new($ctx.pwsh)
+function Check([string]$Name, [string[]]$Arguments, [string]$Failure = '', $Expected = $null, [string]$Repository = $client, [switch]$WithoutFixtureOptIn) {
+    $before = Git $Repository @('rev-parse', 'HEAD')
+    $status = @(Git $Repository @('status', '--porcelain=v1'))
+    $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
     $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     if (!$WithoutFixtureOptIn -and $Arguments -notcontains '-LocalBase') { $Arguments += '-AllowLocalFixture' }
-    foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $ctx.scriptPath, '-RepositoryPath', $Repository) + $Arguments)) {
-        $start.ArgumentList.Add($argument)
-    }
+    foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $scriptPath, '-RepositoryPath', $Repository) + $Arguments)) { $start.ArgumentList.Add($argument) }
     $process = [Diagnostics.Process]::Start($start)
     $output = $process.StandardOutput.ReadToEndAsync()
     $errors = $process.StandardError.ReadToEndAsync()
@@ -171,175 +50,119 @@ function Check([int]$Order, [string]$Name, [string[]]$Arguments, [string]$Failur
             $report = $json[0] | ConvertFrom-Json
             foreach ($key in $Expected.Keys) { Assert ($report.$key -ceq $Expected[$key]) "$Name reported wrong $key : $text" }
         }
-        $after = Get-RepoSnapshot $Repository
-        Assert ($after.oid -ceq $before.oid) "$Name changed the checkout tip."
-        Assert ($after.worktree -ceq $before.worktree) "$Name changed worktree contents."
-        return @{ order = $Order; message = "PASS: $Name" }
+        Assert ((Git $Repository @('rev-parse', 'HEAD')) -ceq $before) "$Name changed the checkout tip."
+        Assert ((@(Git $Repository @('status', '--porcelain=v1')) -join "`n") -ceq ($status -join "`n")) "$Name changed worktree contents."
+        $script:checks++
+        Write-Host "PASS: $Name"
     } finally { $process.Dispose() }
 }
-'@
 
-    $taskBodies = @(
-        # Batch 1: implicit local & file URL & explicit file URL & fresh remote main (checks 1, 2, 3, 7)
-        @'
-$results = [Collections.Generic.List[object]]::new()
-$repo = Copy-Client $ctx.clientV1 'v1-basic'
-$results.Add((Check 1 'implicit local mirror is not an authoritative remote' @('-BaseBranch', 'main') 'Unsupported remote' -Repository $repo -WithoutFixtureOptIn))
-$results.Add((Check 7 'fresh remote main' @('-BaseBranch', 'main') -Repository $repo -Expected @{
-    startingBranch = 'main'; startingSha = $ctx.initial; baseRef = 'refs/remotes/origin/main'; baseSha = $ctx.initial
-    ahead = 0; behind = 0; diverged = $false; localBase = $false
-}))
-$null = Invoke-RepoGit $repo @('remote', 'set-url', 'origin', ([Uri]::new($ctx.originV1).AbsoluteUri))
-$results.Add((Check 2 'implicit file URL mirror is not an authoritative remote' @('-BaseBranch', 'main') 'Unsupported remote' -Repository $repo -WithoutFixtureOptIn))
-$results.Add((Check 3 'explicit file URL fixture' @('-BaseBranch', 'main') -Repository $repo -Expected @{ baseSha = $ctx.initial; ahead = 0; behind = 0 }))
-return @($results.ToArray())
-'@,
-        # Batch 2: Authorization extraheader rejections (checks 4, 5, 6)
-        @'
-$results = [Collections.Generic.List[object]]::new()
-$repo = Copy-Client $ctx.clientV1 'auth'
-$null = Invoke-RepoGit $repo @('remote', 'set-url', 'origin', 'https://github.com/geevensingh/org-explorer.git')
-$order = 4
-foreach ($key in @('http.extraheader', 'http.https://github.com/.extraheader', 'http.https://github.com/geevensingh/org-explorer.git.extraheader')) {
-    $null = Invoke-RepoGit $repo @('config', '--local', '--add', $key, 'aUtHoRiZaTiOn: Basic fixture-authorization-value')
-    $null = Invoke-RepoGit $repo @('config', '--local', '--add', $key, 'X-Fixture: safe')
-    $results.Add((Check $order "reject configured Authorization in $key before authentication or fetch" @('-BaseBranch', 'main') 'Configured HTTP Authorization extraheaders' -Repository $repo -WithoutFixtureOptIn))
-    $null = Invoke-RepoGit $repo @('config', '--local', '--unset-all', $key)
-    $order++
-}
-return @($results.ToArray())
-'@,
-        # Batch 3: stale local main, diverged work, fresh feature, ahead-only (checks 8, 9, 10, 11)
-        @'
-$results = [Collections.Generic.List[object]]::new()
-$staleRepo = Copy-Client $ctx.clientV1 'stale'
-$null = Invoke-RepoGit $staleRepo @('remote', 'set-url', 'origin', $ctx.originV2)
-$results.Add((Check 8 'stale local main is not the baseline' @('-BaseBranch', 'main') 'Stale implementation baseline' @{
-    startingSha = $ctx.initial; baseSha = $ctx.upstream; ahead = 0; behind = 1; diverged = $false
-} -Repository $staleRepo))
-Assert (((Invoke-RepoGit $staleRepo @('rev-parse', 'refs/heads/main')).Trim()) -ceq $ctx.initial) 'Preflight updated local main.'
-Assert (((Invoke-RepoGit $staleRepo @('rev-parse', 'refs/remotes/origin/main')).Trim()) -ceq $ctx.upstream) 'Preflight did not fetch current main.'
-$null = Invoke-RepoGit $staleRepo @('reset', '--quiet', '--hard', $ctx.clientLocal)
-$results.Add((Check 9 'diverged work is preserved and rejected' @('-BaseBranch', 'main') 'Stale implementation baseline' @{
-    baseSha = $ctx.upstream; ahead = 1; behind = 1; diverged = $true
-} -Repository $staleRepo))
-$null = Invoke-RepoGit $staleRepo @('switch', '--quiet', '--create', 'fresh', 'origin/main')
-$results.Add((Check 10 'fresh feature branch' @('-BaseBranch', 'main') -Repository $staleRepo -Expected @{ startingBranch = 'fresh'; baseSha = $ctx.upstream; ahead = 0; behind = 0 }))
-$null = Invoke-RepoGit $staleRepo @('reset', '--quiet', '--hard', $ctx.feature)
-$results.Add((Check 11 'ahead-only implementation commits' @('-BaseBranch', 'main') -Repository $staleRepo -Expected @{ ahead = 1; behind = 0; diverged = $false }))
-return @($results.ToArray())
-'@,
-        # Batch 4: remote integration/stack baselines (checks 12, 13, 14)
-        @'
-$results = [Collections.Generic.List[object]]::new()
-$repo = Copy-Client $ctx.clientV2 'int-remote'
-$null = Invoke-RepoGit $repo @('switch', '--quiet', '--create', 'fresh', $ctx.feature)
-$results.Add((Check 12 'wrong ticket baseline cannot pass integration gate' @('-BaseBranch', 'integration/pushed') 'Stale implementation baseline' @{
-    baseSha = $ctx.integration; ahead = 1; behind = 1; diverged = $true
-} -Repository $repo))
-$null = Invoke-RepoGit $repo @('switch', '--quiet', '--create', 'ticket/pushed', $ctx.ticket)
-$results.Add((Check 13 'explicit remote integration or stack' @('-BaseBranch', 'integration/pushed') -Repository $repo -Expected @{
-    baseRef = 'refs/remotes/origin/integration/pushed'; baseSha = $ctx.integration; ahead = 1; behind = 0
-}))
-$null = Invoke-RepoGit $repo @('remote', 'set-url', 'origin', $ctx.originV3)
-$results.Add((Check 14 'advanced remote integration invalidates ticket baseline' @('-BaseBranch', 'integration/pushed') 'Stale implementation baseline' @{
-    baseSha = $ctx.integrationNext; ahead = 1; behind = 1; diverged = $true
-} -Repository $repo))
-return @($results.ToArray())
-'@,
-        # Batch 5: linked ticket worktree and local coordinator integration baseline (checks 15, 16, 17, 18, 19)
-        @'
-$results = [Collections.Generic.List[object]]::new()
-$repo = Copy-Client $ctx.clientV2 'worktree-base'
-$null = Invoke-RepoGit $repo @('switch', '--quiet', '--create', 'integration/local', 'origin/main')
-$local = Commit $repo 'local-integration.txt' 'unpushed coordinator baseline'
-$ticketWorktree = Join-Path $ctx.root ('ticket-worktree-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-$null = Invoke-RepoGit $repo @('worktree', 'add', '--quiet', '-b', 'ticket/local', $ticketWorktree, 'integration/local')
-$results.Add((Check 15 'linked ticket worktree includes exact unpushed integration baseline' @('-BaseBranch', 'integration/local', '-LocalBase', '-ExpectedBaseRevision', $local) -Repository $ticketWorktree -Expected @{
-    startingBranch = 'ticket/local'; baseRef = 'refs/heads/integration/local'; baseSha = $local; ahead = 0; behind = 0; localBase = $true
-}))
-$results.Add((Check 16 'wrong coordinator revision' @('-BaseBranch', 'integration/local', '-LocalBase', '-ExpectedBaseRevision', $ctx.initial) 'coordinator integration branch moved' -Repository $ticketWorktree))
-$localNext = Commit $repo 'local-integration.txt' 'coordinator advanced'
-$results.Add((Check 17 'moved coordinator branch invalidates pinned worktree baseline' @('-BaseBranch', 'integration/local', '-LocalBase', '-ExpectedBaseRevision', $local) 'coordinator integration branch moved' -Repository $ticketWorktree))
-$results.Add((Check 18 'linked ticket worktree missing advanced baseline' @('-BaseBranch', 'integration/local', '-LocalBase', '-ExpectedBaseRevision', $localNext) 'Stale implementation baseline' @{
-    startingSha = $local; baseSha = $localNext; ahead = 0; behind = 1
-} -Repository $ticketWorktree))
-$results.Add((Check 19 'missing local baseline SHA' @('-BaseBranch', 'integration/local', '-LocalBase') 'ExpectedBaseRevision' -Repository $repo))
-Assert (@(Invoke-RepoGit $repo @('worktree', 'list', '--porcelain') | Where-Object { $_ -eq 'branch refs/heads/ticket/local' }).Count -eq 1) 'Preflight changed the linked ticket branch.'
-return @($results.ToArray())
-'@,
-        # Batch 6: missing branch, invalid ref, fetch failure, SSH, wrong repo (checks 20, 21, 22, 23, 24)
-        @'
-$results = [Collections.Generic.List[object]]::new()
-$repo = Copy-Client $ctx.clientV2 'remote-errors'
-$results.Add((Check 20 'missing remote branch' @('-BaseBranch', 'does-not-exist') 'Baseline Git command failed' -Repository $repo))
-$results.Add((Check 21 'invalid base ref' @('-BaseBranch', 'main:other') 'Baseline Git command failed' -Repository $repo))
-$null = Invoke-RepoGit $repo @('remote', 'set-url', 'origin', $ctx.notRepository)
-$results.Add((Check 22 'fetch failure rejects cached successful baseline' @('-BaseBranch', 'main') 'Baseline Git command failed' -Repository $repo))
-$null = Invoke-RepoGit $repo @('remote', 'set-url', 'origin', 'git@github.com:geevensingh/org-explorer.git')
-$results.Add((Check 23 'SSH cannot bypass verified fetch credentials' @('-BaseBranch', 'main') 'Unsupported remote' -Repository $repo))
-$null = Invoke-RepoGit $repo @('remote', 'set-url', 'origin', 'https://github.com/geevens_microsoft/org-explorer.git')
-$results.Add((Check 24 'another repository cannot use this account route' @('-BaseBranch', 'main') 'Unsupported remote' -Repository $repo))
-return @($results.ToArray())
-'@,
-        # Batch 7: untracked, tracked, real merge conflict, detached HEAD (checks 25, 26, 27, 28)
-        @'
-$results = [Collections.Generic.List[object]]::new()
-$repo = Copy-Client $ctx.clientV2 'dirty-merge'
-Set-Content -LiteralPath (Join-Path $repo 'untracked.txt') 'unsaved work'
-$results.Add((Check 25 'untracked work requires disposition' @('-BaseBranch', 'main') 'requires a clean worktree' -Repository $repo))
-Assert ((Get-Content -LiteralPath (Join-Path $repo 'untracked.txt') -Raw).Trim() -ceq 'unsaved work') 'Preflight changed untracked writing.'
-Remove-Item -LiteralPath (Join-Path $repo 'untracked.txt')
-Set-Content -LiteralPath (Join-Path $repo 'behavior.txt') 'dirty tracked work'
-$results.Add((Check 26 'tracked work requires disposition' @('-BaseBranch', 'main') 'requires a clean worktree' -Repository $repo))
-Assert ((Get-Content -LiteralPath (Join-Path $repo 'behavior.txt') -Raw).Trim() -ceq 'dirty tracked work') 'Preflight changed tracked writing.'
-$null = Commit $repo 'behavior.txt' 'conflicting ticket behavior'
-$null = Invoke-RepoGit $repo @('remote', 'set-url', 'origin', $ctx.originV3)
-$null = Invoke-RepoGit $repo @('fetch', '--quiet', 'origin')
-& $ctx.git -C $repo -c user.name='Baseline Test' -c user.email=baseline@example.invalid merge origin/main 2>&1 | Out-Null
-Assert ($LASTEXITCODE -ne 0) 'Expected a real merge conflict.'
-$results.Add((Check 27 'in-progress merge blocks implementation' @('-BaseBranch', 'main') 'in-progress MERGE_HEAD' -Repository $repo))
-$null = Invoke-RepoGit $repo @('merge', '--abort')
-$null = Invoke-RepoGit $repo @('switch', '--quiet', '--detach')
-$results.Add((Check 28 'detached HEAD is rejected' @('-BaseBranch', 'main') 'Baseline Git command failed' -Repository $repo))
-return @($results.ToArray())
-'@
-    )
-
-    # Run batches sequentially so CoreContracts' 4-slot outer runner does not oversubscribe 4-vCPU hosted VMs.
-    $orderedBodies = @($taskBodies[4], $taskBodies[5], $taskBodies[2], $taskBodies[6], $taskBodies[0], $taskBodies[3], $taskBodies[1])
-    $maxWorkers = 1
-    $pool = [RunspaceFactory]::CreateRunspacePool(1, $maxWorkers)
-    $pool.Open()
-    $jobs = [Collections.Generic.List[object]]::new()
-    try {
-        foreach ($body in $orderedBodies) {
-            $ps = [PowerShell]::Create()
-            $ps.RunspacePool = $pool
-            $null = $ps.AddScript("param(`$ctx)`n$preludeCode`n$body").AddArgument($shared)
-            $jobs.Add(@{ ps = $ps; ar = $ps.BeginInvoke() })
-        }
-        $allResults = [Collections.Generic.List[object]]::new()
-        foreach ($job in $jobs) {
-            try {
-                $out = $job.ps.EndInvoke($job.ar)
-                if ($job.ps.InvocationStateInfo.State -eq [Management.Automation.PSInvocationState]::Failed) {
-                    throw $job.ps.InvocationStateInfo.Reason
-                }
-                if ($job.ps.Streams.Error.Count -gt 0) {
-                    throw $job.ps.Streams.Error[0].Exception
-                }
-                foreach ($item in $out) { $allResults.Add($item) }
-            } finally { $job.ps.Dispose() }
-        }
-    } finally {
-        $pool.Close()
-        $pool.Dispose()
+New-Item $root -ItemType Directory -Force | Out-Null
+try {
+    $null = Git $root @('init', '--quiet', '--bare', $origin)
+    $null = Git $root @('init', '--quiet', '--initial-branch=main', $seed)
+    $initial = Commit $seed 'behavior.txt' 'current behavior'
+    $null = Git $seed @('remote', 'add', 'origin', $origin)
+    $null = Git $seed @('push', '--quiet', 'origin', 'main')
+    $null = Git $root @('clone', '--quiet', '--branch', 'main', $origin, $client)
+    Check 'implicit local mirror is not an authoritative remote' @('-BaseBranch', 'main') 'Unsupported remote' -WithoutFixtureOptIn
+    $null = Git $client @('remote', 'set-url', 'origin', ([Uri]::new($origin).AbsoluteUri))
+    Check 'implicit file URL mirror is not an authoritative remote' @('-BaseBranch', 'main') 'Unsupported remote' -WithoutFixtureOptIn
+    Check 'explicit file URL fixture' @('-BaseBranch', 'main') -Expected @{ baseSha = $initial; ahead = 0; behind = 0 }
+    $null = Git $client @('remote', 'set-url', 'origin', 'https://github.com/geevensingh/org-explorer.git')
+    foreach ($key in @('http.extraheader', 'http.https://github.com/.extraheader', 'http.https://github.com/geevensingh/org-explorer.git.extraheader')) {
+        $null = Git $client @('config', '--local', '--add', $key, 'aUtHoRiZaTiOn: Basic fixture-authorization-value')
+        $null = Git $client @('config', '--local', '--add', $key, 'X-Fixture: safe')
+        Check "reject configured Authorization in $key before authentication or fetch" @('-BaseBranch', 'main') 'Configured HTTP Authorization extraheaders' -WithoutFixtureOptIn
+        $null = Git $client @('config', '--local', '--unset-all', $key)
     }
-    $ordered = @($allResults | Sort-Object { $_.order })
-    if ($ordered.Count -ne 28) { throw "Expected 28 implementation baseline checks, got $($ordered.Count)." }
-    foreach ($entry in $ordered) { Write-Host $entry.message }
-    Write-Host "PASS: $($ordered.Count) implementation baseline checks using real local Git repositories and remotes; no network or desktop."
+    $null = Git $client @('remote', 'set-url', 'origin', $origin)
+    Check 'fresh remote main' @('-BaseBranch', 'main') -Expected @{
+        startingBranch = 'main'; startingSha = $initial; baseRef = 'refs/remotes/origin/main'; baseSha = $initial
+        ahead = 0; behind = 0; diverged = $false; localBase = $false
+    }
+
+    $upstream = Commit $seed 'behavior.txt' 'upstream behavior supersedes old spec'
+    $null = Git $seed @('push', '--quiet', 'origin', 'main')
+    Check 'stale local main is not the baseline' @('-BaseBranch', 'main') 'Stale implementation baseline' @{
+        startingSha = $initial; baseSha = $upstream; ahead = 0; behind = 1; diverged = $false
+    }
+    Assert ((Git $client @('rev-parse', 'refs/heads/main')) -ceq $initial) 'Preflight updated local main.'
+    Assert ((Git $client @('rev-parse', 'refs/remotes/origin/main')) -ceq $upstream) 'Preflight did not fetch current main.'
+    $null = Commit $client 'local.txt' 'independent work'
+    Check 'diverged work is preserved and rejected' @('-BaseBranch', 'main') 'Stale implementation baseline' @{
+        baseSha = $upstream; ahead = 1; behind = 1; diverged = $true
+    }
+    $null = Git $client @('switch', '--quiet', '--create', 'fresh', 'origin/main')
+    Check 'fresh feature branch' @('-BaseBranch', 'main') -Expected @{ startingBranch = 'fresh'; baseSha = $upstream; ahead = 0; behind = 0 }
+    $null = Commit $client 'feature.txt' 'new feature'
+    Check 'ahead-only implementation commits' @('-BaseBranch', 'main') -Expected @{ ahead = 1; behind = 0; diverged = $false }
+
+    $null = Git $seed @('switch', '--quiet', '--create', 'integration/pushed')
+    $integration = Commit $seed 'integration.txt' 'approved integration baseline'
+    $null = Git $seed @('push', '--quiet', 'origin', 'integration/pushed')
+    Check 'wrong ticket baseline cannot pass integration gate' @('-BaseBranch', 'integration/pushed') 'Stale implementation baseline' @{
+        baseSha = $integration; ahead = 1; behind = 1; diverged = $true
+    }
+    $null = Git $client @('switch', '--quiet', '--create', 'ticket/pushed', 'origin/integration/pushed')
+    $null = Commit $client 'ticket.txt' 'ticket implementation'
+    Check 'explicit remote integration or stack' @('-BaseBranch', 'integration/pushed') -Expected @{
+        baseRef = 'refs/remotes/origin/integration/pushed'; baseSha = $integration; ahead = 1; behind = 0
+    }
+    $integrationNext = Commit $seed 'integration.txt' 'next integration baseline'
+    $null = Git $seed @('push', '--quiet', 'origin', 'integration/pushed')
+    Check 'advanced remote integration invalidates ticket baseline' @('-BaseBranch', 'integration/pushed') 'Stale implementation baseline' @{
+        baseSha = $integrationNext; ahead = 1; behind = 1; diverged = $true
+    }
+
+    $null = Git $client @('switch', '--quiet', '--create', 'integration/local', 'origin/main')
+    $local = Commit $client 'local-integration.txt' 'unpushed coordinator baseline'
+    $ticketWorktree = Join-Path $root 'ticket-worktree'
+    $null = Git $client @('worktree', 'add', '--quiet', '-b', 'ticket/local', $ticketWorktree, 'integration/local')
+    Check 'linked ticket worktree includes exact unpushed integration baseline' @('-BaseBranch', 'integration/local', '-LocalBase', '-ExpectedBaseRevision', $local) -Repository $ticketWorktree -Expected @{
+        startingBranch = 'ticket/local'; baseRef = 'refs/heads/integration/local'; baseSha = $local; ahead = 0; behind = 0; localBase = $true
+    }
+    Check 'wrong coordinator revision' @('-BaseBranch', 'integration/local', '-LocalBase', '-ExpectedBaseRevision', $initial) 'coordinator integration branch moved' -Repository $ticketWorktree
+    $localNext = Commit $client 'local-integration.txt' 'coordinator advanced'
+    Check 'moved coordinator branch invalidates pinned worktree baseline' @('-BaseBranch', 'integration/local', '-LocalBase', '-ExpectedBaseRevision', $local) 'coordinator integration branch moved' -Repository $ticketWorktree
+    Check 'linked ticket worktree missing advanced baseline' @('-BaseBranch', 'integration/local', '-LocalBase', '-ExpectedBaseRevision', $localNext) 'Stale implementation baseline' @{
+        startingSha = $local; baseSha = $localNext; ahead = 0; behind = 1
+    } -Repository $ticketWorktree
+    Check 'missing local baseline SHA' @('-BaseBranch', 'integration/local', '-LocalBase') 'ExpectedBaseRevision'
+    $null = Git $client @('switch', '--quiet', '--create', 'ticket/stale', 'origin/main')
+
+    Check 'missing remote branch' @('-BaseBranch', 'does-not-exist') 'Baseline Git command failed'
+    Check 'invalid base ref' @('-BaseBranch', 'main:other') 'Baseline Git command failed'
+    $notRepository = Join-Path $root 'not-a-repository'
+    New-Item $notRepository -ItemType Directory | Out-Null
+    $null = Git $client @('remote', 'set-url', 'origin', $notRepository)
+    Check 'fetch failure rejects cached successful baseline' @('-BaseBranch', 'main') 'Baseline Git command failed'
+    $null = Git $client @('remote', 'set-url', 'origin', 'git@github.com:geevensingh/org-explorer.git')
+    Check 'SSH cannot bypass verified fetch credentials' @('-BaseBranch', 'main') 'Unsupported remote'
+    $null = Git $client @('remote', 'set-url', 'origin', 'https://github.com/geevens_microsoft/org-explorer.git')
+    Check 'another repository cannot use this account route' @('-BaseBranch', 'main') 'Unsupported remote'
+    $null = Git $client @('remote', 'set-url', 'origin', $origin)
+
+    Set-Content -LiteralPath (Join-Path $client 'untracked.txt') 'unsaved work'
+    Check 'untracked work requires disposition' @('-BaseBranch', 'main') 'requires a clean worktree'
+    Assert ((Get-Content -LiteralPath (Join-Path $client 'untracked.txt') -Raw).Trim() -ceq 'unsaved work') 'Preflight changed untracked writing.'
+    Remove-Item -LiteralPath (Join-Path $client 'untracked.txt')
+    Set-Content -LiteralPath (Join-Path $client 'behavior.txt') 'dirty tracked work'
+    Check 'tracked work requires disposition' @('-BaseBranch', 'main') 'requires a clean worktree'
+    Assert ((Get-Content -LiteralPath (Join-Path $client 'behavior.txt') -Raw).Trim() -ceq 'dirty tracked work') 'Preflight changed tracked writing.'
+    $null = Commit $client 'behavior.txt' 'conflicting ticket behavior'
+    $null = Git $seed @('switch', '--quiet', 'main')
+    $null = Commit $seed 'behavior.txt' 'conflicting upstream behavior'
+    $null = Git $seed @('push', '--quiet', 'origin', 'main')
+    $null = Git $client @('fetch', '--quiet', 'origin')
+    & $git -C $client -c user.name='Baseline Test' -c user.email=baseline@example.invalid merge origin/main 2>&1 | Out-Null
+    Assert ($LASTEXITCODE -ne 0) 'Expected a real merge conflict.'
+    Check 'in-progress merge blocks implementation' @('-BaseBranch', 'main') 'in-progress MERGE_HEAD'
+    $null = Git $client @('merge', '--abort')
+    $null = Git $client @('switch', '--quiet', '--detach')
+    Check 'detached HEAD is rejected' @('-BaseBranch', 'main') 'Baseline Git command failed'
+    Assert (@(Git $client @('worktree', 'list', '--porcelain') | Where-Object { $_ -eq 'branch refs/heads/ticket/local' }).Count -eq 1) 'Preflight changed the linked ticket branch.'
+    Write-Host "PASS: $checks implementation baseline checks using real local Git repositories and remotes; no network or desktop."
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }
