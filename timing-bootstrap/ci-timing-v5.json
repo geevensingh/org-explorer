@@ -1,0 +1,10 @@
+{
+  "revision": "74386959e02ba41488e307727d02a33a65a52e91",
+  "observedAt": "2026-12-04T22:40:13.8148976+00:00",
+  "mainRevision": "74386959e02ba41488e307727d02a33a65a52e91",
+  "schemaVersion": 1,
+  "repository": "geevensingh/org-explorer",
+  "policyVersion": "ci-timing-v5",
+  "recordType": "timing-bootstrap",
+  "authority": "trusted-main-push"
+}
