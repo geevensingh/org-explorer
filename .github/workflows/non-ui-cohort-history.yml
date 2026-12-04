@@ -2,8 +2,12 @@ name: Non-UI cohort history
 
 on:
   workflow_run:
-    workflows: [Non-UI performance cohorts, Performance scale cohorts]
+    workflows: [Main validation, Performance scale cohorts]
     types: [completed]
+  schedule:
+    # Periodic sweep on main to reap stalled/abandoned claims and drain queued entries
+    # even when GITHUB_TOKEN-initiated queue-drain runs do not trigger downstream workflow_run.
+    - cron: '*/30 * * * *'
 
 permissions:
   contents: read
@@ -11,27 +15,40 @@ permissions:
 
 jobs:
   history:
+    if: >-
+      github.repository == 'geevensingh/org-explorer' && (
+        github.event_name == 'workflow_run' ||
+        (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
+      )
     runs-on: windows-latest
     timeout-minutes: 5
     permissions:
       contents: write
-      actions: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
-      - name: Observe nonexecution or retain complete, failed and interrupted attempts
+      - name: Observe Main validation nonexecution, retain incomplete attempts, and recover stalled queue claims
+        if: ${{ github.event_name == 'workflow_run' }}
         env:
           GH_TOKEN: ${{ github.token }}
           OBSERVED_RUN: ${{ github.event.workflow_run.id }}
           OBSERVED_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
-          .\eng\Invoke-NonUiCohortObservation.ps1 -RunId ([long]$env:OBSERVED_RUN) -RunAttempt ([int]$env:OBSERVED_ATTEMPT) -WorkingDirectory .ci-results\cohort-history -ApprovedPolicyVersion ci-timing-v5
+          .\eng\Invoke-NonUiCohortObservation.ps1 -RunId ([long]$env:OBSERVED_RUN) -RunAttempt ([int]$env:OBSERVED_ATTEMPT) -WorkingDirectory .ci-results\cohort-history -ApprovedPolicyVersion ci-timing-v5 -DispatchNext
+      - name: Periodic queue sweep on main to reap stalled claims and dispatch next queued entry
+        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTROLLER_SHA: ${{ github.workflow_sha }}
+        run: |
+          .\eng\Invoke-MainValidation.ps1 -Stage Observe -TriggerEvent schedule -ControllerRevision $env:CONTROLLER_SHA -ValidationRunId ([long]$env:GITHUB_RUN_ID) -ValidationRunAttempt ([int]$env:GITHUB_RUN_ATTEMPT) -WorkingDirectory .ci-results\cohort-history -ApprovedPolicyVersion ci-timing-v5 -DispatchNext
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: non-ui-cohort-history-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          name: non-ui-cohort-history-${{ github.event.workflow_run.id || github.run_id }}-${{ github.event.workflow_run.run_attempt || github.run_attempt }}
           retention-days: 30
           path: |
             .ci-results/cohort-history/**/*.json

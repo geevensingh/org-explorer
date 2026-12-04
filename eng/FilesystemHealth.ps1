@@ -391,7 +391,7 @@ function Set-FilesystemComparison($Record, $History) {
     } else { $null }
 }
 
-function Read-HealthHistoryJson([string]$Directory, [string]$Tip, [string[]]$Paths) {
+function Split-HealthHistoryJson([string]$Text) {
     if (!('HealthHistoryJson' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -412,13 +412,17 @@ public static class HealthHistoryJson {
 }
 '@
     }
+    return @([HealthHistoryJson]::Split($Text))
+}
+
+function Read-HealthHistoryJson([string]$Directory, [string]$Tip, [string[]]$Paths) {
     $records = @()
     for ($offset = 0; $offset -lt $Paths.Count; $offset += 64) {
         $last = [Math]::Min($offset + 63, $Paths.Count - 1)
         $chunk = @($Paths[$offset..$last])
         $objects = @($chunk | ForEach-Object { "${Tip}:$_" })
         $text = Invoke-HealthGit $Directory (@('--no-pager', 'show') + $objects)
-        $json = @([HealthHistoryJson]::Split($text))
+        $json = @(Split-HealthHistoryJson $text)
         if ($json.Count -ne $chunk.Count) { throw 'History blob/JSON cardinality disagrees.' }
         foreach ($value in $json) { $records += ($value | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30) }
     }

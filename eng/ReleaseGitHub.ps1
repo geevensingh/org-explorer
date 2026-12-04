@@ -5,11 +5,17 @@ function Invoke-ReleaseApi([string]$Endpoint, [string[]]$Arguments = @()) {
 }
 
 function Assert-TrustedCi([string]$Candidate, [long]$CiRunId, [switch]$RequireCurrentLayout,
-    [ValidateRange(1, [int]::MaxValue)][int]$RunAttempt) {
+    [ValidateRange(1, [int]::MaxValue)][int]$RunAttempt, [scriptblock]$ReadApi) {
     if ($Candidate -cnotmatch '^[0-9a-f]{40}$' -or $CiRunId -le 0) { throw 'An exact candidate and successful trusted CI run ID are required.' }
+    $read = {
+        param([string]$Endpoint, [bool]$Paginate = $false)
+        if ($ReadApi) { return & $ReadApi $Endpoint $Paginate }
+        if ($Paginate) { return Invoke-ReleaseApi $Endpoint @('--paginate', '--slurp') }
+        return Invoke-ReleaseApi $Endpoint
+    }
     $runPath = "repos/$ReleaseRepository/actions/runs/$CiRunId"
     if ($PSBoundParameters.ContainsKey('RunAttempt')) { $runPath += "/attempts/$RunAttempt" }
-    $run = Invoke-ReleaseApi $runPath
+    $run = & $read $runPath $false
     if ($PSBoundParameters.ContainsKey('RunAttempt') -and $run.run_attempt -ne $RunAttempt) {
         throw 'Required CI evidence differs from the exact requested attempt.'
     }
@@ -22,7 +28,7 @@ function Assert-TrustedCi([string]$Candidate, [long]$CiRunId, [switch]$RequireCu
         'Actual Windows desktop smoke (people)', 'Actual Windows desktop smoke (workspace)',
         'High-resolution Windows smoke (reading)', 'High-resolution Windows smoke (context)', 'CI')
     if (!$RequireCurrentLayout) {
-        $source = Invoke-ReleaseApi "repos/$ReleaseRepository/contents/.github/workflows/ci.yml?ref=$Candidate"
+        $source = & $read "repos/$ReleaseRepository/contents/.github/workflows/ci.yml?ref=$Candidate" $false
         if ($source.type -cne 'file' -or $source.path -cne '.github/workflows/ci.yml' -or
             $source.sha -cnotmatch '^[0-9a-f]{40}\z') { throw 'Cannot authenticate the CI layout at the exact original product source.' }
         # Immutable historical workflow blobs, never a fallback inferred from missing jobs.
@@ -37,7 +43,7 @@ function Assert-TrustedCi([string]$Candidate, [long]$CiRunId, [switch]$RequireCu
             }
         }
     }
-    $pages = Invoke-ReleaseApi "$runPath/jobs?per_page=100" @('--paginate', '--slurp')
+    $pages = & $read "$runPath/jobs?per_page=100" $true
     $jobs = @($pages | ForEach-Object { $_.jobs })
     $nativeNames = @($required | Where-Object { $_ -match '^(Actual Windows desktop smoke|High-resolution Windows smoke)' })
     $nativeJobs = @($jobs | Where-Object { $_.name -match '^(Actual Windows desktop smoke|High-resolution Windows smoke)' })
@@ -84,6 +90,9 @@ function Get-ReleasePublicationState {
             $publication.originalProvenanceSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
             "sha256:$($publication.originalProvenanceSha256)" -cne $original.digest -or
             $publication.controllerSha -cnotmatch '^[0-9a-f]{40}\z' -or $publication.controllerCiRunId -le 0) { throw 'Metadata publication does not reference the exact original app/provenance.' }
+        if (Test-ReleaseProperty $publication 'originalQualification') {
+            Assert-RenewalOriginalQualificationProvenance -OriginalQualification $publication.originalQualification -Product $product
+        }
     }
     return @{ product = $product; productRelease = $productRelease; publication = $publication; publicationRelease = $latest }
 }
@@ -95,6 +104,11 @@ function Get-PublishedReleaseProvenance($Release) {
     if ($provenance.schemaVersion -ne 1 -or $provenance.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or
         $provenance.tag -cne "v$($provenance.version)" -or
         $provenance.ciRunId -le 0 -or $provenance.verificationRunId -le 0) { throw 'Last publication provenance is invalid.' }
+    Assert-ReleaseUpstreamQualificationProvenance $provenance
+    if ((Test-ReleaseProperty $provenance 'kind') -and $provenance.kind -ceq 'metadata-renewal' -and
+        (Test-ReleaseProperty $provenance 'originalQualification')) {
+        Assert-RenewalOriginalQualificationProvenance -OriginalQualification $provenance.originalQualification
+    }
     Assert-ReleaseVersion $provenance.version
     $tag = Invoke-ReleaseApi "repos/$ReleaseRepository/git/ref/tags/$($Release.tag_name)"
     if ($tag.object.type -cne 'commit' -or $tag.object.sha -cne $provenance.sourceSha) { throw 'Published tag and recorded exact source disagree.' }
@@ -142,12 +156,32 @@ function Format-ReleaseSubject([string]$Subject, [string]$SourceSha) {
     return "$delimiter $Subject $delimiter"
 }
 
-function Publish-Release($Plan, [string]$ReleaseDirectory, [long]$CiRunId, [Security.Cryptography.ECDsa]$Key, [string]$KeyId,
-    [string]$Root = (Split-Path $PSScriptRoot -Parent)) {
+function Publish-Release(
+    $Plan,
+    [string]$ReleaseDirectory,
+    [long]$CiRunId,
+    [Security.Cryptography.ECDsa]$Key,
+    [string]$KeyId,
+    [string]$Root = (Split-Path $PSScriptRoot -Parent),
+    [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ValidationRunId,
+    [Parameter(Mandatory)][ValidateRange(1, [int]::MaxValue)][int]$ValidationRunAttempt,
+    [string]$HistoryRemote = "https://github.com/$ReleaseRepository.git",
+    [switch]$AllowLocalFixture,
+    [scriptblock]$ReadApi
+) {
     if (!$Plan.publish -or $Plan.tag -cne "v$($Plan.version)") { throw 'This plan does not authorize an app publication.' }
     Assert-ReleaseInventory -ReleaseDirectory $ReleaseDirectory -Version $Plan.version -Key $Key -KeyId $KeyId
     $provenance = Get-Content (Join-Path $ReleaseDirectory 'release-provenance.json') -Raw | ConvertFrom-Json
-    if ($provenance.sourceSha -cne $Plan.sourceSha -or $provenance.ciRunId -ne $CiRunId) { throw 'Packaged source/CI provenance does not match the authorized candidate.' }
+    if ($provenance.sourceSha -cne $Plan.sourceSha -or $provenance.ciRunId -ne $CiRunId -or
+        $provenance.verificationRunId -ne $ValidationRunId -or
+        !($provenance.PSObject.Properties.Name -contains 'upstreamQualification')) {
+        throw 'Packaged source, CI, or upstream Main validation qualification provenance does not match the authorized candidate.'
+    }
+    $uq = $provenance.upstreamQualification
+    if ($uq.validationRunId -ne $ValidationRunId -or $uq.validationRunAttempt -ne $ValidationRunAttempt -or
+        $uq.ciRunId -ne $CiRunId) {
+        throw 'Packaged upstream Main validation provenance differs from the triggering validation execution.'
+    }
     try {
         $subject = (Invoke-ReleaseGit $Root @('show', '-s', '--encoding=UTF-8', '--format=%s', $Plan.sourceSha, '--')) -join "`n"
     } catch { throw "Cannot resolve source commit subject for $($Plan.sourceSha). Publication stopped before tag or draft creation: $_" }
@@ -193,11 +227,32 @@ function Publish-Release($Plan, [string]$ReleaseDirectory, [long]$CiRunId, [Secu
         "Source commit: $subject"
     ) -join "`n"
     Publish-VerifiedReleaseDraft -PublicationTag $Plan.tag -SourceSha $Plan.sourceSha -Name "Org explorer $($Plan.version)" `
-        -Body "$description`n`nExact source: $($Plan.sourceSha). Trusted CI: $CiRunId. Fresh complete scale verification: $($provenance.verificationRunId). See release-provenance.json for immutable asset hashes. Project-key authenticated updates; not Windows publisher signing." `
+        -Body "$description`n`nExact source: $($Plan.sourceSha). Trusted CI: $CiRunId (attempt $($uq.ciRunAttempt)). Authoritative Main validation qualification: $($uq.validationRunId) (attempt $($uq.validationRunAttempt); cohort $($uq.cohortId)). See release-provenance.json for durable qualification and immutable asset hashes. Project-key authenticated updates; not Windows publisher signing." `
         -ReleaseDirectory $ReleaseDirectory -BeforePromotion {
             Assert-ReleaseInventory -ReleaseDirectory $ReleaseDirectory -Version $Plan.version -Key $Key -KeyId $KeyId
-            Assert-UnchangedReleaseBaseline $Plan
-            Assert-TrustedMainCi -Candidate $Plan.sourceSha -CiRunId $CiRunId
+            $currentLast = Get-LastSuccessfulRelease
+            $currentSource = if ($null -eq $currentLast) { '' } else { $currentLast.sourceSha }
+            $currentTag = if ($null -eq $currentLast) { '' } else { $currentLast.tag }
+            $mainHead = (Invoke-ReleaseApi "repos/$ReleaseRepository/git/ref/heads/main").object.sha
+            $null = Assert-ReleaseMainlineOrder -Root $Root -Candidate $Plan.sourceSha -MainRevision $mainHead -LastRelease $currentLast
+            if ($currentSource -cne $Plan.lastSourceSha -or $currentTag -cne $Plan.lastTag) {
+                throw 'Another publication changed the comparison baseline. Replan from authoritative Main validation; never replace it with an older build.'
+            }
+            $qualArgs = @{
+                Candidate = $Plan.sourceSha
+                ValidationRunId = $ValidationRunId
+                ValidationRunAttempt = $ValidationRunAttempt
+                SourceDirectory = $Root
+                HistoryRemote = $HistoryRemote
+                AllowLocalFixture = [bool]$AllowLocalFixture
+            }
+            if ($ReadApi) { $qualArgs.ReadApi = $ReadApi }
+            $liveQualification = Assert-ReleaseUpstreamQualification @qualArgs
+            if ($liveQualification.ciRunId -ne $CiRunId -or
+                $liveQualification.qualificationPayloadSha256 -cne $uq.qualificationPayloadSha256 -or
+                $liveQualification.qualificationCommit -cne $uq.qualificationCommit) {
+                throw 'Authenticated durable upstream qualification changed or disagrees with packaged release-provenance.json.'
+            }
         }
 }
 

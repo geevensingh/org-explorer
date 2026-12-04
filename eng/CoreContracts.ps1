@@ -18,7 +18,7 @@ function Get-CoreContractManifest([string]$ArtifactBuild) {
         'Release.Tests.ps1', 'Release.Gates.Tests.ps1', 'Release.Publication.Tests.ps1',
         'Release.Renewal.Tests.ps1', 'Release.Workflow.Tests.ps1', 'Release.Payload.Tests.ps1',
         'Update.TrustLifetime.Tests.ps1', 'ApplicationIcon.Tests.ps1')) {
-        $parameters = if ($name -ceq 'DraftDiscard.Tests.ps1') {
+        $parameters = if ($name -cin @('DraftDiscard.Tests.ps1', 'CiRunner.Tests.ps1')) {
             @{ Assembly = Join-Path $ArtifactBuild 'bin\OrgExplorer.Core.Tests\release\OrgExplorer.Core.Tests.dll' }
         } else { @{} }
         @{ name = $name; parameters = $parameters }

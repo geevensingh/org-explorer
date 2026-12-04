@@ -12,15 +12,25 @@ on:
         default: false
         type: boolean
       run_scale_verification:
-        description: Run separate scale verification at this dispatch commit
+        description: Diagnostic-only unified Main validation (read-only) at this dispatch commit; never publishes
         required: false
         default: false
         type: boolean
       run_release_verification:
-        description: Rehearse a product release with test keys; never publish
+        description: Rehearse a product release with test keys using matching diagnostic Main validation; never publish
         required: false
         default: false
         type: boolean
+      diagnostic_validation_run_id:
+        description: Completed passing diagnostic Main validation run ID required when run_release_verification is true
+        required: false
+        default: ''
+        type: string
+      diagnostic_validation_run_attempt:
+        description: Completed passing diagnostic Main validation run attempt for release rehearsal (default 1)
+        required: false
+        default: '1'
+        type: string
 
 permissions:
   contents: read
@@ -231,13 +241,17 @@ jobs:
   scale-verification:
     name: Optional manual scale verification
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.core_capacity_diagnostic && inputs.run_scale_verification && !inputs.run_release_verification }}
+    concurrency:
+      group: org-explorer-diagnostic-bridge
+      cancel-in-progress: false
     permissions:
       contents: read
       actions: read
       id-token: write
       attestations: write
-    uses: ./.github/workflows/scale-verification.yml
+    uses: ./.github/workflows/main-validation-diagnostic.yml
     with:
+      mode: diagnostic-manual
       revision: ${{ github.sha }}
 
   release-verification:
@@ -246,11 +260,11 @@ jobs:
     permissions:
       contents: read
       actions: read
-      id-token: write
-      attestations: write
     uses: ./.github/workflows/release-verification.yml
     with:
       revision: ${{ github.sha }}
+      diagnostic_validation_run_id: ${{ inputs.diagnostic_validation_run_id }}
+      diagnostic_validation_run_attempt: ${{ inputs.diagnostic_validation_run_attempt }}
 
   core-capacity:
     name: Nonaccepting core capacity calibration (${{ matrix.sample }})

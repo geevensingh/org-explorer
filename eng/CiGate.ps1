@@ -26,24 +26,6 @@ function Receive-CiArtifact([string]$Repository, [string]$ArtifactId, [string]$D
     }
 }
 
-function Get-SourceCiAcceptanceVersion {
-    param(
-        [Parameter(Mandatory)][string]$Revision,
-        [string]$SourceDirectory = (Split-Path $PSScriptRoot -Parent),
-        [scriptblock]$ReadApi,
-        [string]$Repository = 'geevensingh/org-explorer'
-    )
-    if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Cannot authenticate candidate source revision for CI acceptance.' }
-    $text = Get-SourcePolicyText -Revision $Revision -Path 'eng/ci-acceptance-policy.json' `
-        -SourceDirectory $SourceDirectory -ReadApi $ReadApi -Repository $Repository
-    if ($null -eq $text) { return $null }
-    $policy = $text | ConvertFrom-Json -AsHashtable
-    if ($policy.Count -ne 1 -or $policy.version -isnot [string] -or $policy.version -cne 'ci-retry-v1') {
-        throw 'Unknown source CI acceptance contract.'
-    }
-    return $policy.version
-}
-
 function Invoke-CiGate {
     param(
         [Parameter(Mandatory)][hashtable]$Dependencies,
@@ -93,14 +75,40 @@ function Invoke-CiGate {
             $RunId -cnotmatch '^[1-9][0-9]*\z' -or $RunAttempt -cnotmatch '^[1-9][0-9]*\z') {
             throw 'CI selection requires an explicit repository, exact candidate/run head, run and positive consuming attempt.'
         }
-        if (!(Get-SourceCiAcceptanceVersion -Revision $Revision -SourceDirectory $SourceDirectory)) {
+        $acceptanceVersion = Get-SourceCiAcceptanceVersion -Revision $Revision -SourceDirectory $SourceDirectory
+        if (!$acceptanceVersion) {
             throw 'Authenticated candidate does not contain the retry acceptance contract; retain its original workflow semantics.'
         }
+        $acceptancePolicy = Get-ApprovedCiAcceptancePolicy $acceptanceVersion
+        $isTwoTier = $acceptancePolicy.version -ceq 'ci-two-tier-v2'
+        $record.schemaVersion = $acceptancePolicy.selectionSchemaVersion
+        $record.contractVersion = $acceptancePolicy.version
         $gitDirectory = git -C $SourceDirectory rev-parse --absolute-git-dir
         if ($LASTEXITCODE -ne 0) { throw 'Cannot authenticate candidate timing policy source.' }
         $desktopPolicy = Get-SourceTimingPolicyVersion $Revision -Desktop -GitDirectory $gitDirectory
         $highPolicy = Get-SourceTimingPolicyVersion $Revision -HighResolution -GitDirectory $gitDirectory
-        $record.sourcePolicies = @{ desktop = $desktopPolicy; highResolution = $highPolicy }
+        if ($isTwoTier) {
+            $corePolicy = Get-SourceTimingPolicyVersion $Revision -Core -GitDirectory $gitDirectory
+            $record.tier = $acceptancePolicy.tier
+            $record.sourcePolicies = [ordered]@{
+                acceptance = $acceptancePolicy.version; core = $corePolicy
+                desktop = $desktopPolicy; highResolution = $highPolicy
+            }
+            $record.selections = [ordered]@{
+                core = $acceptancePolicy.coreSelector
+                coreSelectionId = $acceptancePolicy.coreSelectionId
+                filesystem = $acceptancePolicy.filesystemSelector
+                desktopPeople = 'desktop-people'
+                desktopWorkspace = 'desktop-workspace'
+                highResolutionReading = 'high-resolution-reading'
+                highResolutionContext = 'high-resolution-context'
+                higherTierGraphExcluded = $acceptancePolicy.higherTierGraphSelector
+                higherTierGraphSelectionId = $acceptancePolicy.higherTierGraphSelectionId
+            }
+            foreach ($row in $record.workers) { $row.selection = $null }
+        } else {
+            $record.sourcePolicies = @{ desktop = $desktopPolicy; highResolution = $highPolicy }
+        }
         $lanes = @('core', 'filesystem', 'desktop', 'high-resolution')
         try {
             Assert-CiResults @($lanes | ForEach-Object {
@@ -155,16 +163,28 @@ function Invoke-CiGate {
                     } finally { $document.Dispose() }
                     $receipt = $json | ConvertFrom-Json -AsHashtable
                 } catch { throw "Malformed execution receipt: $_" }
-                $requiredFields = @('schemaVersion', 'contractVersion', 'worker', 'repository', 'revision',
-                    'runId', 'producerAttempt', 'artifactId', 'artifactName')
-                $stringFields = @('contractVersion', 'worker', 'repository', 'revision', 'runId', 'producerAttempt')
+                $requiredFields = if ($isTwoTier) {
+                    @('schemaVersion', 'contractVersion', 'tier', 'worker', 'selection', 'repository', 'revision',
+                        'runId', 'producerAttempt', 'artifactId', 'artifactName')
+                } else {
+                    @('schemaVersion', 'contractVersion', 'worker', 'repository', 'revision',
+                        'runId', 'producerAttempt', 'artifactId', 'artifactName')
+                }
+                $stringFields = if ($isTwoTier) {
+                    @('contractVersion', 'tier', 'worker', 'selection', 'repository', 'revision', 'runId', 'producerAttempt')
+                } else {
+                    @('contractVersion', 'worker', 'repository', 'revision', 'runId', 'producerAttempt')
+                }
+                $expectedSelection = if ($isTwoTier) { Get-LowerTierWorkerSelection $acceptancePolicy.version $worker.worker } else { $null }
                 if ($receipt.Count -ne $requiredFields.Count -or
                     @($receipt.Keys | Where-Object { $_ -cnotin $requiredFields }).Count -or
                     @($stringFields | Where-Object { $receipt[$_] -isnot [string] }).Count -or
                     ($null -ne $receipt.artifactId -and $receipt.artifactId -isnot [string]) -or
                     ($null -ne $receipt.artifactName -and $receipt.artifactName -isnot [string]) -or
                     ($receipt.schemaVersion -isnot [long] -and $receipt.schemaVersion -isnot [int]) -or
-                    $receipt.schemaVersion -ne 1 -or $receipt.contractVersion -cne 'ci-retry-v1' -or
+                    $receipt.schemaVersion -ne $acceptancePolicy.receiptSchemaVersion -or
+                    $receipt.contractVersion -cne $acceptancePolicy.version -or
+                    ($isTwoTier -and ($receipt.tier -cne $acceptancePolicy.tier -or $receipt.selection -cne $expectedSelection)) -or
                     $receipt.worker -cne $worker.worker -or $receipt.repository -cne $Repository -or
                     $receipt.revision -cne $Revision -or $receipt.runId -cne $RunId -or
                     $receipt.producerAttempt -isnot [string] -or $receipt.producerAttempt -cnotmatch '^[1-9][0-9]*\z' -or
@@ -172,6 +192,7 @@ function Invoke-CiGate {
                     $row.originAttempt -isnot [string] -or $row.originAttempt -cne $receipt.producerAttempt) {
                     throw 'Missing, stale or mismatched execution receipt/origin.'
                 }
+                if ($isTwoTier) { $row.selection = $receipt.selection }
                 $row.producerAttempt = $receipt.producerAttempt
                 $row.execution = if ($receipt.producerAttempt -ceq $RunAttempt) { 'new' } else { 'reused' }
                 $row.artifactId = $receipt.artifactId
@@ -222,7 +243,7 @@ function Invoke-CiGate {
     } finally {
         $record | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'selection.json') -Encoding utf8NoBOM
         $summary = @('## Required CI evidence selection', '',
-            "Repository: $Repository; candidate: $Revision; run: $RunId; consuming attempt: $RunAttempt.",
+            "Repository: $Repository; candidate: $Revision; run: $RunId; consuming attempt: $RunAttempt; contract: $($record.contractVersion).",
             '', '| Worker | Effective result | Origin | Execution | Artifact ID | Origin authenticated | Accepted |',
             '|---|---|---|---|---|---|---|')
         foreach ($row in $record.workers) {

@@ -1,0 +1,266 @@
+name: Main validation (diagnostic)
+
+# Strictly read-only reusable workflow for non-main diagnostic dispatches and the ci.yml manual scale bridge.
+# Separated from main-validation.yml because GitHub Actions WorkflowParser statically enforces that a caller
+# job's permissions cover every nested job (even skipped ones; actions/runner#4151), so read-only callers
+# must never invoke a workflow containing repository or actions write-permission jobs.
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Strictly read-only diagnostic mode (diagnostic-manual or queue-status)
+        required: false
+        default: diagnostic-manual
+        type: string
+      target_ref:
+        description: Pushed branch name for diagnostic-manual validation (blank uses revision or dispatched commit)
+        required: false
+        default: ''
+        type: string
+      revision:
+        description: Exact 40-character pushed commit SHA for diagnostic-manual validation (blank uses target_ref or dispatched commit)
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan-diagnostic:
+    if: ${{ github.repository == 'geevensingh/org-explorer' }}
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      collect: ${{ steps.plan.outputs.collect }}
+      authority: ${{ steps.plan.outputs.authority }}
+      candidate_revision: ${{ steps.plan.outputs.candidate_revision }}
+      source_branch: ${{ steps.plan.outputs.source_branch }}
+      queue_state: ${{ steps.plan.outputs.queue_state }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Plan read-only diagnostic validation without write credentials
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTROLLER_REF: ${{ github.ref }}
+          CONTROLLER_SHA: ${{ github.workflow_sha }}
+          DISPATCH_MODE: ${{ inputs.mode || 'diagnostic-manual' }}
+          TARGET_REF: ${{ inputs.target_ref }}
+          INPUT_REVISION: ${{ inputs.revision }}
+          DEFAULT_SHA: ${{ github.sha }}
+        run: |
+          if ($env:DISPATCH_MODE -cnotin @('diagnostic-manual', 'queue-status')) {
+            throw "Read-only diagnostic workflow only supports 'diagnostic-manual' or 'queue-status', not '$($env:DISPATCH_MODE)'."
+          }
+          $planArgs = @{
+            Stage = 'Plan'
+            TriggerEvent = 'workflow_dispatch'
+            DispatchMode = $env:DISPATCH_MODE
+            Authority = 'diagnostic-manual'
+            ControllerRef = $env:CONTROLLER_REF
+            ControllerRevision = $env:CONTROLLER_SHA
+            ValidationRunId = [long]$env:GITHUB_RUN_ID
+            ValidationRunAttempt = [int]$env:GITHUB_RUN_ATTEMPT
+            WorkingDirectory = '.ci-results\main-validation-plan'
+            ApprovedPolicyVersion = 'ci-timing-v5'
+          }
+          if ($env:DISPATCH_MODE -ceq 'diagnostic-manual') {
+            if ($env:TARGET_REF) { $planArgs.TargetRef = $env:TARGET_REF }
+            if ($env:INPUT_REVISION) { $planArgs.Revision = $env:INPUT_REVISION }
+            elseif (!$env:TARGET_REF -and $env:DEFAULT_SHA) { $planArgs.Revision = $env:DEFAULT_SHA }
+          }
+          .\eng\Invoke-MainValidation.ps1 @planArgs
+          $plan = Get-Content .ci-results\main-validation-plan\plan.json -Raw | ConvertFrom-Json
+          "collect=$($plan.collect.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "authority=$($plan.authority)" >> $env:GITHUB_OUTPUT
+          "candidate_revision=$($plan.candidateRevision)" >> $env:GITHUB_OUTPUT
+          "source_branch=$($plan.sourceBranch)" >> $env:GITHUB_OUTPUT
+          "queue_state=$($plan.queueState)" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: main-validation-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            .ci-results/main-validation-plan/*.json
+            .ci-results/main-validation-plan/*.md
+
+  higher-tier-graph:
+    name: Higher-tier graph correctness
+    needs: plan-diagnostic
+    if: ${{ needs.plan-diagnostic.outputs.collect == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 13
+    permissions:
+      contents: read
+    steps:
+      - name: Start shared execution budget before setup
+        run: '"SCALE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan-diagnostic.outputs.candidate_revision }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Run moved 10,001-Person reporting-chain test once outside cohort samples
+        env:
+          REVISION: ${{ needs.plan-diagnostic.outputs.candidate_revision }}
+        run: .\eng\Run-HigherTierGraph.ps1 -ExpectedRevision $env:REVISION -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT -ResultsDirectory .ci-results\higher-tier-graph
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: higher-tier-graph-${{ needs.plan-diagnostic.outputs.candidate_revision }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            .ci-results/higher-tier-graph/**/*.json
+            .ci-results/higher-tier-graph/**/*.log
+            .ci-results/higher-tier-graph/**/*.trx
+            !.ci-results/higher-tier-graph/**/build/**
+
+  rich-sample-1:
+    needs: [plan-diagnostic, higher-tier-graph]
+    if: ${{ needs.plan-diagnostic.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/rich-cohort-sample.yml
+    with:
+      revision: ${{ needs.plan-diagnostic.outputs.candidate_revision }}
+      sample: 1
+
+  rich-sample-2:
+    needs: [plan-diagnostic, higher-tier-graph, rich-sample-1]
+    if: ${{ always() && needs.plan-diagnostic.result == 'success' && needs.plan-diagnostic.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/rich-cohort-sample.yml
+    with:
+      revision: ${{ needs.plan-diagnostic.outputs.candidate_revision }}
+      sample: 2
+
+  rich-sample-3:
+    needs: [plan-diagnostic, higher-tier-graph, rich-sample-2]
+    if: ${{ always() && needs.plan-diagnostic.result == 'success' && needs.plan-diagnostic.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/rich-cohort-sample.yml
+    with:
+      revision: ${{ needs.plan-diagnostic.outputs.candidate_revision }}
+      sample: 3
+
+  decision-diagnostic:
+    needs: [plan-diagnostic, higher-tier-graph, rich-sample-1, rich-sample-2, rich-sample-3]
+    if: ${{ always() && needs.plan-diagnostic.result == 'success' && needs.plan-diagnostic.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      extend: ${{ steps.decision.outputs.extend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Evaluate read-only three-sample comparison before requesting samples four and five
+        id: decision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHORITY: ${{ needs.plan-diagnostic.outputs.authority }}
+          REVISION: ${{ needs.plan-diagnostic.outputs.candidate_revision }}
+          SOURCE_BRANCH: ${{ needs.plan-diagnostic.outputs.source_branch }}
+        run: |
+          .\eng\Invoke-MainValidation.ps1 -Stage Decision -Authority $env:AUTHORITY -Revision $env:REVISION -SourceBranch $env:SOURCE_BRANCH -ValidationRunId ([long]$env:GITHUB_RUN_ID) -ValidationRunAttempt ([int]$env:GITHUB_RUN_ATTEMPT) -WorkingDirectory .ci-results\main-validation-decision -ApprovedPolicyVersion ci-timing-v5
+          $decision = Get-Content .ci-results\main-validation-decision\record.json -Raw | ConvertFrom-Json
+          "extend=$((($decision.extraSamples -join ',') -ceq '4,5').ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: main-validation-decision-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            .ci-results/main-validation-decision/record.json
+            .ci-results/main-validation-decision/summary.md
+
+  rich-sample-4:
+    needs: [plan-diagnostic, higher-tier-graph, decision-diagnostic]
+    if: ${{ always() && needs.plan-diagnostic.result == 'success' && needs.plan-diagnostic.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' && needs.decision-diagnostic.result == 'success' && needs.decision-diagnostic.outputs.extend == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/rich-cohort-sample.yml
+    with:
+      revision: ${{ needs.plan-diagnostic.outputs.candidate_revision }}
+      sample: 4
+
+  rich-sample-5:
+    needs: [plan-diagnostic, higher-tier-graph, decision-diagnostic, rich-sample-4]
+    if: ${{ always() && needs.plan-diagnostic.result == 'success' && needs.plan-diagnostic.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' && needs.decision-diagnostic.result == 'success' && needs.decision-diagnostic.outputs.extend == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/rich-cohort-sample.yml
+    with:
+      revision: ${{ needs.plan-diagnostic.outputs.candidate_revision }}
+      sample: 5
+
+  qualify-diagnostic:
+    name: Main validation diagnostic qualification
+    needs: [plan-diagnostic, higher-tier-graph, rich-sample-1, rich-sample-2, rich-sample-3, decision-diagnostic, rich-sample-4, rich-sample-5]
+    if: ${{ always() && needs.plan-diagnostic.result == 'success' && needs.plan-diagnostic.outputs.collect == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Evaluate read-only diagnostic validation and emit non-publishing diagnostic artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHORITY: ${{ needs.plan-diagnostic.outputs.authority }}
+          REVISION: ${{ needs.plan-diagnostic.outputs.candidate_revision }}
+          SOURCE_BRANCH: ${{ needs.plan-diagnostic.outputs.source_branch }}
+        run: |
+          .\eng\Invoke-MainValidation.ps1 -Stage Qualify -Authority $env:AUTHORITY -Revision $env:REVISION -SourceBranch $env:SOURCE_BRANCH -ValidationRunId ([long]$env:GITHUB_RUN_ID) -ValidationRunAttempt ([int]$env:GITHUB_RUN_ATTEMPT) -WorkingDirectory .ci-results\main-validation-qualification -ApprovedPolicyVersion ci-timing-v5
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: main-validation-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            .ci-results/main-validation-qualification/*.json
+            .ci-results/main-validation-qualification/*.md
+            .ci-results/main-validation-qualification/cohort/record.json
+            .ci-results/main-validation-qualification/cohort/summary.md

@@ -71,7 +71,9 @@ function Read-RichCohortSample($Sample, [string]$Directory, [string]$Revision, [
         }
         $Sample.rich[$worker] = $part
         if ($workerJobs.Count -eq 1) {
-            $part.jobId = $workerJobs[0].id; $part.runnerId = $workerJobs[0].runner_id; $part.jobOutcome = $workerJobs[0].conclusion
+            $part.jobId = $workerJobs[0].id
+            $part.runnerId = if ($workerJobs[0].Contains('runner_id')) { $workerJobs[0].runner_id } else { $null }
+            $part.jobOutcome = $workerJobs[0].conclusion
             $part.jobName = $workerJobs[0].name
             $part.validation = switch -CaseSensitive ($part.jobOutcome) {
                 'failure' { 'failure' }; 'cancelled' { 'cancelled' }; 'skipped' { 'skipped' }; default { 'incomplete' }

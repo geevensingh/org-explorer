@@ -5,7 +5,33 @@ $root = Split-Path $PSScriptRoot -Parent
 
 $results = Join-Path $root ".ci-results\performance-contract-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory $results | Out-Null
+$mainValidationSmokes = @()
 try {
+    # Run MainValidation and MainValidationQueue -CoreSmoke in isolated child processes while this
+    # script executes its sleep-bound heartbeat/deadline checks, keeping every assertion intact.
+    $pwshExe = (Get-Command pwsh -CommandType Application).Source
+    foreach ($smokeScript in @('MainValidation.Tests.ps1', 'MainValidationQueue.Tests.ps1')) {
+        $smokeStart = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+        $smokeStart.UseShellExecute = $false
+        $smokeStart.CreateNoWindow = $true
+        $smokeStart.RedirectStandardOutput = $true
+        $smokeStart.RedirectStandardError = $true
+        $smokeStart.WorkingDirectory = $root
+        foreach ($key in @('SCALE_STARTED_AT', 'SCALE_TIMING_FILE', 'SCALE_DEADLINE_AT', 'LANE_STARTED_AT',
+            'GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
+            $null = $smokeStart.Environment.Remove($key)
+        }
+        foreach ($argument in @('-NoProfile', '-File', (Join-Path $PSScriptRoot $smokeScript), '-CoreSmoke')) {
+            $smokeStart.ArgumentList.Add($argument)
+        }
+        $smokeProcess = [Diagnostics.Process]::Start($smokeStart)
+        $mainValidationSmokes += @{
+            name = $smokeScript
+            process = $smokeProcess
+            stdout = $smokeProcess.StandardOutput.ReadToEndAsync()
+            stderr = $smokeProcess.StandardError.ReadToEndAsync()
+        }
+    }
     function Write-Result([string] $Outcome = 'Passed', [int] $Total = 1, [string] $Name = $PerformanceTests[0]) {
         @"
 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
@@ -320,16 +346,25 @@ Write-Output 'captured-diagnostic-deadline'
         throw 'Ordinary filesystem execution must exclude only the complete performance category.'
     }
     $workflow = Get-Content "$root\.github\workflows\scale-verification.yml" -Raw
-    foreach ($required in @('schedule:', 'workflow_dispatch:', 'workflow_call:', 'timeout-minutes: 13', 'SCALE_STARTED_AT=',
-        'TESTED_REVISION=', 'Run-Performance.ps1 -ExpectedRevision $env:TESTED_REVISION', 'if-no-files-found: error')) {
-        if (!$workflow.Contains($required)) { throw "Separate scale workflow is missing $required" }
+    foreach ($required in @('workflow_dispatch:', 'probe-guard:',
+        '!inputs.cleanup_signing_probe && !inputs.prefix_only_diagnostic && !inputs.extended_observation',
+        'main-validation.yml', 'timeout-minutes: 30', 'SCALE_STARTED_AT=',
+        'TESTED_REVISION=', 'if-no-files-found: error')) {
+        if (!$workflow.Contains($required)) { throw "Specialized scale probe workflow is missing $required" }
     }
-    if ($workflow -notmatch '(?s)  workflow_call:\s+inputs:\s+revision:\s+description:[^\r\n]+\s+required: true\s+type: string') {
-        throw 'Reusable scale verification must require an explicit candidate revision.'
+    if ($workflow -match '(?m)^  non-ui-performance:') {
+        throw 'scale-verification.yml must not expose an un-gated default non-ui-performance workload; full validation lives in main-validation.yml.'
     }
-    if ($workflow -match '(?m)^  (pull_request|push):' -or
+    if ($workflow -match '(?m)^  (pull_request|push|schedule|workflow_run|workflow_call):' -or
+        $workflow.Contains('non-ui-cohort-pilot') -or $workflow.Contains('non_ui_cohort_pilot') -or
+        $workflow.Contains('rich_cohort_pilot') -or
         $workflow -notmatch 'if:\s*\$\{\{\s*always\(\)\s*\}\}') {
-        throw 'Performance must be nightly/manual, with diagnostic artifacts even after failure.'
+        throw 'scale-verification.yml must be strictly manual workflow_dispatch for specialized diagnostic probes only (no workflow_call, automatic triggers, or duplicated cohort pilots), with diagnostic artifacts even after failure.'
+    }
+    $richSampleWf = Get-Content "$root\.github\workflows\rich-cohort-sample.yml" -Raw
+    foreach ($required in @('timeout-minutes: 13', 'SCALE_STARTED_AT=', 'if-no-files-found: error',
+        'Invoke-ScaleWorker.ps1 -Stage Start -Worker non-ui-performance')) {
+        if (!$richSampleWf.Contains($required)) { throw "Unified cohort sample workflow is missing $required" }
     }
     $ci = Get-Content "$root\.github\workflows\ci.yml" -Raw
     $scaleInput = [regex]::Match($ci, '(?ms)^      run_scale_verification:\r?\n(?<body>.*?)(?=^      [\w-]+:|^permissions:|\z)').Groups['body'].Value
@@ -339,13 +374,14 @@ Write-Output 'captured-diagnostic-deadline'
     $bridge = [regex]::Match($ci, '(?ms)^  scale-verification:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
     foreach ($required in @(
         'if: ${{ github.event_name == ''workflow_dispatch'' && !inputs.core_capacity_diagnostic && inputs.run_scale_verification && !inputs.run_release_verification }}',
-        'uses: ./.github/workflows/scale-verification.yml',
+        'uses: ./.github/workflows/main-validation-diagnostic.yml',
+        'mode: diagnostic-manual',
         'revision: ${{ github.sha }}'
     )) {
         if (!$bridge.Contains($required)) { throw "Manual scale bridge is missing $required" }
     }
-    if ($bridge -match '(?m)^\s+(steps|runs-on|needs|run):' -or $ci.Contains('Run-Performance.ps1')) {
-        throw 'The manual bridge must call the shared workflow, not duplicate or serialize its execution.'
+    if ($bridge -match '(?m)^\s+(steps|runs-on|needs|run):' -or $bridge -match 'contents:\s*write|actions:\s*write' -or $ci.Contains('Run-Performance.ps1')) {
+        throw 'The manual bridge must call the read-only unified diagnostic workflow, not duplicate or acquire write credentials.'
     }
     $aggregate = [regex]::Match($ci, '(?ms)^  ci:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
     if (!$aggregate.Contains('needs: [core, filesystem, desktop, high-resolution]')) {
@@ -353,6 +389,27 @@ Write-Output 'captured-diagnostic-deadline'
     }
     Write-Host 'PASS: registered CI offers only manual opt-in reuse at its exact dispatch commit, outside the four required smoke lanes.'
     Write-Host 'PASS: ordinary selection and separate nightly/manual candidate-bound execution preserve their contracts.'
+    foreach ($smoke in $mainValidationSmokes) {
+        if (!$smoke.process.WaitForExit(180000)) {
+            $smoke.process.Kill($true)
+            $smoke.process.WaitForExit()
+            throw "$($smoke.name) -CoreSmoke exceeded its bounded test deadline."
+        }
+        $smokeStdout = $smoke.stdout.GetAwaiter().GetResult()
+        $smokeStderr = $smoke.stderr.GetAwaiter().GetResult()
+        if ($smokeStdout) { [Console]::Out.Write($smokeStdout) }
+        if ($smokeStderr) { [Console]::Error.Write($smokeStderr) }
+        if ($smoke.process.ExitCode -ne 0) {
+            throw "$($smoke.name) -CoreSmoke failed with exit code $($smoke.process.ExitCode)."
+        }
+    }
 } finally {
+    foreach ($smoke in $mainValidationSmokes) {
+        if (!$smoke.process.HasExited) {
+            $smoke.process.Kill($true)
+            $smoke.process.WaitForExit()
+        }
+        $smoke.process.Dispose()
+    }
     Remove-Item $results -Recurse -Force
 }

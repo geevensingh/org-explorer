@@ -38,7 +38,7 @@ function Get-CiHealthSourceRevision($Run) {
 }
 
 function Get-CiHealthSelection($Run, $Artifacts, $Descriptors, [string]$WorkingDirectory, [scriptblock]$DownloadArtifact) {
-    $result = @{ state = 'legacy'; revision = $Run.head_sha; rows = @{}; artifactId = $null; diagnostic = $null }
+    $result = @{ state = 'legacy'; contractVersion = $null; revision = $Run.head_sha; rows = @{}; artifactId = $null; diagnostic = $null }
     if ($Run.path -cne '.github/workflows/ci.yml') { return $result }
     try {
         $readApi = {
@@ -48,6 +48,8 @@ function Get-CiHealthSelection($Run, $Artifacts, $Descriptors, [string]$WorkingD
         $result.revision = Get-CiHealthSourceRevision $Run
         $version = Get-SourceCiAcceptanceVersion -Revision $result.revision -ReadApi $readApi
         if (!$version) { return $result }
+        $result.contractVersion = $version
+        $policy = Get-ApprovedCiAcceptancePolicy $version
         $result.state = 'unavailable'
         $name = "ci-selection-attempt-$($Run.run_attempt)"
         $matches = @($Artifacts | Where-Object name -CEQ $name)
@@ -63,12 +65,25 @@ function Get-CiHealthSelection($Run, $Artifacts, $Descriptors, [string]$WorkingD
         $selection = Get-Content -LiteralPath (Join-Path $directory 'selection.json') -Raw |
             ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
         if (($selection.schemaVersion -isnot [int] -and $selection.schemaVersion -isnot [long]) -or
-            $selection.schemaVersion -ne 1 -or $selection.contractVersion -cne $version -or
+            $selection.schemaVersion -ne $policy.selectionSchemaVersion -or $selection.contractVersion -cne $version -or
             $selection.repository -cne $FilesystemHealthRepository -or $selection.runId -cne [string]$Run.id -or
             $selection.consumingAttempt -cne [string]$Run.run_attempt -or
             $selection.runHeadRevision -cne $Run.head_sha -or $selection.revision -cne $result.revision -or
             $selection.accepted -isnot [bool] -or $selection.hasReusedWorkers -isnot [bool]) {
             throw 'CI selection does not bind this repository, candidate head, run and consuming attempt.'
+        }
+        if ($version -ceq 'ci-two-tier-v2') {
+            if (!$selection.Contains('tier') -or $selection.tier -cne $policy.tier -or
+                !$selection.Contains('sourcePolicies') -or $selection.sourcePolicies -isnot [Collections.IDictionary] -or
+                $selection.sourcePolicies.acceptance -cne $version -or
+                !$selection.Contains('selections') -or $selection.selections -isnot [Collections.IDictionary] -or
+                $selection.selections.core -cne $policy.coreSelector -or
+                $selection.selections.coreSelectionId -cne $policy.coreSelectionId -or
+                $selection.selections.filesystem -cne $policy.filesystemSelector -or
+                $selection.selections.higherTierGraphExcluded -cne $policy.higherTierGraphSelector -or
+                $selection.selections.higherTierGraphSelectionId -cne $policy.higherTierGraphSelectionId) {
+                throw 'CI selection does not bind the authenticated two-tier selection contract.'
+            }
         }
         $workers = @($Descriptors | Where-Object { $_.kind -cin @('core', 'filesystem', 'desktop', 'high-resolution') })
         if (@($selection.workers).Count -ne $workers.Count) { throw 'CI selection lacks the exact required worker set.' }
@@ -119,6 +134,13 @@ function Get-CiHealthWorkerOrigin($Selection, $Descriptor, $Run) {
             $row.artifactName -cne "$($Descriptor.lane)-attempt-$($row.producerAttempt)")) {
         throw 'Worker selection lacks its original artifact identity/name.'
     }
+    if ($Selection.contractVersion -ceq 'ci-two-tier-v2' -and
+        $Descriptor.job.status -ceq 'completed' -and $Descriptor.job.conclusion -ceq 'success') {
+        $expectedSelection = Get-LowerTierWorkerSelection $Selection.contractVersion $Descriptor.lane
+        if (!$row.Contains('selection') -or $row.selection -cne $expectedSelection) {
+            throw 'Worker selection lacks its authenticated two-tier selection identity.'
+        }
+    }
     return $row
 }
 
@@ -126,16 +148,21 @@ function New-CiWorkerReference($Selection, $Row, $Descriptor, $Run, $History, [b
     [string]$WriterRevision) {
     $namespace = if ($Trusted) { 'lanes' } else { 'observations' }
     $path = "$namespace/$($Run.id)/$($Row.producerAttempt)/$($Descriptor.lane).json"
+    $contractVersion = $Selection.contractVersion
     $originals = @(if ($History) { $History.records | Where-Object {
         $_.Contains('recordType') -and $_.recordType -ceq $(if ($Trusted) { 'lane-health' } else { 'lane-observation' }) -and
         $_.runId -ceq [string]$Run.id -and $_.runAttempt -ceq $Row.producerAttempt -and $_.lane -ceq $Descriptor.lane
     } })
     $original = if ($originals.Count -eq 1) { $originals[0] } else { $null }
     $bound = $original -and $original.revision -ceq $Selection.revision -and
-        (!$Row.artifactId -or [string]$original.evidence.artifactId -ceq $Row.artifactId)
+        (!$Row.artifactId -or [string]$original.evidence.artifactId -ceq $Row.artifactId) -and
+        ($contractVersion -cne 'ci-two-tier-v2' -or (
+            (!$original.Contains('executionOrigin') -or $original.executionOrigin.contractVersion -ceq 'ci-two-tier-v2') -and
+            ($Descriptor.lane -cne 'core' -or $original.selector -ceq $LowerTierCoreFilter)
+        ))
     $available = $bound -and $original.validation -ceq 'success' -and $null -ne $original.measurements
-    return [ordered]@{
-        schemaVersion = 1; recordType = 'ci-worker-reference'; contractVersion = 'ci-retry-v1'
+    $reference = [ordered]@{
+        schemaVersion = 1; recordType = 'ci-worker-reference'; contractVersion = $contractVersion
         repository = $FilesystemHealthRepository; worker = $Descriptor.lane
         revision = $Selection.revision; runId = [string]$Run.id; runAttempt = [string]$Run.run_attempt
         controllerRevision = $Run.head_sha; writerRevision = $WriterRevision
@@ -160,6 +187,11 @@ function New-CiWorkerReference($Selection, $Row, $Descriptor, $Run, $History, [b
         diagnostics = @('Reused execution: not a new timing sample or a fresh complete same-attempt cohort.') +
             $(if (!$available) { @('Original observation unavailable or rejected; retained history is not repaired or upgraded from later successful selection.') } else { @() })
     }
+    if ($contractVersion -ceq 'ci-two-tier-v2') {
+        $reference.tier = 'lower-tier-ci'
+        $reference.selection = Get-LowerTierWorkerSelection $contractVersion $Descriptor.lane
+    }
+    return $reference
 }
 
 function Assert-CiWorkerReference($Record, [string]$Path) {
@@ -174,7 +206,7 @@ function Assert-CiWorkerReference($Record, [string]$Path) {
         }
     }
     if ($Record.schemaVersion -ne 1 -or $Record.recordType -cne 'ci-worker-reference' -or
-        $Record.contractVersion -cne 'ci-retry-v1' -or $Record.repository -cne $FilesystemHealthRepository -or
+        $Record.contractVersion -cnotin @('ci-retry-v1', 'ci-two-tier-v2') -or $Record.repository -cne $FilesystemHealthRepository -or
         $Record.worker -cnotmatch '^(core|filesystem|desktop-(people|workspace)|high-resolution-(reading|context))\z' -or
         $Record.revision -cnotmatch '^[0-9a-f]{40}\z' -or $Record.runId -cnotmatch '^[1-9][0-9]*\z' -or
         $Record.controllerRevision -cnotmatch '^[0-9a-f]{40}\z' -or
@@ -192,6 +224,11 @@ function Assert-CiWorkerReference($Record, [string]$Path) {
         $original.revision -cne $Record.revision -or $original.runId -cne $Record.runId -or
         $original.runAttempt -cne $Record.producerAttempt -or $original.state -cnotin @('retained', 'rejected', 'unavailable')) {
         throw 'Invalid CI worker reuse reference; reuse cannot become a measurement or comparison input.'
+    }
+    if ($Record.contractVersion -ceq 'ci-two-tier-v2' -and
+        (!$Record.Contains('tier') -or $Record.tier -cne 'lower-tier-ci' -or
+         !$Record.Contains('selection') -or $Record.selection -cne (Get-LowerTierWorkerSelection 'ci-two-tier-v2' $Record.worker))) {
+        throw 'Invalid two-tier CI worker reuse reference; tier or selection binding is missing or mismatched.'
     }
     Assert-HealthDate $Record.observedAt 'observedAt'
     if ($Record.writerRevision -and $Record.writerRevision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Invalid CI reference writer revision.' }
@@ -238,6 +275,10 @@ function Assert-CiWorkerReferenceHistory($History) {
             $original.jobId -ne $snapshot.jobId -or [string]$original.evidence.artifactId -cne $snapshot.artifactId -or
             ($original.evidence.Contains('artifactName') -and $original.evidence.artifactName -cne $snapshot.artifactName) -or
             $(if ($original.measurements) { $original.measurements.executionSeconds } else { $null }) -ne $snapshot.executionSeconds -or
+            ($record.contractVersion -ceq 'ci-two-tier-v2' -and (
+                ($original.Contains('executionOrigin') -and $original.executionOrigin.contractVersion -cne 'ci-two-tier-v2') -or
+                ($record.worker -ceq 'core' -and $original.selector -cne $LowerTierCoreFilter)
+            )) -or
             ((ConvertTo-HealthCanonicalValue $original.hosted | ConvertTo-Json -Depth 20 -Compress) -cne
                 (ConvertTo-HealthCanonicalValue $snapshot.hosted | ConvertTo-Json -Depth 20 -Compress))) {
             throw 'CI reuse reference changed or lost its immutable original observation.'

@@ -8,9 +8,11 @@ param(
     [string]$RunId = $env:GITHUB_RUN_ID,
     [string]$ExecutionAttempt = $env:GITHUB_RUN_ATTEMPT,
     [AllowEmptyString()][string]$ArtifactId,
-    [string]$OutputPath = $env:GITHUB_OUTPUT
+    [string]$OutputPath = $env:GITHUB_OUTPUT,
+    [string]$SourceDirectory = (Split-Path $PSScriptRoot -Parent)
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\TimingPolicy.ps1"
 if ($Repository -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z' -or
     $Revision -cnotmatch '^[0-9a-f]{40}\z' -or $RunId -cnotmatch '^[1-9][0-9]*\z' -or
     $ProducerAttempt -cnotmatch '^[1-9][0-9]*\z' -or $ProducerAttempt -cne $ExecutionAttempt -or
@@ -27,10 +29,25 @@ $partition = switch -CaseSensitive ($Worker) {
 if (($partition -or $ArtifactId) -and $ArtifactId -cnotmatch '^[1-9][0-9]*\z') {
     throw "$Worker requires a successful evidence upload with a nonempty exact artifact ID."
 }
-$receipt = [ordered]@{
-    schemaVersion = 1; contractVersion = 'ci-retry-v1'; worker = $Worker
-    repository = $Repository; revision = $Revision; runId = $RunId; producerAttempt = $ProducerAttempt
-    artifactId = $ArtifactId; artifactName = if ($ArtifactId) { "$Worker-attempt-$ProducerAttempt" } else { $null }
+$contractVersion = Get-SourceCiAcceptanceVersion -Revision $Revision -SourceDirectory $SourceDirectory
+if (!$contractVersion) {
+    throw 'Authenticated candidate does not contain a supported CI receipt acceptance contract.'
+}
+$policy = Get-ApprovedCiAcceptancePolicy $contractVersion
+$receipt = if ($policy.version -ceq 'ci-two-tier-v2') {
+    [ordered]@{
+        schemaVersion = $policy.receiptSchemaVersion; contractVersion = $policy.version
+        tier = $policy.tier; worker = $Worker
+        selection = (Get-LowerTierWorkerSelection $policy.version $Worker)
+        repository = $Repository; revision = $Revision; runId = $RunId; producerAttempt = $ProducerAttempt
+        artifactId = $ArtifactId; artifactName = if ($ArtifactId) { "$Worker-attempt-$ProducerAttempt" } else { $null }
+    }
+} else {
+    [ordered]@{
+        schemaVersion = 1; contractVersion = $policy.version; worker = $Worker
+        repository = $Repository; revision = $Revision; runId = $RunId; producerAttempt = $ProducerAttempt
+        artifactId = $ArtifactId; artifactName = if ($ArtifactId) { "$Worker-attempt-$ProducerAttempt" } else { $null }
+    }
 }
 $json = $receipt | ConvertTo-Json -Compress
 $key = if ($partition) { $partition } else { 'receipt' }

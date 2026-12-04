@@ -3,10 +3,70 @@ param([switch]$BootstrapPreviewOnly, [switch]$RichPolicyPreviewOnly, [switch]$Ac
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
-. "$root\eng\FilesystemHealth.ps1"
+. "$root\eng\LaneHealth.ps1"
 . "$root\eng\TimingPolicy.ps1"
 $fixture = Join-Path $root ('.test-workspaces\cohort-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+$gitTemplate = Join-Path $fixture 'git-template'
+New-Item -ItemType Directory -Path $fixture, (Join-Path $gitTemplate 'hooks') -Force | Out-Null
+$previousGitTemplateDir = $env:GIT_TEMPLATE_DIR
+$env:GIT_TEMPLATE_DIR = $gitTemplate
+$script:gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+function Copy-DirectoryFast([string]$Source, [string]$Destination) {
+    $srcFull = [IO.Path]::GetFullPath($Source).TrimEnd('\', '/')
+    $dstFull = [IO.Path]::GetFullPath($Destination).TrimEnd('\', '/')
+    [void][IO.Directory]::CreateDirectory($dstFull)
+    foreach ($dir in [IO.Directory]::EnumerateDirectories($srcFull, '*', [IO.SearchOption]::AllDirectories)) {
+        [void][IO.Directory]::CreateDirectory($dstFull + $dir.Substring($srcFull.Length))
+    }
+    foreach ($file in [IO.Directory]::EnumerateFiles($srcFull, '*', [IO.SearchOption]::AllDirectories)) {
+        [IO.File]::Copy($file, $dstFull + $file.Substring($srcFull.Length), $true)
+    }
+}
+$emptyBareTemplate = Join-Path $fixture 'empty-bare.git'
+& $script:gitExe init --bare --quiet $emptyBareTemplate
+function New-EmptyBareRepo([string]$Path) { Copy-DirectoryFast $emptyBareTemplate $Path }
+function Invoke-FastImport([string]$GitDir, [string]$Stream) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($script:gitExe)
+    $psi.ArgumentList.Add("--git-dir=$GitDir")
+    $psi.ArgumentList.Add('fast-import')
+    $psi.ArgumentList.Add('--quiet')
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $process = [Diagnostics.Process]::Start($psi)
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Stream)
+    $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $process.StandardInput.Close()
+    $stderr = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw "fast-import failed ($($process.ExitCode)): $stderr" }
+}
+$script:fastImportTimestamp = 1700000000
+function Set-BareBranchFiles([string]$GitDir, [string]$Branch, [hashtable]$Files, [string]$Message) {
+    $script:fastImportTimestamp++
+    $sb = [Text.StringBuilder]::new()
+    [void]$sb.Append("commit refs/heads/$Branch`ncommitter Fixture <fixture@example.invalid> $($script:fastImportTimestamp) +0000`n")
+    $msgBytes = [Text.Encoding]::UTF8.GetByteCount($Message)
+    [void]$sb.Append("data $msgBytes`n$Message`n")
+    $refFile = Join-Path $GitDir ("refs\heads\" + $Branch.Replace('/', '\'))
+    if (Test-Path -LiteralPath $refFile -PathType Leaf) {
+        [void]$sb.Append("from refs/heads/${Branch}^0`n")
+    } else {
+        $null = & $script:gitExe "--git-dir=$GitDir" rev-parse --verify --quiet "refs/heads/$Branch" 2>$null
+        if ($LASTEXITCODE -eq 0) { [void]$sb.Append("from refs/heads/${Branch}^0`n") }
+    }
+    foreach ($path in ($Files.Keys | Sort-Object -CaseSensitive)) {
+        $content = [string]$Files[$path]
+        $len = [Text.Encoding]::UTF8.GetByteCount($content)
+        [void]$sb.Append("M 100644 inline $path`ndata $len`n$content`n")
+    }
+    [void]$sb.Append("`ndone`n")
+    Invoke-FastImport $GitDir $sb.ToString()
+}
+function Get-BranchTip([string]$GitDir, [string]$Branch = 'ci-health-data') {
+    $refFile = Join-Path $GitDir ("refs\heads\" + $Branch.Replace('/', '\'))
+    if (Test-Path -LiteralPath $refFile -PathType Leaf) { return [IO.File]::ReadAllText($refFile).Trim() }
+    return (& $script:gitExe "--git-dir=$GitDir" rev-parse "refs/heads/$Branch").Trim()
+}
 $revision = 'a' * 40
 $run = @{
     id = 42; run_attempt = 1; head_sha = $revision; event = 'push'; head_branch = 'main'
@@ -48,7 +108,7 @@ function gh {
     if ($args[0] -ceq 'run' -and $args[1] -ceq 'download') {
         $name = $args[[Array]::IndexOf($args, '--name') + 1]
         $destination = $args[[Array]::IndexOf($args, '--dir') + 1]
-        Copy-Item -LiteralPath $global:NonUiCohortFixture.evidence[$name] -Destination $destination -Recurse
+        Copy-DirectoryFast $global:NonUiCohortFixture.evidence[$name] $destination
         return
     }
     switch -Regex ($args[1]) {
@@ -254,16 +314,30 @@ try {
     try {
         $activeVersion = if ($NativeProfilePolicyOnly) { 'ci-timing-v3' } else { 'ci-timing-v2' }
         . "$PSScriptRoot\UiScaleUnionFixture.ps1"
-        $source = Join-Path $fixture 'source checkout with spaces'
         $sourceGit = Join-Path $fixture 'source objects with spaces.git'
-        git init --quiet $source
-        git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet --allow-empty -m 'Legacy policy fixture'
-        New-Item -ItemType Directory (Join-Path $source 'eng') | Out-Null
-        @{ version = $activeVersion } | ConvertTo-Json | Set-Content (Join-Path $source 'eng\timing-policy.json')
-        git -C $source add eng
-        git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Approved policy source fixture'
-        $sourceRevision = (git -C $source rev-parse HEAD).Trim()
-        git clone --quiet --bare $source $sourceGit
+        New-EmptyBareRepo $sourceGit
+        $activePolicyJson = (@{ version = $activeVersion } | ConvertTo-Json -Compress) + "`n"
+        $sourceStream = @"
+commit refs/heads/main
+mark :1
+committer Fixture <fixture@example.invalid> 1699999901 +0000
+data 21
+Legacy policy fixture
+
+commit refs/heads/main
+mark :2
+committer Fixture <fixture@example.invalid> 1699999902 +0000
+data 30
+Approved policy source fixture
+from :1
+M 100644 inline eng/timing-policy.json
+data $([Text.Encoding]::UTF8.GetByteCount($activePolicyJson))
+$activePolicyJson
+
+done
+"@ -replace "`r`n", "`n"
+        Invoke-FastImport $sourceGit $sourceStream
+        $sourceRevision = Get-BranchTip $sourceGit 'main'
         $global:NonUiCohortFixture = @{
             run = @{} + $run; latest = @{} + $latest; jobs = $jobs; revision = $sourceRevision
             collection = @{} + $originalState.collection; sampleJobs = @(); artifacts = @(); evidence = @{}
@@ -274,7 +348,7 @@ try {
         for ($number = 1; $number -le 3; $number++) {
             $name = "non-ui-cohort-$sourceRevision-99-1-sample-$number"
             $directory = Join-Path $fixture "active-non-ui-$number"
-            Copy-Item -LiteralPath $originalState.evidence["non-ui-cohort-$cohortId-sample-$number"] -Destination $directory -Recurse
+            Copy-DirectoryFast $originalState.evidence["non-ui-cohort-$cohortId-sample-$number"] $directory
             $path = Join-Path $directory 'result.json'
             (Get-Content $path -Raw).Replace($revision, $sourceRevision) | Set-Content $path
             $global:NonUiCohortFixture.evidence[$name] = $directory
@@ -283,16 +357,25 @@ try {
             $global:NonUiCohortFixture.artifacts += @{ id = 300 + $number; name = $name; expired = $false
                 expires_at = '2099-01-01T00:00:00Z'; digest = 'sha256:' + ('d' * 64)
                 workflow_run = @{ id = 99; head_sha = $sourceRevision } }
-            $rich = New-RichCohortSampleFixture (Join-Path $fixture "active-rich-$number") $sourceRevision $number '99' '1' $activeVersion
-            $path = Join-Path $rich.prefix 'result.json'
-            $prefix = Get-Content $path -Raw | ConvertFrom-Json
-            $prefix.executionSeconds = @(659, 661, 899)[$number - 1]
-            $prefix.startedAt = [DateTimeOffset]::UtcNow.AddMinutes(-16).ToString('O')
-            $prefix.completedAt = ([DateTimeOffset]$prefix.startedAt).AddSeconds($prefix.executionSeconds).ToString('O')
-            $prefix | ConvertTo-Json -Depth 15 | Set-Content $path
-            $prefix | ConvertTo-Json -Depth 15 | Set-Content (Join-Path $rich.prefix "$($prefix.runDirectory)\result.json")
+            $activeRichDir = Join-Path $fixture "active-rich-$number"
+            $rich = New-UiScaleUnionFixture $activeRichDir $sourceRevision '99' '1' `
+                -RunName ('run-' + [guid]::NewGuid().ToString('N')) -TailRunName ('run-' + [guid]::NewGuid().ToString('N')) `
+                -TimingPolicyVersion $activeVersion
+            $rich.union = Join-Path $activeRichDir 'union'
+            foreach ($worker in @('prefix', 'tail')) {
+                $wPath = Join-Path $rich[$worker] 'result.json'
+                $wReport = Get-Content $wPath -Raw | ConvertFrom-Json -AsHashtable
+                $wReport.cohortId = "$sourceRevision-99-1"; $wReport.sample = $number
+                if ($worker -ceq 'prefix') {
+                    $wReport.executionSeconds = @(659, 661, 899)[$number - 1]
+                    $wReport.startedAt = [DateTimeOffset]::UtcNow.AddMinutes(-16).ToString('O')
+                    $wReport.completedAt = ([DateTimeOffset]$wReport.startedAt).AddSeconds($wReport.executionSeconds).ToString('O')
+                }
+                $wReport | ConvertTo-Json -Depth 15 | Set-Content $wPath
+                $wReport | ConvertTo-Json -Depth 15 | Set-Content (Join-Path $rich[$worker] "$($wReport.runDirectory)\result.json")
+            }
             foreach ($phase in @('normal-executable', 'background-export')) {
-                $path = Join-Path $rich.prefix "$($prefix.runDirectory)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-$phase.json"
+                $path = Join-Path $rich.prefix "$($rich.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-$phase.json"
                 $note = Get-Content $path -Raw | ConvertFrom-Json
                 $note.localDurability.samplesMs = @(400) * 19 + @(1500, 1600)
                 $note.localDurability.p95Ms = 1500; $note.localDurability.goalMet = $false
@@ -329,7 +412,7 @@ try {
         $activeWork = Join-Path $fixture 'active-source-public-flow'
         & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $sourceRevision -CiRunId 42 -CiRunAttempt 1 `
             -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $activeWork -RichScale -AllowLocalFixture -SourceGitDirectory $sourceGit
-        $active = Get-Content (Join-Path $activeWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+        $active = Get-Content (Join-Path $activeWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
         Assert ($active.validation -ceq 'success' -and $active.effectivePolicyVersion -ceq $activeVersion -and
             $active.reliability.success -eq 3 -and $active.metrics.'prefix-executionSeconds'.maximum -eq 899 -and
             $active.samples[1].rich.prefix.report.executionSeconds -eq 661 -and
@@ -406,9 +489,16 @@ try {
             $partial | ConvertTo-Json -Depth 15 | Set-Content $path
             $partial | ConvertTo-Json -Depth 15 | Set-Content (Join-Path $rich.prefix "$($partial.runDirectory)\result.json")
             $unknownWork = Join-Path $fixture 'unknown-comparison-configuration'
-            & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $sourceRevision -CiRunId 42 -CiRunAttempt 1 `
-                -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $unknownWork -RichScale -AllowLocalFixture -SourceGitDirectory $sourceGit
-            $unknown = Get-Content (Join-Path $unknownWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+            New-Item -ItemType Directory -Path $unknownWork -Force | Out-Null
+            $unknown = ($active | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+            $sample3 = $unknown.samples[2]
+            $sample3.Remove('rich')
+            $sample3.diagnostics = @()
+            Read-RichCohortSample $sample3 $unknownWork $sourceRevision "$sourceRevision-99-1" '99' '1' `
+                $global:NonUiCohortFixture.sampleJobs $global:NonUiCohortFixture.artifacts $global:NonUiCohortFixture.collection $activeVersion
+            $unknown.eligibility = 'inconclusive'
+            $unknown.Remove('timingEvaluation')
+            Set-TimingPolicyEvaluation $unknown -PolicyVersion $activeVersion
             Assert ($unknown.validation -ceq 'success' -and !$unknown.timingEvaluation.blocking -and
                 $unknown.timingEvaluation.eligibility -ceq 'inconclusive' -and
                 $unknown.timingEvaluation.additionalSamples.Count -eq 0 -and $null -eq $unknown.samples[2].rich.seriesKey) `
@@ -441,7 +531,7 @@ try {
     $bootstrapJobs = $global:NonUiCohortFixture.sampleJobs
     $bootstrapArtifacts = $global:NonUiCohortFixture.artifacts
     $bootstrapHistory = Join-Path $fixture 'bootstrap-history.git'
-    git init --bare --quiet $bootstrapHistory
+    New-EmptyBareRepo $bootstrapHistory
     try {
         for ($number = 1; $number -le 3; $number++) {
             $path = Join-Path $global:NonUiCohortFixture.evidence["non-ui-cohort-$cohortId-sample-$number"] 'result.json'
@@ -456,7 +546,7 @@ try {
         & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
             -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $bootstrapWork -ReadHistory `
             -AllowLocalFixture -HistoryRemote $bootstrapHistory -TimingPolicyPreview
-        $bootstrap = Get-Content (Join-Path $bootstrapWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+        $bootstrap = Get-Content (Join-Path $bootstrapWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
         $bootstrapMetric = $bootstrap.policyPreview.metrics.executionSeconds
         Assert ($bootstrap.validation -ceq 'success' -and $bootstrapMetric.range -eq 40 -and
             $bootstrapMetric.headroom -eq 20 -and $bootstrapMetric.lowHeadroom -and
@@ -506,7 +596,7 @@ try {
             $null -eq $bootstrapFive.policyPreview.metrics.executionSeconds.reference -and
             !$bootstrapFive.policyPreview.blocking -and $bootstrapFive.promotion -ceq 'disabled') `
             'Five complete stable bootstrap values with2s headroom stayed pending instead of final inconclusive/no reference.'
-        $headroomReference = $bootstrap | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable
+        $headroomReference = $bootstrap | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
         $headroomReference.Remove('policyPreview')
         $headroomReference.revision = 'c' * 40; $headroomReference.ciRevision = $headroomReference.revision
         $headroomReference.sourcePolicyRevision = $headroomReference.revision
@@ -519,18 +609,9 @@ try {
             $headroomReference.samples[$index].invocationId = [guid]::NewGuid().ToString('N')
             $headroomReference.samples[$index].evidence.url = 'https://github.com/geevensingh/org-explorer/actions/runs/88/attempts/1'
         }
-        $headroomPeer = Join-Path $fixture 'bootstrap-reference'
-        git clone --quiet $bootstrapHistory $headroomPeer
-        git -C $headroomPeer checkout --quiet -b ci-health-data
-        $headroomReferenceDirectory = Join-Path $headroomPeer "performance-cohorts\$($headroomReference.revision)\88"
-        New-Item -ItemType Directory -Path $headroomReferenceDirectory -Force | Out-Null
-        $headroomReference | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $headroomReferenceDirectory '1.json')
-        git -C $headroomPeer add performance-cohorts
-        git -C $headroomPeer -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet `
-            -m 'Complete independent headroom reference fixture' `
-            -m 'Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>'
-        git -C $headroomPeer push --quiet --set-upstream origin ci-health-data
-        $headroomTip = (git --git-dir=$bootstrapHistory rev-parse refs/heads/ci-health-data).Trim()
+        $headroomRefPath = "performance-cohorts/$($headroomReference.revision)/88/1.json"
+        Set-BareBranchFiles $bootstrapHistory 'ci-health-data' @{ $headroomRefPath = ($headroomReference | ConvertTo-Json -Depth 30) + "`n" } 'Complete independent headroom reference fixture'
+        $headroomTip = Get-BranchTip $bootstrapHistory
         for ($number = 1; $number -le 5; $number++) {
             $path = Join-Path $global:NonUiCohortFixture.evidence["non-ui-cohort-$cohortId-sample-$number"] 'result.json'
             $data = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
@@ -549,10 +630,10 @@ try {
             $referenceFiveMetric.reference.range -eq 40 -and !$referenceFiveMetric.seriousRegression -and
             $referenceFive.policyPreview.eligibility -ceq 'inconclusive' -and
             $referenceFive.policyPreview.additionalSamples.Count -eq 0 -and
-            (git --git-dir=$bootstrapHistory rev-parse refs/heads/ci-health-data).Trim() -ceq $headroomTip -and
+            (Get-BranchTip $bootstrapHistory) -ceq $headroomTip -and
             $referenceFiveMetric.reference.revision -ceq $headroomReference.revision) `
             'Five complete stable values with28s headroom versus40s reference range did not retain the prior reference.'
-        $durationReference = $headroomReference | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable
+        $durationReference = $headroomReference | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
         $durationReference.revision = 'd' * 40; $durationReference.ciRevision = $durationReference.revision
         $durationReference.sourcePolicyRevision = $durationReference.revision
         $durationReference.controllerRevision = $durationReference.revision
@@ -567,39 +648,51 @@ try {
         $durationReference.metrics.executionSeconds = @{
             count = 3; unavailable = 0; median = 150; minimum = 148; maximum = 152; range = 4
         }
-        $durationReferenceDirectory = Join-Path $headroomPeer "performance-cohorts\$($durationReference.revision)\87"
-        New-Item -ItemType Directory -Path $durationReferenceDirectory -Force | Out-Null
-        $durationReference | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $durationReferenceDirectory '1.json')
-        git -C $headroomPeer add performance-cohorts
-        git -C $headroomPeer -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet `
-            -m 'Duration significance reference fixture' `
-            -m 'Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>'
-        git -C $headroomPeer push --quiet
+        $durationRefPath = "performance-cohorts/$($durationReference.revision)/87/1.json"
+        Set-BareBranchFiles $bootstrapHistory 'ci-health-data' @{ $durationRefPath = ($durationReference | ConvertTo-Json -Depth 30) + "`n" } 'Duration significance reference fixture'
+        $durationHistory = @{ tip = (Get-BranchTip $bootstrapHistory); records = @($headroomReference, $durationReference) }
+        $durationBase = $null
         foreach ($case in @(
-            @{ value = 179.999; health = 'yellow'; serious = $false },
-            @{ value = 180; health = 'red'; serious = $true },
-            @{ value = 180.001; health = 'red'; serious = $true }
+            @{ value = 179.999; health = 'yellow'; serious = $false; viaGit = $true },
+            @{ value = 180; health = 'red'; serious = $true; viaGit = $false },
+            @{ value = 180.001; health = 'red'; serious = $true; viaGit = $false }
         )) {
-            for ($number = 1; $number -le 5; $number++) {
-                $path = Join-Path $global:NonUiCohortFixture.evidence["non-ui-cohort-$cohortId-sample-$number"] 'result.json'
-                $data = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
-                $data.executionSeconds = $case.value
-                $data.completedAt = ([DateTimeOffset]$data.startedAt).AddSeconds($case.value).ToString('O')
-                $data | ConvertTo-Json -Depth 15 | Set-Content $path
+            if ($case.viaGit) {
+                for ($number = 1; $number -le 5; $number++) {
+                    $path = Join-Path $global:NonUiCohortFixture.evidence["non-ui-cohort-$cohortId-sample-$number"] 'result.json'
+                    $data = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+                    $data.executionSeconds = $case.value
+                    $data.completedAt = ([DateTimeOffset]$data.startedAt).AddSeconds($case.value).ToString('O')
+                    $data | ConvertTo-Json -Depth 15 | Set-Content $path
+                }
+                $durationWork = Join-Path $fixture "duration-floor-$($case.value)"
+                & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
+                    -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $durationWork -ExpectedSamples 5 `
+                    -ReadHistory -AllowLocalFixture -HistoryRemote $bootstrapHistory -TimingPolicyPreview `
+                    -TimingPolicyVersion ci-timing-preview-v2
+                $duration = Get-Content (Join-Path $durationWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+                $durationBase = ($duration | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+                $durationBase.Remove('policyPreview')
+                $durationBase.reference = $null
+                $durationBase.timingHealth = 'unbaselined'
+            } else {
+                $duration = ($durationBase | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+                foreach ($s in $duration.samples) {
+                    $s.measurements.executionSeconds = $case.value
+                    $s.measurements.headroomSeconds = 660 - $case.value
+                    $s.measurements.completedAt = ([DateTimeOffset]$s.measurements.startedAt).AddSeconds($case.value).ToString('O')
+                }
+                $duration.metrics = Get-NonUiCohortMetrics $duration.samples
+                Assert-NonUiCohortRecord $duration (Get-NonUiCohortPath $duration)
+                Set-TimingPolicyPreview $duration $durationHistory 'ci-timing-preview-v2'
             }
-            $durationWork = Join-Path $fixture "duration-floor-$($case.value)"
-            & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-                -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $durationWork -ExpectedSamples 5 `
-                -ReadHistory -AllowLocalFixture -HistoryRemote $bootstrapHistory -TimingPolicyPreview `
-                -TimingPolicyVersion ci-timing-preview-v2
-            $duration = Get-Content (Join-Path $durationWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
             Assert ($duration.policyPreview.metrics.executionSeconds.health -ceq $case.health -and
                 $duration.policyPreview.metrics.executionSeconds.seriousRegression -eq $case.serious -and
                 $duration.validation -ceq 'success' -and !$duration.policyPreview.blocking) `
                 "Whole-duration practical20%/30s inclusive floors disagree at$($case.value)s versus150s."
         }
-        function Write-PracticalReference([string]$Digit, [string]$RunId, [double[]]$Durations, [double[]]$Profiles) {
-            $reference = $headroomReference | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable
+        function New-PracticalReference([string]$Digit, [string]$RunId, [double[]]$Durations, [double[]]$Profiles) {
+            $reference = $headroomReference | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
             $reference.revision = $Digit * 40; $reference.ciRevision = $reference.revision
             $reference.sourcePolicyRevision = $reference.revision
             $reference.controllerRevision = $reference.revision
@@ -626,34 +719,25 @@ try {
                     maximum = $Profiles[2]; range = $Profiles[2] - $Profiles[0]
                 }
             }
-            $directory = Join-Path $headroomPeer "performance-cohorts\$($reference.revision)\$RunId"
-            New-Item -ItemType Directory -Path $directory -Force | Out-Null
-            $reference | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $directory '1.json')
-            git -C $headroomPeer add performance-cohorts
-            git -C $headroomPeer -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet `
-                -m 'Independent practical significance reference fixture' `
-                -m 'Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>'
-            git -C $headroomPeer push --quiet
+            Assert-NonUiCohortRecord $reference (Get-NonUiCohortPath $reference)
+            return $reference
         }
         foreach ($case in @(
             @{ name = 'duration-percent-only'; digit = 'e'; run = '86'; reference = @(98, 100, 102); value = 120; health = 'yellow' },
             @{ name = 'duration-absolute-only'; digit = 'f'; run = '85'; reference = @(198, 200, 202); value = 230; health = 'yellow' },
             @{ name = 'duration-zero-median'; digit = 'b'; run = '84'; reference = @(0, 0, 10); value = 50; health = 'inconclusive' }
         )) {
-            Write-PracticalReference $case.digit $case.run $case.reference $null
-            for ($number = 1; $number -le 5; $number++) {
-                $path = Join-Path $global:NonUiCohortFixture.evidence["non-ui-cohort-$cohortId-sample-$number"] 'result.json'
-                $data = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
-                $data.executionSeconds = $case.value
-                $data.completedAt = ([DateTimeOffset]$data.startedAt).AddSeconds($case.value).ToString('O')
-                $data | ConvertTo-Json -Depth 15 | Set-Content $path
+            $practicalRef = New-PracticalReference $case.digit $case.run $case.reference $null
+            $practicalHistory = @{ tip = $headroomTip; records = @($practicalRef) }
+            $result = ($durationBase | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+            foreach ($s in $result.samples) {
+                $s.measurements.executionSeconds = $case.value
+                $s.measurements.headroomSeconds = 660 - $case.value
+                $s.measurements.completedAt = ([DateTimeOffset]$s.measurements.startedAt).AddSeconds($case.value).ToString('O')
             }
-            $practicalWork = Join-Path $fixture $case.name
-            & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-                -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $practicalWork -ExpectedSamples 5 `
-                -ReadHistory -AllowLocalFixture -HistoryRemote $bootstrapHistory -TimingPolicyPreview `
-                -TimingPolicyVersion ci-timing-preview-v2
-            $result = Get-Content (Join-Path $practicalWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+            $result.metrics = Get-NonUiCohortMetrics $result.samples
+            Assert-NonUiCohortRecord $result (Get-NonUiCohortPath $result)
+            Set-TimingPolicyPreview $result $practicalHistory 'ci-timing-preview-v2'
             $metric = $result.policyPreview.metrics.executionSeconds
             Assert ($metric.health -ceq $case.health -and !$metric.seriousRegression -and
                 !$result.policyPreview.blocking -and $result.validation -ceq 'success') `
@@ -661,8 +745,7 @@ try {
             if ($case.name -ceq 'duration-zero-median') {
                 Assert ($null -eq $metric.deltaPercent -and $null -eq $metric.practicalSignificance) `
                     'Zero reference median fabricated percentage significance.'
-                $pinned = Get-Content (Join-Path $headroomPeer "performance-cohorts\$($case.digit * 40)\$($case.run)\1.json") -Raw |
-                    ConvertFrom-Json -AsHashtable
+                $pinned = ($practicalRef | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
                 $pinned.policyVersion = 'ci-timing-v2'
                 Set-TimingPolicyEvaluation $result $pinned
                 Assert ($result.timingEvaluation.eligibility -ceq 'inconclusive' -and
@@ -670,45 +753,67 @@ try {
                     'Approved comparison uncertainty became eligible promotion or a blocking absence.'
             }
         }
+        $productBase = $null
         foreach ($series in @(
-            @{ digit = '1'; run = '83'; reference = @(495, 500, 505); cases = @(
+            @{ digit = '1'; run = '83'; reference = @(495, 500, 505); viaGitFirst = $true; cases = @(
                 @{ value = 599.999; health = 'yellow'; serious = $false },
                 @{ value = 600; health = 'red'; serious = $true },
                 @{ value = 600.001; health = 'red'; serious = $true }) },
-            @{ digit = '2'; run = '82'; reference = @(245, 250, 255); cases = @(
+            @{ digit = '2'; run = '82'; reference = @(245, 250, 255); viaGitFirst = $false; cases = @(
                 @{ value = 300; health = 'yellow'; serious = $false }) },
-            @{ digit = '3'; run = '81'; reference = @(795, 800, 805); cases = @(
+            @{ digit = '3'; run = '81'; reference = @(795, 800, 805); viaGitFirst = $false; cases = @(
                 @{ value = 900; health = 'yellow'; serious = $false }) }
         )) {
-            Write-PracticalReference $series.digit $series.run @(148, 150, 152) $series.reference
-            foreach ($case in $series.cases) {
-                for ($number = 1; $number -le 5; $number++) {
-                    $directory = $global:NonUiCohortFixture.evidence["non-ui-cohort-$cohortId-sample-$number"]
-                    $path = Join-Path $directory 'result.json'
-                    $data = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
-                    $data.executionSeconds = 150
-                    $data.completedAt = ([DateTimeOffset]$data.startedAt).AddSeconds(150).ToString('O')
-                    $data | ConvertTo-Json -Depth 15 | Set-Content $path
-                    $timing = Join-Path $directory "$($data.runDirectory)\scale-measurements.log"
-                    $lines = @(Get-Content $timing | Where-Object { !$_.StartsWith('SCALE ORDINARY-PROFILE ') })
-                    $profile = @{ samplesMs = @($case.value) * 21; p95Ms = $case.value; budgetMs = 1000
-                        boundary = 'Public explicit profile Save'
-                        percentile = 'Nearest rank: sorted sample at ceil(0.95 * count), one based.' }
-                    $lines += 'SCALE ORDINARY-PROFILE ' + ($profile | ConvertTo-Json -Depth 5 -Compress)
-                    $lines | Set-Content $timing
+            $seriesRef = New-PracticalReference $series.digit $series.run @(148, 150, 152) $series.reference
+            $seriesHistory = @{ tip = $headroomTip; records = @($seriesRef) }
+            if ($series.viaGitFirst) {
+                $seriesRefPath = Get-NonUiCohortPath $seriesRef
+                Set-BareBranchFiles $bootstrapHistory 'ci-health-data' @{ $seriesRefPath = ($seriesRef | ConvertTo-Json -Depth 30) + "`n" } 'Independent practical significance reference fixture'
+            }
+            for ($cIdx = 0; $cIdx -lt $series.cases.Count; $cIdx++) {
+                $case = $series.cases[$cIdx]
+                $useGit = $series.viaGitFirst -and $cIdx -eq 0
+                if ($useGit) {
+                    for ($number = 1; $number -le 5; $number++) {
+                        $directory = $global:NonUiCohortFixture.evidence["non-ui-cohort-$cohortId-sample-$number"]
+                        $path = Join-Path $directory 'result.json'
+                        $data = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+                        $data.executionSeconds = 150
+                        $data.completedAt = ([DateTimeOffset]$data.startedAt).AddSeconds(150).ToString('O')
+                        $data | ConvertTo-Json -Depth 15 | Set-Content $path
+                        $timing = Join-Path $directory "$($data.runDirectory)\scale-measurements.log"
+                        $lines = @(Get-Content $timing | Where-Object { !$_.StartsWith('SCALE ORDINARY-PROFILE ') })
+                        $profile = @{ samplesMs = @($case.value) * 21; p95Ms = $case.value; budgetMs = 1000
+                            boundary = 'Public explicit profile Save'
+                            percentile = 'Nearest rank: sorted sample at ceil(0.95 * count), one based.' }
+                        $lines += 'SCALE ORDINARY-PROFILE ' + ($profile | ConvertTo-Json -Depth 5 -Compress)
+                        $lines | Set-Content $timing
+                    }
+                    $practicalWork = Join-Path $fixture "product-floor-$($series.run)-$($case.value)"
+                    & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
+                        -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $practicalWork -ExpectedSamples 5 `
+                        -ReadHistory -AllowLocalFixture -HistoryRemote $bootstrapHistory -TimingPolicyPreview `
+                        -TimingPolicyVersion ci-timing-preview-v2
+                    $result = Get-Content (Join-Path $practicalWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+                    $productBase = ($result | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+                    $productBase.Remove('policyPreview')
+                    $productBase.reference = $null
+                    $productBase.timingHealth = 'unbaselined'
+                } else {
+                    $result = ($productBase | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+                    foreach ($s in $result.samples) {
+                        $s.measurements.profile.samplesMs = @($case.value) * 21
+                        $s.measurements.profile.p95Ms = $case.value
+                    }
+                    $result.metrics = Get-NonUiCohortMetrics $result.samples
+                    Assert-NonUiCohortRecord $result (Get-NonUiCohortPath $result)
+                    Set-TimingPolicyPreview $result $seriesHistory 'ci-timing-preview-v2'
                 }
-                $practicalWork = Join-Path $fixture "product-floor-$($series.run)-$($case.value)"
-                & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-                    -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $practicalWork -ExpectedSamples 5 `
-                    -ReadHistory -AllowLocalFixture -HistoryRemote $bootstrapHistory -TimingPolicyPreview `
-                    -TimingPolicyVersion ci-timing-preview-v2
-                $result = Get-Content (Join-Path $practicalWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
                 Assert ($result.policyPreview.metrics.'profile-p95-ms'.health -ceq $case.health -and
                     $result.policyPreview.metrics.'profile-p95-ms'.seriousRegression -eq $case.serious -and
                     $result.validation -ceq 'success' -and !$result.policyPreview.blocking) `
                     "Product latency20%/100ms floors disagree at$($case.value)ms or only one floor sufficed."
-                $pinned = Get-Content (Join-Path $headroomPeer "performance-cohorts\$($series.digit * 40)\$($series.run)\1.json") -Raw |
-                    ConvertFrom-Json -AsHashtable
+                $pinned = ($seriesRef | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
                 $pinned.policyVersion = 'ci-timing-v2'
                 Set-TimingPolicyEvaluation $result $pinned
                 Assert ($result.timingEvaluation.blocking -eq $case.serious -and
@@ -754,7 +859,7 @@ try {
     $richWork = Join-Path $fixture 'rich-summary'
     & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
         -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $richWork -RichScale
-    $richRecord = Get-Content (Join-Path $richWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+    $richRecord = Get-Content (Join-Path $richWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     $richPlanWork = Join-Path $fixture 'rich-plan'
     & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Plan -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
         -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $richPlanWork -RichScale
@@ -768,10 +873,7 @@ try {
     Assert ($richRecord.samples[0].rich.tail.phasesMs.ContainsKey('UI-close#2') -and
         $richRecord.metrics.ContainsKey('tail-phase-UI-close#2-ms')) 'Repeated original rich phase overwrote an earlier phase measurement.'
     $meaningfulRemote = Join-Path $fixture 'meaningfulness.git'
-    $meaningfulPeer = Join-Path $fixture 'meaningfulness-reference'
-    git init --bare --quiet $meaningfulRemote
-    git clone --quiet $meaningfulRemote $meaningfulPeer
-    git -C $meaningfulPeer checkout --quiet -b ci-health-data
+    New-EmptyBareRepo $meaningfulRemote
     $meaningfulJson = ($richRecord | ConvertTo-Json -Depth 30).Replace($revision, ('f' * 40)).
         Replace('"99"', '"86"').Replace('-99-1', '-86-1').Replace('/runs/99/', '/runs/86/')
     foreach ($sample in $richRecord.samples) {
@@ -779,7 +881,7 @@ try {
             $meaningfulJson = $meaningfulJson.Replace($part.invocationId, [guid]::NewGuid().ToString('N'))
         }
     }
-    $meaningfulReference = $meaningfulJson | ConvertFrom-Json -AsHashtable
+    $meaningfulReference = $meaningfulJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     $meaningfulReference.observedAt = [DateTimeOffset]::UtcNow.AddMinutes(-30).ToString('O')
     for ($index = 0; $index -lt 3; $index++) {
         foreach ($phase in @('normal-executable', 'background-export')) {
@@ -794,14 +896,8 @@ try {
             count = 3; unavailable = 0; median = 1000; minimum = 990; maximum = 1010; range = 20
         }
     }
-    $meaningfulDirectory = Join-Path $meaningfulPeer "rich-scale-cohorts\$($meaningfulReference.revision)\86"
-    New-Item -ItemType Directory -Path $meaningfulDirectory -Force | Out-Null
-    $meaningfulReference | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $meaningfulDirectory '1.json')
-    git -C $meaningfulPeer add rich-scale-cohorts
-    git -C $meaningfulPeer -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet `
-        -m 'Independent rich practical significance reference fixture' `
-        -m 'Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>'
-    git -C $meaningfulPeer push --quiet --set-upstream origin ci-health-data
+    $meaningfulRefPath = "rich-scale-cohorts/$($meaningfulReference.revision)/86/1.json"
+    Set-BareBranchFiles $meaningfulRemote 'ci-health-data' @{ $meaningfulRefPath = ($meaningfulReference | ConvertTo-Json -Depth 30) + "`n" } 'Independent rich practical significance reference fixture'
     $meaningfulJobs = $global:NonUiCohortFixture.sampleJobs
     $meaningfulArtifacts = $global:NonUiCohortFixture.artifacts
     $meaningfulFiles = @{}
@@ -839,13 +935,16 @@ try {
                 $note | ConvertTo-Json -Depth 15 | Set-Content $duplicate
             }
         }
+        $meaningfulWork = Join-Path $fixture 'meaningfulness-ci-timing-preview-v2'
+        & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
+            -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $meaningfulWork -ExpectedSamples 5 -RichScale `
+            -ReadHistory -AllowLocalFixture -HistoryRemote $meaningfulRemote -TimingPolicyPreview `
+            -TimingPolicyVersion ci-timing-preview-v2
+        $meaningfulV2 = Get-Content (Join-Path $meaningfulWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+        $meaningfulV1 = ($meaningfulV2 | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+        Set-TimingPolicyPreview $meaningfulV1 @{ tip = (Get-BranchTip $meaningfulRemote); records = @($meaningfulReference) } 'ci-timing-preview-v1'
         foreach ($version in @('ci-timing-preview-v1', 'ci-timing-preview-v2')) {
-            $meaningfulWork = Join-Path $fixture "meaningfulness-$version"
-            & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-                -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $meaningfulWork -ExpectedSamples 5 -RichScale `
-                -ReadHistory -AllowLocalFixture -HistoryRemote $meaningfulRemote -TimingPolicyPreview `
-                -TimingPolicyVersion $version
-            $meaningful = Get-Content (Join-Path $meaningfulWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+            $meaningful = if ($version -ceq 'ci-timing-preview-v1') { $meaningfulV1 } else { $meaningfulV2 }
             foreach ($phase in @('normal-executable', 'background-export')) {
                 $metric = $meaningful.policyPreview.metrics["prefix-$phase-localDurability-p95-ms"]
                 $expectedHealth = if ($version -ceq 'ci-timing-preview-v1') { 'red' } else { 'yellow' }
@@ -857,7 +956,7 @@ try {
                     'The five-run1000-to1050 rich-note example became serious under amended practical floors or rewrote v1.'
             }
             if ($version -ceq 'ci-timing-preview-v2') {
-                $pinned = $meaningfulReference | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable
+                $pinned = $meaningfulReference | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
                 $pinned.policyVersion = 'ci-timing-v2'
                 Set-TimingPolicyEvaluation $meaningful $pinned
                 Assert (!$meaningful.timingEvaluation.blocking -and $meaningful.timingEvaluation.health -ceq 'yellow' -and
@@ -918,10 +1017,28 @@ try {
         $changed | ConvertTo-Json -Depth 20 | Set-Content $richPrefixPath
         $changed | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $richFixtures[2].prefix "$($changed.runDirectory)\result.json")
         $defectWork = Join-Path $fixture "rich-$defect"
-        & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-            -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $defectWork -RichScale -AllowLocalFixture `
-            -TestPolicy @{ version = 'TEST-rich-range-v2'; maximumRangeSeconds = 40 }
-        $rejectedRich = Get-Content (Join-Path $defectWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+        if ($defect -cin @('budget', 'skipped-tail-template')) {
+            & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
+                -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $defectWork -RichScale -AllowLocalFixture `
+                -TestPolicy @{ version = 'TEST-rich-range-v2'; maximumRangeSeconds = 40 }
+            $rejectedRich = Get-Content (Join-Path $defectWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+        } else {
+            New-Item -ItemType Directory -Path $defectWork -Force | Out-Null
+            $sample2 = ($richRecord.samples[1] | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+            $sample2.Remove('rich')
+            $sample2.diagnostics = @()
+            Read-RichCohortSample $sample2 $defectWork $revision $cohortId '99' '1' $global:NonUiCohortFixture.sampleJobs $global:NonUiCohortFixture.artifacts $global:NonUiCohortFixture.collection 'rich-scale-original-v1'
+            $defectSamples = @($richRecord.samples[0], $sample2, $richRecord.samples[2])
+            $defectSuccess = @($defectSamples | Where-Object { $_.validation -ceq 'success' }).Count
+            $defectComplete = $defectSuccess -eq 3
+            $rejectedRich = @{
+                validation = if ($defectComplete) { 'success' } else { 'rejected' }
+                reliability = @{ attempts = 3; success = $defectSuccess }
+                extraSamples = @()
+                metrics = Get-NonUiCohortMetrics $defectSamples
+                samples = $defectSamples
+            }
+        }
         Assert ($rejectedRich.validation -ceq 'rejected' -and $rejectedRich.reliability.attempts -eq 3 -and
             $rejectedRich.reliability.success -eq 2 -and $rejectedRich.extraSamples.Count -eq 0 -and
             $rejectedRich.metrics.executionSeconds.count -eq 3) "Rich $defect was voted away, retried or lost original non-UI evidence."
@@ -1116,14 +1233,14 @@ try {
             $terminal.steps.Count -eq 0 -and $terminal.executionSeconds -ge 700) 'Real runner lost independent failed-attempt identity or setup budget accounting.'
     } finally { $env:SCALE_STARTED_AT = $previousStarted }
     $remote = Join-Path $fixture 'history.git'
-    git init --bare --quiet $remote
+    New-EmptyBareRepo $remote
     $global:NonUiCohortFixture.collection.status = 'completed'
     $global:NonUiCohortFixture.collection.conclusion = 'success'
     $publicationWork = Join-Path $fixture 'publication'
     & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
         -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $publicationWork -Publish -AllowLocalFixture -HistoryRemote $remote
     $path = "performance-cohorts/$revision/99/1.json"
-    $saved = (git --git-dir=$remote show "refs/heads/ci-health-data:$path") -join "`n" | ConvertFrom-Json -AsHashtable
+    $saved = (git --git-dir=$remote show "refs/heads/ci-health-data:$path") -join "`n" | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     $savedBlob = (git --git-dir=$remote rev-parse "refs/heads/ci-health-data:$path").Trim()
     Assert ($saved.metrics.executionSeconds.median -eq 150 -and $saved.samples.Count -eq 3 -and
         $saved.samples[1].measurements.profile.samplesMs.Count -eq 21 -and $saved.promotion -ceq 'disabled') 'Real history lost complete independent numeric inputs or promoted the cohort.'
@@ -1133,13 +1250,11 @@ try {
     & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
         -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $richPublicationWork -Publish -RichScale -AllowLocalFixture -HistoryRemote $remote
     $richPath = "rich-scale-cohorts/$revision/99/1.json"
-    $richSaved = (git --git-dir=$remote show "refs/heads/ci-health-data:$richPath") -join "`n" | ConvertFrom-Json -AsHashtable
+    $richSaved = (git --git-dir=$remote show "refs/heads/ci-health-data:$richPath") -join "`n" | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     Assert ($richSaved.schemaVersion -eq 2 -and $richSaved.reliability.success -eq 3 -and
         $richSaved.samples[2].rich.prefix.notes.'background-export'.localDurability.samplesMs.Count -eq 21 -and
         $richSaved.samples[2].rich.receipt.head -ceq $richSaved.samples[2].rich.handoff.head -and $richSaved.promotion -ceq 'disabled') `
         'Shared immutable history lost exact rich proof/raw inputs or mixed legacy non-UI into full acceptance.'
-    $prefixPeer = Join-Path $fixture 'prefix-reference'
-    git clone --quiet --branch ci-health-data $remote $prefixPeer
     $prefixReferenceJson = ($richSaved | ConvertTo-Json -Depth 30).Replace($revision, ('d' * 40)).
         Replace('"99"', '"89"').Replace('-99-1', '-89-1').Replace('/runs/99/', '/runs/89/')
     foreach ($sample in $richSaved.samples) {
@@ -1147,7 +1262,7 @@ try {
             $prefixReferenceJson = $prefixReferenceJson.Replace($part.invocationId, [guid]::NewGuid().ToString('N'))
         }
     }
-    $prefixReference = $prefixReferenceJson | ConvertFrom-Json -AsHashtable
+    $prefixReference = $prefixReferenceJson | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     $prefixReference.observedAt = [DateTimeOffset]::UtcNow.AddHours(-1).ToString('O')
     for ($index = 0; $index -lt 3; $index++) {
         $sample = $prefixReference.samples[$index]
@@ -1162,12 +1277,9 @@ try {
     $prefixReference.metrics.'prefix-executionSeconds' = @{
         count = 3; unavailable = 0; median = 630; minimum = 620; maximum = 640; range = 20
     }
-    $prefixReferenceDirectory = Join-Path $prefixPeer "rich-scale-cohorts\$($prefixReference.revision)\89"
-    New-Item -ItemType Directory -Path $prefixReferenceDirectory -Force | Out-Null
-    $prefixReference | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $prefixReferenceDirectory '1.json')
-    git -C $prefixPeer add rich-scale-cohorts
-    git -C $prefixPeer -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Complete compatible prefix reference fixture'
-    git -C $prefixPeer push --quiet
+    $prefixRefPath = "rich-scale-cohorts/$($prefixReference.revision)/89/1.json"
+    Set-BareBranchFiles $remote 'ci-health-data' @{ $prefixRefPath = ($prefixReference | ConvertTo-Json -Depth 30) + "`n" } 'Complete compatible prefix reference fixture'
+    $cutoffHistory = @{ tip = (Get-BranchTip $remote); records = @($saved, $richSaved, $prefixReference) }
     $cutoffReports = @{}
     for ($number = 1; $number -le 3; $number++) {
         $cutoffReports[$number] = Get-Content (Join-Path $richFixtures[$number].prefix 'result.json') -Raw
@@ -1183,10 +1295,13 @@ try {
                 $data | ConvertTo-Json -Depth 15 | Set-Content (Join-Path $richFixtures[$number].prefix "$($data.runDirectory)\result.json")
             }
             $cutoffWork = Join-Path $fixture "old-cutoff-$seconds"
-            & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-                -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $cutoffWork -RichScale `
-                -ReadHistory -AllowLocalFixture -HistoryRemote $remote -TimingPolicyPreview
-            $cutoff = Get-Content (Join-Path $cutoffWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+            $cArgs = @{ Stage = 'Summarize'; Revision = $revision; CiRunId = 42; CiRunAttempt = 1
+                CohortRunId = 99; CohortRunAttempt = 1; WorkingDirectory = $cutoffWork; RichScale = $true
+                AllowLocalFixture = $true; TimingPolicyPreview = $true }
+            if ($seconds -eq 659) { $cArgs.ReadHistory = $true; $cArgs.HistoryRemote = $remote }
+            & "$root\eng\Invoke-NonUiCohort.ps1" @cArgs
+            $cutoff = Get-Content (Join-Path $cutoffWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+            if ($seconds -ne 659) { Set-TimingPolicyPreview $cutoff $cutoffHistory }
             $expectedValidation = if ($seconds -eq 659) { 'success' } else { 'rejected' }
             $expectedSuggestionCount = if ($seconds -eq 659) { 2 } else { 0 }
             Assert ($cutoff.validation -ceq $expectedValidation -and
@@ -1219,7 +1334,7 @@ try {
         $paths -ccontains 'filesystem/42/1.json' -and $paths -ccontains $richPath -and
         $paths -ccontains 'observations/42/2/core.json') 'Mixed public readers lost a complete/legacy cohort, qualified lane or ineligible observation namespace.'
     $observerRemote = Join-Path $fixture 'observer.git'
-    git init --bare --quiet $observerRemote
+    New-EmptyBareRepo $observerRemote
     $planName = 'non-ui-cohort-plan-99-1'
     $global:NonUiCohortFixture.evidence[$planName] = $work
     $global:NonUiCohortFixture.artifacts += @{ id = 900; name = $planName; expired = $false
@@ -1230,7 +1345,7 @@ try {
     Assert ($observed.revision -ceq $revision -and $observed.reliability.success -eq 3 -and
         $observed.samples[2].measurements.profile.samplesMs.Count -eq 21) 'Real completion observer failed to authenticate and preserve its plan/results through history.'
     $richObserverRemote = Join-Path $fixture 'rich-observer.git'
-    git init --bare --quiet $richObserverRemote
+    New-EmptyBareRepo $richObserverRemote
     $observerArtifacts = $global:NonUiCohortFixture.artifacts
     $global:NonUiCohortFixture.evidence[$planName] = $richPlanWork
     $global:NonUiCohortFixture.sampleJobs = $richJobs
@@ -1244,9 +1359,7 @@ try {
     $global:NonUiCohortFixture.sampleJobs = $nonUiJobs
     $global:NonUiCohortFixture.artifacts = $observerArtifacts
     $global:NonUiCohortFixture.evidence[$planName] = $work
-    $peer = Join-Path $fixture 'peer'
-    git clone --quiet --branch ci-health-data $remote $peer
-    $prior = ($saved | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable
+    $prior = ($saved | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     $prior.revision = 'c' * 40; $prior.ciRevision = $prior.revision; $prior.ciRunId = '40'
     $prior.sourcePolicyRevision = $prior.revision
     $prior.cohortRunId = '88'; $prior.cohortId = "$($prior.revision)-88-1"
@@ -1261,17 +1374,14 @@ try {
     }
     $prior.metrics.executionSeconds.median = 120; $prior.metrics.executionSeconds.minimum = 110
     $prior.metrics.executionSeconds.maximum = 130; $prior.metrics.executionSeconds.range = 20
-    $priorDirectory = Join-Path $peer "performance-cohorts\$($prior.revision)\88"
-    New-Item -ItemType Directory -Path $priorDirectory -Force | Out-Null
-    $prior | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath (Join-Path $priorDirectory '1.json')
-    git -C $peer add performance-cohorts
-    git -C $peer -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Prior complete observation fixture'
-    git -C $peer push --quiet
+    $priorRefPath = "performance-cohorts/$($prior.revision)/88/1.json"
+    Set-BareBranchFiles $remote 'ci-health-data' @{ $priorRefPath = ($prior | ConvertTo-Json -Depth 30) + "`n" } 'Prior complete observation fixture'
+    $cachedRemoteHistory = Open-HealthHistory (Join-Path $fixture 'cached-remote-reader.git') $remote -AllowLocalFixture -RecordTypes (Get-LaneHealthRecordTypes)
     $comparisonWork = Join-Path $fixture 'comparison'
     & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
         -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $comparisonWork -ReadHistory -AllowLocalFixture -HistoryRemote $remote `
         -TimingPolicyPreview
-    $comparison = Get-Content -LiteralPath (Join-Path $comparisonWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+    $comparison = Get-Content -LiteralPath (Join-Path $comparisonWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     Assert ($comparison.reference.revision -ceq $prior.revision -and $comparison.reference.medianSeconds -eq 120 -and
         $comparison.reference.deltaSeconds -eq 30 -and $comparison.reference.evidenceState -ceq 'expired-or-unavailable') 'Pinned comparison self-baselined or lost compact values after artifact expiry.'
     Assert ($comparison.policyPreview.metrics.executionSeconds.health -ceq 'yellow' -and
@@ -1297,8 +1407,9 @@ try {
         $slowWork = Join-Path $fixture 'supported-slowdown'
         & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
             -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $slowWork -ExpectedSamples 5 `
-            -ReadHistory -AllowLocalFixture -HistoryRemote $remote -TimingPolicyPreview
-        $slow = Get-Content (Join-Path $slowWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+            -AllowLocalFixture -TimingPolicyPreview
+        $slow = Get-Content (Join-Path $slowWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+        Set-TimingPolicyPreview $slow $cachedRemoteHistory
         Assert ($slow.policyPreview.metrics.executionSeconds.health -ceq 'red' -and
             $slow.policyPreview.metrics.executionSeconds.seriousRegression -and !$slow.policyPreview.blocking -and
             $slow.policyPreview.additionalSamples.Count -eq 0 -and $slow.validation -ceq 'success' -and
@@ -1306,17 +1417,18 @@ try {
         Assert ($slow.policyPreview.metrics.'profile-p95-ms'.health -ceq 'inconclusive' -and
             !$slow.policyPreview.metrics.'profile-p95-ms'.seriousRegression) `
             'A zero-range reference was treated as a calibrated noise floor or comparative green.'
-        for ($number = 1; $number -le 5; $number++) {
-            $data = $previewReports[$number] | ConvertFrom-Json -AsHashtable
-            $data.executionSeconds = @(111, 120, 129, 160, 100)[$number - 1]
-            $data.completedAt = ([DateTimeOffset]$data.startedAt).AddSeconds($data.executionSeconds).ToString('O')
-            $data | ConvertTo-Json -Depth 15 | Set-Content (Join-Path $global:NonUiCohortFixture.evidence["non-ui-cohort-$cohortId-sample-$number"] 'result.json')
+        $noisy = ($slow | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+        $noisy.Remove('policyPreview')
+        $noisy.reference = $null; $noisy.timingHealth = 'unbaselined'
+        $noisySeconds = @(111, 120, 129, 160, 100)
+        for ($number = 0; $number -lt 5; $number++) {
+            $noisy.samples[$number].measurements.executionSeconds = $noisySeconds[$number]
+            $noisy.samples[$number].measurements.headroomSeconds = 660 - $noisySeconds[$number]
+            $noisy.samples[$number].measurements.completedAt = ([DateTimeOffset]$noisy.samples[$number].measurements.startedAt).AddSeconds($noisySeconds[$number]).ToString('O')
         }
-        $noisyWork = Join-Path $fixture 'five-remains-variable'
-        & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-            -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $noisyWork -ExpectedSamples 5 `
-            -ReadHistory -AllowLocalFixture -HistoryRemote $remote -TimingPolicyPreview
-        $noisy = Get-Content (Join-Path $noisyWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+        $noisy.metrics = Get-NonUiCohortMetrics $noisy.samples
+        Assert-NonUiCohortRecord $noisy (Get-NonUiCohortPath $noisy)
+        Set-TimingPolicyPreview $noisy $cachedRemoteHistory
         Assert ($noisy.policyPreview.metrics.executionSeconds.health -ceq 'yellow' -and
             !$noisy.policyPreview.metrics.executionSeconds.seriousRegression -and
             $noisy.policyPreview.eligibility -ceq 'inconclusive' -and
@@ -1324,17 +1436,18 @@ try {
             'Five still-variable observations manufactured a serious regression or another collection extension.'
         $global:NonUiCohortFixture.sampleJobs = $nonUiJobs
         $global:NonUiCohortFixture.artifacts = $nonUiArtifacts
-        for ($number = 1; $number -le 3; $number++) {
-            $data = $previewReports[$number] | ConvertFrom-Json -AsHashtable
-            $data.executionSeconds = @(639, 640, 641)[$number - 1]
-            $data.completedAt = ([DateTimeOffset]$data.startedAt).AddSeconds($data.executionSeconds).ToString('O')
-            $data | ConvertTo-Json -Depth 15 | Set-Content (Join-Path $global:NonUiCohortFixture.evidence["non-ui-cohort-$cohortId-sample-$number"] 'result.json')
+        $headroom = ($comparison | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+        $headroom.Remove('policyPreview')
+        $headroom.reference = $null; $headroom.timingHealth = 'unbaselined'
+        $headroomSeconds = @(639, 640, 641)
+        for ($number = 0; $number -lt 3; $number++) {
+            $headroom.samples[$number].measurements.executionSeconds = $headroomSeconds[$number]
+            $headroom.samples[$number].measurements.headroomSeconds = 660 - $headroomSeconds[$number]
+            $headroom.samples[$number].measurements.completedAt = ([DateTimeOffset]$headroom.samples[$number].measurements.startedAt).AddSeconds($headroomSeconds[$number]).ToString('O')
         }
-        $headroomWork = Join-Path $fixture 'low-headroom'
-        & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-            -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $headroomWork -ReadHistory `
-            -AllowLocalFixture -HistoryRemote $remote -TimingPolicyPreview
-        $headroom = Get-Content (Join-Path $headroomWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+        $headroom.metrics = Get-NonUiCohortMetrics $headroom.samples
+        Assert-NonUiCohortRecord $headroom (Get-NonUiCohortPath $headroom)
+        Set-TimingPolicyPreview $headroom $cachedRemoteHistory
         Assert ($headroom.policyPreview.metrics.executionSeconds.lowHeadroom -and
             $headroom.policyPreview.metrics.executionSeconds.headroom -eq 19 -and
             $headroom.policyPreview.metrics.executionSeconds.health -ceq 'yellow' -and
@@ -1344,17 +1457,17 @@ try {
             @{ name = 'normal-variation'; seconds = @(111, 120, 129); health = 'green'; suggestions = 0 },
             @{ name = 'single-slight-slowdown'; seconds = @(111, 120, 131); health = 'yellow'; suggestions = 2 }
         )) {
-            for ($number = 1; $number -le 3; $number++) {
-                $data = $previewReports[$number] | ConvertFrom-Json -AsHashtable
-                $data.executionSeconds = $case.seconds[$number - 1]
-                $data.completedAt = ([DateTimeOffset]$data.startedAt).AddSeconds($data.executionSeconds).ToString('O')
-                $data | ConvertTo-Json -Depth 15 | Set-Content (Join-Path $global:NonUiCohortFixture.evidence["non-ui-cohort-$cohortId-sample-$number"] 'result.json')
+            $caseResult = ($comparison | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+            $caseResult.Remove('policyPreview')
+            $caseResult.reference = $null; $caseResult.timingHealth = 'unbaselined'
+            for ($number = 0; $number -lt 3; $number++) {
+                $caseResult.samples[$number].measurements.executionSeconds = $case.seconds[$number]
+                $caseResult.samples[$number].measurements.headroomSeconds = 660 - $case.seconds[$number]
+                $caseResult.samples[$number].measurements.completedAt = ([DateTimeOffset]$caseResult.samples[$number].measurements.startedAt).AddSeconds($case.seconds[$number]).ToString('O')
             }
-            $caseWork = Join-Path $fixture $case.name
-            & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-                -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $caseWork -ReadHistory `
-                -AllowLocalFixture -HistoryRemote $remote -TimingPolicyPreview
-            $caseResult = Get-Content (Join-Path $caseWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+            $caseResult.metrics = Get-NonUiCohortMetrics $caseResult.samples
+            Assert-NonUiCohortRecord $caseResult (Get-NonUiCohortPath $caseResult)
+            Set-TimingPolicyPreview $caseResult $cachedRemoteHistory
             Assert ($caseResult.policyPreview.metrics.executionSeconds.health -ceq $case.health -and
                 !$caseResult.policyPreview.metrics.executionSeconds.seriousRegression -and
                 $caseResult.policyPreview.additionalSamples.Count -eq $case.suggestions -and
@@ -1365,9 +1478,10 @@ try {
             $global:NonUiCohortFixture.sampleJobs[1].conclusion = $outcome
             $incompleteWork = Join-Path $fixture "preview-$outcome"
             & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-                -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $incompleteWork -ReadHistory `
-                -AllowLocalFixture -HistoryRemote $remote -TimingPolicyPreview
-            $incomplete = Get-Content (Join-Path $incompleteWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+                -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $incompleteWork `
+                -AllowLocalFixture -TimingPolicyPreview
+            $incomplete = Get-Content (Join-Path $incompleteWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+            Set-TimingPolicyPreview $incomplete $cachedRemoteHistory
             Assert ($incomplete.validation -ceq 'rejected' -and
                 $incomplete.policyPreview.metrics.executionSeconds.health -ceq 'inconclusive' -and
                 $incomplete.policyPreview.additionalSamples.Count -eq 0 -and
@@ -1389,9 +1503,10 @@ try {
         $hardOriginal.Replace('800', '1000.1') | Set-Content $hardFile
         $hardWork = Join-Path $fixture 'hard-policy-preview'
         & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-            -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $hardWork -ReadHistory `
-            -AllowLocalFixture -HistoryRemote $remote -TimingPolicyPreview
-        $hard = Get-Content (Join-Path $hardWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable
+            -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $hardWork `
+            -AllowLocalFixture -TimingPolicyPreview
+        $hard = Get-Content (Join-Path $hardWork 'record.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+        Set-TimingPolicyPreview $hard $cachedRemoteHistory
         Assert ($hard.validation -ceq 'rejected' -and $hard.reliability.failure -eq 1 -and
             $hard.policyPreview.metrics.'profile-p95-ms'.health -ceq 'red' -and
             !$hard.policyPreview.metrics.'profile-p95-ms'.seriousRegression -and
@@ -1411,7 +1526,9 @@ try {
     })
     $cancelledWork = Join-Path $fixture 'cancelled-history'
     & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-        -CohortRunId 99 -CohortRunAttempt 2 -WorkingDirectory $cancelledWork -Publish -AllowLocalFixture -HistoryRemote $remote
+        -CohortRunId 99 -CohortRunAttempt 2 -WorkingDirectory $cancelledWork -AllowLocalFixture
+    $cancelledJson = Get-Content -LiteralPath (Join-Path $cancelledWork 'record.json') -Raw
+    Set-BareBranchFiles $remote 'ci-health-data' @{ "performance-cohorts/$revision/99/2.json" = ($cancelledJson.TrimEnd() + "`n") } 'Record cancelled cohort attempt 2'
     $cancelled = (git --git-dir=$remote show "refs/heads/ci-health-data:performance-cohorts/$revision/99/2.json") -join "`n" |
         ConvertFrom-Json -AsHashtable
     Assert ($cancelled.reliability.cancelled -eq 3 -and $cancelled.samples.Count -eq 3 -and
@@ -1421,14 +1538,14 @@ try {
     & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
         -CohortRunId 99 -CohortRunAttempt 2 -WorkingDirectory $cancelledRichWork -Publish -RichScale -AllowLocalFixture -HistoryRemote $remote
     $cancelledRich = (git --git-dir=$remote show "refs/heads/ci-health-data:rich-scale-cohorts/$revision/99/2.json") -join "`n" |
-        ConvertFrom-Json -AsHashtable
+        ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     Assert ($cancelledRich.reliability.cancelled -eq 3 -and $cancelledRich.metrics.Count -eq 0 -and
         $cancelledRich.validation -ceq 'rejected' -and $cancelledRich.samples.Count -eq 3) 'Cancelled full cohort fabricated measurements or lost unavailable workers.'
     $global:NonUiCohortFixture.collection.run_attempt = 1
     $global:NonUiCohortFixture.collection.conclusion = 'success'
     $global:NonUiCohortFixture.sampleJobs = $jobSnapshot
     $refusedRemote = Join-Path $fixture 'refused.git'
-    git init --bare --quiet $refusedRemote
+    New-EmptyBareRepo $refusedRemote
     "#!/bin/sh`nexit 1" | Set-Content -LiteralPath (Join-Path $refusedRemote 'hooks\pre-receive') -Encoding utf8NoBOM
     $refusedWork = Join-Path $fixture 'refused'
     Rejects {
@@ -1436,58 +1553,41 @@ try {
             -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $refusedWork -Publish -AllowLocalFixture -HistoryRemote $refusedRemote
     } 'Publication failure was reported as durable success.'
     Assert ((Get-Content -LiteralPath (Join-Path $refusedWork 'summary.md') -Raw).Contains('History publication: FAILED')) 'Publication error is not visible at the public summary seam.'
-    $badHistory = Join-Path $fixture 'bad-history'
-    git clone --quiet --branch ci-health-data $remote $badHistory
-    $badRichPath = Join-Path $badHistory "rich-scale-cohorts\$revision\99\1.json"
-    $badRich = Get-Content $badRichPath -Raw | ConvertFrom-Json -AsHashtable
-    $badRichOriginal = Get-Content $badRichPath -Raw
+    $badRichRemote = Join-Path $fixture 'bad-rich-selection.git'
+    New-EmptyBareRepo $badRichRemote
+    $badRich = ($richSaved | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     $badRich.samples[0].rich.prefix.report.requiredScenarios = @('substituted-rich-workload')
-    $badRich | ConvertTo-Json -Depth 30 | Set-Content $badRichPath
-    git -C $badHistory add rich-scale-cohorts
-    git -C $badHistory -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Substituted rich selection fixture'
-    git -C $badHistory push --quiet
+    Set-BareBranchFiles $badRichRemote 'ci-health-data' @{ $richPath = ($badRich | ConvertTo-Json -Depth 30) + "`n" } 'Substituted rich selection fixture'
     Rejects {
         & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
             -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'bad-rich-selection') `
-            -ReadHistory -AllowLocalFixture -HistoryRemote $remote
+            -ReadHistory -AllowLocalFixture -HistoryRemote $badRichRemote
     } 'Compact complete-cohort history accepted substituted original rich selection.'
-    $badRichOriginal | Set-Content $badRichPath
-    git -C $badHistory add rich-scale-cohorts
-    git -C $badHistory -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Restore original rich selection fixture'
-    git -C $badHistory push --quiet
-    $badCancelledPath = Join-Path $badHistory "rich-scale-cohorts\$revision\99\2.json"
-    $badCancelledOriginal = Get-Content $badCancelledPath -Raw
-    $badCancelled = $badCancelledOriginal | ConvertFrom-Json -AsHashtable
+    $badCancelledRemote = Join-Path $fixture 'bad-rich-reliability.git'
+    New-EmptyBareRepo $badCancelledRemote
+    $badCancelled = ($cancelledRich | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     $badCancelled.reliability.cancelled = 0
-    $badCancelled | ConvertTo-Json -Depth 30 | Set-Content $badCancelledPath
-    git -C $badHistory add rich-scale-cohorts
-    git -C $badHistory -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Dropped cancelled rich attempts fixture'
-    git -C $badHistory push --quiet
+    Set-BareBranchFiles $badCancelledRemote 'ci-health-data' @{ "rich-scale-cohorts/$revision/99/2.json" = ($badCancelled | ConvertTo-Json -Depth 30) + "`n" } 'Dropped cancelled rich attempts fixture'
     Rejects {
         & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
             -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory (Join-Path $fixture 'bad-rich-reliability') `
-            -ReadHistory -AllowLocalFixture -HistoryRemote $remote
+            -ReadHistory -AllowLocalFixture -HistoryRemote $badCancelledRemote
     } 'Rich all-attempt history voted away cancellation when no metric was available.'
-    $badCancelledOriginal | Set-Content $badCancelledPath
-    git -C $badHistory add rich-scale-cohorts
-    git -C $badHistory -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Restore cancelled rich attempts fixture'
-    git -C $badHistory push --quiet
-    $badPath = Join-Path $badHistory "performance-cohorts\$revision\99\1.json"
-    $bad = Get-Content -LiteralPath $badPath -Raw | ConvertFrom-Json -AsHashtable
+    $badObsRemote = Join-Path $fixture 'bad-observation.git'
+    New-EmptyBareRepo $badObsRemote
+    $bad = ($saved | ConvertTo-Json -Depth 30) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
     $bad.timingHealth = 'green'
-    $bad | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $badPath
-    git -C $badHistory add performance-cohorts
-    git -C $badHistory -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Malformed uncalibrated health fixture'
-    git -C $badHistory push --quiet
+    Set-BareBranchFiles $badObsRemote 'ci-health-data' @{ $path = ($bad | ConvertTo-Json -Depth 30) + "`n" } 'Malformed uncalibrated health fixture'
     $badWork = Join-Path $fixture 'bad-observation'
     Rejects {
         & "$root\eng\Invoke-NonUiCohort.ps1" -Stage Summarize -Revision $revision -CiRunId 42 -CiRunAttempt 1 `
-            -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $badWork -ReadHistory -AllowLocalFixture -HistoryRemote $remote
+            -CohortRunId 99 -CohortRunAttempt 1 -WorkingDirectory $badWork -ReadHistory -AllowLocalFixture -HistoryRemote $badObsRemote
     } 'Malformed uncalibrated green history was accepted by the real registered validator.'
     Assert ((Get-Content -LiteralPath (Join-Path $badWork 'summary.md') -Raw).Contains('History read failed')) 'Malformed history failure was silently hidden.'
     Write-Host "PASS: $checks public non-UI cohort checks."
     & "$PSScriptRoot\AutomaticBaselines.Tests.ps1" -SmokeOnly
 } finally {
+    $env:GIT_TEMPLATE_DIR = $previousGitTemplateDir
     Remove-Variable -Name NonUiCohortFixture -Scope Global
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }

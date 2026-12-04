@@ -1,0 +1,381 @@
+name: Main validation
+
+on:
+  workflow_run:
+    workflows: [Continuous integration]
+    types: [completed]
+    branches: [main]
+  schedule:
+    # Unified higher-tier nightly diagnostic run against current main (even when unchanged).
+    - cron: '23 10 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Diagnostic manual validation (default), explicit main-queue drain, or queue status snapshot
+        required: false
+        default: diagnostic-manual
+        type: choice
+        options:
+          - diagnostic-manual
+          - queue-drain
+          - queue-status
+      target_ref:
+        description: Pushed branch name for diagnostic-manual validation (blank uses dispatched branch or revision)
+        required: false
+        type: string
+      revision:
+        description: Exact 40-character pushed commit SHA for diagnostic-manual validation (blank uses target_ref or dispatched commit)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+# Explicitly NO workflow-level concurrency group:
+# GitHub Actions concurrency groups retain at most one active and one pending run and drop intermediate runs.
+# Single-active-cohort mutual exclusion and non-superseding mainline queueing are enforced durably on ci-health-data.
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'geevensingh/org-explorer' && (
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.head_branch == 'main' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.conclusion == 'success') ||
+        (github.event_name == 'schedule' &&
+         github.ref == 'refs/heads/main') ||
+        (github.event_name == 'workflow_dispatch' &&
+         github.ref == 'refs/heads/main')
+      )
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    outputs:
+      collect: ${{ steps.plan.outputs.collect }}
+      authority: ${{ steps.plan.outputs.authority }}
+      candidate_revision: ${{ steps.plan.outputs.candidate_revision }}
+      source_branch: ${{ steps.plan.outputs.source_branch }}
+      ci_run_id: ${{ steps.plan.outputs.ci_run_id }}
+      ci_run_attempt: ${{ steps.plan.outputs.ci_run_attempt }}
+      claim_seq: ${{ steps.plan.outputs.claim_seq }}
+      queue_state: ${{ steps.plan.outputs.queue_state }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Admit durable queue entry, enforce single-active-cohort slot and pin validation plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          CONTROLLER_REF: ${{ github.ref }}
+          CONTROLLER_SHA: ${{ github.workflow_sha }}
+          WORKFLOW_RUN_REVISION: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_RUN_CI_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          DISPATCH_MODE: ${{ inputs.mode || 'diagnostic-manual' }}
+          TARGET_REF: ${{ inputs.target_ref }}
+          INPUT_REVISION: ${{ inputs.revision }}
+          DEFAULT_SHA: ${{ github.sha }}
+        run: |
+          $planArgs = @{
+            Stage = 'Plan'
+            TriggerEvent = $env:EVENT_NAME
+            ControllerRef = $env:CONTROLLER_REF
+            ControllerRevision = $env:CONTROLLER_SHA
+            ValidationRunId = [long]$env:GITHUB_RUN_ID
+            ValidationRunAttempt = [int]$env:GITHUB_RUN_ATTEMPT
+            WorkingDirectory = '.ci-results\main-validation-plan'
+            ApprovedPolicyVersion = 'ci-timing-v5'
+            UseQueue = $true
+            DispatchNext = $true
+          }
+          if ($env:EVENT_NAME -ceq 'workflow_run') {
+            $planArgs.Authority = 'trusted-main-push'
+            $planArgs.Revision = $env:WORKFLOW_RUN_REVISION
+            $planArgs.CiRunId = [long]$env:WORKFLOW_RUN_CI_ID
+            $planArgs.CiRunAttempt = [int]$env:WORKFLOW_RUN_CI_ATTEMPT
+            $planArgs.PublishPlan = $true
+            $planArgs.InitializeBootstrap = $true
+          } elseif ($env:EVENT_NAME -ceq 'schedule') {
+            $planArgs.Authority = 'diagnostic-nightly'
+          } else {
+            $planArgs.DispatchMode = $env:DISPATCH_MODE
+            if ($env:DISPATCH_MODE -ceq 'queue-drain') {
+              $planArgs.PublishPlan = $true
+              $planArgs.InitializeBootstrap = $true
+            } elseif ($env:DISPATCH_MODE -ceq 'diagnostic-manual') {
+              $planArgs.Authority = 'diagnostic-manual'
+              if ($env:TARGET_REF) { $planArgs.TargetRef = $env:TARGET_REF }
+              if ($env:INPUT_REVISION) { $planArgs.Revision = $env:INPUT_REVISION }
+              elseif (!$env:TARGET_REF -and $env:DEFAULT_SHA) { $planArgs.Revision = $env:DEFAULT_SHA }
+            }
+          }
+          .\eng\Invoke-MainValidation.ps1 @planArgs
+          $plan = Get-Content .ci-results\main-validation-plan\plan.json -Raw | ConvertFrom-Json
+          "collect=$($plan.collect.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "authority=$($plan.authority)" >> $env:GITHUB_OUTPUT
+          "candidate_revision=$($plan.candidateRevision)" >> $env:GITHUB_OUTPUT
+          "source_branch=$($plan.sourceBranch)" >> $env:GITHUB_OUTPUT
+          "ci_run_id=$($plan.ciRunId)" >> $env:GITHUB_OUTPUT
+          "ci_run_attempt=$($plan.ciRunAttempt)" >> $env:GITHUB_OUTPUT
+          "claim_seq=$(if ($null -ne $plan.claimSeq) { $plan.claimSeq } else { '' })" >> $env:GITHUB_OUTPUT
+          "queue_state=$($plan.queueState)" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: main-validation-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            .ci-results/main-validation-plan/*.json
+            .ci-results/main-validation-plan/*.md
+
+  higher-tier-graph:
+    name: Higher-tier graph correctness
+    needs: plan
+    if: ${{ needs.plan.outputs.collect == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 13
+    permissions:
+      contents: read
+    steps:
+      - name: Start shared execution budget before setup
+        run: '"SCALE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.candidate_revision }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Run moved 10,001-Person reporting-chain test once outside cohort samples
+        env:
+          REVISION: ${{ needs.plan.outputs.candidate_revision }}
+        run: .\eng\Run-HigherTierGraph.ps1 -ExpectedRevision $env:REVISION -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT -ResultsDirectory .ci-results\higher-tier-graph
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: higher-tier-graph-${{ needs.plan.outputs.candidate_revision }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            .ci-results/higher-tier-graph/**/*.json
+            .ci-results/higher-tier-graph/**/*.log
+            .ci-results/higher-tier-graph/**/*.trx
+            !.ci-results/higher-tier-graph/**/build/**
+
+  rich-sample-1:
+    needs: [plan, higher-tier-graph]
+    if: ${{ needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/rich-cohort-sample.yml
+    with:
+      revision: ${{ needs.plan.outputs.candidate_revision }}
+      sample: 1
+
+  rich-sample-2:
+    needs: [plan, higher-tier-graph, rich-sample-1]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/rich-cohort-sample.yml
+    with:
+      revision: ${{ needs.plan.outputs.candidate_revision }}
+      sample: 2
+
+  rich-sample-3:
+    needs: [plan, higher-tier-graph, rich-sample-2]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/rich-cohort-sample.yml
+    with:
+      revision: ${{ needs.plan.outputs.candidate_revision }}
+      sample: 3
+
+  decision:
+    needs: [plan, higher-tier-graph, rich-sample-1, rich-sample-2, rich-sample-3]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      extend: ${{ steps.decision.outputs.extend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Preserve three-sample comparison before requesting samples four and five
+        id: decision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHORITY: ${{ needs.plan.outputs.authority }}
+          REVISION: ${{ needs.plan.outputs.candidate_revision }}
+          SOURCE_BRANCH: ${{ needs.plan.outputs.source_branch }}
+          CI_RUN_ID: ${{ needs.plan.outputs.ci_run_id }}
+          CI_RUN_ATTEMPT: ${{ needs.plan.outputs.ci_run_attempt }}
+          CLAIM_SEQ: ${{ needs.plan.outputs.claim_seq }}
+        run: |
+          $decArgs = @{
+            Stage = 'Decision'
+            Authority = $env:AUTHORITY
+            Revision = $env:REVISION
+            SourceBranch = $env:SOURCE_BRANCH
+            ValidationRunId = [long]$env:GITHUB_RUN_ID
+            ValidationRunAttempt = [int]$env:GITHUB_RUN_ATTEMPT
+            WorkingDirectory = '.ci-results\main-validation-decision'
+            ApprovedPolicyVersion = 'ci-timing-v5'
+          }
+          if ($env:AUTHORITY -ceq 'trusted-main-push') {
+            $decArgs.CiRunId = [long]$env:CI_RUN_ID
+            $decArgs.CiRunAttempt = [int]$env:CI_RUN_ATTEMPT
+            $decArgs.PublishDecision = $true
+          }
+          if ($env:CLAIM_SEQ) { $decArgs.ClaimSeq = [int]$env:CLAIM_SEQ }
+          .\eng\Invoke-MainValidation.ps1 @decArgs
+          $decision = Get-Content .ci-results\main-validation-decision\record.json -Raw | ConvertFrom-Json
+          "extend=$((($decision.extraSamples -join ',') -ceq '4,5').ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: main-validation-decision-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            .ci-results/main-validation-decision/record.json
+            .ci-results/main-validation-decision/summary.md
+
+  rich-sample-4:
+    needs: [plan, higher-tier-graph, decision]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' && needs.decision.result == 'success' && needs.decision.outputs.extend == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/rich-cohort-sample.yml
+    with:
+      revision: ${{ needs.plan.outputs.candidate_revision }}
+      sample: 4
+
+  rich-sample-5:
+    needs: [plan, higher-tier-graph, decision, rich-sample-4]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' && needs.decision.result == 'success' && needs.decision.outputs.extend == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/rich-cohort-sample.yml
+    with:
+      revision: ${{ needs.plan.outputs.candidate_revision }}
+      sample: 5
+
+  qualify:
+    name: Main validation qualification
+    needs: [plan, higher-tier-graph, rich-sample-1, rich-sample-2, rich-sample-3, decision, rich-sample-4, rich-sample-5]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Evaluate complete higher-tier validation and emit durable qualification or diagnostic record
+        id: qualify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHORITY: ${{ needs.plan.outputs.authority }}
+          REVISION: ${{ needs.plan.outputs.candidate_revision }}
+          SOURCE_BRANCH: ${{ needs.plan.outputs.source_branch }}
+          CI_RUN_ID: ${{ needs.plan.outputs.ci_run_id }}
+          CI_RUN_ATTEMPT: ${{ needs.plan.outputs.ci_run_attempt }}
+          CLAIM_SEQ: ${{ needs.plan.outputs.claim_seq }}
+        run: |
+          $qualArgs = @{
+            Stage = 'Qualify'
+            Authority = $env:AUTHORITY
+            Revision = $env:REVISION
+            SourceBranch = $env:SOURCE_BRANCH
+            ValidationRunId = [long]$env:GITHUB_RUN_ID
+            ValidationRunAttempt = [int]$env:GITHUB_RUN_ATTEMPT
+            WorkingDirectory = '.ci-results\main-validation-qualification'
+            ApprovedPolicyVersion = 'ci-timing-v5'
+          }
+          if ($env:AUTHORITY -ceq 'trusted-main-push') {
+            $qualArgs.CiRunId = [long]$env:CI_RUN_ID
+            $qualArgs.CiRunAttempt = [int]$env:CI_RUN_ATTEMPT
+            $qualArgs.Publish = $true
+          }
+          if ($env:CLAIM_SEQ) { $qualArgs.ClaimSeq = [int]$env:CLAIM_SEQ }
+          .\eng\Invoke-MainValidation.ps1 @qualArgs
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: main-validation-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            .ci-results/main-validation-qualification/*.json
+            .ci-results/main-validation-qualification/*.md
+            .ci-results/main-validation-qualification/cohort/record.json
+            .ci-results/main-validation-qualification/cohort/summary.md
+      - name: Release durable cohort slot and dispatch next queued candidate
+        if: ${{ always() && needs.plan.outputs.claim_seq != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAIM_SEQ: ${{ needs.plan.outputs.claim_seq }}
+          QUALIFY_OUTCOME: ${{ steps.qualify.outcome }}
+          CONTROLLER_SHA: ${{ github.workflow_sha }}
+        run: |
+          .\eng\Invoke-MainValidation.ps1 -Stage Release -ClaimSeq ([int]$env:CLAIM_SEQ) -QualifyStepOutcome $env:QUALIFY_OUTCOME -ControllerRevision $env:CONTROLLER_SHA -ValidationRunId ([long]$env:GITHUB_RUN_ID) -ValidationRunAttempt ([int]$env:GITHUB_RUN_ATTEMPT) -WorkingDirectory .ci-results\main-validation-release -DispatchNext
+
+  # Prefer dispatching diagnostic-manual via `--ref main -f mode=diagnostic-manual -f target_ref=<branch>`
+  # so the trusted main coordinator enforces atomic CAS queue admission on ci-health-data while keeping
+  # candidate worker jobs strictly read-only (`contents: read`). Direct non-main branch dispatches stay
+  # strictly read-only and serialized on the shared job-level `org-explorer-diagnostic-bridge` group.
+  diagnostic:
+    name: Diagnostic validation
+    if: >-
+      github.repository == 'geevensingh/org-explorer' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref != 'refs/heads/main'
+    concurrency:
+      group: org-explorer-diagnostic-bridge
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/main-validation-diagnostic.yml
+    with:
+      mode: ${{ inputs.mode || 'diagnostic-manual' }}
+      target_ref: ${{ inputs.target_ref }}
+      revision: ${{ inputs.revision }}

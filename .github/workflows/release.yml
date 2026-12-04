@@ -2,11 +2,14 @@ name: Product release
 
 on:
   workflow_run:
-    workflows: [Continuous integration]
+    workflows: [Main validation]
     types: [completed]
     branches: [main]
   schedule:
-    - cron: '17 9 * * *'
+    # Periodic 2-hourly pending-qualification sweep and metadata-renewal check on main
+    # (includes 09:17 UTC without duplicate cron triggers; publishes queued main-push drains
+    # and recovers any missed/evicted renewal while staying serialized inside org-explorer-production-release).
+    - cron: '17 1,3,5,7,9,11,13,15,17,19,21,23 * * *'
 
 permissions:
   contents: read
@@ -19,45 +22,48 @@ concurrency:
 jobs:
   plan:
     if: >-
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.repository == 'geevensingh/org-explorer' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_branch == 'main'
+      github.repository == 'geevensingh/org-explorer' && (
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.event == 'workflow_run' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_branch == 'main') ||
+        (github.event_name == 'schedule' &&
+         github.ref == 'refs/heads/main')
+      )
     runs-on: windows-latest
     timeout-minutes: 5
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
       version: ${{ steps.plan.outputs.version }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      ci-run-id: ${{ steps.plan.outputs.ci-run-id }}
+      ci-run-attempt: ${{ steps.plan.outputs.ci-run-attempt }}
+      validation-run-id: ${{ steps.plan.outputs.validation-run-id }}
+      validation-run-attempt: ${{ steps.plan.outputs.validation-run-attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Plan against the last successful publication
+      - name: Authenticate upstream Main validation qualification and plan against the last successful publication
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE: ${{ github.event.workflow_run.head_sha }}
-          CI_RUN_ID: ${{ github.event.workflow_run.id }}
-        run: .\eng\Invoke-Release.ps1 -Mode Plan -Candidate $env:CANDIDATE -CiRunId $env:CI_RUN_ID
-
-  scale:
-    needs: plan
-    if: ${{ needs.plan.outputs.publish == 'true' }}
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/scale-verification.yml
-    with:
-      revision: ${{ github.event.workflow_run.head_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          VALIDATION_RUN_ID: ${{ github.event.workflow_run.id }}
+          VALIDATION_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          if ($env:EVENT_NAME -ceq 'workflow_run') {
+            .\eng\Invoke-Release.ps1 -Mode Plan -ValidationRunId ([long]$env:VALIDATION_RUN_ID) -ValidationRunAttempt ([int]$env:VALIDATION_RUN_ATTEMPT)
+          } else {
+            .\eng\Invoke-Release.ps1 -Mode Plan
+          }
 
   publish:
-    needs: [plan, scale]
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' && needs.scale.result == 'success' }}
+    needs: [plan]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
@@ -66,68 +72,62 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          path: controller
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.candidate }}
           fetch-depth: 0
           persist-credentials: false
+          path: candidate
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
           cache: true
-          cache-dependency-path: '**/packages.lock.json'
-      - uses: actions/download-artifact@v4
-        with:
-          name: non-ui-performance-${{ github.event.workflow_run.head_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .artifacts/release-gates/performance
-      - uses: actions/download-artifact@v4
-        with:
-          name: ui-scale-${{ github.event.workflow_run.head_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .artifacts/release-gates/ui-scale
-      - name: Validate owner signer, package, sign, verify and publish complete draft
+          cache-dependency-path: 'candidate/**/packages.lock.json'
+      - name: Re-authenticate upstream qualification, validate owner signer, package, sign, verify and publish complete draft
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE: ${{ github.event.workflow_run.head_sha }}
-          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+          VALIDATION_RUN_ID: ${{ needs.plan.outputs.validation-run-id }}
+          VALIDATION_RUN_ATTEMPT: ${{ needs.plan.outputs.validation-run-attempt }}
           EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
           ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8: ${{ secrets.ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 }}
           ORG_EXPLORER_UPDATE_KEY_ID: ${{ vars.ORG_EXPLORER_UPDATE_KEY_ID }}
-        run: .\eng\Invoke-Release.ps1 -Mode Publish -Candidate $env:CANDIDATE -CiRunId $env:CI_RUN_ID -ExpectedVersion $env:EXPECTED_VERSION
+        run: .\controller\eng\Invoke-Release.ps1 -Mode Publish -CandidateRoot candidate -Candidate $env:CANDIDATE -ValidationRunId ([long]$env:VALIDATION_RUN_ID) -ValidationRunAttempt ([int]$env:VALIDATION_RUN_ATTEMPT) -ExpectedVersion $env:EXPECTED_VERSION
 
   renewal-plan:
-    if: ${{ github.event_name == 'schedule' && github.repository == 'geevensingh/org-explorer' && github.ref == 'refs/heads/main' }}
+    needs: [plan, publish]
+    if: >-
+      always() &&
+      github.event_name == 'schedule' &&
+      github.repository == 'geevensingh/org-explorer' &&
+      github.ref == 'refs/heads/main' &&
+      needs.publish.result != 'success'
     runs-on: windows-latest
     timeout-minutes: 5
     outputs:
       renew: ${{ steps.plan.outputs.renew }}
       product-revision: ${{ steps.plan.outputs.product-revision }}
       previous-publication: ${{ steps.plan.outputs.previous-publication }}
+      qualification-source: ${{ steps.plan.outputs.qualification-source }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Authenticate original app and evaluate signed metadata expiry
+      - name: Authenticate original app, durable qualification and evaluate signed metadata expiry
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           CONTROLLER_REVISION: ${{ github.sha }}
         run: .\eng\Invoke-MetadataRenewal.ps1 -Mode Plan -ControllerRevision $env:CONTROLLER_REVISION
 
-  renewal-scale:
-    needs: renewal-plan
-    if: ${{ needs.renewal-plan.outputs.renew == 'true' }}
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/scale-verification.yml
-    with:
-      revision: ${{ needs.renewal-plan.outputs.product-revision }}
-
   renew-metadata:
-    needs: [renewal-plan, renewal-scale]
-    if: ${{ always() && needs.renewal-plan.result == 'success' && needs.renewal-plan.outputs.renew == 'true' && needs.renewal-scale.result == 'success' }}
+    needs: [renewal-plan]
+    if: ${{ always() && needs.renewal-plan.result == 'success' && needs.renewal-plan.outputs.renew == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
@@ -142,15 +142,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - uses: actions/download-artifact@v4
-        with:
-          name: non-ui-performance-${{ needs.renewal-plan.outputs.product-revision }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .artifacts/release-gates/performance
-      - uses: actions/download-artifact@v4
-        with:
-          name: ui-scale-${{ needs.renewal-plan.outputs.product-revision }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .artifacts/release-gates/ui-scale
-      - name: Revalidate original bytes and trust, sign bounded metadata and promote immutable renewal
+      - name: Revalidate original bytes, trust and durable qualification, sign bounded metadata and promote immutable renewal
         env:
           GH_TOKEN: ${{ github.token }}
           CONTROLLER_REVISION: ${{ github.sha }}

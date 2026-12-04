@@ -1,8 +1,19 @@
 # Safe failed-job-only CI retries
 
-**Status:** Owner-approved design, not implemented.
+**Status:** Implemented (`ci-retry-v1`, extended by `ci-two-tier-v2` under [#192](https://github.com/geevensingh/org-explorer/issues/192) and [the two-tier CI and main validation plan](ci-verification-tiers-plan.md)).
 **Approved:** 2026-11-30.
 **Verified source baseline:** `af1f5c7d366efa6bd8338aebaec51b122bd8a722`.
+
+> **Policy supersession note (#192):** All lower-tier failed-job-only CI retry, receipt,
+> exact-source, effective-result, coverage, and non-cohort-reuse rules in this design remain
+> active unchanged under `ci-two-tier-v2`. Only the earlier release-own-run fresh-scale
+> clause below is intentionally superseded by [the two-tier CI and main validation plan](ci-verification-tiers-plan.md):
+> Product Release and scheduled metadata-only renewal now consume durable authenticated
+> upstream `Main validation` `main-qualification` proof on `ci-health-data`, while manual
+> diagnostic rehearsal (`release-verification.yml`) consumes a matching non-publishing
+> `diagnostic-validation` artifact (no more than seven days old) from a diagnostic
+> `Main validation` run rather than running scale suites inside release. See [Release and manual verification](testing/release-and-manual.md#active-pre-publication-integration)
+> and [Product releases](releasing.md).
 
 ## Problem and evidence
 
@@ -141,19 +152,30 @@ or dispatch test reruns automatically.
 ## Release and observation semantics
 
 A successful retry-composed trusted `main` CI run retains normal eligibility
-for the existing product-release pipeline. Preserve exact-candidate,
-repository, push/main, completed-success and current-main trust checks.
-PR, manual and fork runs do not gain production authority.
+for authoritative `Main validation` (`ci-two-tier-v2`) and downstream Product Release.
+Preserve exact-candidate, repository, push/main, completed-success and mainline-ancestry
+trust checks. PR, manual and fork runs do not gain production authority.
 
-Fresh scale verification, signing and publication requirements remain
-unchanged. Confirm existing release consumers accept effective successful job
-results with mixed execution origins; change a consumer only where necessary
-to preserve this contract, not to broaden release permissions.
+**Superseded clause (#192):** The original requirement in this section that Product Release
+execute fresh scale verification inside its own run/attempt is intentionally superseded by
+[the two-tier CI and main validation plan](ci-verification-tiers-plan.md). Under #192,
+unified `Main validation` authenticates the effective lower-tier CI acceptance (including
+valid retry-composed workers), executes the moved 10,001-Person graph test once plus the
+fresh 3-5-sample performance and rich UI cohort, and persists durable `main-qualification`
+proof on `ci-health-data`; Product Release and scheduled metadata-only renewal consume
+that durable `main-qualification` proof, while manual diagnostic rehearsal
+(`release-verification.yml`) consumes a matching non-publishing `diagnostic-validation`
+artifact (no more than seven days old) from a diagnostic `Main validation` run, and none
+of them run scale suites themselves. Exact-source
+verification, current effective-result validation, required coverage, signing/trust, and
+anti-rollback safeguards remain unchanged.
 
 CI acceptance and timing evidence are separate. A reused execution keeps
 its original duration, outcome, artifact identity and observation identity.
 It is not a new performance sample, and a retry-composed CI pass is not a
-new complete same-attempt timing cohort.
+new complete same-attempt timing cohort. `Main validation` never treats reused lower-tier
+workers as cohort samples and always records genuine fresh run/attempt/handoff identities
+for every cohort sample.
 
 Directly affected observers must distinguish reuse from actual execution,
 refer back to original observations and avoid duplicate measurement inputs.

@@ -8,7 +8,7 @@ $root = Split-Path $PSScriptRoot -Parent
 $evidence = [IO.Path]::GetFullPath($EvidenceDirectory, $root)
 $contextPath = Join-Path $evidence 'context.json'
 $completionSteps = @(
-    foreach ($workflow in @('scale-verification.yml', 'rich-cohort-sample.yml', 'non-ui-cohort-execution.yml')) {
+    foreach ($workflow in @('scale-verification.yml', 'rich-cohort-sample.yml')) {
         $text = Get-Content -LiteralPath (Join-Path $root ".github\workflows\$workflow") -Raw
         foreach ($step in ($text -split '(?m)^      - ')) {
             if ($step -cmatch 'Invoke-ScaleWorker\.ps1 -Stage Complete') {
@@ -20,7 +20,7 @@ $completionSteps = @(
         }
     }
 )
-if ($completionSteps.Count -ne 7) { throw 'The complete supervised worker workflow selection changed.' }
+if ($completionSteps.Count -ne 4) { throw 'The complete supervised worker workflow selection changed.' }
 
 if ($Stage -ceq 'Start') {
     if (Test-Path -LiteralPath $contextPath) { throw 'A step-lifetime test cannot reuse another invocation.' }

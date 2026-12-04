@@ -70,8 +70,8 @@ remain available for an explicitly isolated desktop; explicit scale is unchanged
 Each worker uploads `scenarios.json`, `execution.json`, timing, logs and captures
 in an artifact named `desktop-<partition>-attempt-<runAttempt>` or
 `high-resolution-<partition>-attempt-<runAttempt>`.
-For source-qualified `ci-retry-v1` candidates, `CI` validates both complete pairs
-against the exact candidate/run and each worker's actual producer attempt.
+For source-qualified `ci-two-tier-v2` (and retained `ci-retry-v1`) candidates, `CI` validates
+both complete pairs against the exact candidate/run and each worker's actual producer attempt.
 Failed-job-only, individual-worker, successive partial and gate-only retries can
 reuse successful workers in the same run without new uploads. Current dependency
 and effective job outcomes must all succeed; a newer failed, cancelled, skipped,
@@ -82,13 +82,23 @@ Older workflow sources retain their original same-attempt pair requirement.
 This changes execution capacity, not application performance targets or the
 unidentified cause of longer UI observation calls.
 
+Under `ci-two-tier-v2`, lower-tier core excludes **only** the single 10,001-Person
+long-reporting-chain no-import-cap test (`Category!=HigherTierGraph`, selection ID
+`lower-tier-core-v1`), moving that test intact into unified higher-tier `Main validation`
+(`Category=HigherTierGraph`, selection ID `higher-tier-graph-v1`). Every other core,
+graph/import, smaller real-file timing, durability, responsiveness, filesystem
+(`Category!=Performance`), ordinary desktop smoke, high-resolution desktop smoke, and
+22-companion contract check remains merge-required in lower-tier CI.
+
 ### Retry receipts and selection reports
 
 The workflow and non-UI contracts call the same `Invoke-CiGate` interface in
-`eng/CiGate.ps1`. The gate authenticates `eng/ci-acceptance-policy.json` and native
+`eng/CiGate.ps1`. The gate authenticates `eng/ci-acceptance-policy.json` and lane
 timing policies from the exact candidate's Git objects, not artifact claims.
-The acceptance marker contains only `{"version":"ci-retry-v1"}`. Missing/unknown
-source provenance cannot opt into this contract or regrade historical attempts.
+Current sources declare `{"version":"ci-two-tier-v2"}` (while historical sources carrying
+`{"version":"ci-retry-v1"}` keep schema-1 receipt/selection semantics). Missing/unknown
+source provenance cannot opt into either contract, regrade historical attempts, or relabel
+a `ci-retry-v1` receipt as valid `ci-two-tier-v2` evidence.
 Core/filesystem still use successful job outcomes for correctness; their receipts
 do not add raw-result acceptance gates. Native evidence uses the existing complete
 scenario, companion-command and source-bound deadline validators.
@@ -102,9 +112,11 @@ receipt. The independent early origin must match it: a new execution with a miss
 or invalid new receipt cannot inherit its older usable contribution. Native uploads
 fail on missing files and require a nonempty exact artifact ID.
 
-Receipt schema 1 has `contractVersion=ci-retry-v1`, `worker`, `repository`,
-`revision`, `runId`, `producerAttempt`, `artifactId` and `artifactName`, in addition
-to `schemaVersion`. Run IDs, attempts and supplied artifact IDs are canonical
+Receipt schemas 1 (`contractVersion=ci-retry-v1`) and 2 (`contractVersion=ci-two-tier-v2`)
+share the exact fields `schemaVersion`, `contractVersion`, `worker`, `repository`,
+`revision`, `runId`, `producerAttempt`, `artifactId` and `artifactName`. Schema 2
+adds required `tier` (`lower-tier-ci`) and `selection` (the worker's exact lower-tier
+selector), and the gate rejects receipts with missing or extra keys for their schema. Run IDs, attempts and supplied artifact IDs are canonical
 positive decimal strings. Core/filesystem artifact fields may be null or empty;
 only native evidence adds an exact-artifact acceptance requirement. The six
 worker names are `core`, `filesystem`, `desktop-people`, `desktop-workspace`,
@@ -118,13 +130,15 @@ must not be confused.
 
 Every invocation retains `.ci-results/ci-selection/selection.json` and `summary.md`
 as `ci-selection-attempt-<consumingAttempt>` for 30 days, including on refusal.
-Selection schema 1 binds `contractVersion`, `repository`, `revision`,
-`runHeadRevision`, `runId` and `consumingAttempt`; it reports `accepted`,
-`hasReusedWorkers`, authenticated `sourcePolicies`, `errors` and six `workers`.
-Each row retains worker/lane/partition, `dependencyResult`, `effectiveStatus`, `effectiveResult`,
-`effectiveJobId`, early `originAttempt`, validated `producerAttempt`, `execution`
-(`new` or `reused` relative to the gate), original artifact ID/name,
-`originAuthenticated`, `accepted` and rejection `reason`. Origin authentication
+Selection schema 2 binds `contractVersion=ci-two-tier-v2`, `tier=lower-tier-ci`,
+`repository`, `revision`, `runHeadRevision`, `runId` and `consumingAttempt`; it reports
+`accepted`, `hasReusedWorkers`, authenticated `sourcePolicies` (`acceptance`, `core`,
+`desktop`, `highResolution`), disjoint `selections` (`core`, `coreSelectionId`, `filesystem`,
+both native pairs, `higherTierGraphExcluded`, `higherTierGraphSelectionId`), `errors` and
+six `workers`. Each row retains worker/lane/partition, `selection`, `dependencyResult`,
+`effectiveStatus`, `effectiveResult`, `effectiveJobId`, early `originAttempt`, validated
+`producerAttempt`, `execution` (`new` or `reused` relative to the gate), original artifact
+ID/name, `originAuthenticated`, `accepted` and rejection `reason`. Origin authentication
 is separate from acceptance: a failed matrix family still blocks `CI`, but its
 successful sibling can retain authenticated reuse. A failed new worker's
 current-attempt early origin authenticates execution even though it cannot
@@ -135,12 +149,13 @@ original execution or timing-sample identity.
 Evidence refusals identify the worker and expected origin. Rerun that worker
 and dependent `CI`, or all jobs; a gate-only retry helps a transient gate/API
 failure only when valid producer evidence exists. No automatic retry is added.
-A selection record cannot override the final job outcome or authorize release.
-Normal trusted-main release checks remain unchanged. Reuse is not a new timing
-sample or a fresh same-attempt cohort. Older candidates without the authenticated
-marker still need their complete same-attempt native pairs: rerun all required
-workers and `CI` for those sources, rather than expecting new receipts to appear
-on an old workflow revision.
+A selection record cannot override the final job outcome or authorize release directly:
+production publication requires authoritative `Main validation` qualification, which
+authenticates the exact `ci-two-tier-v2` lower-tier acceptance record before executing the
+higher-tier graph test and fresh cohort samples. Reused lower-tier workers are never timing
+samples or cohort samples. Older candidates without the authenticated marker still need
+their complete same-attempt native pairs: rerun all required workers and `CI` for those
+sources, rather than expecting new receipts to appear on an old workflow revision.
 
 The independent lane-health controller reads the exact consuming selection
 artifact by ID and authenticates its source marker, repository/run/head and
@@ -193,12 +208,14 @@ GitHub's actual preserved matrix outputs or grant hosted execution permission.
 ## Local contract checks
 
 Each runner isolates build artifacts. They may run in independent processes.
-After the complete unfiltered compiled core selection, `eng\CoreContracts.ps1`
-runs its22 mandatory companions exactly once, including the newly added Testing
-documentation contract. All previous21 companions remain. The ordered manifest
-uses at most four separate no-profile PowerShell processes, capped by actual
-resolved CPUs on the same worker. Draft-discard retains its named `-Assembly`
-argument; the default icon check remains invisible/read-only.
+After the lower-tier compiled core selection (`Category!=HigherTierGraph`, excluding only
+the single moved 10,001-Person reporting-chain test), `eng\CoreContracts.ps1`
+runs its 22 mandatory companions exactly once, including the Testing documentation
+contract, two-tier acceptance checks, and `MainValidation` / `MainValidationQueue` core
+smoke via `Performance.Tests.ps1`. The ordered manifest uses at most four separate
+no-profile PowerShell processes, capped by actual resolved CPUs on the same worker.
+Draft-discard retains its named `-Assembly` argument; the default icon check remains
+invisible/read-only.
 
 Each child is assigned its own Windows job before script admission. Owned
 descendants are terminated at the unchanged deadline even after a parent exits;
@@ -249,7 +266,10 @@ rebuilding/rerunning unrelated suites. Contract checks without launching WPF:
 .\tests\ImplementationBaseline.Tests.ps1
 .\tests\TestingDocumentation.Tests.ps1
 .\tests\DraftDiscard.Tests.ps1
+.\tests\HigherTierGraph.Tests.ps1
 .\tests\Performance.Tests.ps1
+.\tests\MainValidation.Tests.ps1
+.\tests\MainValidationQueue.Tests.ps1
 .\tests\DesktopResults.Tests.ps1
 .\tests\UiScale.Tests.ps1
 dotnet test tests\OrgExplorer.Core.Tests --filter 'FullyQualifiedName~DesktopScenario|FullyQualifiedName~NavigationRejectionTests|FullyQualifiedName~ControlReadinessTests|FullyQualifiedName~UninstallProcessTests'

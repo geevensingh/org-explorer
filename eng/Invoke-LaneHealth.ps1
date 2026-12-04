@@ -188,7 +188,8 @@ foreach ($descriptor in $descriptors) {
     }
     if ($download.retryWorker) {
         $record.executionOrigin = @{
-            contractVersion = 'ci-retry-v1'; state = if ($download.origin) { 'new' } else { 'unverified' }
+            contractVersion = if ($selection.contractVersion) { $selection.contractVersion } else { 'unverified' }
+            state = if ($download.origin) { 'new' } else { 'unverified' }
             producerAttempt = if ($download.origin) { $download.origin.producerAttempt } else { $null }
             selectionArtifactId = $selection.artifactId
         }
@@ -224,15 +225,21 @@ foreach ($descriptor in $descriptors) {
     $records += $record
 }
 ConvertTo-Json -InputObject @($records) -Depth 30 | Set-Content (Join-Path $WorkingDirectory 'records.json')
+$noOpScheduledReleaseSweep = Test-NoOpScheduledReleaseSweep $run $jobs
 $publication = 'read-only observation'
 $errorRecord = $null
-if ($historyError) { $publication = 'FAILED: history read'; $errorRecord = $historyError }
+if ($noOpScheduledReleaseSweep) {
+    $publication = 'skipped (no-op scheduled release.yml sweep; zero durable ci-health-data records written)'
+} elseif ($historyError) { $publication = 'FAILED: history read'; $errorRecord = $historyError }
 elseif ($Publish -or $PublishObservations) {
     try {
         $publication = Publish-HealthRecords $history $records
     } catch { $errorRecord = $_; $publication = "FAILED: $($_.Exception.Message)" }
 }
 $summary = Format-LaneHealth $records $publication
+if ($noOpScheduledReleaseSweep) {
+    $summary += "`n`nNo-op scheduled release.yml sweep note: ``plan`` / ``renewal-plan`` succeeded with ``publish`` and ``renew-metadata`` skipped, so durable ``ci-health-data`` publication was intentionally skipped."
+}
 if ($TimingPolicyPreview) {
     foreach ($record in $records) {
         if ($record.Contains('policyPreview')) { $summary += Format-TimingPolicyPreview $record.policyPreview }

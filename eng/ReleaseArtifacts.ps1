@@ -20,13 +20,138 @@ function Get-ReleaseInventory([string]$Directory) {
     })
 }
 
-function New-ReleaseProvenance($Plan, [string]$ReleaseDirectory, [long]$CiRunId, [long]$VerificationRunId) {
-    if ($CiRunId -le 0 -or $VerificationRunId -le 0) { throw 'Both trusted CI and fresh verification execution IDs are required.' }
-    $provenance = [ordered]@{
-        schemaVersion = 1; sourceSha = $Plan.sourceSha; version = $Plan.version; tag = $Plan.tag
-        lastSourceSha = $Plan.lastSourceSha; lastTag = $Plan.lastTag; ciRunId = $CiRunId; verificationRunId = $VerificationRunId
-        createdAt = [DateTimeOffset]::UtcNow.ToString('O'); artifacts = @(Get-ReleaseInventory $ReleaseDirectory)
-    } | ConvertTo-Json -Depth 8
+function Assert-ReleaseMainQualificationProvenanceFields {
+    param(
+        [Parameter(Mandatory)]$Record,
+        [string]$ExpectedSourceSha = '',
+        [long]$ExpectedValidationRunId = 0,
+        [long]$ExpectedCiRunId = 0,
+        [string]$ErrorMessage = 'Main validation qualification provenance is invalid or tampered.'
+    )
+    $hasProp = {
+        param([string]$Name)
+        if ($Record -is [Collections.IDictionary]) { return $Record.Contains($Name) }
+        return ($Record.PSObject.Properties.Name -ccontains $Name)
+    }
+    $requiredProps = @(
+        'source', 'qualificationVersion', 'recordType', 'authority', 'workflowPath',
+        'validationRunId', 'validationRunAttempt', 'ciRunId', 'ciRunAttempt',
+        'ciContractVersion', 'ciHasReusedWorkers', 'higherTierGraphSelectionId', 'higherTierGraphJobId',
+        'cohortId', 'cohortSampleCount', 'cohortExtended', 'cohortTimingHealth', 'cohortComparisonState',
+        'cohortRecordPath', 'cohortRecordCommit', 'cohortRecordSha256',
+        'durableHistoryBranch', 'qualificationPath', 'qualificationCommit', 'qualificationPayloadSha256'
+    )
+    foreach ($prop in $requiredProps) {
+        if (!(& $hasProp $prop)) { throw $ErrorMessage }
+    }
+    if ($Record.source -cne 'main-validation' -or
+        $Record.qualificationVersion -cne 'main-qualification-v1' -or
+        $Record.recordType -cne 'main-qualification' -or
+        $Record.authority -cne 'trusted-main-push' -or
+        $Record.workflowPath -cne '.github/workflows/main-validation.yml' -or
+        [long]$Record.validationRunId -le 0 -or
+        ($ExpectedValidationRunId -gt 0 -and [long]$Record.validationRunId -ne $ExpectedValidationRunId) -or
+        [int]$Record.validationRunAttempt -lt 1 -or
+        [long]$Record.ciRunId -le 0 -or
+        ($ExpectedCiRunId -gt 0 -and [long]$Record.ciRunId -ne $ExpectedCiRunId) -or
+        [int]$Record.ciRunAttempt -lt 1 -or
+        $Record.ciContractVersion -cne 'ci-two-tier-v2' -or
+        $Record.ciHasReusedWorkers -isnot [bool] -or
+        $Record.higherTierGraphSelectionId -cne 'higher-tier-graph-v1' -or
+        [long]$Record.higherTierGraphJobId -le 0 -or
+        [string]::IsNullOrWhiteSpace([string]$Record.cohortId) -or
+        ([int]$Record.cohortSampleCount -notin @(3, 5)) -or
+        $Record.cohortExtended -isnot [bool] -or ([bool]$Record.cohortExtended -ne ([int]$Record.cohortSampleCount -eq 5)) -or
+        $Record.cohortTimingHealth -cnotin @('green', 'yellow', 'unbaselined', 'inconclusive') -or
+        $Record.cohortComparisonState -cnotin @('compared-green', 'compared-yellow', 'unbaselined', 'inconclusive') -or
+        [string]::IsNullOrWhiteSpace([string]$Record.cohortRecordPath) -or
+        $Record.cohortRecordCommit -cnotmatch '^[0-9a-f]{40}\z' -or
+        $Record.cohortRecordSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
+        $Record.durableHistoryBranch -cne 'ci-health-data' -or
+        [string]::IsNullOrWhiteSpace([string]$Record.qualificationPath) -or
+        $Record.qualificationCommit -cnotmatch '^[0-9a-f]{40}\z' -or
+        $Record.qualificationPayloadSha256 -cnotmatch '^[0-9a-f]{64}\z') {
+        throw $ErrorMessage
+    }
+    if ($ExpectedSourceSha) {
+        $expectedCohortId = "$ExpectedSourceSha-$($Record.validationRunId)-$($Record.validationRunAttempt)"
+        if ($Record.cohortId -cne $expectedCohortId -or
+            $Record.cohortRecordPath -cne "rich-scale-cohorts/$ExpectedSourceSha/$($Record.validationRunId)/$($Record.validationRunAttempt).json" -or
+            $Record.qualificationPath -cne "qualifications/$ExpectedSourceSha/$($Record.validationRunId)/$($Record.validationRunAttempt).json") {
+            throw $ErrorMessage
+        }
+    }
+}
+
+function Assert-ReleaseUpstreamQualificationProvenance($Provenance) {
+    $hasUpstream = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('upstreamQualification') }
+        else { $Provenance.PSObject.Properties.Name -ccontains 'upstreamQualification' }
+    if (!$hasUpstream) { return }
+    $uq = $Provenance.upstreamQualification
+    if ($null -eq $uq) { throw 'Upstream qualification provenance cannot be null.' }
+    Assert-ReleaseMainQualificationProvenanceFields -Record $uq `
+        -ExpectedSourceSha ([string]$Provenance.sourceSha) `
+        -ExpectedValidationRunId ([long]$Provenance.verificationRunId) `
+        -ExpectedCiRunId ([long]$Provenance.ciRunId) `
+        -ErrorMessage 'Upstream Main validation qualification provenance in release-provenance.json is invalid or tampered.'
+}
+
+function New-ReleaseProvenance($Plan, [string]$ReleaseDirectory, [long]$CiRunId, [long]$VerificationRunId, [Collections.IDictionary]$Qualification = $null) {
+    if ($CiRunId -le 0 -or $VerificationRunId -le 0) { throw 'Both trusted CI and verification execution IDs are required.' }
+    $record = [ordered]@{
+        schemaVersion = 1
+    }
+    if ($null -ne $Qualification) {
+        $q = $Qualification.qualification
+        if (!$q -or $Qualification.candidate -cne $Plan.sourceSha -or
+            [long]$Qualification.ciRunId -ne $CiRunId -or
+            [long]$Qualification.validationRunId -ne $VerificationRunId -or
+            $q.recordType -cne 'main-qualification' -or $q.authority -cne 'trusted-main-push' -or
+            !$q.authoritative -or !$q.productionQualified) {
+            throw 'Upstream qualification passed to New-ReleaseProvenance is unauthenticated or mismatched to the candidate.'
+        }
+        $record.kind = 'product-release'
+    }
+    $record.sourceSha = $Plan.sourceSha
+    $record.version = $Plan.version
+    $record.tag = $Plan.tag
+    $record.lastSourceSha = $Plan.lastSourceSha
+    $record.lastTag = $Plan.lastTag
+    $record.ciRunId = $CiRunId
+    $record.verificationRunId = $VerificationRunId
+    if ($null -ne $Qualification) {
+        $q = $Qualification.qualification
+        $record.upstreamQualification = [ordered]@{
+            source = 'main-validation'
+            qualificationVersion = $q.qualificationVersion
+            recordType = $q.recordType
+            authority = $q.authority
+            workflowPath = $q.higherTierValidation.workflowPath
+            validationRunId = [long]$q.higherTierValidation.runId
+            validationRunAttempt = [int]$q.higherTierValidation.runAttempt
+            ciRunId = [long]$q.lowerTierCi.runId
+            ciRunAttempt = [int]$q.lowerTierCi.consumingAttempt
+            ciContractVersion = $q.lowerTierCi.contractVersion
+            ciHasReusedWorkers = [bool]$q.lowerTierCi.hasReusedWorkers
+            higherTierGraphSelectionId = $q.higherTierGraph.selectionId
+            higherTierGraphJobId = $q.higherTierGraph.jobId
+            cohortId = $q.cohort.cohortId
+            cohortSampleCount = [int]$q.cohort.sampleCount
+            cohortExtended = [bool]$q.cohort.extended
+            cohortTimingHealth = $q.cohort.timingHealth
+            cohortComparisonState = $q.cohort.comparisonState
+            cohortRecordPath = $q.cohort.recordPath
+            cohortRecordCommit = $q.cohort.recordCommit
+            cohortRecordSha256 = $q.cohort.recordSha256
+            durableHistoryBranch = 'ci-health-data'
+            qualificationPath = $Qualification.qualificationPath
+            qualificationCommit = $Qualification.qualificationCommit
+            qualificationPayloadSha256 = $Qualification.qualificationPayloadSha256
+        }
+    }
+    $record.createdAt = [DateTimeOffset]::UtcNow.ToString('O')
+    $record.artifacts = @(Get-ReleaseInventory $ReleaseDirectory)
+    $provenance = $record | ConvertTo-Json -Depth 10
     $stream = [IO.File]::Open((Join-Path $ReleaseDirectory 'release-provenance.json'), [IO.FileMode]::CreateNew)
     try { $stream.Write([Text.Encoding]::UTF8.GetBytes($provenance)); $stream.Flush($true) } finally { $stream.Dispose() }
 }
@@ -47,6 +172,7 @@ function Assert-ReleaseInventory([string]$ReleaseDirectory, [string]$Version, [S
     $provenance = Get-Content (Join-Path $ReleaseDirectory 'release-provenance.json') -Raw | ConvertFrom-Json
     $metadata = Get-Content (Join-Path $ReleaseDirectory 'package-metadata.json') -Raw | ConvertFrom-Json
     if ($provenance.schemaVersion -ne 1 -or $provenance.version -cne $Version -or $provenance.tag -cne "v$Version") { throw 'Artifact provenance does not match the candidate version.' }
+    Assert-ReleaseUpstreamQualificationProvenance $provenance
     if ($metadata.schemaVersion -ne 1 -or $metadata.appId -cne 'geevensingh.OrgExplorer' -or
         $metadata.version -cne $Version -or $metadata.platform -cne 'win-x64' -or $metadata.channel -cne 'win') { throw 'Package inventory identity differs from signed app identity.' }
     foreach ($inventorySource in @(

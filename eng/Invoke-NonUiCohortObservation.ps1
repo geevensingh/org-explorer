@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory)][string]$WorkingDirectory,
     [ValidateSet('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5')][string]$ApprovedPolicyVersion,
     [string]$HistoryRemote = 'https://github.com/geevensingh/org-explorer.git',
-    [switch]$AllowLocalFixture
+    [switch]$AllowLocalFixture,
+    [switch]$DispatchNext,
+    [scriptblock]$DispatchWorkflow
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -13,6 +15,24 @@ Set-StrictMode -Version Latest
 New-Item -ItemType Directory -Path $WorkingDirectory -Force | Out-Null
 try {
     $run = Invoke-HealthApi "actions/runs/$RunId/attempts/$RunAttempt"
+    if ($run.id -eq $RunId -and $run.run_attempt -eq $RunAttempt -and $run.status -ceq 'completed' -and
+        $run.path -ceq '.github/workflows/main-validation.yml' -and
+        $run.event -cin @('workflow_run', 'schedule', 'workflow_dispatch') -and
+        $run.head_repository.full_name -ceq $FilesystemHealthRepository) {
+        $obsArgs = @{
+            Stage = 'Observe'
+            ValidationRunId = $RunId
+            ValidationRunAttempt = $RunAttempt
+            WorkingDirectory = $WorkingDirectory
+            HistoryRemote = $HistoryRemote
+            AllowLocalFixture = [bool]$AllowLocalFixture
+            DispatchNext = [bool]$DispatchNext
+        }
+        if ($ApprovedPolicyVersion) { $obsArgs.ApprovedPolicyVersion = $ApprovedPolicyVersion }
+        if ($DispatchWorkflow) { $obsArgs.DispatchWorkflow = $DispatchWorkflow }
+        & "$PSScriptRoot\Invoke-MainValidation.ps1" @obsArgs
+        return
+    }
     if ($run.id -ne $RunId -or $run.run_attempt -ne $RunAttempt -or $run.status -cne 'completed' -or
         $run.path -cne '.github/workflows/non-ui-cohorts.yml' -or $run.event -cne 'workflow_run' -or
         $run.head_repository.full_name -cne $FilesystemHealthRepository) { throw 'Only a completed trusted automatic cohort can append history.' }
@@ -82,7 +102,8 @@ try {
         "### Non-UI cohort history unavailable`n`n$([Net.WebUtility]::HtmlEncode($_.Exception.Message))`n`nOriginal collection/release verdicts are unchanged; unavailable execution evidence is not successful verification."
     }
     if ($ApprovedPolicyVersion -and !(Test-Path (Join-Path $WorkingDirectory 'observation\record.json')) -and
-        (Get-Variable run -ErrorAction SilentlyContinue)) {
+        (Get-Variable run -ErrorAction SilentlyContinue) -and $null -ne $run -and
+        $run.Contains('path') -and $run.path -ceq '.github/workflows/non-ui-cohorts.yml') {
         try {
             . "$PSScriptRoot\LaneHealth.ps1"
             $commit = Publish-TimingUnavailable $run $originalError.Exception.Message `
