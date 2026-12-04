@@ -339,6 +339,19 @@ Publication is explicit and source-qualified; a legacy CLI cannot grant
 PR/fork authority. Compact numbers/provenance/outcome counts survive raw expiry,
 but expired historical records cannot replace fresh release acceptance.
 
+`Open-HealthHistory` verifies authoritative `lanes/` (`lane-health`) source
+timing policies on every read, resolving real-repo commits from local Git first
+(`fetch-depth: 0` on history-reading workflows) with per-read scoped `git/trees`
+and `git/blobs` caching as REST fallback. Already-committed non-authoritative
+`observations/` (`lane-observation`) records keep full structural, headroom,
+approved-ceiling and baseline/comparison-ineligibility validation on read
+without repeating live REST source-policy fetches, avoiding unbounded per-PR
+REST growth and PR-merge-commit GC breakage. `Publish-HealthRecords` fully
+validates every newly written record—including live source-policy verification
+for both `lanes/` and `observations/`—and checks duplicate-attempt collisions
+against already-validated `$History.paths` without re-validating existing
+history on append or push-conflict retries.
+
 Compatibility includes workload/linked-fixture trees, selector and policy/metric
 definition, SDK/runtimes, OS/architecture/CPUs, image/version, PowerShell,
 setup and relevant actual display/native identity. Application SHA is provenance,
