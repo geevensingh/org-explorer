@@ -1447,6 +1447,7 @@ try {
                 "Transient CI re-authentication error terminally blocked D instead of keeping it pending with a visible incident (blocked=$($blockedAfterTransient.Count), backlog=$($stAfterTransient.mainBacklogDepth))."
 
             # Once the transient API error resolves, the next queue-drain claims and plans D cleanly!
+            Register-MvRun 3202 'workflow_dispatch' 'main' $revD
             & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_dispatch -DispatchMode queue-drain -UseQueue `
                 -ValidationRunId 3202 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-drain-recovered') `
                 -ApprovedPolicyVersion ci-timing-v5 -PublishPlan -InitializeBootstrap -AllowLocalFixture -HistoryRemote $remoteMiss `
