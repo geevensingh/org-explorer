@@ -726,8 +726,8 @@ function Assert-ReleaseUpstreamQualification {
         if ($mvExact.event -ceq 'workflow_dispatch') {
             if (!$durable.Contains('queue') -or $null -eq $durable.queue -or
                 $durable.queue.entryKind -cne 'main-push' -or
-                $durable.queue.enqueueTriggerEvent -cne 'workflow_run') {
-                throw 'A workflow_dispatch Main validation run cannot authorize Product Release without a verified durable trusted-main-push queue claim and original workflow_run enqueue.'
+                $durable.queue.enqueueTriggerEvent -cnotin @('workflow_run', 'schedule')) {
+                throw 'A workflow_dispatch Main validation run cannot authorize Product Release without a verified durable trusted-main-push queue claim and authenticated main-push enqueue (workflow_run or schedule reconciliation).'
             }
         }
         $resolvedCandidate = [string]$durable.revision

@@ -353,6 +353,26 @@ try {
     }
     $checks++
 
+    # 5b. Authenticated scheduled-recovery main-push enqueue (enqueueTriggerEvent='schedule') drained via workflow_dispatch
+    #     passes Assert-ReleaseUpstreamQualification while preserving durable claim and exact lower-tier CI checks!
+    $upRemoteSchedQueued = Join-Path $upRoot 'qs.git'
+    & git init --bare --quiet -b main $upRemoteSchedQueued
+    $qualSchedQueuedB = Add-ReleaseQualificationToHistory -WorkRoot $upRoot -HistoryRemote $upRemoteSchedQueued -Revision $revB `
+        -BootstrapRevision $revA -MainRevision $revC -ControllerHeadSha $revC `
+        -CiRunId 427 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
+        -ValidationRunId 907 -ValidationRunAttempt 1 -QueuedMainDispatch -EnqueueTriggerEvent schedule `
+        -ClaimSeq 1 -EnqueueRunId 887 -EnqueueRunAttempt 1
+    $resolvedSchedQueuedB = Assert-ReleaseUpstreamQualification -Candidate $revB -ValidationRunId 907 -ValidationRunAttempt 1 `
+        -History $qualSchedQueuedB.history -SourceDirectory $upSource -ReadApi (New-UpstreamReadApi $qualSchedQueuedB)
+    if ($resolvedSchedQueuedB.candidate -cne $revB -or $resolvedSchedQueuedB.ciRunId -ne 427 -or
+        $resolvedSchedQueuedB.validationRunId -ne 907 -or $resolvedSchedQueuedB.validationRunAttempt -ne 1 -or
+        $resolvedSchedQueuedB.qualification.higherTierValidation.event -cne 'workflow_dispatch' -or
+        $resolvedSchedQueuedB.qualification.queue.entryKind -cne 'main-push' -or
+        $resolvedSchedQueuedB.qualification.queue.enqueueTriggerEvent -cne 'schedule') {
+        throw 'Scheduled-recovery queued main-push qualification failed Assert-ReleaseUpstreamQualification or lost schedule enqueue provenance.'
+    }
+    $checks++
+
     # Select-PendingQualifiedMainCandidate returns ALL ordered qualified candidates newest-first alongside selected!
     $multiHistory = @{
         directory = $openedUpHistory.directory; tip = $openedUpHistory.tip

@@ -685,9 +685,22 @@ try {
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs\?status=in_progress(&per_page=100)?$') {
             @{ total_count = @($global:MvQueueE2e.liveRuns).Count; workflow_runs = @($global:MvQueueE2e.liveRuns) } | ConvertTo-Json -Depth 15; return
         }
-        if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/workflows/ci\.yml/runs\?branch=main&event=push&status=success(&per_page=20)?$') {
+        if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/workflows/ci\.yml/runs\?branch=main&event=push&status=success(?:&per_page=(?<pp>[0-9]+))?(?:&page=(?<pg>[0-9]+))?$') {
+            $pp = if ($Matches.pp) { [int]$Matches.pp } else { 100 }
+            $pg = if ($Matches.pg) { [int]$Matches.pg } else { 1 }
+            if ($global:MvQueueE2e.ContainsKey('mainCiPagesRequested')) { $global:MvQueueE2e.mainCiPagesRequested.Add($pg) }
             $list = if ($global:MvQueueE2e.ContainsKey('mainCiRuns')) { @($global:MvQueueE2e.mainCiRuns) } else { @() }
-            @{ total_count = $list.Count; workflow_runs = $list } | ConvertTo-Json -Depth 15; return
+            $start = ($pg - 1) * $pp
+            $slice = if ($start -lt $list.Count) {
+                $end = [Math]::Min($list.Count - 1, $start + $pp - 1)
+                @($list[$start..$end])
+            } else { @() }
+            @{ total_count = $list.Count; workflow_runs = $slice } | ConvertTo-Json -Depth 15; return
+        }
+        if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs/(?<id>[0-9]+)(?:/|$)' -and
+            $global:MvQueueE2e.ContainsKey('transientFailCiRunIds') -and
+            $global:MvQueueE2e.transientFailCiRunIds.Contains([string]$Matches.id)) {
+            throw "Simulated transient HTTP 503 Service Unavailable for run $($Matches.id)"
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs/(?<id>[0-9]+)/attempts/(?<att>[0-9]+)/jobs\?per_page=100$') {
             $k = "$($Matches.id)-$($Matches.att)"
@@ -1348,9 +1361,9 @@ try {
         Assert ($LASTEXITCODE -eq 0 -and $sealCommit -cne $relCommit) `
             'Immutable observation record was not sealed BEFORE reaping the cancelled claim.'
 
-        # (9) Regression (PRRT_kwDOVlqEMs6_YUic): Scheduled Observe sweep reconciles an eligible main commit whose
-        #     ci.yml push run succeeded but whose initial Main validation admission failed BEFORE Add-MainValidationQueueEntry,
-        #     authenticating its CI, re-enqueueing it, and dispatching queue-drain!
+        # (9) Regression (PRRT_kwDOVlqEMs6_YUic & PRRT_kwDOVlqEMs6_d8eT): Scheduled Observe sweep paginates beyond the
+        #     first page (100 newer successful runs on page 1) to reconcile an older missed eligible main commit on page 2,
+        #     authenticating its CI, re-enqueueing it with triggerEvent='schedule', and dispatching queue-drain!
         $remoteMiss = Join-Path $fixture 'remote-missed-admission.git'
         Copy-Item -LiteralPath $remote3 -Destination $remoteMiss -Recurse
         $null = & git "--git-dir=$remoteMiss" update-ref refs/heads/main $revD
@@ -1358,12 +1371,28 @@ try {
         $prevRemoteMiss = $global:MvQueueE2e.remote
         $global:MvQueueE2e.remote = $remoteMiss
         try {
-            $global:MvQueueE2e.mainCiRuns = @($global:MvQueueE2e.ciRuns['614-1'].run)
+            $fillerRuns = [Collections.Generic.List[object]]::new()
+            $nowIso = [DateTimeOffset]::UtcNow.ToString('O')
+            for ($fi = 0; $fi -lt 102; $fi++) {
+                $fillerRuns.Add(@{
+                    id = 90000 - $fi; run_attempt = 1; head_sha = ('f' * 40); head_branch = 'main'
+                    event = 'push'; path = '.github/workflows/ci.yml'; status = 'completed'; conclusion = 'success'
+                    created_at = $nowIso
+                    repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+                    head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+                })
+            }
+            $run614WithDate = $global:MvQueueE2e.ciRuns['614-1'].run.Clone()
+            $run614WithDate.created_at = $nowIso
+            $fillerRuns.Add($run614WithDate)
+            $global:MvQueueE2e.mainCiRuns = @($fillerRuns)
+            $global:MvQueueE2e.mainCiPagesRequested = [Collections.Generic.List[int]]::new()
             $global:MvQueueE2e.dispatches.Clear()
             & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent schedule -ControllerRevision $revD `
                 -ValidationRunId 3199 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-obs-reconcile-missed') `
                 -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteMiss `
                 -DownloadArtifact $q3DownloadById -DispatchNext -DispatchWorkflow $q3Dispatch
+            $pagesSeen = @($global:MvQueueE2e.mainCiPagesRequested)
             $global:MvQueueE2e.mainCiRuns = @()
             $hMissAfter = Open-QueueHistory 's5-miss-after' $remoteMiss
             $stMissAfter = Get-MainValidationQueueState -History $hMissAfter
@@ -1371,13 +1400,15 @@ try {
                 $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-enqueue' -and
                 $_.entryKind -ceq 'main-push' -and $_.revision -ceq $revD -and $_.ciRunId -ceq '614' -and $_.triggerEvent -ceq 'schedule'
             })
-            Assert ($reEnqD.Count -eq 1 -and $stMissAfter.mainBacklogDepth -eq 1 -and
+            Assert (($pagesSeen -contains 1) -and ($pagesSeen -contains 2) -and
+                $reEnqD.Count -eq 1 -and $stMissAfter.mainBacklogDepth -eq 1 -and
                 $stMissAfter.nextEntry.revision -ceq $revD -and
                 $global:MvQueueE2e.dispatches.Count -eq 1 -and
                 $global:MvQueueE2e.dispatches[0].inputs.mode -ceq 'queue-drain') `
-                'Scheduled Observe did not reconcile, re-enqueue, and dispatch an eligible main commit missed during prior admission.'
+                "Scheduled Observe did not paginate past page 1 to reconcile, re-enqueue, and dispatch missed main commit D (pages=$($pagesSeen -join ','), reEnq=$($reEnqD.Count))."
+
             # Idempotency: a second sweep does not duplicate the enqueue or re-fail on already-queued D.
-            $global:MvQueueE2e.mainCiRuns = @($global:MvQueueE2e.ciRuns['614-1'].run)
+            $global:MvQueueE2e.mainCiRuns = @($fillerRuns)
             & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent schedule -ControllerRevision $revD `
                 -ValidationRunId 3200 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-obs-reconcile-idem') `
                 -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteMiss `
@@ -1389,8 +1420,70 @@ try {
                 $_.entryKind -ceq 'main-push' -and $_.revision -ceq $revD
             })
             Assert ($reEnqD2.Count -eq 1) 'Repeated scheduled Observe created duplicate enqueues for an already reconciled main commit.'
+
+            # (10) Regression (PRRT_kwDOVlqEMs6_d8eC): A transient API error during queued CI re-authentication
+            #      records a visible admission-failed incident while KEEPING the candidate pending (no terminal
+            #      blocked claim), so the candidate recovers and claims cleanly once the API recovers; whereas
+            #      confirmed nonpassing CI still terminally blocks the invalid entry and advances the queue!
+            $global:MvQueueE2e.transientFailCiRunIds = [Collections.Generic.HashSet[string]]::new([string[]]@('614'), [StringComparer]::Ordinal)
+            Assert-Rejected {
+                & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_dispatch -DispatchMode queue-drain -UseQueue `
+                    -ValidationRunId 3201 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-drain-transient-503') `
+                    -ApprovedPolicyVersion ci-timing-v5 -PublishPlan -AllowLocalFixture -HistoryRemote $remoteMiss `
+                    -SourceGitDirectory $remoteMiss -DownloadArtifact $q3DownloadById -DispatchWorkflow $q3Dispatch
+            } 'transient API 503 during queued CI re-authentication' 'uncertain/transient'
+            $global:MvQueueE2e.transientFailCiRunIds.Clear()
+            $hAfterTransient = Open-QueueHistory 's5-after-transient' $remoteMiss
+            $stAfterTransient = Get-MainValidationQueueState -History $hAfterTransient
+            $blockedAfterTransient = @($hAfterTransient.records | Where-Object {
+                $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-release' -and $_.disposition -ceq 'blocked'
+            })
+            $incAfterTransient = @($hAfterTransient.records | Where-Object {
+                $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-incident' -and
+                $_.incidentKind -ceq 'admission-failed' -and $_.revision -ceq $revD
+            })
+            Assert ($blockedAfterTransient.Count -eq 0 -and $incAfterTransient.Count -eq 1 -and
+                $stAfterTransient.mainBacklogDepth -eq 1 -and $stAfterTransient.nextEntry.revision -ceq $revD) `
+                "Transient CI re-authentication error terminally blocked D instead of keeping it pending with a visible incident (blocked=$($blockedAfterTransient.Count), backlog=$($stAfterTransient.mainBacklogDepth))."
+
+            # Once the transient API error resolves, the next queue-drain claims and plans D cleanly!
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_dispatch -DispatchMode queue-drain -UseQueue `
+                -ValidationRunId 3202 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-drain-recovered') `
+                -ApprovedPolicyVersion ci-timing-v5 -PublishPlan -InitializeBootstrap -AllowLocalFixture -HistoryRemote $remoteMiss `
+                -SourceGitDirectory $remoteMiss -DownloadArtifact $q3DownloadById -DispatchWorkflow $q3Dispatch
+            $planRecD = Get-Content (Join-Path $fixture 's5-drain-recovered\plan.json') -Raw | ConvertFrom-Json -AsHashtable
+            Assert ($planRecD.collect -eq $true -and $planRecD.candidateRevision -ceq $revD -and [int]$planRecD.claimSeq -eq 1) `
+                'Candidate D kept pending after transient API error did not recover and claim on retry.'
+
+            # Confirmed nonpassing CI during queue-drain re-authentication STILL terminally blocks and advances!
+            $hConfBlock = Open-QueueHistory 's5-conf-block-prep' $remoteMiss
+            $null = Complete-MainValidationQueueClaim -History $hConfBlock -ClaimSeq 1 -Disposition 'qualified' `
+                -ReleasedByRunId 3202 -ReleasedByRunAttempt 1 -ControllerRevision $revD -Reason 'Done'
+            $fBadC = New-QueueCiFixture -Revision $revC -CiRunId 616 -CiAttempt 1
+            $fBadC.run.conclusion = 'failure'; $fBadC.latestRun.conclusion = 'failure'
+            $global:MvQueueE2e.ciRuns['616-1'] = $fBadC
+            $global:MvQueueE2e.evidenceById[$fBadC.selectionArtifactId] = $fBadC.selectionDir
+            $null = Add-MainValidationQueueEntry -History $hConfBlock -EntryKind 'main-push' -Revision $revC `
+                -SourceBranch 'main' -TriggerEvent 'workflow_run' -TriggerRunId 3203 -TriggerRunAttempt 1 `
+                -CiRunId 616 -CiRunAttempt 1 -ControllerRevision $revD
+            Assert-Rejected {
+                & "$root\eng\Invoke-MainValidation.ps1" -Stage Plan -TriggerEvent workflow_dispatch -DispatchMode queue-drain -UseQueue `
+                    -ValidationRunId 3204 -ValidationRunAttempt 1 -WorkingDirectory (Join-Path $fixture 's5-drain-confirmed-fail') `
+                    -ApprovedPolicyVersion ci-timing-v5 -PublishPlan -AllowLocalFixture -HistoryRemote $remoteMiss `
+                    -SourceGitDirectory $remoteMiss -DownloadArtifact $q3DownloadById -DispatchWorkflow $q3Dispatch
+            } 'confirmed nonpassing CI during queued re-authentication' 'failed re-authentication'
+            $hAfterConfBlock = Open-QueueHistory 's5-after-conf-block' $remoteMiss
+            $stAfterConfBlock = Get-MainValidationQueueState -History $hAfterConfBlock
+            $blockedConf = @($hAfterConfBlock.records | Where-Object {
+                $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-release' -and
+                $_.disposition -ceq 'blocked' -and $_.revision -ceq $revC
+            })
+            Assert ($blockedConf.Count -eq 1 -and $stAfterConfBlock.mainBacklogDepth -eq 0) `
+                'Confirmed nonpassing CI during queue-drain re-authentication was not terminally blocked.'
         } finally {
             $global:MvQueueE2e.mainCiRuns = @()
+            $null = $global:MvQueueE2e.Remove('mainCiPagesRequested')
+            $null = $global:MvQueueE2e.Remove('transientFailCiRunIds')
             $global:MvQueueE2e.remote = $prevRemoteMiss
         }
 

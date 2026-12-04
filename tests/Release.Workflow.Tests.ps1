@@ -302,6 +302,12 @@ try {
         -BootstrapRevision $revL -MainRevision $revB -ControllerHeadSha $revB `
         -CiRunId 425 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
         -ValidationRunId 905 -ValidationRunAttempt 1 -QueuedMainDispatch -ClaimSeq 1 -EnqueueRunId 885 -EnqueueRunAttempt 1
+    $remSchedQ = Join-Path $work 'hist-schedq.git'
+    & git init --bare --quiet -b main $remSchedQ
+    $qualSchedQ = Add-ReleaseQualificationToHistory -WorkRoot $work -HistoryRemote $remSchedQ -Revision $revA `
+        -BootstrapRevision $revL -MainRevision $revB -ControllerHeadSha $revB `
+        -CiRunId 428 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
+        -ValidationRunId 908 -ValidationRunAttempt 1 -QueuedMainDispatch -EnqueueTriggerEvent schedule -ClaimSeq 1 -EnqueueRunId 888 -EnqueueRunAttempt 1
     $null = Add-ReleaseQualificationToHistory -WorkRoot $work -HistoryRemote $remAB -Revision $revA `
         -BootstrapRevision $revL -MainRevision $revB -ControllerHeadSha $revB `
         -CiRunId 425 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
@@ -332,7 +338,7 @@ try {
         ConvertTo-Json -Depth 5 | Set-Content (Join-Path $queuedPlanDir912 'plan.json') -Encoding utf8NoBOM
 
     $global:ReleaseWorkflowFixture = @{
-        stateMap = @{ 900 = $qualA; 901 = $qualD; 905 = $qualQ; 906 = $qualB }
+        stateMap = @{ 900 = $qualA; 901 = $qualD; 905 = $qualQ; 906 = $qualB; 908 = $qualSchedQ }
         nonPubRuns = @{
             910 = @{
                 run = @{ id = 910; run_attempt = 1; head_sha = $revB; head_branch = 'main'; event = 'workflow_dispatch'
@@ -554,7 +560,7 @@ try {
         $remD = $qualD.history
     }
     function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowLocalFixture, [hashtable]$RecordTypes = @{}) {
-        if ($AllowLocalFixture -and $Remote -cin @($remA, $remD, $remQ, $remAB, $remEmpty)) {
+        if ($AllowLocalFixture -and $Remote -cin @($remA, $remD, $remQ, $remSchedQ, $remAB, $remEmpty)) {
             if (!$openedWorkflowCache.ContainsKey($Remote)) {
                 $cacheDir = Join-Path $work ('opened-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.git')
                 $openedWorkflowCache[$Remote] = & $realOpenHealthHistory $cacheDir $Remote -AllowLocalFixture -RecordTypes $RecordTypes
@@ -596,6 +602,20 @@ try {
         !$outQText.Contains('validation-run-id=905') -or !$outQText.Contains('validation-run-attempt=1') -or
         !$sumQText.Contains('Upstream Main validation qualification is authenticated')) {
         throw "Scheduled pending-qualification sweep failed to discover and authorize queued main-push queue-drain run 905.`nOutputs:`n$outQText`nSummary:`n$sumQText"
+    }
+
+    # 1c. Scheduled-recovery main-push enqueue (enqueueTriggerEvent='schedule') completed via queue-drain (run 908)
+    #     is discovered and authorized through release planning (publish=true)!
+    $outSQ = Join-Path $work 'out-sq.txt'; $sumSQ = Join-Path $work 'sum-sq.md'
+    $env:GITHUB_OUTPUT = $outSQ; $env:GITHUB_STEP_SUMMARY = $sumSQ
+    Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{ Mode = 'Plan'; RepositoryRoot = $repo; HistoryRemote = $remSchedQ; AllowLocalFixture = $true; DownloadArtifact = $downloadStub }
+    $outSQText = Get-Content -LiteralPath $outSQ -Raw
+    $sumSQText = Get-Content -LiteralPath $sumSQ -Raw
+    if (!$outSQText.Contains('publish=true') -or !$outSQText.Contains('version=0.1.1') -or
+        !$outSQText.Contains("candidate=$revA") -or !$outSQText.Contains('ci-run-id=428') -or !$outSQText.Contains('ci-run-attempt=1') -or
+        !$outSQText.Contains('validation-run-id=908') -or !$outSQText.Contains('validation-run-attempt=1') -or
+        !$sumSQText.Contains('Upstream Main validation qualification is authenticated')) {
+        throw "Scheduled pending-qualification sweep failed to authorize scheduled-recovery main-push queue-drain run 908.`nOutputs:`n$outSQText`nSummary:`n$sumSQText"
     }
 
     # Scheduled sweep when no newer qualified candidate exists ahead of last published release (or only empty/diagnostic history) -> clean publish=false!

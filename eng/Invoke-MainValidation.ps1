@@ -270,17 +270,6 @@ function Restore-MissedMainCiAdmissions {
     if (!$History.Contains('mainRevision') -or !$History.mainRevision) {
         return [ordered]@{ enqueued = @(); errors = @() }
     }
-    $ciRunsResp = $null
-    try {
-        $ciRunsResp = & $readApi "repos/$FilesystemHealthRepository/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=20" $false
-    } catch {
-        $errors.Add("Unable to inspect recent successful main CI runs for missed admissions: $($_.Exception.Message)")
-        return [ordered]@{ enqueued = @(); errors = @($errors) }
-    }
-    $ciRuns = if ($ciRunsResp -and $ciRunsResp.Contains('workflow_runs')) { @($ciRunsResp.workflow_runs) } else { @() }
-    if ($ciRuns.Count -eq 0) {
-        return [ordered]@{ enqueued = @(); errors = @() }
-    }
     $firstParentList = @(& git "--git-dir=$($History.directory)" rev-list --first-parent $History.mainRevision 2>$null)
     if ($LASTEXITCODE -ne 0 -or $firstParentList.Count -eq 0) {
         return [ordered]@{ enqueued = @(); errors = @() }
@@ -301,32 +290,126 @@ function Restore-MissedMainCiAdmissions {
             $null = $alreadyHandled.Add([string]$rec.revision)
         }
     }
-    $latestBySha = @{}
-    foreach ($cr in $ciRuns) {
-        if (!$cr -or !$cr.Contains('head_sha') -or !$cr.Contains('id')) { continue }
-        if ($cr.event -cne 'push' -or $cr.head_branch -cne 'main' -or
-            $cr.status -cne 'completed' -or $cr.conclusion -cne 'success' -or
-            !$cr.Contains('head_repository') -or $cr.head_repository.full_name -cne $FilesystemHealthRepository) {
-            continue
+    $policyChangeCommits = @(& git "--git-dir=$($History.directory)" log --first-parent -m --format=%H $History.mainRevision -- eng/ci-acceptance-policy.json 2>$null |
+        ForEach-Object { $_.Trim() } | Where-Object { $_ -and $orderIndex.ContainsKey($_) } | Select-Object -Unique)
+    if ($policyChangeCommits.Count -eq 0) {
+        return [ordered]@{ enqueued = @(); errors = @() }
+    }
+    $policyChangeVersions = @{}
+    $earliestPolicyIdx = -1
+    foreach ($pc in $policyChangeCommits) {
+        if ($orderIndex[$pc] -gt $earliestPolicyIdx) { $earliestPolicyIdx = $orderIndex[$pc] }
+        try {
+            $policyChangeVersions[$pc] = Get-SourceCiAcceptanceVersion -Revision $pc -GitDirectory $History.directory
+        } catch {
+            $policyChangeVersions[$pc] = $null
         }
-        $sha = [string]$cr.head_sha
-        if (!$orderIndex.ContainsKey($sha) -or $alreadyHandled.Contains($sha)) { continue }
-        if (!$latestBySha.ContainsKey($sha) -or [long]$cr.id -gt [long]$latestBySha[$sha].id) {
-            $latestBySha[$sha] = $cr
+    }
+    $ciTwoTierSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $unhandledEligible = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $maxCiTwoTierIdx = -1
+    $currentAccVer = $null
+    for ($i = $earliestPolicyIdx; $i -ge 0; $i--) {
+        $sha = $firstParentList[$i].Trim()
+        if (!$sha) { continue }
+        if ($policyChangeVersions.ContainsKey($sha)) { $currentAccVer = $policyChangeVersions[$sha] }
+        if ($currentAccVer -ceq 'ci-two-tier-v2') {
+            $null = $ciTwoTierSet.Add($sha)
+            if ($i -gt $maxCiTwoTierIdx) { $maxCiTwoTierIdx = $i }
+            if (!$alreadyHandled.Contains($sha)) { $null = $unhandledEligible.Add($sha) }
+        }
+    }
+    if ($unhandledEligible.Count -eq 0) {
+        return [ordered]@{ enqueued = @(); errors = @() }
+    }
+
+    $pageSize = 100
+    $maxPages = 50
+    $artifactRetentionCutoff = $Now.AddDays(-35)
+    $latestBySha = @{}
+    $fetchedTotal = 0L
+    $truncated = $false
+    for ($page = 1; $page -le $maxPages; $page++) {
+        $ciRunsResp = $null
+        try {
+            $ciRunsResp = & $readApi "repos/$FilesystemHealthRepository/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=$pageSize&page=$page" $false
+        } catch {
+            $errText = "Unable to inspect successful main CI runs (page $page) for missed admissions: $($_.Exception.Message)"
+            $errors.Add($errText)
+            try {
+                $null = Add-MainValidationQueueIncident -History $History -IncidentKind 'admission-failed' -EntryKind 'main-push' `
+                    -Revision $null -RunId $ValidationRunId -RunAttempt $ValidationRunAttempt -ControllerRevision $ControllerSha `
+                    -Reason $errText -Now $Now
+            } catch {
+                Write-Warning "Failed recording reconciliation API incident (page $page): $($_.Exception.Message)"
+            }
+            break
+        }
+        $pageRuns = if ($ciRunsResp -and $ciRunsResp.Contains('workflow_runs')) { @($ciRunsResp.workflow_runs) } else { @() }
+        if ($pageRuns.Count -eq 0) { break }
+        $fetchedTotal += $pageRuns.Count
+
+        $sawCiTwoTierOnPage = $false
+        $sawPreCutoverOnPage = $false
+        $allHaveCreatedAtOnPage = $true
+        $sawWithinArtifactWindowOnPage = $false
+        foreach ($cr in $pageRuns) {
+            if (!$cr -or !$cr.Contains('head_sha') -or !$cr.Contains('id')) { continue }
+            if ($cr.Contains('created_at') -and $cr.created_at) {
+                $parsedCreated = [DateTimeOffset]::MinValue
+                if ([DateTimeOffset]::TryParse([string]$cr.created_at, [ref]$parsedCreated)) {
+                    if ($parsedCreated -ge $artifactRetentionCutoff) { $sawWithinArtifactWindowOnPage = $true }
+                } else {
+                    $allHaveCreatedAtOnPage = $false
+                }
+            } else {
+                $allHaveCreatedAtOnPage = $false
+            }
+            if ($cr.event -cne 'push' -or $cr.head_branch -cne 'main' -or
+                $cr.status -cne 'completed' -or $cr.conclusion -cne 'success' -or
+                !$cr.Contains('head_repository') -or $cr.head_repository.full_name -cne $FilesystemHealthRepository) {
+                continue
+            }
+            $sha = [string]$cr.head_sha
+            if ($ciTwoTierSet.Contains($sha)) {
+                $sawCiTwoTierOnPage = $true
+            } elseif ($orderIndex.ContainsKey($sha) -and $orderIndex[$sha] -gt $maxCiTwoTierIdx) {
+                $sawPreCutoverOnPage = $true
+            }
+            if (!$unhandledEligible.Contains($sha)) { continue }
+            if (!$latestBySha.ContainsKey($sha) -or [long]$cr.id -gt [long]$latestBySha[$sha].id) {
+                $latestBySha[$sha] = $cr
+            }
+        }
+        if ($latestBySha.Count -ge $unhandledEligible.Count) { break }
+        $hasMore = if ($ciRunsResp.Contains('total_count') -and $null -ne $ciRunsResp.total_count) {
+            $fetchedTotal -lt [long]$ciRunsResp.total_count
+        } else {
+            $pageRuns.Count -ge $pageSize
+        }
+        if (!$hasMore) { break }
+        if (!$sawCiTwoTierOnPage -and $sawPreCutoverOnPage) { break }
+        if ($allHaveCreatedAtOnPage -and !$sawWithinArtifactWindowOnPage) { break }
+        if ($page -eq $maxPages) { $truncated = $true }
+    }
+    if ($truncated) {
+        $truncErr = "Scheduled missed-admission reconciliation reached its $maxPages-page pagination limit ($fetchedTotal runs inspected) with unhandled eligible main commit(s) still unmatched."
+        $errors.Add($truncErr)
+        try {
+            $null = Add-MainValidationQueueIncident -History $History -IncidentKind 'admission-failed' -EntryKind 'main-push' `
+                -Revision $null -RunId $ValidationRunId -RunAttempt $ValidationRunAttempt -ControllerRevision $ControllerSha `
+                -Reason $truncErr -Now $Now
+        } catch {
+            Write-Warning "Failed recording reconciliation pagination limit incident: $($_.Exception.Message)"
         }
     }
     if ($latestBySha.Count -eq 0) {
-        return [ordered]@{ enqueued = @(); errors = @() }
+        return [ordered]@{ enqueued = @(); errors = @($errors) }
     }
     # Order oldest-first in first-parent mainline ancestry (largest distance from main tip first).
     $orderedCandidates = @($latestBySha.Keys | Sort-Object { -$orderIndex[$_] })
     foreach ($sha in $orderedCandidates) {
         $cr = $latestBySha[$sha]
-        $accVer = $null
-        try {
-            $accVer = Get-SourceCiAcceptanceVersion -Revision $sha -GitDirectory $History.directory
-        } catch { continue }
-        if ($accVer -cne 'ci-two-tier-v2') { continue }
         $ciId = [long]$cr.id
         $ciAtt = if ($cr.Contains('run_attempt') -and [int]$cr.run_attempt -gt 0) { [int]$cr.run_attempt } else { 1 }
         try {
@@ -591,15 +674,22 @@ if ($Stage -ceq 'Plan') {
                 $lciArgs = Get-LowerTierCheckArgs $next.revision $nextCiId $nextCiAtt 'lower-tier-ci'
                 $lowerTierCi = Assert-LowerTierCiAcceptance @lciArgs
             } catch {
-                $admitErr = "Queued main-push candidate $($next.revision) (CI $nextCiId/$nextCiAtt) failed re-authentication during drain: $($_.Exception.Message)"
+                $isConfirmedRejection = Test-LowerTierCiConfirmedRejectionException $_
+                $admitErr = if ($isConfirmedRejection) {
+                    "Queued main-push candidate $($next.revision) (CI $nextCiId/$nextCiAtt) failed re-authentication during drain: $($_.Exception.Message)"
+                } else {
+                    "Queued main-push candidate $($next.revision) (CI $nextCiId/$nextCiAtt) encountered an uncertain/transient CI re-authentication error during drain; keeping candidate pending for retry: $($_.Exception.Message)"
+                }
                 $null = Add-MainValidationQueueIncident -History $history -IncidentKind 'admission-failed' -EntryKind 'main-push' `
                     -Revision $next.revision -RunId $ValidationRunId -RunAttempt $ValidationRunAttempt -ControllerRevision $ctrlSha -Reason $admitErr -Now $Now
-                $blockedClaim = Request-MainValidationQueueClaim -History $history -ValidationRunId $ValidationRunId -ValidationRunAttempt $ValidationRunAttempt `
-                    -ValidationEvent 'workflow_dispatch' -ControllerRevision $ctrlSha -ExpectedEntryId $next.entryId `
-                    -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -StaleMinutes $StaleMinutes -Now $Now
-                if ($blockedClaim.claimed) {
-                    $null = Complete-AndDispatchMainValidationClaim -History $history -ClaimSeq $blockedClaim.claim.claimSeq `
-                        -Disposition 'blocked' -Reason $admitErr -ControllerSha $ctrlSha -PreserveCallerError
+                if ($isConfirmedRejection) {
+                    $blockedClaim = Request-MainValidationQueueClaim -History $history -ValidationRunId $ValidationRunId -ValidationRunAttempt $ValidationRunAttempt `
+                        -ValidationEvent 'workflow_dispatch' -ControllerRevision $ctrlSha -ExpectedEntryId $next.entryId `
+                        -MainCapacity $MainCapacity -DiagnosticCapacity $DiagnosticCapacity -StaleMinutes $StaleMinutes -Now $Now
+                    if ($blockedClaim.claimed) {
+                        $null = Complete-AndDispatchMainValidationClaim -History $history -ClaimSeq $blockedClaim.claim.claimSeq `
+                            -Disposition 'blocked' -Reason $admitErr -ControllerSha $ctrlSha -PreserveCallerError
+                    }
                 }
                 throw $admitErr
             }

@@ -104,9 +104,9 @@ function Invoke-ControlledCore([string]$FixturePath, [string]$Mode = 'overlap', 
 '@
 
 function Invoke-ParallelSlots([object[]]$SlotDefinitions, [hashtable]$Context) {
-    # Run sequentially so CoreContracts (which already spawns nested Run-CiLane/pwsh/dotnet processes)
-    # does not oversubscribe the 4-vCPU hosted Windows runner alongside sibling CoreContracts companions.
-    $pool = [RunspaceFactory]::CreateRunspacePool(1, 1)
+    # Bound Phase 1 concurrency to 2 slots (serial uses 1 CPU; failures/terminal use 2 CPUs -> <=3 CPUs total)
+    # while Phase 2 (overlap + timeout cancellation) runs solo below so hosted 4-vCPU runners are never oversubscribed.
+    $pool = [RunspaceFactory]::CreateRunspacePool(1, [Math]::Min(2, [Math]::Max(1, $SlotDefinitions.Count)))
     $pool.Open()
     $jobs = [Collections.Generic.List[object]]::new()
     try {
@@ -457,7 +457,7 @@ return 'ok'
     $ownedId = $null
     $ownedStarted = $null
     try {
-        $timeout = Invoke-ControlledCore $fixture timeout 412 35000
+        $timeout = Invoke-ControlledCore $fixture timeout 412 45000
         Assert ($timeout.exitCode -ne 0 -and !$timeout.execution.complete -and $timeout.execution.outcome -ceq 'timed_out') 'An exhausted core budget did not retain its failed incomplete execution.'
         Assert (($timeout.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $names) -join "`n")) 'Cancellation omitted ordered unfinished receipts.'
         Assert (@($timeout.execution.steps | Where-Object { $_.outcome -ceq 'not_started' }).Count -gt 0) 'A bounded queue launched work after deadline.'

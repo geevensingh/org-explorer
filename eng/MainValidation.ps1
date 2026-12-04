@@ -18,6 +18,29 @@ function New-ReleaseLiveSourceNonPassingException([string]$Message) {
     return $ex
 }
 
+function New-LowerTierCiConfirmedRejectionException([string]$Message) {
+    $ex = [InvalidOperationException]::new($Message)
+    $ex.Data['LowerTierCiConfirmedRejection'] = $true
+    return $ex
+}
+
+function Test-LowerTierCiConfirmedRejectionException($ErrorOrException) {
+    $ex = if ($ErrorOrException -is [Management.Automation.ErrorRecord]) {
+        $ErrorOrException.Exception
+    } elseif ($ErrorOrException -is [Exception]) {
+        $ErrorOrException
+    } else {
+        $null
+    }
+    while ($null -ne $ex) {
+        if ($null -ne $ex.Data -and $ex.Data['LowerTierCiConfirmedRejection'] -eq $true) {
+            return $true
+        }
+        $ex = $ex.InnerException
+    }
+    return $false
+}
+
 function Test-MainValidationDiagnosticRun {
     param(
         [Parameter(Mandatory)][Collections.IDictionary]$Run,
@@ -107,7 +130,7 @@ function Get-MainValidationSourcePolicies {
         [string]$SourceDirectory,
         [scriptblock]$ReadApi
     )
-    if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Source policy authentication requires an exact 40-character candidate revision.' }
+    if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw (New-LowerTierCiConfirmedRejectionException 'Source policy authentication requires an exact 40-character candidate revision.') }
     $policySpecs = @(
         @{ key = 'acceptance'; path = 'eng/ci-acceptance-policy.json'; default = $null; approved = @('ci-retry-v1', 'ci-two-tier-v2') },
         @{ key = 'timing'; path = 'eng/timing-policy.json'; default = 'rich-scale-original-v1'; approved = @('ci-timing-v2', 'ci-timing-v3', 'ci-timing-v4', 'ci-timing-v5') },
@@ -146,9 +169,9 @@ function Get-MainValidationSourcePolicies {
         foreach ($p in $paths) {
             $matched = @($tree.tree | Where-Object { $_.path -ceq $p })
             if (!$matched.Count) { continue }
-            if ($matched.Count -ne 1 -or $matched[0].type -cne 'blob') { throw "Invalid source policy entry: $p." }
+            if ($matched.Count -ne 1 -or $matched[0].type -cne 'blob') { throw (New-LowerTierCiConfirmedRejectionException "Invalid source policy entry: $p.") }
             $blob = & $api "repos/$Repository/git/blobs/$($matched[0].sha)" $false
-            if ($blob.encoding -cne 'base64') { throw "Unsupported source policy encoding: $p." }
+            if ($blob.encoding -cne 'base64') { throw (New-LowerTierCiConfirmedRejectionException "Unsupported source policy encoding: $p.") }
             $texts[$p] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.content))
         }
     }
@@ -159,9 +182,14 @@ function Get-MainValidationSourcePolicies {
             $result[$spec.key] = $spec.default
             continue
         }
-        $parsed = $texts[$spec.path] | ConvertFrom-Json -AsHashtable
-        if ($parsed.Count -ne 1 -or $parsed.version -isnot [string] -or $parsed.version -cnotin $spec.approved) {
-            throw "Unknown or amended policy at $($spec.path) requires explicit approval and implementation."
+        $parsed = $null
+        try {
+            $parsed = $texts[$spec.path] | ConvertFrom-Json -AsHashtable
+        } catch {
+            throw (New-LowerTierCiConfirmedRejectionException "Malformed source policy JSON at $($spec.path): $($_.Exception.Message)")
+        }
+        if ($parsed -isnot [Collections.IDictionary] -or $parsed.Count -ne 1 -or $parsed.version -isnot [string] -or $parsed.version -cnotin $spec.approved) {
+            throw (New-LowerTierCiConfirmedRejectionException "Unknown or amended policy at $($spec.path) requires explicit approval and implementation.")
         }
         $result[$spec.key] = $parsed.version
     }
@@ -242,12 +270,12 @@ function Assert-LowerTierCiAcceptance {
         [scriptblock]$DownloadArtifact = { param($Repo, $ArtifactId, $Directory) Receive-CiArtifact $Repo $ArtifactId $Directory }
     )
     if ($Revision -cnotmatch '^[0-9a-f]{40}\z') {
-        throw 'Lower-tier CI prerequisite requires an exact 40-character candidate revision.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI prerequisite requires an exact 40-character candidate revision.')
     }
     $sourcePolicies = Get-MainValidationSourcePolicies -Revision $Revision -Repository $Repository `
         -GitDirectory $GitDirectory -SourceDirectory $SourceDirectory -ReadApi $ReadApi
     if ($sourcePolicies.acceptance -cne 'ci-two-tier-v2') {
-        throw 'Unified Main validation requires an authenticated ci-two-tier-v2 candidate source.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Unified Main validation requires an authenticated ci-two-tier-v2 candidate source.')
     }
     $acceptancePolicy = Get-ApprovedCiAcceptancePolicy $sourcePolicies.acceptance
 
@@ -263,11 +291,11 @@ function Assert-LowerTierCiAcceptance {
             $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
             !$run.Contains('head_repository') -or $run.head_repository.full_name -cne $Repository -or
             ($run.Contains('repository') -and $run.repository.full_name -cne $Repository)) {
-            throw "Lower-tier CI $label failed authoritative main-push verification; PR, fork, manual, non-main or failing CI cannot qualify."
+            throw (New-LowerTierCiConfirmedRejectionException "Lower-tier CI $label failed authoritative main-push verification; PR, fork, manual, non-main or failing CI cannot qualify.")
         }
     }
     if ($latestRun.run_attempt -lt $CiRunAttempt) {
-        throw 'Lower-tier CI latest attempt metadata is inconsistent with the requested consuming attempt.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI latest attempt metadata is inconsistent with the requested consuming attempt.')
     }
 
     $jobPages = Invoke-MainValidationApi "repos/$Repository/actions/runs/$CiRunId/attempts/$CiRunAttempt/jobs?per_page=100" $true $ReadApi
@@ -276,7 +304,7 @@ function Assert-LowerTierCiAcceptance {
     $actualNativeJobs = @($jobs | Where-Object { $_.name -cmatch '^(Actual Windows desktop smoke|High-resolution Windows smoke)' })
     if ($actualNativeJobs.Count -ne $expectedNativeJobs.Count -or
         (Compare-Object @($expectedNativeJobs | Sort-Object) @($actualNativeJobs.name | Sort-Object) -CaseSensitive)) {
-        throw 'Lower-tier CI native partition layout differs from the required six-worker policy.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI native partition layout differs from the required six-worker policy.')
     }
 
     $jobByName = @{}
@@ -284,7 +312,7 @@ function Assert-LowerTierCiAcceptance {
         $matched = @($jobs | Where-Object { $_.name -ceq $requiredName })
         if ($matched.Count -ne 1 -or $matched[0].status -cne 'completed' -or $matched[0].conclusion -cne 'success' -or
             ($matched[0].id -isnot [int] -and $matched[0].id -isnot [long]) -or $matched[0].id -le 0) {
-            throw "Required lower-tier CI job did not complete successfully: $requiredName."
+            throw (New-LowerTierCiConfirmedRejectionException "Required lower-tier CI job did not complete successfully: $requiredName.")
         }
         $jobByName[$requiredName] = $matched[0]
     }
@@ -293,7 +321,7 @@ function Assert-LowerTierCiAcceptance {
     $artifactPages = Invoke-MainValidationApi "repos/$Repository/actions/runs/$CiRunId/artifacts?per_page=100" $true $ReadApi
     $artifactMatches = @($artifactPages | ForEach-Object { $_.artifacts } | Where-Object { $_.name -ceq $selectionName })
     if ($artifactMatches.Count -ne 1) {
-        throw "Missing or duplicate lower-tier CI selection artifact: $selectionName."
+        throw (New-LowerTierCiConfirmedRejectionException "Missing or duplicate lower-tier CI selection artifact: $selectionName.")
     }
     $selectionArtifact = $artifactMatches[0]
     if ([string]$selectionArtifact.id -cnotmatch '^[1-9][0-9]*\z' -or
@@ -302,17 +330,17 @@ function Assert-LowerTierCiAcceptance {
         $selectionArtifact.size_in_bytes -le 0 -or
         $selectionArtifact.workflow_run.id -ne $CiRunId -or
         $selectionArtifact.workflow_run.head_sha -cne $Revision) {
-        throw "Lower-tier CI selection artifact $selectionName is expired, unavailable or mismatched."
+        throw (New-LowerTierCiConfirmedRejectionException "Lower-tier CI selection artifact $selectionName is expired, unavailable or mismatched.")
     }
     if ($runAttempt.Contains('repository') -and $runAttempt.repository.Contains('id') -and
         $selectionArtifact.workflow_run.Contains('repository_id') -and
         $selectionArtifact.workflow_run.repository_id -ne $runAttempt.repository.id) {
-        throw 'Lower-tier CI selection artifact repository ID does not match the authenticated run.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI selection artifact repository ID does not match the authenticated run.')
     }
     if ($runAttempt.head_repository.Contains('id') -and
         $selectionArtifact.workflow_run.Contains('head_repository_id') -and
         $selectionArtifact.workflow_run.head_repository_id -ne $runAttempt.head_repository.id) {
-        throw 'Lower-tier CI selection artifact head repository ID does not match the authenticated run.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI selection artifact head repository ID does not match the authenticated run.')
     }
 
     New-Item -ItemType Directory -Path $WorkingDirectory -Force | Out-Null
@@ -321,17 +349,23 @@ function Assert-LowerTierCiAcceptance {
     & $DownloadArtifact $Repository ([string]$selectionArtifact.id) $selectionDir
     foreach ($entry in @(Get-ChildItem -LiteralPath $selectionDir -Recurse -Force)) {
         if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw 'Lower-tier CI selection artifact must not contain filesystem links.'
+            throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI selection artifact must not contain filesystem links.')
         }
     }
     $selectionPath = Join-Path $selectionDir 'selection.json'
     if (!(Test-Path -LiteralPath $selectionPath -PathType Leaf)) {
-        throw 'Lower-tier CI selection artifact lacks selection.json.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI selection artifact lacks selection.json.')
     }
     $selectionJsonSha256 = Get-FileSha256Lower $selectionPath
-    $selection = Get-Content -LiteralPath $selectionPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+    $selection = $null
+    try {
+        $selection = Get-Content -LiteralPath $selectionPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30
+    } catch {
+        throw (New-LowerTierCiConfirmedRejectionException "Lower-tier CI selection.json is not valid JSON: $($_.Exception.Message)")
+    }
 
-    if (($selection.schemaVersion -isnot [int] -and $selection.schemaVersion -isnot [long]) -or
+    if ($selection -isnot [Collections.IDictionary] -or
+        ($selection.schemaVersion -isnot [int] -and $selection.schemaVersion -isnot [long]) -or
         $selection.schemaVersion -ne $acceptancePolicy.selectionSchemaVersion -or
         $selection.contractVersion -cne $acceptancePolicy.version -or
         !$selection.Contains('tier') -or $selection.tier -cne $acceptancePolicy.tier -or
@@ -343,7 +377,7 @@ function Assert-LowerTierCiAcceptance {
         $selection.accepted -isnot [bool] -or !$selection.accepted -or
         $selection.hasReusedWorkers -isnot [bool] -or
         @($selection.errors).Count -ne 0) {
-        throw 'Lower-tier CI selection record is rejected, incomplete or mismatched to this candidate/run/attempt.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI selection record is rejected, incomplete or mismatched to this candidate/run/attempt.')
     }
 
     if (!$selection.Contains('sourcePolicies') -or $selection.sourcePolicies -isnot [Collections.IDictionary] -or
@@ -351,7 +385,7 @@ function Assert-LowerTierCiAcceptance {
         $selection.sourcePolicies.core -cne $sourcePolicies.core -or
         $selection.sourcePolicies.desktop -cne $sourcePolicies.desktop -or
         $selection.sourcePolicies.highResolution -cne $sourcePolicies.highResolution) {
-        throw 'Lower-tier CI selection sourcePolicies disagree with the authenticated candidate commit.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI selection sourcePolicies disagree with the authenticated candidate commit.')
     }
 
     if (!$selection.Contains('selections') -or $selection.selections -isnot [Collections.IDictionary] -or
@@ -364,18 +398,18 @@ function Assert-LowerTierCiAcceptance {
         $selection.selections.highResolutionContext -cne 'high-resolution-context' -or
         $selection.selections.higherTierGraphExcluded -cne $acceptancePolicy.higherTierGraphSelector -or
         $selection.selections.higherTierGraphSelectionId -cne $acceptancePolicy.higherTierGraphSelectionId) {
-        throw 'Lower-tier CI selection tier selectors disagree with the authenticated two-tier contract.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI selection tier selectors disagree with the authenticated two-tier contract.')
     }
 
     if (@($selection.workers).Count -ne $MainValidationLowerTierWorkers.Count) {
-        throw 'Lower-tier CI selection does not contain the exact six required workers.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI selection does not contain the exact six required workers.')
     }
 
     $verifiedWorkers = @()
     $reusedCount = 0
     foreach ($def in $MainValidationLowerTierWorkers) {
         $rows = @($selection.workers | Where-Object { $_.worker -ceq $def.worker })
-        if ($rows.Count -ne 1) { throw "Missing or duplicate lower-tier CI worker row: $($def.worker)." }
+        if ($rows.Count -ne 1) { throw (New-LowerTierCiConfirmedRejectionException "Missing or duplicate lower-tier CI worker row: $($def.worker).") }
         $row = $rows[0]
         $job = $jobByName[$def.job]
         $expectedSelection = Get-LowerTierWorkerSelection $acceptancePolicy.version $def.worker
@@ -389,11 +423,11 @@ function Assert-LowerTierCiAcceptance {
             $row.producerAttempt -isnot [string] -or $row.producerAttempt -cnotmatch '^[1-9][0-9]*\z' -or
             [long]$row.producerAttempt -gt $CiRunAttempt -or
             $row.originAttempt -cne $row.producerAttempt) {
-            throw "Lower-tier CI worker '$($def.worker)' failed origin, selection or effective-job authentication."
+            throw (New-LowerTierCiConfirmedRejectionException "Lower-tier CI worker '$($def.worker)' failed origin, selection or effective-job authentication.")
         }
         $expectedExecution = if ($row.producerAttempt -ceq [string]$CiRunAttempt) { 'new' } else { 'reused' }
         if ($row.execution -cne $expectedExecution) {
-            throw "Lower-tier CI worker '$($def.worker)' execution state disagrees with its producer attempt."
+            throw (New-LowerTierCiConfirmedRejectionException "Lower-tier CI worker '$($def.worker)' execution state disagrees with its producer attempt.")
         }
         if ($expectedExecution -ceq 'reused') { $reusedCount++ }
         $isNative = -not [string]::IsNullOrEmpty($def.partition)
@@ -402,7 +436,7 @@ function Assert-LowerTierCiAcceptance {
         if ($isNative -or $artifactId) {
             if (!$artifactId -or $artifactId -cnotmatch '^[1-9][0-9]*\z' -or
                 $artifactName -cne "$($def.worker)-attempt-$($row.producerAttempt)") {
-                throw "Lower-tier CI worker '$($def.worker)' lacks valid producer artifact identity."
+                throw (New-LowerTierCiConfirmedRejectionException "Lower-tier CI worker '$($def.worker)' lacks valid producer artifact identity.")
             }
         }
         $verifiedWorkers += [ordered]@{
@@ -421,7 +455,7 @@ function Assert-LowerTierCiAcceptance {
         }
     }
     if (($reusedCount -gt 0) -ne $selection.hasReusedWorkers) {
-        throw 'Lower-tier CI selection hasReusedWorkers flag disagrees with worker producer attempts.'
+        throw (New-LowerTierCiConfirmedRejectionException 'Lower-tier CI selection hasReusedWorkers flag disagrees with worker producer attempts.')
     }
 
     return [ordered]@{

@@ -182,6 +182,7 @@ function Add-ReleaseQualificationToHistory {
         [switch]$OmitQualification,
         [switch]$QueuedMainDispatch,
         [int]$ClaimSeq = 1,
+        [ValidateSet('workflow_run', 'schedule')][string]$EnqueueTriggerEvent = 'workflow_run',
         [long]$EnqueueRunId = 880,
         [int]$EnqueueRunAttempt = 1
     )
@@ -537,7 +538,7 @@ function Add-ReleaseQualificationToHistory {
             schemaVersion = 1; recordType = 'main-validation-queue-enqueue'; queueVersion = $MainValidationQueueVersion
             repository = 'geevensingh/org-explorer'; authority = 'trusted-main-push'
             entryKind = 'main-push'; entryId = $entryId; revision = $Revision; sourceBranch = 'main'
-            triggerEvent = 'workflow_run'; triggerRunId = [string]$EnqueueRunId; triggerRunAttempt = [string]$EnqueueRunAttempt
+            triggerEvent = $EnqueueTriggerEvent; triggerRunId = [string]$EnqueueRunId; triggerRunAttempt = [string]$EnqueueRunAttempt
             ciRunId = [string]$CiRunId; ciRunAttempt = [string]$CiConsumingAttempt
             controllerRevision = $ControllerHeadSha; mainRevision = $MainRevision
             enqueuedAt = '2026-12-01T09:58:00Z'; capacityLimit = 32; backlogDepthAtEnqueue = 1
