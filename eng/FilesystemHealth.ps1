@@ -1,3 +1,8 @@
+$_loadedScripts = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -ne $_loadedScripts -and $_loadedScripts.Value.ContainsKey($PSCommandPath)) { return }
+if ($null -eq $_loadedScripts) { $script:OrgExplorerLoadedScripts = @{} }
+$script:OrgExplorerLoadedScripts[$PSCommandPath] = $true
+
 $FilesystemHealthRepository = 'geevensingh/org-explorer'
 $FilesystemHealthBranch = 'ci-health-data'
 
@@ -446,12 +451,29 @@ function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowL
         throw 'Local history fixtures require an existing isolated directory, not a network fallback.'
     }
     New-Item -ItemType Directory -Path $Directory -Force | Out-Null
-    $null = Invoke-HealthGit $Directory @('init', '--bare', '--quiet')
-    $null = Invoke-HealthGit $Directory @('remote', 'add', 'origin', $Remote)
-    $refs = & git "--git-dir=$Directory" -c credential.helper= -c 'credential.helper=!gh auth git-credential' `
-        ls-remote --exit-code origin "refs/heads/$FilesystemHealthBranch" 2>&1
-    $exitCode = $LASTEXITCODE
-    if ($exitCode -notin @(0, 2)) { throw "Filesystem history read failed: $($refs -join ' ')" }
+    if ($Remote -cmatch '[\r\n]') { throw 'Invalid history remote URL.' }
+    $null = Invoke-HealthGit $Directory @('init', '--bare', '--quiet', '--template=')
+    $escapedRemote = $Remote.Replace('\', '\\').Replace('"', '\"')
+    [IO.File]::AppendAllText((Join-Path $Directory 'config'),
+        "[remote `"origin`"]`n`turl = `"$escapedRemote`"`n`tfetch = +refs/heads/*:refs/remotes/origin/*`n",
+        [Text.UTF8Encoding]::new($false))
+    $hasLocalLooseRef = $AllowLocalFixture -and
+        (Test-Path -LiteralPath (Join-Path $Remote "refs\heads\$FilesystemHealthBranch") -PathType Leaf)
+    $isEmptyLocalFixture = $AllowLocalFixture -and !$hasLocalLooseRef -and
+        (Test-Path -LiteralPath (Join-Path $Remote 'HEAD') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $Remote 'objects') -PathType Container) -and
+        !(Test-Path -LiteralPath (Join-Path $Remote 'packed-refs') -PathType Leaf) -and
+        !(Test-Path -LiteralPath (Join-Path $Remote 'reftable') -PathType Container)
+    if ($hasLocalLooseRef) {
+        $exitCode = 0
+    } elseif ($isEmptyLocalFixture) {
+        $exitCode = 2
+    } else {
+        $refs = & git "--git-dir=$Directory" -c credential.helper= -c 'credential.helper=!gh auth git-credential' `
+            ls-remote --exit-code origin "refs/heads/$FilesystemHealthBranch" 2>&1
+        $exitCode = $LASTEXITCODE
+        if ($exitCode -notin @(0, 2)) { throw "Filesystem history read failed: $($refs -join ' ')" }
+    }
     $tip = $null
     $records = @()
     $validatedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -469,7 +491,13 @@ function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowL
         if ($exitCode -eq 0) {
             $null = Invoke-HealthGit $Directory @('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
                 'fetch', '--quiet', 'origin', "refs/heads/${FilesystemHealthBranch}:refs/heads/history")
-            $tip = Invoke-HealthGit $Directory @('rev-parse', 'refs/heads/history')
+            $historyRefPath = Join-Path $Directory 'refs\heads\history'
+            $tip = if (Test-Path -LiteralPath $historyRefPath -PathType Leaf) {
+                ([IO.File]::ReadAllText($historyRefPath)).Trim()
+            } else { $null }
+            if ($tip -cnotmatch '^[0-9a-f]{40}\z') {
+                $tip = Invoke-HealthGit $Directory @('rev-parse', 'refs/heads/history')
+            }
             $paths = @()
             foreach ($entry in @((Invoke-HealthGit $Directory @('ls-tree', '-r', $tip)) -split "`n")) {
                 if ($entry -cnotmatch '^100644 blob [0-9a-f]{40}\t(?<path>.*)$') { throw 'History must contain regular JSON data files, not links or executable entries.' }
@@ -541,8 +569,8 @@ function Publish-HealthRecords($History, $Records) {
             }
         }
         $directory = $History.directory
-        $null = Invoke-HealthGit $directory @('read-tree', '--empty')
         if ($History.tip) { $null = Invoke-HealthGit $directory @('read-tree', $History.tip) }
+        else { $null = Invoke-HealthGit $directory @('read-tree', '--empty') }
         $blobs = @{}
         $paths = @($pending.Keys | Sort-Object -CaseSensitive)
         $inputDirectory = Join-Path $directory 'record-inputs'

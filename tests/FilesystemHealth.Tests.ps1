@@ -6,7 +6,14 @@ $fixture = Join-Path $root ('.test-workspaces\fh-' + [guid]::NewGuid().ToString(
 $remote = Join-Path $fixture 'history.git'
 $source = Join-Path $fixture 'source'
 $evidence = Join-Path $fixture 'evidence'
-New-Item -ItemType Directory -Path $source, $evidence -Force | Out-Null
+$gitTemplate = Join-Path $fixture 'git-template'
+New-Item -ItemType Directory -Path $source, $evidence, (Join-Path $gitTemplate 'hooks') -Force | Out-Null
+$previousGitTemplateDir = $env:GIT_TEMPLATE_DIR
+$previousGitNoSystem = $env:GIT_CONFIG_NOSYSTEM
+$previousGitGlobal = $env:GIT_CONFIG_GLOBAL
+$env:GIT_TEMPLATE_DIR = $gitTemplate
+$env:GIT_CONFIG_NOSYSTEM = '1'
+$env:GIT_CONFIG_GLOBAL = 'NUL'
 git init --bare --quiet $remote
 git -C $source init --quiet
 git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet --allow-empty -m 'Candidate'
@@ -396,6 +403,9 @@ rm -- "`$PWD/hooks/pre-receive"
 
     Write-Host "PASS: $checks filesystem result-to-history-to-summary assertions."
 } finally {
+    $env:GIT_TEMPLATE_DIR = $previousGitTemplateDir
+    $env:GIT_CONFIG_NOSYSTEM = $previousGitNoSystem
+    $env:GIT_CONFIG_GLOBAL = $previousGitGlobal
     Remove-Variable -Name FilesystemHealthFixture -Scope Global
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }

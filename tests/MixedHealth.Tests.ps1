@@ -8,7 +8,11 @@ $evidence = Join-Path $fixture 'evidence'
 $gitTemplate = Join-Path $fixture 'git-template'
 New-Item -ItemType Directory -Path $evidence, (Join-Path $gitTemplate 'hooks') -Force | Out-Null
 $previousGitTemplateDir = $env:GIT_TEMPLATE_DIR
+$previousGitNoSystem = $env:GIT_CONFIG_NOSYSTEM
+$previousGitGlobal = $env:GIT_CONFIG_GLOBAL
 $env:GIT_TEMPLATE_DIR = $gitTemplate
+$env:GIT_CONFIG_NOSYSTEM = '1'
+$env:GIT_CONFIG_GLOBAL = 'NUL'
 git init --bare --quiet $remote
 $global:MixedHealthFixture = @{
     run = @{ id = 71; run_attempt = 1; head_sha = 'a' * 40; path = '.github/workflows/ci.yml'
@@ -105,6 +109,8 @@ try {
     Write-Host 'PASS: both public observers retain complete mixed history and reject duplicate immutable publication.'
 } finally {
     $env:GIT_TEMPLATE_DIR = $previousGitTemplateDir
+    $env:GIT_CONFIG_NOSYSTEM = $previousGitNoSystem
+    $env:GIT_CONFIG_GLOBAL = $previousGitGlobal
     Remove-Item Function:\gh
     Remove-Variable MixedHealthFixture -Scope Global
     Remove-Item -LiteralPath $fixture -Recurse -Force

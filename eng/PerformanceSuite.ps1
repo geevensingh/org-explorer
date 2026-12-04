@@ -1,3 +1,8 @@
+$_loadedScripts = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -ne $_loadedScripts -and $_loadedScripts.Value.ContainsKey($PSCommandPath)) { return }
+if ($null -eq $_loadedScripts) { $script:OrgExplorerLoadedScripts = @{} }
+$script:OrgExplorerLoadedScripts[$PSCommandPath] = $true
+
 $PerformanceFilter = 'Category=Performance'
 $PerformanceTests = @(
     'OrgExplorer.Persistence.Tests.ScaleWorkflowTests.Ten_thousand_People_keep_complete_durable_current_and_frozen_context_through_mutations_and_delivery'

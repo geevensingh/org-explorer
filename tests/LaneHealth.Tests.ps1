@@ -10,7 +10,11 @@ $evidence = Join-Path $fixture 'evidence'
 $gitTemplate = Join-Path $fixture 'git-template'
 New-Item -ItemType Directory -Path $evidence, (Join-Path $gitTemplate 'hooks') -Force | Out-Null
 $previousGitTemplateDir = $env:GIT_TEMPLATE_DIR
+$previousGitNoSystem = $env:GIT_CONFIG_NOSYSTEM
+$previousGitGlobal = $env:GIT_CONFIG_GLOBAL
 $env:GIT_TEMPLATE_DIR = $gitTemplate
+$env:GIT_CONFIG_NOSYSTEM = '1'
+$env:GIT_CONFIG_GLOBAL = 'NUL'
 $script:gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 function Copy-DirectoryFast([string]$Source, [string]$Destination) {
     $srcFull = [IO.Path]::GetFullPath($Source).TrimEnd('\', '/')
@@ -1477,22 +1481,32 @@ try {
         $isolatedSource = Join-Path $fixture 'local-git-source'
         $isolatedEng = Join-Path $isolatedSource 'eng'
         New-Item -ItemType Directory -Path $isolatedEng -Force | Out-Null
-        foreach ($engFile in @(Get-ChildItem -LiteralPath (Join-Path $root 'eng') -Filter '*.ps1' -File)) {
-            [IO.File]::Copy($engFile.FullName, (Join-Path $isolatedEng $engFile.Name), $true)
+        foreach ($engName in @('LaneHealth.ps1', 'FilesystemHealth.ps1', 'DesktopResults.ps1', 'TimingPolicy.ps1',
+            'PerformanceSuite.ps1', 'UiScaleResults.ps1', 'ScaleCleanupPolicy.ps1', 'NonUiCohort.ps1',
+            'RichScaleCohort.ps1', 'TimingReferences.ps1', 'MainValidation.ps1', 'HigherTierGraphSuite.ps1',
+            'MainValidationQueue.ps1', 'CoreContracts.ps1', 'CiHealth.ps1', 'CiGate.ps1')) {
+            [IO.File]::Copy((Join-Path $root "eng\$engName"), (Join-Path $isolatedEng $engName), $true)
         }
-        $null = & $script:gitExe init --quiet $isolatedSource
+        $null = & $script:gitExe init --quiet --template= $isolatedSource
         if ($LASTEXITCODE -ne 0) { throw 'Failed to initialize isolated local-Git source fixture.' }
         $isolatedGitDir = Join-Path $isolatedSource '.git'
-        Set-BareBranchFiles $isolatedGitDir 'policy-free' @{
-            'source.txt' = "Original policy-free commit.`n"
-        } 'Policy-free source commit'
-        Set-BareBranchFiles $isolatedGitDir 'with-policies' @{
-            'eng/core-timing-policy.json'            = '{"version":"core-goal-safety-v2"}' + "`n"
-            'eng/desktop-timing-policy.json'         = '{"version":"desktop-reading-safety-v2"}' + "`n"
-            'eng/high-resolution-timing-policy.json' = '{"version":"high-resolution-headroom-v2"}' + "`n"
-        } 'Policy-bearing source commit'
-        $policyFreeSha = (& $script:gitExe -C $isolatedSource rev-parse refs/heads/policy-free).Trim()
-        $withPoliciesSha = (& $script:gitExe -C $isolatedSource rev-parse refs/heads/with-policies).Trim()
+        $srcStream = [Text.StringBuilder]::new()
+        $freeContent = "Original policy-free commit.`n"
+        [void]$srcStream.Append("commit refs/heads/policy-free`ncommitter Fixture <fixture@example.invalid> 1700000000 +0000`ndata 25`nPolicy-free source commit`n")
+        [void]$srcStream.Append("M 100644 inline source.txt`ndata $([Text.Encoding]::UTF8.GetByteCount($freeContent))`n$freeContent`n")
+        [void]$srcStream.Append("commit refs/heads/with-policies`ncommitter Fixture <fixture@example.invalid> 1700000001 +0000`ndata 28`nPolicy-bearing source commit`n")
+        foreach ($entry in @(
+            @('eng/core-timing-policy.json', '{"version":"core-goal-safety-v2"}' + "`n"),
+            @('eng/desktop-timing-policy.json', '{"version":"desktop-reading-safety-v2"}' + "`n"),
+            @('eng/high-resolution-timing-policy.json', '{"version":"high-resolution-headroom-v2"}' + "`n")
+        )) {
+            [void]$srcStream.Append("M 100644 inline $($entry[0])`ndata $([Text.Encoding]::UTF8.GetByteCount($entry[1]))`n$($entry[1])`n")
+        }
+        [void]$srcStream.Append("`ndone`n")
+        Invoke-FastImport $isolatedGitDir $srcStream.ToString()
+        $isolatedShas = @(& $script:gitExe -C $isolatedSource rev-parse refs/heads/policy-free refs/heads/with-policies)
+        $policyFreeSha = $isolatedShas[0].Trim()
+        $withPoliciesSha = $isolatedShas[1].Trim()
         Assert ($policyFreeSha -cmatch '^[0-9a-f]{40}$' -and $withPoliciesSha -cmatch '^[0-9a-f]{40}$' -and
             $policyFreeSha -cne $withPoliciesSha) 'Isolated local-Git source commits did not resolve distinctly.'
         $localGitRemote = Join-Path $fixture 'local-git-fastpath.git'
@@ -1588,22 +1602,38 @@ try {
         $obsHistory = Open-HealthHistory (Join-Path $fixture 'obs-read.git') $obsRemote -AllowLocalFixture -RecordTypes $policyTestTypes
         Assert ($obsHistory.records.Count -eq 3 -and $apiCounters.trees -eq 0 -and $apiCounters.blobs -eq 0) `
             "Historical read of observations/ made unexpected REST calls (trees=$($apiCounters.trees), blobs=$($apiCounters.blobs))."
-        # Invariants still enforced on historical observations/ reads:
-        foreach ($badCase in @(
-            @{ name = 'headroom mismatch'; mutate = { param($r) $r.measurements.headroomSeconds = 999 } },
-            @{ name = 'ceiling mismatch'; mutate = { param($r) $r.measurements.ceilingSeconds = 999; $r.measurements.headroomSeconds = 899 } },
-            @{ name = 'unapproved policy'; mutate = { param($r) $r.originalPolicy = 'core-forged-v9' } },
-            @{ name = 'baselineEligible true'; mutate = { param($r) $r.baselineEligible = $true } },
-            @{ name = 'comparisonInputEligible true'; mutate = { param($r) $r.comparisonInputEligible = $true } }
-        )) {
-            $badObsRemote = Join-Path $fixture ("obs-bad-" + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.git')
-            New-EmptyBareRepo $badObsRemote
-            $badObs = & $newPolicyRecord 'lane-observation' 'core' $prRev '802' '1' 'core-goal-safety-v2' 420
-            & $badCase.mutate $badObs
-            Set-BareBranchFiles $badObsRemote 'ci-health-data' @{ 'observations/802/1/core.json' = ($badObs | ConvertTo-Json -Depth 20) + "`n" } 'Bad observation'
-            Rejects {
-                $null = Open-HealthHistory (Join-Path $fixture ("obs-bad-r-" + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.git')) $badObsRemote -AllowLocalFixture -RecordTypes $policyTestTypes
-            } "Historical observation read failed to enforce $($badCase.name)."
+        # Invariants still enforced on historical observations/ reads (end-to-end Open-HealthHistory
+        # plus all 5 invariant mutations under historical-read mode):
+        $badObsRemote = Join-Path $fixture 'obs-bad-e2e.git'
+        New-EmptyBareRepo $badObsRemote
+        $badObsE2e = & $newPolicyRecord 'lane-observation' 'core' $prRev '802' '1' 'core-goal-safety-v2' 420
+        $badObsE2e.measurements.ceilingSeconds = 999; $badObsE2e.measurements.headroomSeconds = 899
+        Set-BareBranchFiles $badObsRemote 'ci-health-data' @{ 'observations/802/1/core.json' = ($badObsE2e | ConvertTo-Json -Depth 20) + "`n" } 'Bad observation'
+        Rejects {
+            $null = Open-HealthHistory (Join-Path $fixture 'obs-bad-e2e-r.git') $badObsRemote -AllowLocalFixture -RecordTypes $policyTestTypes
+        } 'Historical observation read failed to enforce ceiling mismatch end-to-end.'
+        $prevReadCtxVar = Get-Variable -Name HealthHistoryReadContext -Scope Script -ErrorAction SilentlyContinue
+        $prevReadCtx = if ($null -ne $prevReadCtxVar) { $prevReadCtxVar.Value } else { $null }
+        $script:HealthHistoryReadContext = @{
+            isHistoricalRead = $true; useLocalGit = $false; trees = @{}; blobs = @{}
+            localPolicyText = @{}; localCommitMissing = @{}
+        }
+        try {
+            foreach ($badCase in @(
+                @{ name = 'headroom mismatch'; mutate = { param($r) $r.measurements.headroomSeconds = 999 } },
+                @{ name = 'ceiling mismatch'; mutate = { param($r) $r.measurements.ceilingSeconds = 999; $r.measurements.headroomSeconds = 899 } },
+                @{ name = 'unapproved policy'; mutate = { param($r) $r.originalPolicy = 'core-forged-v9' } },
+                @{ name = 'baselineEligible true'; mutate = { param($r) $r.baselineEligible = $true } },
+                @{ name = 'comparisonInputEligible true'; mutate = { param($r) $r.comparisonInputEligible = $true } }
+            )) {
+                $badObs = & $newPolicyRecord 'lane-observation' 'core' $prRev '802' '1' 'core-goal-safety-v2' 420
+                & $badCase.mutate $badObs
+                Rejects {
+                    Assert-LaneHealthRecord $badObs 'observations/802/1/core.json'
+                } "Historical observation read failed to enforce $($badCase.name)."
+            }
+        } finally {
+            $script:HealthHistoryReadContext = $prevReadCtx
         }
         # Write-time Publish-HealthRecords for a NEW lane-observation MUST still run live REST source-policy verification!
         $obsHistory.observationWriterAuthorized = $true
@@ -1631,6 +1661,8 @@ try {
     Write-Host "PASS: $checks lane observation contracts."
 } finally {
     $env:GIT_TEMPLATE_DIR = $previousGitTemplateDir
+    $env:GIT_CONFIG_NOSYSTEM = $previousGitNoSystem
+    $env:GIT_CONFIG_GLOBAL = $previousGitGlobal
     Remove-Item Function:\gh
     Remove-Variable LaneHealthFixture -Scope Global
     Remove-Item -LiteralPath $fixture -Recurse -Force
