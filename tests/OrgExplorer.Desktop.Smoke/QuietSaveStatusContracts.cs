@@ -430,28 +430,48 @@ internal static partial class Program
                 model.GetRelationships("avery@example.com")!.Person.OfficeBuilding == "Oak");
             RequireNoticeCollapsed("import-applied");
 
-            // Unreadable Import file -> inline ImportDiagnostics Visible & accessible, OperationalNotice Collapsed!
-            Control<TextBox>("ImportPath").Text = Path.Combine(root, "does-not-exist-import.json");
-            RequireNoticeCollapsed("import-missing-path-changed");
-            Invoke("PreviewButton");
-            PumpUntil(() => Control<TextBox>("ImportDiagnostics").Visibility == Visibility.Visible &&
-                Control<TextBlock>("WorkflowActivity").Text == "Ready");
-            var importDiagnostics = Control<TextBox>("ImportDiagnostics");
-            if (!importDiagnostics.Text.Contains("Import file could not be read", StringComparison.Ordinal) ||
-                !AutomationProperties.GetName(importDiagnostics).Contains("Import file could not be read", StringComparison.Ordinal) ||
-                Control<Button>("ApplyButton").IsEnabled)
-                throw new InvalidOperationException($"Unreadable Import file must populate accessible inline ImportDiagnostics: text='{importDiagnostics.Text}'.");
-            RequireNoticeCollapsed("import-unreadable-file");
+            // Unreadable Import file -> inline ImportDiagnostics Visible & accessible, OperationalNotice NEVER flashes Visible across preview, path edit, or return to People!
+            var noticeControl = Control<FrameworkElement>("OperationalNotice");
+            var visibilityDescriptor = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+                UIElement.VisibilityProperty, typeof(UIElement));
+            var flashedDuringInlineImport = false;
+            string? flashedSummary = null;
+            EventHandler observeNoticeFlash = (_, _) =>
+            {
+                if (noticeControl.Visibility == Visibility.Visible)
+                {
+                    flashedDuringInlineImport = true;
+                    flashedSummary = Control<TextBlock>("NoticeSummary").Text;
+                }
+            };
+            visibilityDescriptor.AddValueChanged(noticeControl, observeNoticeFlash);
+            try
+            {
+                Control<TextBox>("ImportPath").Text = Path.Combine(root, "does-not-exist-import.json");
+                RequireNoticeCollapsed("import-missing-path-changed");
+                Invoke("PreviewButton");
+                PumpUntil(() => Control<TextBox>("ImportDiagnostics").Visibility == Visibility.Visible &&
+                    Control<TextBlock>("WorkflowActivity").Text == "Ready");
+                var importDiagnostics = Control<TextBox>("ImportDiagnostics");
+                if (!importDiagnostics.Text.Contains("Import file could not be read", StringComparison.Ordinal) ||
+                    !AutomationProperties.GetName(importDiagnostics).Contains("Import file could not be read", StringComparison.Ordinal) ||
+                    Control<Button>("ApplyButton").IsEnabled)
+                    throw new InvalidOperationException($"Unreadable Import file must populate accessible inline ImportDiagnostics: text='{importDiagnostics.Text}'.");
+                RequireNoticeCollapsed("import-unreadable-file");
 
-            // Changing ImportPath or returning to People must NOT let the handled inline read error resurface globally!
-            Control<TextBox>("ImportPath").Text = Path.Combine(root, "another-path-after-unreadable.json");
-            RequireNoticeCollapsed("import-unreadable-path-changed");
+                // Changing ImportPath or returning to People must NOT let the handled inline read error resurface globally!
+                Control<TextBox>("ImportPath").Text = Path.Combine(root, "another-path-after-unreadable.json");
+                RequireNoticeCollapsed("import-unreadable-path-changed");
 
-            // Return to People.
-            var backButton = LogicalDescendants(Control<FrameworkElement>("ImportPanel")).OfType<Button>()
-                .Single(b => AutomationProperties.GetAutomationId(b) == "BackToPeople");
-            backButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            RequireNoticeCollapsed("import-unreadable-returned-to-people");
+                // Return to People.
+                var backButton = LogicalDescendants(Control<FrameworkElement>("ImportPanel")).OfType<Button>()
+                    .Single(b => AutomationProperties.GetAutomationId(b) == "BackToPeople");
+                backButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                RequireNoticeCollapsed("import-unreadable-returned-to-people");
+            }
+            finally { visibilityDescriptor.RemoveValueChanged(noticeControl, observeNoticeFlash); }
+            if (flashedDuringInlineImport)
+                throw new InvalidOperationException($"Unreadable Import preview transiently flashed OperationalNotice Visible: '{flashedSummary}'.");
 
             // 6. Unrelated note failure + healthy Edit profile -> OperationalNotice Visible for note, but RetryProfile/DiscardProfile stay Collapsed!
             var personNotes = Control<UserControl>("PersonNotes");

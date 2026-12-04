@@ -25,7 +25,7 @@ public partial class MainWindow
 
     private async Task<T> RunWorkflowCoreAsync<T>(Func<T> operation, string activity,
         bool isImport, bool ordinarySave, bool browseSafeRecovery,
-        bool showsSaveSpinner, bool validatingWorkspace)
+        bool showsSaveSpinner, bool validatingWorkspace, Action<T>? beforeCompletionRefresh = null)
     {
         ordinaryLocalWorkPending = ordinarySave && workflow.Compatibility.SupportsNonblockingNoteAutosave;
         workPending = true;
@@ -46,9 +46,17 @@ public partial class MainWindow
         Photo.CanEdit = false;
         ApplyButton.IsEnabled = false;
         DiscardImportButton.IsEnabled = false;
-        try { return localSave ? await workflow.RunLocalSaveAsync(operation) : await Task.Run(operation); }
+        T result = default!;
+        var hasResult = false;
+        try
+        {
+            result = localSave ? await workflow.RunLocalSaveAsync(operation) : await Task.Run(operation);
+            hasResult = true;
+            return result;
+        }
         finally
         {
+            if (hasResult) beforeCompletionRefresh?.Invoke(result);
             if (pendingPreferredNameCancellations.Count != 0)
             {
                 var cancellations = pendingPreferredNameCancellations.Values.ToArray();

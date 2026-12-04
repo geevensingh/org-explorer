@@ -252,10 +252,13 @@ public partial class MainWindow : Window
             var path = ImportPath.Text;
             var result = await RunWorkflowCoreAsync(() => workflow.PreviewImportFile(path), "Validating Import preview…",
                 isImport: true, ordinarySave: false, browseSafeRecovery: false,
-                showsSaveSpinner: false, validatingWorkspace: false);
+                showsSaveSpinner: false, validatingWorkspace: false,
+                beforeCompletionRefresh: previewResult =>
+                {
+                    if (previewResult.IsFileReadError && workflow.OperationError is { } readError)
+                        handledInlineImportReadError = (workflow.OperationErrorGeneration, readError);
+                });
             ShowImportReview(result);
-            if (result.IsFileReadError && workflow.OperationError is { } readError)
-                handledInlineImportReadError = (workflow.OperationErrorGeneration, readError);
             preview = result.CanApply ? result.Id : null;
             ApplyButton.IsEnabled = result.CanApply;
             ShowStatus();
@@ -592,10 +595,10 @@ public partial class MainWindow : Window
         finally { syncingNoteControls = false; }
     }
 
-    private void SyncNoteControlsForLocalSaveTransition()
+    private void SyncNoteControlsForLocalSaveTransition(LocalSaveStatus? observed = null)
     {
         if (syncingNoteControls) return;
-        var localSave = workflow.LocalSave;
+        var localSave = observed ?? workflow.LocalSave;
         var phase = localSave.Phase;
         var previous = lastNoteControlLocalSavePhase;
         if (phase == previous) return;

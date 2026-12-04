@@ -166,10 +166,10 @@ public partial class MainWindow
         WorkspaceStartupPanel.Visibility == Visibility.Visible &&
         failedWorkspaceOpen is not null;
 
-    private List<OperationalNoticeItem> CollectOperationalNoticeItems()
+    private List<OperationalNoticeItem> CollectOperationalNoticeItems(Workflow.LocalSaveStatus? observedLocalSave = null)
     {
         var items = new List<OperationalNoticeItem>();
-        var localSave = workflow.LocalSave;
+        var localSave = observedLocalSave ?? workflow.LocalSave;
         var error = workflow.LocalSaveError;
         var retainedErrors = error?.Split('\n', StringSplitOptions.RemoveEmptyEntries) ?? [];
         var settingsOwnsOpeningRecovery = SettingsDisplaysOpeningRecovery;
@@ -349,8 +349,15 @@ public partial class MainWindow
 
     private void ShowOperationalNotice()
     {
-        SyncNoteControlsForLocalSaveTransition();
-        var items = CollectOperationalNoticeItems();
+        var localSave = workflow.LocalSave;
+        SyncNoteControlsForLocalSaveTransition(localSave);
+        var items = CollectOperationalNoticeItems(localSave);
+        var latestLocalSave = workflow.LocalSave;
+        if (latestLocalSave.Phase != localSave.Phase)
+        {
+            SyncNoteControlsForLocalSaveTransition(latestLocalSave);
+            items = CollectOperationalNoticeItems(latestLocalSave);
+        }
         var summaryText = string.Join("\n", items.Select(item => item.Summary).Distinct(StringComparer.Ordinal));
         NoticeSummary.Text = summaryText;
         LocalWritingDetails.Text = workflow.LocalSaveError ?? "";
