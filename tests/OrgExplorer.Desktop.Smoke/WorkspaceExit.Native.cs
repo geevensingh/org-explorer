@@ -70,7 +70,7 @@ internal static partial class Program
 
     private static void CloseUnpublishedWorkspace(Process process)
     {
-        var window = Window(process);
+        var window = FindWindow(process);
         AwaitLocalWorkIdle(window);
         RequestNativeExit(process, window);
         Await(() =>
