@@ -102,7 +102,8 @@ try {
         "### Non-UI cohort history unavailable`n`n$([Net.WebUtility]::HtmlEncode($_.Exception.Message))`n`nOriginal collection/release verdicts are unchanged; unavailable execution evidence is not successful verification."
     }
     if ($ApprovedPolicyVersion -and !(Test-Path (Join-Path $WorkingDirectory 'observation\record.json')) -and
-        (Get-Variable run -ErrorAction SilentlyContinue)) {
+        (Get-Variable run -ErrorAction SilentlyContinue) -and $null -ne $run -and
+        $run.Contains('path') -and $run.path -ceq '.github/workflows/non-ui-cohorts.yml') {
         try {
             . "$PSScriptRoot\LaneHealth.ps1"
             $commit = Publish-TimingUnavailable $run $originalError.Exception.Message `

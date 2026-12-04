@@ -553,9 +553,9 @@ function Get-LifecycleHealthMeasurement($Descriptor, $Evidence, $Run) {
                 !$result.ContainsKey('rehearsalRunAttempt') -or [string]$result.rehearsalRunAttempt -cne [string]$Run.run_attempt -or
                 !$result.ContainsKey('verificationRunId') -or [string]$result.verificationRunId -cnotmatch '^[1-9][0-9]*\z' -or
                 !$result.ContainsKey('verificationRunAttempt') -or [string]$result.verificationRunAttempt -cnotmatch '^[1-9][0-9]*\z' -or
-                ($result.ContainsKey('scaleExecutedInRehearsal') -and ($result.scaleExecutedInRehearsal -isnot [bool] -or $result.scaleExecutedInRehearsal)) -or
-                ($result.ContainsKey('authoritative') -and ($result.authoritative -isnot [bool] -or $result.authoritative)) -or
-                ($result.ContainsKey('productionQualified') -and ($result.productionQualified -isnot [bool] -or $result.productionQualified)) -or
+                !$result.ContainsKey('scaleExecutedInRehearsal') -or $result.scaleExecutedInRehearsal -isnot [bool] -or $result.scaleExecutedInRehearsal -or
+                !$result.ContainsKey('authoritative') -or $result.authoritative -isnot [bool] -or $result.authoritative -or
+                !$result.ContainsKey('productionQualified') -or $result.productionQualified -isnot [bool] -or $result.productionQualified -or
                 $result.productionPublication -isnot [bool] -or $result.productionPublication -or
                 $result.installationExecuted -isnot [bool] -or $result.installationExecuted -or
                 $result.ephemeralSigningOnly -isnot [bool] -or !$result.ephemeralSigningOnly -or

@@ -1329,6 +1329,28 @@ try {
         $obsDispatches[0].inputs.mode -ceq 'queue-drain' -and $unavailObs.Count -eq 1) `
         'Interrupted queued main-push drain observation did not reap stalled claim, dispatch next candidate, and preserve unavailable cohort observation.'
 
+    # (d) Regression (PRRT_kwDOVlqEMs6_g_de): When delegated Main validation observation fails while dispatching the next
+    #     candidate on a completed workflow_run Main validation attempt, Invoke-NonUiCohortObservation's legacy catch
+    #     MUST NOT publish an immutable incomplete cohort-observation for that Main validation run!
+    $global:MvE2e.mvRuns['812-1'] = @{
+        run = @{ id = 812; run_attempt = 1; head_sha = $e2eRevQ2; head_branch = 'main'; event = 'workflow_run'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'success'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
+        latestRun = @{ id = 812; run_attempt = 1; head_sha = $e2eRevQ2; head_branch = 'main'; event = 'workflow_run'; path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'success'; head_repository = @{ full_name = 'geevensingh/org-explorer' } }
+        jobs = @(@{ id = 81201; name = 'plan'; status = 'completed'; conclusion = 'success'; steps = @() })
+        artifacts = @()
+    }
+    $obsDispFailWork = Join-Path $fixture 'e2e-G2-obs-dispatch-fail'
+    Assert-Rejected {
+        & "$root\eng\Invoke-NonUiCohortObservation.ps1" -RunId 812 -RunAttempt 1 `
+            -WorkingDirectory $obsDispFailWork -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $obsQueueRemote `
+            -DispatchNext -DispatchWorkflow { param($wf, $ref, $inp) throw 'Simulated dispatch API 503' }
+    } 'Main validation observation dispatch failure' '503'
+    $histAfterDispFail = Open-HealthHistory (Join-Path $fixture 'e2e-g2d-after.git') $obsQueueRemote -AllowLocalFixture -RecordTypes $allTypes
+    $spurious812 = @($histAfterDispFail.records | Where-Object {
+        $_.Contains('recordType') -and $_.recordType -ceq 'cohort-observation' -and $_.cohortRunId -ceq '812' -and $_.cohortRunAttempt -ceq '1'
+    })
+    Assert ($spurious812.Count -eq 0) `
+        'Invoke-NonUiCohortObservation legacy catch wrote an immutable incomplete cohort-observation for a Main validation workflow_run after a dispatch failure.'
+
     if ($CoreSmoke) {
         Write-Host "PASS: Main validation core smoke ($checks checks)."
         return

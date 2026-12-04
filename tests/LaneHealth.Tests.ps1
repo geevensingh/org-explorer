@@ -1239,10 +1239,14 @@ try {
         @{ field = 'rehearsalRunId'; val = 52; msg = 'wrong rehearsalRunId' },
         @{ field = 'rehearsalRunAttempt'; val = 2; msg = 'stale rehearsalRunAttempt' },
         @{ field = 'verificationRunId'; val = 0; msg = 'missing/zero upstream verificationRunId' },
-        @{ field = 'scaleExecutedInRehearsal'; val = $true; msg = 'rehearsal reporting scale execution' }
+        @{ field = 'scaleExecutedInRehearsal'; val = $true; msg = 'rehearsal reporting scale execution' },
+        @{ field = 'scaleExecutedInRehearsal'; remove = $true; msg = 'missing scaleExecutedInRehearsal flag' },
+        @{ field = 'authoritative'; remove = $true; msg = 'missing authoritative flag' },
+        @{ field = 'productionQualified'; remove = $true; msg = 'missing productionQualified flag' }
     )) {
         $mut = $twoTierRehearsal.Clone()
-        $mut[$badCase.field] = $badCase.val
+        if ($badCase.ContainsKey('remove') -and $badCase.remove) { $null = $mut.Remove($badCase.field) }
+        else { $mut[$badCase.field] = $badCase.val }
         $mut | ConvertTo-Json | Set-Content (Join-Path $rehearsalDirectory 'result.json')
         $badRejected = $false
         try {
