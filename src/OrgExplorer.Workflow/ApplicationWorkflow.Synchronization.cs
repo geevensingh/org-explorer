@@ -9,8 +9,11 @@ public enum WorkspaceSynchronizationPhase { Idle, Checking, Adopting, Publishing
 
 public sealed record WorkspaceSynchronization(bool Supported, string? Folder = null,
     Guid? WorkspaceId = null, Guid? LocalRevision = null, Guid? PublishedRevision = null,
-    string? Error = null, bool Diverged = false, WorkspaceSynchronizationPhase Phase = WorkspaceSynchronizationPhase.Idle)
+    string? Error = null, bool Diverged = false, WorkspaceSynchronizationPhase Phase = WorkspaceSynchronizationPhase.Idle,
+    long ErrorGeneration = 0)
 {
+    private static long nextErrorGeneration;
+    internal static long NextErrorGeneration() => Interlocked.Increment(ref nextErrorGeneration);
     public bool HasUnpublishedChanges => Supported && LocalRevision != PublishedRevision;
     public string Summary => !Supported ? "Synchronization requires a local SQLite Workspace." : (Phase switch
         {
@@ -188,9 +191,12 @@ public sealed partial class ApplicationWorkflow
         var folder = state.IsDBNull(0) ? null : state.GetString(0);
         var error = divergence ?? (Synchronization.WorkspaceId == identity && Synchronization.Folder == folder
             ? Synchronization.Error : null);
+        var errorGeneration = divergence is not null ? WorkspaceSynchronization.NextErrorGeneration()
+            : Synchronization.WorkspaceId == identity && Synchronization.Folder == folder && Synchronization.Error is not null
+                ? Synchronization.ErrorGeneration : 0;
         var phase = Synchronization.WorkspaceId == identity && Synchronization.Folder == folder
             ? Synchronization.Phase : WorkspaceSynchronizationPhase.Idle;
-        synchronization = new(true, folder, identity, committedRevision, published, error, divergence is not null, phase);
+        synchronization = new(true, folder, identity, committedRevision, published, error, divergence is not null, phase, errorGeneration);
     }
 
     public bool ConfigureSynchronizationFolder(string folder, bool joinExistingWorkspace = false,
@@ -384,7 +390,7 @@ public sealed partial class ApplicationWorkflow
                     throw new IOException("No complete Workspace snapshot is available to join. Incomplete delivery is not an empty Workspace.");
                 SetSynchronizationPhase(WorkspaceSynchronizationPhase.Publishing);
                 PublishLocalSnapshot(path, folder, validatedContent);
-                synchronization = Synchronization with { Error = null, Phase = WorkspaceSynchronizationPhase.Idle };
+                synchronization = Synchronization with { Error = null, Phase = WorkspaceSynchronizationPhase.Idle, ErrorGeneration = 0 };
                 Status = Synchronization.Summary;
                 result = true;
             }
@@ -396,7 +402,12 @@ public sealed partial class ApplicationWorkflow
 
     private bool SynchronizationFailed(string message)
     {
-        synchronization = Synchronization with { Error = "Synchronization failed: " + message, Phase = WorkspaceSynchronizationPhase.Idle };
+        synchronization = Synchronization with
+        {
+            Error = "Synchronization failed: " + message,
+            Phase = WorkspaceSynchronizationPhase.Idle,
+            ErrorGeneration = WorkspaceSynchronization.NextErrorGeneration()
+        };
         return Fail(Synchronization.Summary);
     }
 
@@ -779,7 +790,7 @@ public sealed partial class ApplicationWorkflow
                 synchronization = Synchronization with
                 {
                     WorkspaceId = incoming.Data.WorkspaceId, LocalRevision = incoming.Data.Revision,
-                    PublishedRevision = publishedRevision, Error = null
+                    PublishedRevision = publishedRevision, Error = null, ErrorGeneration = 0
                 };
                 compatibility = accepted.compatibility with
                 {
@@ -812,7 +823,10 @@ public sealed partial class ApplicationWorkflow
                 const string error = "Divergent complete Workspace versions are preserved. Explicit resolution is required.";
                 command.Parameters.AddWithValue("$error", error);
                 command.ExecuteNonQuery();
-                synchronization = Synchronization with { Diverged = true, Error = error };
+                synchronization = Synchronization with
+                {
+                    Diverged = true, Error = error, ErrorGeneration = WorkspaceSynchronization.NextErrorGeneration()
+                };
                 compatibility = compatibility with { SupportsOrdinaryEdits = false, SupportsNoteEdits = false };
             }
             var directory = Path.Combine(path, "snapshot-conflicts");

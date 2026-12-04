@@ -44,7 +44,10 @@ note text in a maximized window.
 
 Keep the everyday toolbar focused on search and Settings. A quiet,
 non-interactive Workspace-name label provides orientation; it is not a separate
-Workspace selector or dropdown.
+Workspace selector or dropdown. Immediately beside the Workspace name sits a
+fixed-footprint, non-interactive local save-status icon that never shifts the
+toolbar or workspace layout (see the December 2, 2026 amendment in
+[visual-refresh-design.md](visual-refresh-design.md#everyday-toolbar)).
 
 Display the full copyable current folder path in Settings. One **Open Workspace...**
 action opens the native folder picker and immediately attempts the validated open
@@ -62,11 +65,22 @@ Keep Settings accessible before opening a Workspace and during invalid,
 incompatible, or unavailable Workspace states. Preserve existing opening,
 validation/unsupported-format refusal, recovery, update, and draft-protection flows.
 
-Healthy reading omits routine Ready/validated/saved rows and inactive recovery
-actions. Concise notices and accessible Details retain errors, stale/unavailable data, pending or failed
-saves, unsaved-work warnings, and relevant Team-note review warnings must remain
-conspicuous. Moving management controls must not hide operational problems or
-turn failed actions into success-shaped status.
+Healthy reading, healthy background saves, routine Workspace/Import operations,
+and healthy explicit editing (`Edit profile`, `Preferred name`, Import path
+changes) omit top-of-window notices and inactive recovery actions so the
+workspace and note caret never shift. Dedicated Workspace opening progress and
+failed/cancelled opening recovery remain owned by the opening view and Settings
+(see [workspace-opening-design.md](workspace-opening-design.md)). A single
+unified, in-flow infobar beneath the toolbar consolidates remaining main-window
+notices—actionable problems, stalled (>3 s) or failed saves, stale/unavailable
+open Workspace data, synchronization divergence or failures, blocked actions,
+preference failures, active update installs, and remembered-view recovery—with
+contextual direct actions only (no redundant `Settings` button) and zero extra
+status strips stacking above it. Relevant Team-note review warnings remain
+conspicuous beside their note surface. Moving management controls must not hide
+operational problems or turn failed actions into success-shaped status. See
+[Operational feedback and safety](visual-refresh-design.md#operational-feedback-and-safety)
+for the complete notice-routing, tone, dismissal, and quiet-note-editor rules.
 
 ## Adaptive layout
 
@@ -77,15 +91,15 @@ anchors that workspace outside the reading scroll. All ordinary facts sit above
 the full-width notes/context area:
 
 ```text
-Quiet Workspace label | Search local information                 | Settings
-----------------------+--------------------------------------------------
-People navigation     | Compact anchored Person identity and actions
-                      |--------------------------------------------------
-Favorites             | All ordinary labelled facts
-Reporting tree        |--------------------------------------------------
-                      | Person note reading / editing surface
-                      | Secondary Team context
-                      | History access
+Quiet Workspace label + save icon | Search local information     | Settings
+----------------------------------+----------------------------------------
+People navigation                 | Compact anchored Person identity and actions
+                                  |----------------------------------------
+Favorites                         | All ordinary labelled facts
+Reporting tree                    |----------------------------------------
+                                  | Person note reading / editing surface
+                                  | Secondary Team context
+                                  | History access
 ```
 
 Keep the selected Person understandable while making their writing useful

@@ -47,6 +47,9 @@ internal static partial class Program
             BeginProfileEditing(window);
             if (responsive) AssertResponsiveProfileForm(window);
             Set(window, "OfficeNumber", "0009P");
+            Await(() => Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Blank");
+            if (IsVisible(window, "OperationalNotice") || IsVisible(window, "RetryProfileSave") || IsVisible(window, "DiscardProfileDraft"))
+                throw new InvalidOperationException("Healthy dirty Edit profile must stay quiet without opening OperationalNotice or profile Retry/Discard.");
             Click(window, "NavigateManager");
             Await(() => Find(window, "Email").Current.Name == "casey@example.com");
             SelectTreePerson(window, "avery@example.com", PersonSelection.Mode.Recovery);
@@ -87,11 +90,26 @@ internal static partial class Program
             SetSettingsVisible(window, true);
             Click(window, "OpenImport");
             Click(ProfileLeaveWindow(window), "StayOnProfile");
-            Await(() => Status(window).StartsWith("Navigation blocked:"));
+            Await(() => Status(window).StartsWith("Navigation blocked:") &&
+                IsVisible(window, "OperationalNotice") && IsVisible(window, "DismissNotice"));
+            if (IsVisible(window, "NoticeRecovery") || IsVisible(window, "OperationalDetails"))
+                throw new InvalidOperationException("Simple blocked-navigation notice must hide OperationalDetails and never render removed NoticeRecovery.");
             AssertImportHidden(window);
             AssertValue(window, "OfficeNumber", "Discard me");
             if (Find(window, "Email").Current.Name != "avery@example.com")
                 throw new InvalidOperationException("Staying on the profile opened Import or changed its owner.");
+            Click(window, "DismissNotice");
+            Await(() => !IsVisible(window, "OperationalNotice"));
+            AssertValue(window, "OfficeNumber", "Discard me");
+            SetSettingsVisible(window, true);
+            Click(window, "OpenImport");
+            Click(ProfileLeaveWindow(window), "StayOnProfile");
+            Await(() => IsVisible(window, "OperationalNotice") && IsVisible(window, "DismissNotice"));
+            Click(window, "NavigateManager");
+            Await(() => Find(window, "Email").Current.Name == "casey@example.com" &&
+                !IsVisible(window, "OperationalNotice"));
+            SelectTreePerson(window, "avery@example.com", PersonSelection.Mode.Recovery);
+            AssertValue(window, "OfficeNumber", "Discard me");
             using (WorkspaceFixtures.LockLocalStore(workspace))
             {
                 SetSettingsVisible(window, true);
@@ -134,6 +152,10 @@ internal static partial class Program
                 Click(window, $"New{kind}Note");
                 var noteId = Guid.Parse(Find(window, $"{kind}NoteHeading").Current.HelpText);
                 AwaitLocalWorkIdle(window);
+                if (IsVisible(window, "OperationalNotice") || IsVisible(window, $"{kind}NoteStatus") ||
+                    IsVisible(window, $"Retry{kind}NoteSave") || IsVisible(window, $"Discard{kind}NoteDraft") ||
+                    Find(window, "WorkspaceSaveStatus").Current.ItemStatus != "Saved")
+                    throw new InvalidOperationException($"Healthy {kind}-note creation/autosave must stay quiet and settle to Saved.");
                 var savedNote = kind == "Person" ? (object)ReadSmokePersonNote(workspace, noteId) :
                     ReadSmokeTeamNote(workspace, noteId);
                 using (var reading = OpenSmokeWorkspace(workspace))
@@ -145,7 +167,10 @@ internal static partial class Program
                         throw new InvalidOperationException($"The initial {kind} note was not committed before invalid editing.");
                 }
                 Set(window, $"{kind}NoteTitle", "");
-                Await(() => Find(window, $"{kind}NoteStatus").Current.Name.Contains("NOT saved"));
+                Await(() => Find(window, $"{kind}NoteStatus").Current.Name.Contains("NOT saved") &&
+                    IsVisible(window, "OperationalNotice") &&
+                    IsVisible(window, $"Retry{kind}NoteSave") && IsVisible(window, $"Discard{kind}NoteDraft") &&
+                    Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Warning");
                 if (responsive && kind == "Person") AssertProtectedPeopleOverlay(window);
                 BeginProfileEditing(window);
                 Set(window, "DirectoryNameEditor", "Discard this profile only");
@@ -162,6 +187,8 @@ internal static partial class Program
                 if (!status.Contains("navigation blocked:", StringComparison.OrdinalIgnoreCase) ||
                     !status.Contains("Retry or discard"))
                     throw new InvalidOperationException($"Failed {kind} note navigation lacks a visible, actionable main status: {status}");
+                if (!IsVisible(window, "OperationalNotice") || IsVisible(window, "DismissNotice"))
+                    throw new InvalidOperationException($"Retained failed {kind} note blocker must keep OperationalNotice visible and non-dismissible.");
                 if (Find(window, "Email").Current.Name != "avery@example.com" ||
                     Value(window, $"{kind}NoteTitle") != "" || Find(window, "DirectoryName").Current.Name != "Avery")
                     throw new InvalidOperationException($"Rejected navigation changed the owner or discarded the failed {kind} note draft.");

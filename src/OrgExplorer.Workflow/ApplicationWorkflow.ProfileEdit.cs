@@ -13,6 +13,8 @@ public sealed record ProfileEditSession(PersonProfile Basis, PersonProfile Draft
 public partial interface IApplicationWorkflow
 {
     ProfileEditSession? ProfileEdit { get; }
+    bool HasUnsavedProfileEdits { get; }
+    bool HasFailedProfileEdit(string email);
     bool BeginProfileEdit(string email);
     bool StageProfileText(PersonTextField field, string? value);
     bool StageProfileManager(string? managerEmail);
@@ -33,6 +35,12 @@ public sealed partial class ApplicationWorkflow
     private int localProfileRequests;
     private object ProfileDraftGate => profileDraftGate;
     public ProfileEditSession? ProfileEdit => Volatile.Read(ref profileEdit);
+    public bool HasUnsavedProfileEdits
+    {
+        get { lock (profileDraftGate) return localProfileEdits.Values.Any(edit => edit.IsDirty); }
+    }
+    public bool HasFailedProfileEdit(string email) =>
+        failedSaves.ContainsKey($"profile-session:{email.ToLowerInvariant()}");
     private bool HasUnsavedProfiles
     {
         get
@@ -291,6 +299,8 @@ public sealed partial class ApplicationWorkflow
 public sealed partial class WorkspaceViewModel
 {
     public ProfileEditSession? ProfileEdit => workflow.ProfileEdit;
+    public bool HasUnsavedProfileEdits => workflow.HasUnsavedProfileEdits;
+    public bool HasFailedProfileEdit(string email) => workflow.HasFailedProfileEdit(email);
     public bool BeginProfileEdit(string email) => AllowLocalDraftEdit() && Observe(() => workflow.BeginProfileEdit(email));
     public bool StageProfileText(PersonTextField field, string? value) => AllowLocalDraftEdit() && Observe(() => workflow.StageProfileText(field, value));
     public bool StageProfileManager(string? managerEmail) => AllowLocalDraftEdit() && Observe(() => workflow.StageProfileManager(managerEmail));

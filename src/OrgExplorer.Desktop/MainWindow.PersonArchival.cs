@@ -95,6 +95,7 @@ public partial class MainWindow
             return;
         }
         if (!TryLeaveLocalEdits()) return;
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         if (await RunWorkflowAsync(() => workflow.EditPersonArchived(email, archived, confirmed: true), "Saving Person archival state…", ordinarySave: true))
         {
             unsavedArchivals.Remove(email);

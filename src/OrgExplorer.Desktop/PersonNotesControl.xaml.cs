@@ -16,6 +16,8 @@ public partial class PersonNotesControl : UserControl
     private bool loading;
     private bool includeArchived;
     private readonly OwnedNotePresentation presentation;
+    private RetainedNoteDraft? CurrentRetainedDraft =>
+        selected is { } id ? workflow?.GetRetainedNoteDraft(NoteScope.Person, id) : null;
     private bool HasRetainedDraft => selected is { } id && workflow?.HasUnsavedNoteDraft(NoteScope.Person, id) == true;
     internal bool HasUnsavedChanges => HasRetainedDraft;
 
@@ -39,7 +41,7 @@ public partial class PersonNotesControl : UserControl
     {
         if (string.Equals(owner, email, StringComparison.OrdinalIgnoreCase))
         {
-            if (workflow is not null) presentation.ShowOperationStatus(workflow, HasRetainedDraft);
+            if (workflow is not null) presentation.ShowOperationStatus(workflow, HasRetainedDraft, CurrentRetainedDraft);
             return;
         }
         if (workflow?.OpenOwnedNotes(NoteScope.Person, email) != true) return;
@@ -210,8 +212,9 @@ public partial class PersonNotesControl : UserControl
         NotesList.ItemsSource = notes;
         NotesList.SelectedItem = notes.FirstOrDefault(n => n.Id == selected);
         loading = false;
-        RetryButton.Visibility = DiscardButton.Visibility = HasRetainedDraft ? Visibility.Visible : Visibility.Collapsed;
-        RetryButton.IsEnabled = DiscardButton.IsEnabled = retained is { IsSaving: false };
+        var showRecovery = OwnedNotePresentation.NoteRequiresAttention(workflow, HasRetainedDraft, retained);
+        RetryButton.Visibility = DiscardButton.Visibility = showRecovery ? Visibility.Visible : Visibility.Collapsed;
+        RetryButton.IsEnabled = DiscardButton.IsEnabled = showRecovery && retained is { IsSaving: false };
         NoteTitle.IsEnabled = MarkdownEditor.IsEnabled = view.IsEditing && workflow.CanEditLocalWorkspace &&
             workflow.Compatibility.SupportsNoteEdits && view.SelectedNote is { Archived: false };
         ArchiveButton.IsEnabled = selected is not null && workflow.CanEditLocalWorkspace && workflow.Compatibility.SupportsNoteEdits;
@@ -220,7 +223,7 @@ public partial class PersonNotesControl : UserControl
 
     private void ShowStatus()
     {
-        if (workflow is not null) presentation.ShowOperationStatus(workflow, HasRetainedDraft);
+        if (workflow is not null) presentation.ShowOperationStatus(workflow, HasRetainedDraft, CurrentRetainedDraft);
         ShowPresentation();
         changed?.Invoke();
     }

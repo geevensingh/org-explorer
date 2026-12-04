@@ -240,7 +240,7 @@ internal static partial class Program
             {
                 if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                     throw new InvalidOperationException("The compiled-XAML check must never show the window or create its native handle.");
-                ClosePublishedCompiledWindow(window);
+                ClosePublishedCompiledWindow(window, awaitClosed: verifyUpdateYield);
                 Console.WriteLine("PASS: actual compiled MainWindow BAML and connectors load without showing a window.");
             }
             return 0;
@@ -312,6 +312,12 @@ internal static partial class Program
                     VerifyHostedAcknowledgmentContract(type, Path.Combine(settings, "ca")));
                 HarnessRuntime.Run("compiled-cutover-failure-feedback", () =>
                     VerifyHostedMutationFeedbackContracts(type, Path.Combine(settings, "cf")));
+                HarnessRuntime.Run("compiled-quiet-save-status", () =>
+                    VerifyQuietSaveStatusContracts(type, Path.Combine(settings, "qs")));
+                HarnessRuntime.Run("compiled-contextual-infobar", () =>
+                    VerifyContextualInfobarContracts(type, Path.Combine(settings, "ci208")));
+                HarnessRuntime.Run("compiled-unified-notices", () =>
+                    VerifyUnifiedInfobarNoticesContracts(type, Path.Combine(settings, "un209")));
                 HarnessRuntime.Run("compiled-normal-close-publication-preparation", () =>
                     VerifyNormalClosePublicationPreparation(type, Path.Combine(settings, "np")));
                 break;
@@ -399,6 +405,14 @@ internal static partial class Program
             failures.Add("Settings must offer one picker-and-open action, not separate Choose and Open steps.");
         if (window.FindName("WorkspaceName") is not TextBlock workspaceName || workspaceName.Focusable)
             failures.Add("Everyday chrome needs a quiet, non-interactive Workspace name.");
+        if (window.FindName("WorkspaceSaveStatus") is not FrameworkElement saveStatus || saveStatus.Focusable ||
+            KeyboardNavigation.GetIsTabStop(saveStatus) ||
+            saveStatus.Width <= 0 || saveStatus.Height <= 0 || double.IsNaN(saveStatus.Width) || double.IsNaN(saveStatus.Height) ||
+            UIElementAutomationPeer.CreatePeerForElement(saveStatus) is not { } saveStatusPeer ||
+            saveStatusPeer.IsKeyboardFocusable() || saveStatusPeer.GetPattern(PatternInterface.Invoke) is not null ||
+            saveStatus.ToolTip is not null ||
+            string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(saveStatus)))
+            failures.Add("Everyday chrome needs a fixed-footprint, non-interactive, screen-reader-named Workspace save-status icon beside WorkspaceName.");
         var search = (FrameworkElement)window.FindName("SearchQuery");
         if (Contains((FrameworkElement)window.FindName("ExplorerPanel"), search))
             failures.Add("Search must remain directly accessible outside the People view.");
@@ -431,6 +445,9 @@ internal static partial class Program
             failures.Add("A read-only, accessible non-default Person-category badge belongs beside the anchored name in heading tab order and must start collapsed and empty.");
         if (window.FindName("ProfileDivider") is not null || window.FindName("ProfileDetails") is not null)
             failures.Add("Ordinary reading must not retain an inner divider or a More details gate.");
+        foreach (var removed in new[] { "UpdateSummary", "ViewPreferenceStatus", "PanePreferenceStatus" })
+            if (window.FindName(removed) is not null)
+                failures.Add($"{removed}: Row-0 status strips must be consolidated into OperationalNotice.");
         if (window.FindName("ClearSearchButton") is not Button { Focusable: true } clearSearch ||
             string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(clearSearch)))
             failures.Add("The single search field needs a named keyboard-accessible clear action.");
@@ -2183,10 +2200,16 @@ internal static partial class Program
         ChooseCompiledWorkspace(window, invalid);
         PumpUntil(() => ((TextBlock)window.FindName("WorkflowActivity")).Text == "Ready" &&
             ((TextBlock)window.FindName("StatusText")).Text.Contains("could not be opened", StringComparison.Ordinal));
-        if (((FrameworkElement)window.FindName("OperationalNotice")).Visibility != Visibility.Visible ||
+        if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility != Visibility.Visible ||
+            ((FrameworkElement)window.FindName("WorkspaceStartupPanel")).Visibility != Visibility.Visible ||
+            ((FrameworkElement)window.FindName("OperationalNotice")).Visibility != Visibility.Collapsed ||
             ((TextBlock)window.FindName("WorkspacePathLabel")).Text != "Workspace folder (unavailable)" ||
             !File.ReadAllBytes(preferences).SequenceEqual(savedPreference))
-            throw new InvalidOperationException("A rejected picker choice claimed a successful current Workspace or replaced the successful startup preference.");
+            throw new InvalidOperationException("A rejected picker choice must report in Settings without duplicating the top infobar or replacing the startup preference.");
+        // Closing Settings exposes the unavailable notice until the user returns to Settings.
+        ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (((FrameworkElement)window.FindName("OperationalNotice")).Visibility != Visibility.Visible)
+            throw new InvalidOperationException("Closing Settings after a failed open must expose the unavailable Workspace notice.");
         AssertWorkspaceBytes(folder, savedWorkspace);
         AssertWorkspaceBytes(invalid, invalidBytes);
         ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -3653,8 +3676,10 @@ internal static partial class Program
                     Layout(size);
                     if (browsing.PeopleNavigation.SelectedEmail != email || browsing.PeopleNavigation.SelectedResult is not null ||
                         browsing.ProfileEdit is not null || browsing.ViewRecoveryFeedback is null ||
-                        Control<TextBlock>("ViewPreferenceStatus").Visibility != Visibility.Visible ||
-                        !Control<TextBlock>("ViewPreferenceStatus").Text.Contains("no replacement was opened") ||
+                        Control<GroupBox>("OperationalNotice").Visibility != Visibility.Visible ||
+                        (Control<GroupBox>("OperationalNotice").Background as SolidColorBrush)?.Color != Color.FromRgb(0xEA, 0xF3, 0xFF) ||
+                        Control<Button>("DismissNoticeButton").Visibility != Visibility.Visible ||
+                        !Control<TextBlock>("NoticeSummary").Text.Contains("no replacement was opened") ||
                         browsing.PersonNotesView.SelectedNote is not null || browsing.TeamNotesView.SelectedNote is not null ||
                         browsing.PersonNotesView.IsEmpty || browsing.TeamNotesView.IsEmpty ||
                         ((TextBlock)Control<FrameworkElement>("PersonNotes").FindName("NoteHeading")).Visibility != Visibility.Collapsed ||
@@ -4140,6 +4165,7 @@ internal static partial class Program
                 PumpUntil(() => workflow.LocalSaveError is not null && status.Text.Contains("NOT saved", StringComparison.Ordinal));
             }
             var retained = workflow.LocalSaveError!;
+            var retainedNoteStatus = status.Text;
             if (Count() != originalCount || workflow.CanSafelyClose)
                 throw new InvalidOperationException("Failed creation must retain its error without creating replacement writing.");
             using var provider = new SmokeSnapshotPeer(folder);
@@ -4150,7 +4176,9 @@ internal static partial class Program
             window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.ContextIdle);
             PumpUntil(() => settled);
             if (workflow.LocalSaveError != retained || workflow.CanSafelyClose ||
-                status.Visibility != Visibility.Visible || status.Text != retained ||
+                status.Visibility != Visibility.Visible || status.Text != retainedNoteStatus ||
+                !status.Text.Contains("NOT saved", StringComparison.Ordinal) ||
+                Control<TextBlock>("LocalWritingDetails").Text != retained ||
                 System.Windows.Automation.AutomationProperties.GetItemStatus(notes) != retained)
                 throw new InvalidOperationException($"Unrelated successful refresh must not replace the unresolved {scope} creation error with success feedback: {status.Text}");
             using (File.Open(Path.Combine(folder, "workspace.sqlite"), FileMode.Open, FileAccess.Read, FileShare.None))
@@ -5744,12 +5772,15 @@ internal static partial class Program
                 using var held = failure == "locked"
                     ? File.Open(preferencePath, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
                 Control<TabControl>("Views").SelectedItem = notes.FindName("EditTab");
-                var warning = (TextBlock)window.FindName("ViewPreferenceStatus");
+                var notice = (GroupBox)window.FindName("OperationalNotice");
+                var warning = (TextBlock)window.FindName("NoticeSummary");
                 if (workflow.ViewPreferenceFeedback?.Contains("NOT remembered", StringComparison.Ordinal) != true)
                     throw new InvalidOperationException($"The {failure} preference fixture did not reject the {scope} Read/Edit view write.");
-                if (warning.Visibility != Visibility.Visible ||
+                if (notice.Visibility != Visibility.Visible ||
+                    (notice.Background as SolidColorBrush)?.Color != Color.FromRgb(0xFF, 0xF4, 0xDC) ||
+                    ((Button)window.FindName("DismissNoticeButton")).Visibility != Visibility.Visible ||
                     !warning.Text.Contains("NOT remembered", StringComparison.Ordinal))
-                    throw new InvalidOperationException($"The {scope} Read/Edit handler did not immediately present the {failure} view-preference failure.");
+                    throw new InvalidOperationException($"The {scope} Read/Edit handler did not immediately present the {failure} view-preference failure in OperationalNotice.");
                 if (failure == "locked" && !before.SequenceEqual(File.ReadAllBytes(preferencePath)) ||
                     failure == "corrupt" && File.ReadAllText(preferencePath) != "{broken")
                     throw new InvalidOperationException("The failed view preference write changed the previous settings bytes.");
@@ -5760,7 +5791,7 @@ internal static partial class Program
             }
             Control<TabControl>("Views").SelectedItem = notes.FindName("ReadTab");
             if (workflow.ViewPreferenceFeedback is not null ||
-                ((TextBlock)window.FindName("ViewPreferenceStatus")).Visibility != Visibility.Collapsed)
+                ((FrameworkElement)window.FindName("OperationalNotice")).Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException($"The {scope} Read/Edit retry did not immediately clear the recovered preference warning.");
         }
         Console.WriteLine($"PASS: actual compiled {scope} Read/Edit immediately presents locked/corrupt view-preference failures and clears successful retries.");
@@ -5968,7 +5999,7 @@ internal static partial class Program
         if (!Observe()) throw new TimeoutException("The no-window profile refresh operation did not complete.");
     }
 
-    private static void ClosePublishedCompiledWindow(Window window)
+    private static void ClosePublishedCompiledWindow(Window window, bool awaitClosed = false)
     {
         var workflow = (WorkspaceViewModel)((TreeView)window.FindName("PeopleList")).DataContext;
         var canAwaitNormalClose = false;
@@ -5988,9 +6019,35 @@ internal static partial class Program
         {
             canAwaitNormalClose = true;
         }
+        var closing = false;
         var closed = false;
-        window.Closed += (_, _) => closed = true;
-        window.Close();
-        if (canAwaitNormalClose) PumpUntil(() => closed);
+        CancelEventHandler onClosing = (_, _) => closing = true;
+        EventHandler onClosed = (_, _) => closed = true;
+        window.Closing += onClosing;
+        window.Closed += onClosed;
+        try
+        {
+            window.Close();
+            if (canAwaitNormalClose)
+                PumpUntil(() => closed);
+            else if (awaitClosed && closing && !closed)
+            {
+                if (workflow.CanSafelyClose && (!workflow.Synchronization.Supported || workflow.ExitStatus.CanClose))
+                    PumpUntil(() => closed);
+                else
+                {
+                    if (window.FindName("CancelExitButton") is Button cancel)
+                        cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    workflow.Dispose();
+                }
+            }
+            if (awaitClosed)
+                PumpUntil(() => !workflow.IsSynchronizing);
+        }
+        finally
+        {
+            window.Closing -= onClosing;
+            window.Closed -= onClosed;
+        }
     }
 }

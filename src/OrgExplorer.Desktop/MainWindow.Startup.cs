@@ -11,6 +11,7 @@ public partial class MainWindow
     private readonly WorkspaceSettings workspaceSettings = new(Path.Combine(SettingsDirectory, "workspace-settings.json"));
     private string? startupRestorePath;
     private string? startupRestoreError;
+    private string? openingPreflightError;
     private (string Path, WorkspaceOpenMode Mode)? failedWorkspaceOpen;
     private bool workspaceOpenCancelled;
 
@@ -62,21 +63,25 @@ public partial class MainWindow
         if (workPending) return;
         if (updateHandoffPending)
         {
-            ShowNavigationBlocked("Workspace opening waits while the safe update handoff is in progress.");
+            ShowNavigationBlocked("Workspace opening waits while the safe update handoff is in progress.",
+                category: OperationalNoticeCategory.BlockedAction);
             return;
         }
         try { WorkspaceLocation.RequireIndependent(path); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
+            openingPreflightError = error.Message;
             StatusText.Text = error.Message;
             ShowWorkspaceOpenOutcome(path, mode, false, error.Message);
             if (openingViewPending) EndOpeningView();
             else UpdateMainViews();
             return;
         }
+        openingPreflightError = null;
         SettingsPanel.Visibility = Visibility.Collapsed;
         UpdateMainViews();
         if (!TryLeaveLocalEdits()) return;
+        ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         var previousSettings = SettingsPanel.Visibility;
         BeginOpeningView(path, mode);
         try
@@ -104,6 +109,7 @@ public partial class MainWindow
             cancelled.Path == path && cancelled.Mode == mode;
         if (opened)
         {
+            openingPreflightError = null;
             startupRestorePath = null;
             startupRestoreError = null;
             WorkspaceOpeningFailureEvidence.Text = "";
@@ -147,10 +153,7 @@ public partial class MainWindow
 
     private void ShowWorkspaceStartup()
     {
-        WorkspaceStartupStatus.Text = string.Join("\n", new[] { startupRestoreError,
-                workspaceSettings.PreferenceError == workflow.LayoutPreferenceFeedback ||
-                workspaceSettings.PreferenceError == workflow.ViewPreferenceFeedback ? null : workspaceSettings.PreferenceError }
-            .Where(text => !string.IsNullOrEmpty(text)));
+        WorkspaceStartupStatus.Text = startupRestoreError ?? "";
         WorkspaceStartupPanel.Visibility = WorkspaceStartupStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         RetryStartupWorkspaceButton.Visibility = startupRestorePath is null ? Visibility.Collapsed : Visibility.Visible;
         RetryStartupWorkspaceButton.Content = workspaceOpenCancelled ? "Open again" : "Retry";

@@ -6,6 +6,7 @@ public partial class MainWindow
     {
         TeamNotes.Attach(workflow, () =>
         {
+            if (syncingNoteControls) return;
             ApplyButton.IsEnabled = false;
             preview = null;
             ShowStatus();

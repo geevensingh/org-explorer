@@ -42,9 +42,21 @@ public sealed class WorkspaceSettings
     };
     private readonly string preferencePath;
     private Preference? preference;
+    private string? preferenceErrorField;
+    private long preferenceErrorGeneration;
+    private long nextPreferenceErrorGeneration;
 
     public string? LastWorkspacePath { get; private set; }
-    public string? PreferenceError { get; private set; }
+    public string? PreferenceError
+    {
+        get => preferenceErrorField;
+        private set
+        {
+            preferenceErrorField = value;
+            preferenceErrorGeneration = value is null ? 0 : Interlocked.Increment(ref nextPreferenceErrorGeneration);
+        }
+    }
+    public long PreferenceErrorGeneration => preferenceErrorField is null ? 0 : preferenceErrorGeneration;
     internal bool HasValidPreferenceSnapshot => preference is not null || PreferenceError is null;
 
     public WorkspaceSettings(string preferencePath)

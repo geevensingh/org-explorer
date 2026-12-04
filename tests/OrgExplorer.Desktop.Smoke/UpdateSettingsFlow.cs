@@ -32,6 +32,8 @@ internal static partial class Program
                 var window = Window(process);
                 ShowTechnicalSettings(window);
                 Await(() => server.RequestArrived.Task.IsCompleted && Find(window, "UpdateGuidance").Current.Name.Contains("Checking"));
+                if (IsVisible(window, "OperationalNotice"))
+                    throw new InvalidOperationException("Routine startup update checking must stay inside Settings without opening OperationalNotice.");
                 var startup = (TogglePattern)Find(window, "StartupUpdateChecks").GetCurrentPattern(TogglePattern.Pattern);
                 if (startup.Current.ToggleState != ToggleState.On)
                     throw new InvalidOperationException("Startup update checks were not enabled by default.");
@@ -51,6 +53,8 @@ internal static partial class Program
                 SetSettingsVisible(window, true);
                 if (!Find(window, "UpdateGuidance").Current.Name.Contains("Checking"))
                     throw new InvalidOperationException("The controlled pending feed did not remain pending during the local save.");
+                if (IsVisible(window, "OperationalNotice"))
+                    throw new InvalidOperationException("In-flight routine update checking must not open OperationalNotice.");
                 held.SetResult();
                 AwaitPackageVerificationFailure(window);
                 startup.Toggle();
@@ -95,10 +99,10 @@ internal static partial class Program
             AwaitUpdateFailure(window, "Unsupported update protocol");
             server.StatusCode = 429;
             Click(window, "CheckForUpdates");
-            AwaitUpdateFailure(window, "rate limited");
+            AwaitUpdateFailure(window, "rate limited", expectInfobar: false);
             server.Dispose();
             Click(window, "CheckForUpdates");
-            AwaitUpdateFailure(window, "offline");
+            AwaitUpdateFailure(window, "offline", expectInfobar: false);
             PickWorkspaceFolder(window, workspace);
             AwaitRestoredWorkspace(window, workspace, "avery@example.com");
             OpenPerson(window, "casey@example.com", "alex@example.com");
@@ -127,14 +131,47 @@ internal static partial class Program
         }
         finally { StopApplication(reopened); }
 
+        using (var rateLimitedFeed = new LocalReleaseServer(() => fixture.Sign(fixture.Manifest("9999.0.0")), endpoint.Port) { StatusCode = 429 })
+        using (var rateLimitedStartup = Launch(executable))
+        {
+            try
+            {
+                var window = Window(rateLimitedStartup);
+                Await(() => rateLimitedFeed.RequestArrived.Task.IsCompleted);
+                ShowTechnicalSettings(window);
+                AwaitUpdateFailure(window, "rate limited", expectInfobar: false);
+                SetSettingsVisible(window, false);
+                if (IsVisible(window, "OperationalNotice"))
+                    throw new InvalidOperationException("Automatic startup RateLimited must keep OperationalNotice absent with Settings closed.");
+                ClosePublishedWorkspace(rateLimitedStartup, workspace);
+            }
+            finally { StopApplication(rateLimitedStartup); }
+        }
+
+        using (var offlineStartup = Launch(executable))
+        {
+            try
+            {
+                var window = Window(offlineStartup);
+                ShowTechnicalSettings(window);
+                AwaitUpdateFailure(window, "offline", expectInfobar: false);
+                SetSettingsVisible(window, false);
+                if (IsVisible(window, "OperationalNotice"))
+                    throw new InvalidOperationException("Automatic startup Offline must keep OperationalNotice absent with Settings closed.");
+                ClosePublishedWorkspace(offlineStartup, workspace);
+            }
+            finally { StopApplication(offlineStartup); }
+        }
+
         using var attacker = new SignedReleaseFixture();
         using var startupFeed = new LocalReleaseServer(() => attacker.Sign(attacker.Manifest("9999.0.0")), endpoint.Port);
         using var rejectedStartup = Launch(executable);
         try
         {
             var window = Window(rejectedStartup);
-            Await(() => !Find(window, "UpdateSummary").Current.IsOffscreen &&
-                Find(window, "UpdateSummary").Current.Name.Contains("project signature is invalid"));
+            Await(() => IsVisible(window, "OperationalNotice") &&
+                IsVisible(window, "DismissNotice") &&
+                Find(window, "NoticeSummary").Current.Name.Contains("project signature is invalid"));
             ShowTechnicalSettings(window);
             AwaitUpdateFailure(window, "project signature is invalid");
             if (((TogglePattern)Find(window, "StartupUpdateChecks").GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState != ToggleState.On)
@@ -159,6 +196,9 @@ internal static partial class Program
         var message = Find(window, "UpdateGuidance").Current.Name;
         if (!message.Contains("No update is confirmed installed"))
             throw new InvalidOperationException("Automatic package consumption claimed an installation after invalid Velopack bytes.");
+        Await(() => IsVisible(window, "OperationalNotice") &&
+            IsVisible(window, "DismissNotice") &&
+            Find(window, "NoticeSummary").Current.Name.Contains("VerificationFailed"));
     }
 
     private static void AssertSafeUpdateDrafts(AutomationElement window, string workspace, string fixtureDirectory,
@@ -186,6 +226,8 @@ internal static partial class Program
             Click(window, "CheckForUpdates");
             Await(() => Find(window, "UpdateGuidance").Current.Name.Contains("Automatic update paused"));
             SetSettingsVisible(window, false);
+            Await(() => IsVisible(window, "OperationalNotice") &&
+                Find(window, "NoticeSummary").Current.Name.Contains("Automatic update paused"));
             AssertValue(window, "PersonNoteMarkdown", "Retained failing update draft");
             if (File.Exists(handoff))
                 throw new InvalidOperationException("An unsaved real WPF draft reached the installer boundary.");
@@ -224,6 +266,9 @@ internal static partial class Program
                 $"durable note: {durable}; handoff present: {File.Exists(handoff)}.", error);
         }
         SetSettingsVisible(window, false);
+        Await(() => IsVisible(window, "OperationalNotice") &&
+            IsVisible(window, "DismissNotice") &&
+            Find(window, "NoticeSummary").Current.Name.Contains("Controlled installer process boundary"));
         AssertValue(window, "PersonNoteMarkdown", "Final private writing flushed before update");
         using var request = JsonDocument.Parse(File.ReadAllText(handoff));
         if (request.RootElement.GetProperty("workspace").GetString() != workspace ||
@@ -253,14 +298,23 @@ internal static partial class Program
         return output.ToArray();
     }
 
-    private static void AwaitUpdateFailure(AutomationElement window, string expected)
+    private static void AwaitUpdateFailure(AutomationElement window, string expected, bool expectInfobar = true)
     {
         Await(() => Find(window, "UpdateGuidance").Current.Name.Contains(expected, StringComparison.OrdinalIgnoreCase));
         var status = Find(window, "UpdateGuidance").Current.Name;
         if (!status.Contains("unknown", StringComparison.OrdinalIgnoreCase) || status.Contains("up to date", StringComparison.OrdinalIgnoreCase) ||
             status.Contains("is available", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("A failed update check fabricated availability: " + status);
-        if (Find(window, "UpdateSummary").Current.Name != status)
-            throw new InvalidOperationException("An update failure was hidden when Settings is closed.");
+        if (expectInfobar)
+        {
+            Await(() => IsVisible(window, "OperationalNotice") &&
+                IsVisible(window, "DismissNotice") &&
+                Find(window, "NoticeSummary").Current.Name.Contains(expected, StringComparison.OrdinalIgnoreCase));
+        }
+        else if (IsVisible(window, "OperationalNotice"))
+        {
+            throw new InvalidOperationException("Offline or rate-limited update check unexpectedly opened OperationalNotice: " +
+                Find(window, "NoticeSummary").Current.Name);
+        }
     }
 }

@@ -19,6 +19,7 @@ public partial class MainWindow
             workflow.People.Count == 0 && workflow.CanSafelyClose;
         SyncNowButton.IsEnabled = !pending && !updateHandoffPending && state.Folder is not null;
         ShowWorkspaceVersionStatus();
+        ShowOperationalNotice();
     }
 
     private void ConfigureSynchronizationFolder(object sender, RoutedEventArgs e) => ConfigureSynchronization(join: false);

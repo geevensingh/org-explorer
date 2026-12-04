@@ -1118,11 +1118,16 @@ internal static partial class Program
         }
         ResizeWindow(window, 700, 500);
         AtSize("profile-inline-minimum-700-500");
+        var compactToolbarBeforeDirty = CaptureToolbarGeometry(window);
         var savedOffice = Value(window, "OfficeNumber");
         Set(window, "OfficeNumber", "Unsaved minimum-window office");
         try
         {
-            Await(() => IsVisible(window, "OperationalNotice"));
+            Await(() => Activity(window).StartsWith("Pending local edits", StringComparison.Ordinal) &&
+                Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Blank");
+            if (IsVisible(window, "OperationalNotice") || IsVisible(window, "RetryProfileSave") || IsVisible(window, "DiscardProfileDraft"))
+                throw new InvalidOperationException("Dirty healthy Edit profile at 700x500 must not open OperationalNotice or profile Retry/Discard buttons.");
+            AssertToolbarGeometryUnchanged(window, compactToolbarBeforeDirty, "compact-700-500-profile-dirty");
             AtSize("profile-inline-minimum-700-500-dirty");
         }
         finally { Set(window, "OfficeNumber", savedOffice); }
@@ -1162,10 +1167,15 @@ internal static partial class Program
             BeginProfileEditing(window);
             Find(window, "OfficeNumber").SetFocus();
             Await(() => Find(window, "OfficeNumber").Current.HasKeyboardFocus);
+            var compactIdentityToolbar = CaptureToolbarGeometry(window);
             Set(window, "OfficeNumber", "Unsaved compact-state office");
             try
             {
-                Await(() => IsVisible(window, "OperationalNotice"));
+                Await(() => Activity(window).StartsWith("Pending local edits", StringComparison.Ordinal) &&
+                    Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Blank");
+                if (IsVisible(window, "OperationalNotice") || IsVisible(window, "RetryProfileSave") || IsVisible(window, "DiscardProfileDraft"))
+                    throw new InvalidOperationException("Dirty compact Edit profile must stay quiet without opening OperationalNotice or profile Retry/Discard.");
+                AssertToolbarGeometryUnchanged(window, compactIdentityToolbar, "compact-identity-profile-dirty");
                 var heading = Find(window, "ProfileHeading");
                 if (heading.Current.BoundingRectangle.Height / scale > 33 ||
                     !heading.Current.Name.Contains((identityState.PreferredName ?? identityState.DirectoryName).Split("\r\n").Last(),

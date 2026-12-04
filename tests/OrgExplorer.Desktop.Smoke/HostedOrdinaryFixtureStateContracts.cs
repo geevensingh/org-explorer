@@ -237,6 +237,7 @@ internal static partial class Program
                     $"provider={provider?.GetAutomationId() ?? "missing"}; value={(provider?.GetPattern(PatternInterface.Value) as IValueProvider)?.Value}; " +
                     $"attached={fixture.Note<TextBox>(scope, "MarkdownEditor").IsDescendantOf(fixture.Control<UserControl>("PersonNotes"))}.");
         }
+        PumpUntil(() => fixture.Control<Button>("NoticeRetryButton").IsEnabled);
         fixture.Click("NoticeRetryButton");
         PumpUntil(() => fixture.Model.CanEditLocalWorkspace && fixture.Control<TextBox>("Department").IsEnabled);
         fixture.Click("CancelProfileButton");
@@ -304,6 +305,7 @@ internal static partial class Program
                 RequireRetainedPausedEdit();
                 fixture.Capture("sqlite-failed-retained-owner-return", scope);
             }
+            PumpUntil(() => fixture.Control<Button>("NoticeRetryButton").IsEnabled);
             fixture.Click("NoticeRetryButton");
             PumpUntil(() => fixture.Model.CanEditLocalWorkspace && fixture.Note<Button>(scope, "DiscardButton").IsEnabled);
             fixture.NoteButton(scope, "DiscardButton");

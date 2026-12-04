@@ -60,7 +60,7 @@ internal static partial class Program
                         AutomationProperties.GetItemStatus(window),
                         AutomationProperties.GetItemStatus(Control<TextBlock>("WorkspaceName")),
                         Control<TextBlock>("Email").Text,
-                        Control<FrameworkElement>("ViewPreferenceStatus").Visibility != Visibility.Visible &&
+                        Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible &&
                             Control<FrameworkElement>("WorkspaceStartupPanel").Visibility != Visibility.Visible);
                     WorkspaceRestoration.AssertRemembered(Observe, path, expected, PumpUntil);
                     if (Observe().Email != expectedEmail)

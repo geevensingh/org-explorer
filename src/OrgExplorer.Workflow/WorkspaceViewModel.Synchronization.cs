@@ -10,9 +10,11 @@ public sealed partial class WorkspaceViewModel
     private bool synchronizationRequested, synchronizationStopped;
     private long synchronizationSchedule, synchronizationRun;
     private string? synchronizationWorkerError;
+    private long synchronizationWorkerErrorGeneration;
 
     public WorkspaceSynchronization Synchronization => Volatile.Read(ref synchronizationWorkerError) is { } error
-        ? workflow.Synchronization with { Error = error } : workflow.Synchronization;
+        ? workflow.Synchronization with { Error = error, ErrorGeneration = Volatile.Read(ref synchronizationWorkerErrorGeneration) }
+        : workflow.Synchronization;
     public bool IsSynchronizing { get { lock (synchronizationLifecycle) return synchronizationTask is not null; } }
     public bool ConfigureSynchronizationFolder(string folder, bool joinExistingWorkspace = false,
         string? expectedWorkspacePath = null, Guid? expectedWorkspaceId = null) =>
@@ -46,7 +48,8 @@ public sealed partial class WorkspaceViewModel
             lock (synchronizationLifecycle)
             {
                 if (run != synchronizationRun) return;
-                synchronizationWorkerError = $"Synchronization worker failed ({error.GetType().Name}): {error.Message}";
+                Volatile.Write(ref synchronizationWorkerErrorGeneration, WorkspaceSynchronization.NextErrorGeneration());
+                Volatile.Write(ref synchronizationWorkerError, $"Synchronization worker failed ({error.GetType().Name}): {error.Message}");
             }
             NotifySynchronization();
         }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
@@ -60,7 +63,8 @@ public sealed partial class WorkspaceViewModel
         {
             while (true)
             {
-                synchronizationWorkerError = null;
+                Volatile.Write(ref synchronizationWorkerError, null);
+                Volatile.Write(ref synchronizationWorkerErrorGeneration, 0);
                 NotifySynchronization();
                 bool result;
                 // VM requests/generations can outlive the core commit and its return.
@@ -76,7 +80,8 @@ public sealed partial class WorkspaceViewModel
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
                 {
-                    synchronizationWorkerError = $"Synchronization failed ({error.GetType().Name}): {error.Message}";
+                    Volatile.Write(ref synchronizationWorkerErrorGeneration, WorkspaceSynchronization.NextErrorGeneration());
+                    Volatile.Write(ref synchronizationWorkerError, $"Synchronization failed ({error.GetType().Name}): {error.Message}");
                     result = false;
                 }
                 lock (synchronizationLifecycle)
@@ -111,7 +116,8 @@ public sealed partial class WorkspaceViewModel
             synchronizationTimer = null;
             scheduledWorkspace = path;
             scheduledFolder = folder;
-            synchronizationWorkerError = null;
+            Volatile.Write(ref synchronizationWorkerError, null);
+            Volatile.Write(ref synchronizationWorkerErrorGeneration, 0);
             var schedule = ++synchronizationSchedule;
             if (folder is null) return;
             synchronizationTimer = synchronizationClock.CreateTimer(state =>

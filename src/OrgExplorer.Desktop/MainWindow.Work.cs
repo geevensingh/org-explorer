@@ -8,22 +8,34 @@ public partial class MainWindow
     private bool ordinaryLocalWorkPending;
     private bool localImportPending;
     private bool recoveryWorkPending;
+    private bool validationWorkPending;
+    private bool saveSpinnerWorkPending;
     private bool externalRefreshPending;
     private TaskCompletionSource? workCompleted;
 
     internal void MarkDraftPending()
     {
         if (!workPending) WorkflowActivity.Text = "Pending local edits — not yet saved";
+        UpdateWorkspaceSaveStatus();
     }
-    internal async Task<T> RunWorkflowAsync<T>(Func<T> operation, string activity,
-        bool isImport = false, bool ordinarySave = false, bool browseSafeRecovery = false)
+    internal Task<T> RunWorkflowAsync<T>(Func<T> operation, string activity,
+        bool isImport = false, bool ordinarySave = false, bool browseSafeRecovery = false) =>
+        RunWorkflowCoreAsync(operation, activity, isImport, ordinarySave, browseSafeRecovery,
+            showsSaveSpinner: true, validatingWorkspace: false);
+
+    private async Task<T> RunWorkflowCoreAsync<T>(Func<T> operation, string activity,
+        bool isImport, bool ordinarySave, bool browseSafeRecovery,
+        bool showsSaveSpinner, bool validatingWorkspace, Action<T>? beforeCompletionRefresh = null)
     {
         ordinaryLocalWorkPending = ordinarySave && workflow.Compatibility.SupportsNonblockingNoteAutosave;
         workPending = true;
         localImportPending = isImport && RetainsPersonDrafts;
         recoveryWorkPending = browseSafeRecovery;
+        validationWorkPending = validatingWorkspace;
+        saveSpinnerWorkPending = showsSaveSpinner;
         var completion = workCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         WorkflowActivity.Text = activity;
+        UpdateWorkspaceSaveStatus();
         OpenWorkspaceButton.IsEnabled = PreviewButton.IsEnabled = ImportPath.IsEnabled = false;
         CreateLocalSqliteWorkspaceButton.IsEnabled = false;
         AttributeEditors.IsEnabled = ManagerEditor.IsEnabled = PersonNotes.IsEnabled = TeamNotes.IsEnabled = false;
@@ -34,9 +46,17 @@ public partial class MainWindow
         Photo.CanEdit = false;
         ApplyButton.IsEnabled = false;
         DiscardImportButton.IsEnabled = false;
-        try { return localSave ? await workflow.RunLocalSaveAsync(operation) : await Task.Run(operation); }
+        T result = default!;
+        var hasResult = false;
+        try
+        {
+            result = localSave ? await workflow.RunLocalSaveAsync(operation) : await Task.Run(operation);
+            hasResult = true;
+            return result;
+        }
         finally
         {
+            if (hasResult) beforeCompletionRefresh?.Invoke(result);
             if (pendingPreferredNameCancellations.Count != 0)
             {
                 var cancellations = pendingPreferredNameCancellations.Values.ToArray();
@@ -55,8 +75,11 @@ public partial class MainWindow
             ordinaryLocalWorkPending = false;
             localImportPending = false;
             recoveryWorkPending = false;
+            validationWorkPending = false;
+            saveSpinnerWorkPending = false;
             completion.TrySetResult();
             if (!openingViewPending) WorkflowActivity.Text = "Ready";
+            UpdateWorkspaceSaveStatus();
             OpenWorkspaceButton.IsEnabled = CreateLocalSqliteWorkspaceButton.IsEnabled = !openingViewPending;
             PreviewButton.IsEnabled = ImportPath.IsEnabled = true;
             PersonNotes.IsEnabled = TeamNotes.IsEnabled = !openingViewPending;

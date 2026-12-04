@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
 using OrgExplorer.Workflow;
 
 namespace OrgExplorer.Desktop;
@@ -28,7 +30,50 @@ public partial class MainWindow
 
     private void WorkspaceVersionSelectionChanged(object sender, SelectionChangedEventArgs e) => ShowWorkspaceVersionStatus();
 
-    private async void ReviewWorkspaceVersions(object sender, RoutedEventArgs e)
+    private async void OpenDivergedVersionsReview(object sender, RoutedEventArgs e)
+    {
+        if (openingViewPending) return;
+        CancelPreferredNameEntry();
+        if (SettingsPanel.Visibility != Visibility.Visible)
+        {
+            SettingsPanel.Visibility = Visibility.Visible;
+            if (workflow.PeopleNavigation.OverlayOpen)
+            {
+                if (workflow.PeopleNavigation.IsBrowsing) RememberPeopleBrowsing();
+                workflow.ShowPeopleOverlay(false);
+            }
+            UpdateMainViews();
+            ShowOperationalNotice();
+        }
+        ShowSynchronizationStatus();
+        BringWorkspaceVersionsIntoView();
+        var state = workflow.Synchronization;
+        if (!synchronizationPending && !workflow.IsSynchronizing && !updateHandoffPending &&
+            state.Folder is not null)
+        {
+            await LoadWorkspaceVersionsReviewAsync();
+            BringWorkspaceVersionsIntoView();
+        }
+    }
+
+    private void BringWorkspaceVersionsIntoView()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (SettingsPanel.Visibility != Visibility.Visible ||
+                WorkspaceVersionsPanel.Visibility != Visibility.Visible) return;
+            SettingsScroll.UpdateLayout();
+            WorkspaceVersionsPanel.BringIntoView();
+            Control target = WorkspaceVersionChoices.HasItems ? WorkspaceVersionChoices : ReviewWorkspaceVersionsButton;
+            FocusManager.SetFocusedElement(this, target);
+            if (IsVisible) target.Focus();
+        }, DispatcherPriority.Loaded);
+    }
+
+    private async void ReviewWorkspaceVersions(object sender, RoutedEventArgs e) =>
+        await LoadWorkspaceVersionsReviewAsync();
+
+    private async Task LoadWorkspaceVersionsReviewAsync()
     {
         if (synchronizationPending || workflow.IsSynchronizing || updateHandoffPending) return;
         synchronizationPending = true;

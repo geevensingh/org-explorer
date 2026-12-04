@@ -72,11 +72,16 @@ internal static class LocalWorkObservation
         {
             var start = find("WorkspaceStart");
             if (start is { Offscreen: false }) return true;
+            var startupStatus = find("WorkspaceStartupStatus");
+            if (startupStatus is { Offscreen: false } && startupStatus.Name.Length > 0)
+                return !Required("SettingsTitle").Offscreen &&
+                    Required("RetryStartupWorkspace") is { Offscreen: false, Enabled: true } &&
+                    Required("ChooseAnotherWorkspace") is { Offscreen: false, Enabled: true };
             var notice = find("NoticeSummary");
             if (notice is { Offscreen: false } &&
                 notice.Name.StartsWith("Workspace unavailable.", StringComparison.Ordinal))
                 return !Required("SettingsTitle").Offscreen &&
-                    Required("NoticeRecovery") is { Offscreen: false, Enabled: true } &&
+                    Required("NoticeChooseWorkspace") is { Offscreen: false, Enabled: true } &&
                     Required("NoticeRetry") is { Offscreen: false, Enabled: true };
             if (start is null) throw new InvalidOperationException("Missing actual UI control: WorkspaceStart");
             throw new InvalidOperationException("Startup has neither a Person identity nor a purposeful starting view.");
