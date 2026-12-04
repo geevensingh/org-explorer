@@ -498,7 +498,12 @@ public partial class MainWindow
         }
         await RunWorkflowCoreAsync(workflow.RefreshWorkspace, "Validating Workspace…",
             isImport: false, ordinarySave: false, browseSafeRecovery: false,
-            showsSaveSpinner: true, validatingWorkspace: true);
-        RefreshExternalWorkspace();
+            showsSaveSpinner: true, validatingWorkspace: true,
+            beforeCompletionRefresh: _ =>
+            {
+                externalRefreshPending = false;
+                RefreshExternalWorkspace();
+            });
+        ShowStatus();
     }
 }

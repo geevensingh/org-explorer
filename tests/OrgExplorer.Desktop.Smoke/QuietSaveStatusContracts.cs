@@ -6,6 +6,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Data.Sqlite;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
@@ -76,6 +77,8 @@ internal static partial class Program
             VerifyRecoveredCleanRetainedNoteDraft(windowType, root);
             UseIsolatedSettings("readonly-validated-workspace");
             VerifyReadOnlyValidatedWorkspaceNoticeAndTooltip(windowType, root);
+            UseIsolatedSettings("reveal-vertical-shrink");
+            VerifyStartupRevealSurvivesVerticalViewportShrink(windowType, root);
             Console.WriteLine("PASS: fixed-footprint Workspace save-status icon states, tooltips, accessible names, problem-only infobar admission, quiet zero-shift note editors and failure deduplication verified without a native window.");
         }
         finally { Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettings); }
@@ -988,6 +991,100 @@ internal static partial class Program
         finally
         {
             reader?.Dispose();
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+
+    private static void VerifyStartupRevealSurvivesVerticalViewportShrink(Type windowType, string root)
+    {
+        var workspace = Path.Combine(root, "reveal-vertical-shrink");
+        var records = """
+            {"email":"z-context@example.com","displayName":"Z single-report ancestor","managerEmail":null},
+            {"email":"morgan@example.com","displayName":"Morgan Example","managerEmail":"z-context@example.com"},
+            {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"morgan@example.com"},
+            """ + string.Join(",", Enumerable.Range(0, 24).Select(i =>
+                $$"""{"email":"context{{i:00}}@example.com","displayName":"A context {{i:00}}","managerEmail":null}"""));
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            var settings = ReadSmokeWorkspacePreferences();
+            if (!seed.OpenWorkspace(workspace) ||
+                !seed.ApplyImport(seed.PreviewImport(SearchImport(records, 951)).Id) ||
+                !seed.EditFavorite("avery@example.com", true) ||
+                !settings.OpenWorkspace(seed, workspace) ||
+                !settings.SetLastView(workspace, new RememberedView("avery@example.com", null, null, null)))
+                throw new InvalidOperationException("Seed failed: " + seed.Status + " / " + settings.PreferenceError);
+        }
+
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
+                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
+            ?? throw new InvalidOperationException("Missing control: " + name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var content = (FrameworkElement)window.Content;
+        var tree = Control<TreeView>("PeopleList");
+        var model = (WorkspaceViewModel)tree.DataContext;
+        void Settle()
+        {
+            var settled = false;
+            window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.ContextIdle);
+            PumpUntil(() => settled);
+        }
+        void Layout(Size size)
+        {
+            content.Measure(size);
+            content.Arrange(new Rect(size));
+            content.UpdateLayout();
+            Settle();
+            content.UpdateLayout();
+            Settle();
+        }
+        try
+        {
+            // Layout at unmaximized 1044x788 client size (1028x749) BEFORE opening, matching real startup on 1024x768.
+            Layout(new Size(1028, 749));
+            Invoke("OpenSettingsButton");
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent &&
+                Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("Email").Text == "avery@example.com" &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            Layout(new Size(1028, 749));
+
+            // Maximize onto the 1024x720 hosted work area (689px client height): PeopleList shrinks vertically after initial reveal.
+            Layout(new Size(1024, 689));
+
+            var row = VisualDescendants(tree).OfType<TreeViewItem>().SingleOrDefault(item =>
+                item.DataContext is ReportingNode node && node.Person.Email == "avery@example.com")
+                ?? throw new InvalidOperationException("Selected People row for avery@example.com was not realized after vertical shrink.");
+            var peer = UIElementAutomationPeer.CreatePeerForElement(row);
+            var headerPeer = (UIElementAutomationPeer)(peer.GetChildren() ?? []).Single(child =>
+                child.GetAutomationControlType() == AutomationControlType.Text);
+            var header = (FrameworkElement)headerPeer.Owner;
+            var viewport = tree.TransformToAncestor(content).TransformBounds(new Rect(tree.RenderSize));
+            var headerBounds = header.TransformToAncestor(content).TransformBounds(new Rect(header.RenderSize));
+            if (headerBounds.IsEmpty || headerBounds.Top < viewport.Top || headerBounds.Bottom > viewport.Bottom)
+                throw new InvalidOperationException(
+                    $"Selected People header fell outside viewport after vertical shrink: viewport={viewport}; headerBounds={headerBounds}.");
+            var treeScroll = VisualDescendants(tree).OfType<ScrollViewer>().First();
+            if (Math.Abs(model.PeopleNavigation.BrowseOffset - treeScroll.VerticalOffset) >= 1)
+                throw new InvalidOperationException(
+                    $"Remembered browsing offset did not match post-shrink scroll: remembered={model.PeopleNavigation.BrowseOffset}; actual={treeScroll.VerticalOffset}.");
+
+            // Manual user scroll away from the auto-revealed offset must NOT be overridden by a subsequent vertical shrink.
+            treeScroll.ScrollToVerticalOffset(0);
+            treeScroll.UpdateLayout();
+            Settle();
+            Layout(new Size(1024, 620));
+            if (treeScroll.VerticalOffset != 0)
+                throw new InvalidOperationException(
+                    $"Subsequent vertical shrink overrode manual user scroll offset: actual={treeScroll.VerticalOffset}.");
+
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Vertical-shrink reveal verification created a native window.");
+        }
+        finally
+        {
             ClosePublishedCompiledWindow(window);
         }
     }

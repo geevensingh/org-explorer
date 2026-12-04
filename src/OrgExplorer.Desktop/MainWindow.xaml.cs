@@ -196,6 +196,7 @@ public partial class MainWindow : Window
         expandedPeople.Clear();
         reportingRows.Clear();
         pendingPeopleRevealEmail = null;
+        ClearAutoReveal();
         ShowTreeExpansion();
         peopleBrowseRequest++;
         workflow.ShowArchivedPeople(ShowArchivedPeople.IsChecked == true);
@@ -335,6 +336,7 @@ public partial class MainWindow : Window
         if (changedPerson)
         {
             pendingPeopleRevealEmail = null;
+            ClearAutoReveal();
             peopleBrowseRequest++;
             HistoryAccess.IsExpanded = false;
             PersonScroll.ScrollToTop();

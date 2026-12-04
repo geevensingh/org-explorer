@@ -88,6 +88,7 @@ public partial class MainWindow
         }
         ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
         pendingPeopleRevealEmail = null;
+        ClearAutoReveal();
         peopleBrowseRequest++;
         treeExpansionTarget = target;
         ShowTreeExpansion();
@@ -232,6 +233,7 @@ public partial class MainWindow
                 }
             }
             pendingPeopleRevealEmail = null;
+            ClearAutoReveal();
             peopleBrowseRequest++;
             RestoreRealizedTreeState(PeopleList);
             target.BringIntoView(new Rect(0, 0, 1, Math.Min(28, target.ActualHeight)));
