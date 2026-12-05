@@ -566,7 +566,7 @@ internal static partial class Program
             }
             var remembered = ReadSmokeWorkspacePreferences();
             process = Launch(executable);
-            var window = Window(process);
+            var window = Window(process, allowOpening: true);
             AwaitRememberedWorkspace(window, fixture.Workspace, remembered, AwaitScale);
             SelectRichNoteReport(window);
             AssertProfileValue(window, "OfficeNumber", "0009U");
@@ -663,7 +663,7 @@ internal static partial class Program
             var rememberedNote = Find(window, "PersonNoteHeading").Current.HelpText;
             ScaleFixture.Measure("UI-close-before-reopen", () => Close(process));
             process = Launch(executable);
-            window = Window(process);
+            window = Window(process, allowOpening: true);
             ScaleFixture.Measure("UI-reopen", () =>
             {
                 AwaitRestoredWorkspace(window, fixture.Workspace, ScaleFixture.Target, AwaitScale);

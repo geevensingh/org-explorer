@@ -10,6 +10,10 @@ public static class DeferredUninstall
         if (!OperatingSystem.IsWindows()) return 3;
         if (args.Length >= 2 && args[0] == "admission")
             return RunAdmissionFixture(args);
+        if (args.Length >= 2 && args[0] == "stream-flood")
+            return RunStreamFloodFixture(args);
+        if (args.Length == 4 && args[0] == "stream-partial-stall")
+            return RunStreamPartialStallFixture(args);
         var installation = Path.GetFullPath(args[2]);
         if (!installation.Contains(Path.DirectorySeparatorChar + ".test-workspaces" + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
             Path.GetFileName(installation) != "Application")
@@ -76,5 +80,45 @@ public static class DeferredUninstall
             return descendant.ExitCode;
         }
         return 0;
+    }
+
+    private static int RunStreamFloodFixture(string[] args)
+    {
+        if (!int.TryParse(args[1], out var totalChars) || totalChars <= 0) return 15;
+        static void Flood(TextWriter writer, string prefix, char fill, int total)
+        {
+            var chunkSize = 8192;
+            var remaining = total;
+            var first = true;
+            while (remaining > 0)
+            {
+                var length = Math.Min(chunkSize, remaining);
+                var text = first && length >= prefix.Length
+                    ? prefix + new string(fill, length - prefix.Length)
+                    : new string(fill, length);
+                first = false;
+                writer.Write(text);
+                writer.Flush();
+                remaining -= length;
+            }
+        }
+
+        // Write concurrently to both stdout and stderr without newlines so both pipes exceed OS capacity
+        // and require fixed-size concurrent draining past truncation to avoid deadlock.
+        var stdoutTask = Task.Run(() => Flood(Console.Out, "OUT:", 'o', totalChars));
+        var stderrTask = Task.Run(() => Flood(Console.Error, "ERR:", 'e', totalChars));
+        Task.WaitAll(stdoutTask, stderrTask);
+        return 0;
+    }
+
+    private static int RunStreamPartialStallFixture(string[] args)
+    {
+        if (!OperatingSystem.IsWindows()) return 3;
+        using var flushed = EventWaitHandle.OpenExisting(args[1]);
+        using var release = EventWaitHandle.OpenExisting(args[2]);
+        Console.Error.Write(args[3]);
+        Console.Error.Flush();
+        flushed.Set();
+        return release.WaitOne(TimeSpan.FromSeconds(15)) ? 0 : 16;
     }
 }

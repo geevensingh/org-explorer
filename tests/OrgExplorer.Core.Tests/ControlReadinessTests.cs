@@ -1090,6 +1090,146 @@ public sealed class ControlReadinessTests
         Assert.Equal(0, expansions);
     }
 
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Application_window_discovery_scans_all_top_level_windows_past_auxiliary_windows()
+    {
+        var auxiliary = new WindowCandidate("auxiliary", []);
+        var main = new WindowCandidate("main", ["OpenSettings"]);
+        var fallbackCalls = 0;
+
+        var discovered = ControlReadiness.AwaitApplicationWindow<WindowCandidate>(
+            _ => { },
+            () => [auxiliary, main],
+            _ => { fallbackCalls++; return null; },
+            (window, id) => window.Controls.Contains(id),
+            _ => false,
+            AwaitReady);
+
+        Assert.Same(main, discovered);
+        Assert.Equal(0, fallbackCalls);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Application_window_discovery_tolerates_transient_candidate_error_and_checks_remaining_windows_in_same_poll()
+    {
+        var vanishing = new WindowCandidate("vanishing", [], ThrowTransient: true);
+        var main = new WindowCandidate("main", ["OpenSettings"]);
+        var polls = 0;
+
+        var discovered = ControlReadiness.AwaitApplicationWindow<WindowCandidate>(
+            poll => polls = poll,
+            () => [vanishing, main],
+            _ => null,
+            (window, id) => window.ThrowTransient
+                ? throw new TransientCandidateException("Window vanished.")
+                : window.Controls.Contains(id),
+            error => error is TransientCandidateException,
+            AwaitReady);
+
+        Assert.Same(main, discovered);
+        Assert.Equal(1, polls);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Application_window_discovery_falls_back_to_main_window_handle_when_top_level_enumeration_omits_it()
+    {
+        var auxiliary = new WindowCandidate("auxiliary", []);
+        var main = new WindowCandidate("main-handle", ["OpenSettings"]);
+        var poll = 0;
+        var fallbackCalls = 0;
+
+        var discovered = ControlReadiness.AwaitApplicationWindow<WindowCandidate>(
+            current => poll = current,
+            () => poll == 1
+                ? throw new TransientCandidateException("Desktop tree busy.")
+                : [auxiliary],
+            candidates =>
+            {
+                fallbackCalls++;
+                return poll == 1 ? null : main;
+            },
+            (window, id) => window.Controls.Contains(id),
+            error => error is TransientCandidateException,
+            AwaitReady);
+
+        Assert.Same(main, discovered);
+        Assert.Equal(2, poll);
+        Assert.Equal(2, fallbackCalls);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Application_window_discovery_honors_allowOpening_and_propagates_non_transient_or_exit_errors()
+    {
+        var opening = new WindowCandidate("opening", ["WorkspaceOpening"]);
+
+        var matched = ControlReadiness.AwaitApplicationWindow<WindowCandidate>(
+            _ => { },
+            () => [opening],
+            _ => null,
+            (window, id) => window.Controls.Contains(id),
+            _ => false,
+            AwaitReady,
+            allowOpening: true);
+        Assert.Same(opening, matched);
+
+        ControlReadiness.WindowDiscoverySummary? captured = null;
+        var timeout = Assert.Throws<TimeoutException>(() => ControlReadiness.AwaitApplicationWindow<WindowCandidate>(
+            _ => { },
+            () => [opening],
+            _ => new WindowCandidate("fallback-no-controls", []),
+            (window, id) => window.Controls.Contains(id),
+            _ => false,
+            AwaitReady,
+            allowOpening: false,
+            onTimeout: (summary, inner) =>
+            {
+                captured = summary;
+                return new TimeoutException("Discovery timed out with summary.", inner);
+            }));
+        Assert.Equal("Discovery timed out with summary.", timeout.Message);
+        Assert.NotNull(timeout.InnerException);
+        Assert.NotNull(captured);
+        Assert.Equal(4, captured!.Polls);
+        Assert.True(captured.EverSawCandidateWindow);
+        Assert.Equal(2, captured.MaxCandidateCount);
+        Assert.Equal(2, captured.LastCandidateCount);
+        Assert.Equal(0, captured.TransientCandidateErrors);
+        Assert.Equal(4, captured.FallbackCandidatesTried);
+
+        var exitPolls = 0;
+        var exited = Assert.Throws<InvalidOperationException>(() => ControlReadiness.AwaitApplicationWindow<WindowCandidate>(
+            poll =>
+            {
+                exitPolls = poll;
+                if (poll == 2) throw new InvalidOperationException("App exited with -1.");
+            },
+            () => Array.Empty<WindowCandidate>(),
+            _ => null,
+            (_, _) => false,
+            _ => false,
+            AwaitReady));
+        Assert.Equal(2, exitPolls);
+        Assert.Contains("App exited with -1.", exited.Message);
+
+        var providerFault = new InvalidOperationException("Non-transient UIA refusal.");
+        var observedFault = Assert.Throws<InvalidOperationException>(() => ControlReadiness.AwaitApplicationWindow<WindowCandidate>(
+            _ => { },
+            () => [new WindowCandidate("broken", [])],
+            _ => null,
+            (_, _) => throw providerFault,
+            error => error is TransientCandidateException,
+            AwaitReady));
+        Assert.Same(providerFault, observedFault);
+    }
+
+    private sealed class TransientCandidateException(string message) : Exception(message);
+
+    private sealed record WindowCandidate(string Name, IReadOnlyList<string> Controls, bool ThrowTransient = false);
+
     private static InvalidOperationException MissingControl() => new("Missing actual UI control: CheckForUpdates");
 
     private static void AwaitReady(Func<bool> condition)

@@ -82,7 +82,7 @@ internal static partial class Program
         }
         AutomaticHostLifecycle.Run(process, () =>
         {
-            var window = Window(process);
+            var window = Window(process, allowOpening: true);
             hostExecutable = process.MainModule!.FileName;
             hostHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(hostExecutable)));
             AwaitRememberedWorkspace(window, fixture.Workspace, remembered, AwaitScale);

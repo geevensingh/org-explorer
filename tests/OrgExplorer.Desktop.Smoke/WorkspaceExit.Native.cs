@@ -65,7 +65,7 @@ internal static partial class Program
         try { Click(window, "ExitAnyway"); }
         catch (ElementNotAvailableException) when (process.HasExited) { }
         if (!process.WaitForExit(10000)) throw new TimeoutException("Confirmed Exit anyway did not terminate the owned application.");
-        if (process.ExitCode != 0) throw new InvalidOperationException("Confirmed Exit anyway failed: " + process.StandardError.ReadToEnd());
+        if (process.ExitCode != 0) throw new InvalidOperationException("Confirmed Exit anyway failed: " + ReadProcessStandardError(process));
     }
 
     private static void CloseUnpublishedWorkspace(Process process)
