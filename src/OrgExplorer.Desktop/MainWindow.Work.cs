@@ -82,6 +82,7 @@ public partial class MainWindow
             UpdateWorkspaceSaveStatus();
             OpenWorkspaceButton.IsEnabled = CreateLocalSqliteWorkspaceButton.IsEnabled = !openingViewPending;
             PreviewButton.IsEnabled = ImportPath.IsEnabled = true;
+            SyncImportPreviewState();
             PersonNotes.IsEnabled = TeamNotes.IsEnabled = !openingViewPending;
             UpdateProfileMode();
             var person = selectedEmail is null ? null : workflow.GetRelationships(selectedEmail)?.Person;
