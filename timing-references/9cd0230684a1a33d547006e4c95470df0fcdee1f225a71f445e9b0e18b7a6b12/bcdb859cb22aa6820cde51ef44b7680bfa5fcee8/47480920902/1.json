@@ -1,0 +1,17 @@
+{
+  "repository": "geevensingh/org-explorer",
+  "comparisonCommit": "29681e0558eca33b0024aa820c50ab75b39994c2",
+  "seriesKey": "9cd0230684a1a33d547006e4c95470df0fcdee1f225a71f445e9b0e18b7a6b12",
+  "cohortRunId": "47480920902",
+  "predecessorPath": null,
+  "policyVersion": "ci-timing-v5",
+  "recordPath": "rich-scale-cohorts/bcdb859cb22aa6820cde51ef44b7680bfa5fcee8/47480920902/1.json",
+  "bootstrapRevision": "74386959e02ba41488e307727d02a33a65a52e91",
+  "authority": "trusted-main-push",
+  "mainRevision": "bcdb859cb22aa6820cde51ef44b7680bfa5fcee8",
+  "observedAt": "2026-12-05T05:41:34.8102005+00:00",
+  "schemaVersion": 1,
+  "recordType": "timing-reference",
+  "revision": "bcdb859cb22aa6820cde51ef44b7680bfa5fcee8",
+  "cohortRunAttempt": "1"
+}
