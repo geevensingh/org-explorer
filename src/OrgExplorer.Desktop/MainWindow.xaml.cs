@@ -72,6 +72,7 @@ public partial class MainWindow : Window
         {
             if (e is WorkspaceChangedEventArgs { StatusOnly: true })
             {
+                SyncImportPreviewState();
                 if (workPending) ShowSynchronizationStatus();
                 else ShowStatus();
                 return;

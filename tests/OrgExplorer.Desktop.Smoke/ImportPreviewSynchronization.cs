@@ -289,6 +289,42 @@ internal static partial class Program
             AssertPreviewValid("repreview-after-external-revision-change");
             ApplyAndVerifyOffice("1005A", "external1@example.com");
 
+            // 5b. Changed-revision sync with slow publication must invalidate the stale preview
+            //     immediately upon the Publishing notification, before publication finishes.
+            AdvancePeriodicSyncAndWait(); // ensure sync folder has a delivered snapshot so SyncNow reloads before Publishing
+            Control<TextBox>("ImportPath").Text = WriteBatch("1005B");
+            Invoke("PreviewButton");
+            PumpUntil(() => Control<Button>("ApplyButton").IsEnabled);
+            Settle();
+            CommitExternalPerson("external-slow-pub@example.com", "External Slow Pub", 503);
+            pubEntered.Reset();
+            pubRelease.Reset();
+            Volatile.Write(ref holdPublication, true);
+            var syncBefore5b = Volatile.Read(ref boundary.SyncCompletions);
+            try
+            {
+                clock.Advance(TimeSpan.FromSeconds(60));
+                PumpUntil(() => pubEntered.IsSet && model.IsSynchronizing &&
+                    model.Synchronization.Phase == WorkspaceSynchronizationPhase.Publishing);
+                Settle();
+                if (!model.IsSynchronizing || pubRelease.IsSet)
+                    throw new InvalidOperationException("Slow publication was not held while asserting immediate invalidation.");
+                AssertPreviewInvalidated("changed-revision-during-slow-publication");
+            }
+            finally
+            {
+                Volatile.Write(ref holdPublication, false);
+                pubRelease.Set();
+            }
+            PumpUntil(() => Volatile.Read(ref boundary.SyncCompletions) > syncBefore5b && !model.IsSynchronizing);
+            Settle();
+            AssertPreviewInvalidated("changed-revision-after-slow-publication");
+            Invoke("PreviewButton");
+            PumpUntil(() => Control<Button>("ApplyButton").IsEnabled);
+            Settle();
+            AssertPreviewValid("repreview-after-slow-publication");
+            ApplyAndVerifyOffice("1005B", "external-slow-pub@example.com");
+
             // 6. Genuine changed-revision external refresh DURING PreviewImport (after core preview computed) invalidates preview with explanation.
             var batch6 = WriteBatch("1006A");
             Control<TextBox>("ImportPath").Text = batch6;
