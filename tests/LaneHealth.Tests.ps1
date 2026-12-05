@@ -1198,6 +1198,33 @@ try {
         $null = Observe -Publish -HistoryRemote $sweepRemote
         $afterFailureCount = [int](git --git-dir=$sweepRemote rev-list --count refs/heads/ci-health-data)
         Assert ($afterFailureCount -eq 3) 'Failed scheduled release.yml sweep failed to publish durable lane-health records.'
+
+        # Manual workflow_dispatch release.yml run on main must be cleanly observed in observations/ under -PublishObservations
+        # without breaking or writing into qualified lanes/ history!
+        $run.event = 'workflow_dispatch'
+        $run.conclusion = 'success'
+        $run.run_attempt = 5
+        $global:LaneHealthFixture.jobs = @(
+            @{ id = 141; name = 'plan'; status = 'completed'; conclusion = 'success'
+                started_at = '2026-11-25T11:00:00Z'; completed_at = '2026-11-25T11:00:10Z'; steps = @() },
+            @{ id = 142; name = 'publish'; status = 'completed'; conclusion = 'success'
+                started_at = '2026-11-25T11:00:11Z'; completed_at = '2026-11-25T11:02:00Z'; steps = @() },
+            @{ id = 143; name = 'renewal-plan'; status = 'completed'; conclusion = 'skipped'
+                started_at = '2026-11-25T11:02:01Z'; completed_at = '2026-11-25T11:02:00Z'; steps = @() },
+            @{ id = 144; name = 'renew-metadata'; status = 'completed'; conclusion = 'skipped'
+                started_at = '2026-11-25T11:02:01Z'; completed_at = '2026-11-25T11:02:00Z'; steps = @() }
+        )
+        $manualDispObs = Observe -PublishObservations -HistoryRemote $sweepRemote
+        $manualPlanRec = @($manualDispObs.records | Where-Object { $_.lane -ceq 'release-plan' })[0]
+        $manualPubRec = @($manualDispObs.records | Where-Object { $_.lane -ceq 'release-publish' })[0]
+        $manualPaths = @(git --git-dir=$sweepRemote ls-tree -r --name-only refs/heads/ci-health-data)
+        Assert ($manualPlanRec.recordType -ceq 'lane-observation' -and $manualPlanRec.authority -ceq 'trusted-controller-observation' -and
+            $manualPlanRec.sourceEvent -ceq 'workflow_dispatch' -and !$manualPlanRec.baselineEligible -and !$manualPlanRec.comparisonInputEligible -and
+            $manualPubRec.validation -ceq 'success' -and
+            ($manualPaths -ccontains 'observations/51/5/release-plan.json') -and
+            ($manualPaths -ccontains 'observations/51/5/release-publish.json') -and
+            !($manualPaths -ccontains 'lanes/51/5/release-publish.json')) `
+            'Manual workflow_dispatch release.yml run was not cleanly observed under observations/ without entering qualified lanes/ history.'
     } finally {
         $run.run_attempt = 1
         if ($null -eq $savedRunConclusion) { $run.Remove('conclusion') } else { $run.conclusion = $savedRunConclusion }

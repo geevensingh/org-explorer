@@ -156,31 +156,55 @@ function Format-ReleaseSubject([string]$Subject, [string]$SourceSha) {
     return "$delimiter $Subject $delimiter"
 }
 
-function Publish-Release(
-    $Plan,
-    [string]$ReleaseDirectory,
-    [long]$CiRunId,
-    [Security.Cryptography.ECDsa]$Key,
-    [string]$KeyId,
-    [string]$Root = (Split-Path $PSScriptRoot -Parent),
-    [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ValidationRunId,
-    [Parameter(Mandatory)][ValidateRange(1, [int]::MaxValue)][int]$ValidationRunAttempt,
-    [string]$HistoryRemote = "https://github.com/$ReleaseRepository.git",
-    [switch]$AllowLocalFixture,
-    [scriptblock]$ReadApi
-) {
+function Publish-Release {
+    [CmdletBinding(DefaultParameterSetName = 'MainValidation')]
+    param(
+        $Plan,
+        [string]$ReleaseDirectory,
+        [long]$CiRunId,
+        [Security.Cryptography.ECDsa]$Key,
+        [string]$KeyId,
+        [string]$Root = (Split-Path $PSScriptRoot -Parent),
+        [Parameter(Mandatory, ParameterSetName = 'MainValidation')][ValidateRange(1, [long]::MaxValue)][long]$ValidationRunId,
+        [Parameter(Mandatory, ParameterSetName = 'MainValidation')][ValidateRange(1, [int]::MaxValue)][int]$ValidationRunAttempt,
+        [Parameter(Mandatory, ParameterSetName = 'ManualCiDispatch')][switch]$ManualCiDispatch,
+        [Parameter(Mandatory, ParameterSetName = 'ManualCiDispatch')][ValidateRange(1, [int]::MaxValue)][int]$CiRunAttempt,
+        [Parameter(Mandatory, ParameterSetName = 'ManualCiDispatch')][ValidateRange(1, [long]::MaxValue)][long]$ReleaseRunId,
+        [Parameter(Mandatory, ParameterSetName = 'ManualCiDispatch')][ValidateRange(1, [int]::MaxValue)][int]$ReleaseRunAttempt,
+        [string]$HistoryRemote = "https://github.com/$ReleaseRepository.git",
+        [switch]$AllowLocalFixture,
+        [scriptblock]$ReadApi
+    )
     if (!$Plan.publish -or $Plan.tag -cne "v$($Plan.version)") { throw 'This plan does not authorize an app publication.' }
     Assert-ReleaseInventory -ReleaseDirectory $ReleaseDirectory -Version $Plan.version -Key $Key -KeyId $KeyId
     $provenance = Get-Content (Join-Path $ReleaseDirectory 'release-provenance.json') -Raw | ConvertFrom-Json
-    if ($provenance.sourceSha -cne $Plan.sourceSha -or $provenance.ciRunId -ne $CiRunId -or
-        $provenance.verificationRunId -ne $ValidationRunId -or
-        !($provenance.PSObject.Properties.Name -contains 'upstreamQualification')) {
-        throw 'Packaged source, CI, or upstream Main validation qualification provenance does not match the authorized candidate.'
-    }
-    $uq = $provenance.upstreamQualification
-    if ($uq.validationRunId -ne $ValidationRunId -or $uq.validationRunAttempt -ne $ValidationRunAttempt -or
-        $uq.ciRunId -ne $CiRunId) {
-        throw 'Packaged upstream Main validation provenance differs from the triggering validation execution.'
+    $isManual = $PSCmdlet.ParameterSetName -ceq 'ManualCiDispatch'
+    $uq = $null
+    $mc = $null
+    if ($isManual) {
+        if ($provenance.sourceSha -cne $Plan.sourceSha -or $provenance.ciRunId -ne $CiRunId -or
+            $provenance.verificationRunId -ne $ReleaseRunId -or
+            !($provenance.PSObject.Properties.Name -ccontains 'manualCiDispatch') -or
+            ($provenance.PSObject.Properties.Name -ccontains 'upstreamQualification')) {
+            throw 'Packaged source, CI, or manual CI dispatch provenance does not match the authorized candidate.'
+        }
+        $mc = $provenance.manualCiDispatch
+        if ($mc.ciRunId -ne $CiRunId -or $mc.ciRunAttempt -ne $CiRunAttempt -or
+            $mc.releaseRunId -ne $ReleaseRunId -or $mc.releaseRunAttempt -ne $ReleaseRunAttempt) {
+            throw 'Packaged manual CI dispatch provenance differs from the triggering release execution.'
+        }
+    } else {
+        if ($provenance.sourceSha -cne $Plan.sourceSha -or $provenance.ciRunId -ne $CiRunId -or
+            $provenance.verificationRunId -ne $ValidationRunId -or
+            !($provenance.PSObject.Properties.Name -ccontains 'upstreamQualification') -or
+            ($provenance.PSObject.Properties.Name -ccontains 'manualCiDispatch')) {
+            throw 'Packaged source, CI, or upstream Main validation qualification provenance does not match the authorized candidate.'
+        }
+        $uq = $provenance.upstreamQualification
+        if ($uq.validationRunId -ne $ValidationRunId -or $uq.validationRunAttempt -ne $ValidationRunAttempt -or
+            $uq.ciRunId -ne $CiRunId) {
+            throw 'Packaged upstream Main validation provenance differs from the triggering validation execution.'
+        }
     }
     try {
         $subject = (Invoke-ReleaseGit $Root @('show', '-s', '--encoding=UTF-8', '--format=%s', $Plan.sourceSha, '--')) -join "`n"
@@ -226,8 +250,13 @@ function Publish-Release(
         ''
         "Source commit: $subject"
     ) -join "`n"
+    $provenanceFooter = if ($isManual) {
+        "Exact source: $($Plan.sourceSha). Trusted main CI: $CiRunId (attempt $CiRunAttempt). Owner-dispatched release run: $ReleaseRunId (attempt $ReleaseRunAttempt; Main validation not run). See release-provenance.json for manual CI dispatch provenance and immutable asset hashes. Project-key authenticated updates; not Windows publisher signing."
+    } else {
+        "Exact source: $($Plan.sourceSha). Trusted CI: $CiRunId (attempt $($uq.ciRunAttempt)). Authoritative Main validation qualification: $($uq.validationRunId) (attempt $($uq.validationRunAttempt); cohort $($uq.cohortId)). See release-provenance.json for durable qualification and immutable asset hashes. Project-key authenticated updates; not Windows publisher signing."
+    }
     Publish-VerifiedReleaseDraft -PublicationTag $Plan.tag -SourceSha $Plan.sourceSha -Name "Org explorer $($Plan.version)" `
-        -Body "$description`n`nExact source: $($Plan.sourceSha). Trusted CI: $CiRunId (attempt $($uq.ciRunAttempt)). Authoritative Main validation qualification: $($uq.validationRunId) (attempt $($uq.validationRunAttempt); cohort $($uq.cohortId)). See release-provenance.json for durable qualification and immutable asset hashes. Project-key authenticated updates; not Windows publisher signing." `
+        -Body "$description`n`n$provenanceFooter" `
         -ReleaseDirectory $ReleaseDirectory -BeforePromotion {
             Assert-ReleaseInventory -ReleaseDirectory $ReleaseDirectory -Version $Plan.version -Key $Key -KeyId $KeyId
             $currentLast = Get-LastSuccessfulRelease
@@ -236,22 +265,39 @@ function Publish-Release(
             $mainHead = (Invoke-ReleaseApi "repos/$ReleaseRepository/git/ref/heads/main").object.sha
             $null = Assert-ReleaseMainlineOrder -Root $Root -Candidate $Plan.sourceSha -MainRevision $mainHead -LastRelease $currentLast
             if ($currentSource -cne $Plan.lastSourceSha -or $currentTag -cne $Plan.lastTag) {
-                throw 'Another publication changed the comparison baseline. Replan from authoritative Main validation; never replace it with an older build.'
+                throw 'Another publication changed the comparison baseline. Replan from authoritative Main validation or trusted main CI; never replace it with an older build.'
             }
-            $qualArgs = @{
-                Candidate = $Plan.sourceSha
-                ValidationRunId = $ValidationRunId
-                ValidationRunAttempt = $ValidationRunAttempt
-                SourceDirectory = $Root
-                HistoryRemote = $HistoryRemote
-                AllowLocalFixture = [bool]$AllowLocalFixture
-            }
-            if ($ReadApi) { $qualArgs.ReadApi = $ReadApi }
-            $liveQualification = Assert-ReleaseUpstreamQualification @qualArgs
-            if ($liveQualification.ciRunId -ne $CiRunId -or
-                $liveQualification.qualificationPayloadSha256 -cne $uq.qualificationPayloadSha256 -or
-                $liveQualification.qualificationCommit -cne $uq.qualificationCommit) {
-                throw 'Authenticated durable upstream qualification changed or disagrees with packaged release-provenance.json.'
+            if ($isManual) {
+                $manualArgs = @{
+                    CiRunId = $CiRunId
+                    CiRunAttempt = $CiRunAttempt
+                    Candidate = $Plan.sourceSha
+                    ReleaseRunId = $ReleaseRunId
+                    ReleaseRunAttempt = $ReleaseRunAttempt
+                }
+                if ($ReadApi) { $manualArgs.ReadApi = $ReadApi }
+                $liveManual = Assert-ReleaseManualCiQualification @manualArgs
+                if ($liveManual.candidate -cne $Plan.sourceSha -or
+                    $liveManual.ciRunId -ne $mc.ciRunId -or
+                    $liveManual.ciRunAttempt -ne $mc.ciRunAttempt) {
+                    throw 'Authenticated live main CI run changed or disagrees with packaged release-provenance.json.'
+                }
+            } else {
+                $qualArgs = @{
+                    Candidate = $Plan.sourceSha
+                    ValidationRunId = $ValidationRunId
+                    ValidationRunAttempt = $ValidationRunAttempt
+                    SourceDirectory = $Root
+                    HistoryRemote = $HistoryRemote
+                    AllowLocalFixture = [bool]$AllowLocalFixture
+                }
+                if ($ReadApi) { $qualArgs.ReadApi = $ReadApi }
+                $liveQualification = Assert-ReleaseUpstreamQualification @qualArgs
+                if ($liveQualification.ciRunId -ne $CiRunId -or
+                    $liveQualification.qualificationPayloadSha256 -cne $uq.qualificationPayloadSha256 -or
+                    $liveQualification.qualificationCommit -cne $uq.qualificationCommit) {
+                    throw 'Authenticated durable upstream qualification changed or disagrees with packaged release-provenance.json.'
+                }
             }
         }
 }

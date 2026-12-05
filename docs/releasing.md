@@ -1,19 +1,57 @@
 # Product releases
 
-`release.yml` publishes only after an **authoritative passing `Main validation` run on `main`**
-in `geevensingh/org-explorer`: either directly via `workflow_run` strictly filtered to
-`github.event.workflow_run.event == 'workflow_run'` on `main` (so human `diagnostic-manual`
-and `queue-status` dispatches on `main` never invoke `Product release`), or via the
-trusted `main` 2-hourly `schedule` pending-qualification sweep and renewal check
-(`17 1,3,5,7,9,11,13,15,17,19,21,23 * * *`) that
-discovers durable `ci-health-data` `main-qualification` records strictly ahead of the
-last published product release (including queued `main-push` `queue-drain` completions
-where `GITHUB_TOKEN`-initiated dispatches do not fire `workflow_run`). **Product release
-never triggers from lower-tier `ci.yml` alone and runs zero scale or performance suites
+By default, `release.yml` publishes automatically only after an **authoritative passing
+`Main validation` run on `main`** in `geevensingh/org-explorer`: either directly via
+`workflow_run` strictly filtered to `github.event.workflow_run.event == 'workflow_run'`
+on `main` (so human `diagnostic-manual` and `queue-status` dispatches on `main` never
+invoke `Product release`), or via the trusted `main` 2-hourly `schedule`
+pending-qualification sweep and renewal check
+(`17 1,3,5,7,9,11,13,15,17,19,21,23 * * *`) that discovers durable `ci-health-data`
+`main-qualification` records strictly ahead of the last published product release
+(including queued `main-push` `queue-drain` completions where `GITHUB_TOKEN`-initiated
+dispatches do not fire `workflow_run`). **Automatic product release never triggers from
+lower-tier `ci.yml` alone, and `release.yml` runs zero scale or performance suites
 itself.**
 
-Before planning or publication, `eng\ReleaseGates.ps1` (`Assert-ReleaseUpstreamQualification`)
-authenticates:
+When the repository owner explicitly chooses to publish a `main` commit from a passing
+lower-tier `Continuous integration` (`ci.yml`) run without waiting on `Main validation`,
+`release.yml` also provides an optional, non-default **`workflow_dispatch`** entry
+strictly restricted to `geevensingh/org-explorer` `refs/heads/main`:
+
+```powershell
+gh workflow run release.yml --repo geevensingh/org-explorer --ref main `
+  -f ci_run_id=PASSING_MAIN_PUSH_CI_RUN_ID `
+  -f ci_run_attempt=1
+# Optional: -f candidate=FULL_40_CHARACTER_MAIN_SHA (blank resolves to the CI run's head_sha; if supplied, must match)
+```
+
+Before planning or publication on `workflow_dispatch`, `eng\Invoke-Release.ps1` and
+`eng\ReleaseGates.ps1` (`Assert-ManualReleaseDispatchRun` +
+`Assert-ReleaseManualCiQualification`) authenticate:
+
+- The executing `release.yml` run (`GITHUB_RUN_ID`) as a real `workflow_dispatch` run on
+  `refs/heads/main` in `geevensingh/org-explorer`.
+- The exact `ci_run_id` / `ci_run_attempt` via `Assert-TrustedCi` (`ci.yml`,
+  `event == 'push'`, `head_branch == 'main'`, `head_repository == 'geevensingh/org-explorer'`,
+  `status == 'completed'`, `conclusion == 'success'`, all six required lower-tier workers
+  plus `CI` gate passing, compatible with retry-composed `ci-two-tier-v2` runs), while
+  rejecting PR, fork, manual, incomplete, or failed CI runs and any `candidate` mismatch.
+- First-parent mainline ancestry and anti-rollback ordering against the last published
+  release (already-published/superseded commits are a `plan` no-op and refused in
+  `publish`; off-mainline commits and rollbacks are always rejected), product-impact
+  classification, packaging, trust checks, owner signing, SHA256 asset verification, and
+  `BeforePromotion` live re-authentication of the CI run, baseline, and mainline order.
+- Honest provenance: `release-provenance.json` records `kind=product-release` and an
+  explicit `manualCiDispatch` block (`source=manual-ci-dispatch`,
+  `authority=owner-manual-ci-dispatch`, `mainValidationRun=false`, exact `ciRunId` /
+  `ciRunAttempt` and `releaseRunId` / `releaseRunAttempt`) rather than fabricating a
+  `main-qualification-v1` record, and the GitHub Release body states owner-dispatched
+  trusted `main` CI provenance instead of claiming `Main validation`. Metadata renewal
+  (`renewal-plan` / `renew-metadata`) stays strictly `schedule`-only and never executes
+  on `workflow_dispatch`.
+
+On the automatic `workflow_run` / `schedule` paths, `eng\ReleaseGates.ps1`
+(`Assert-ReleaseUpstreamQualification`) authenticates:
 
 - The live completed passing `Main validation` run/attempt and jobs on `main`
   (`.github/workflows/main-validation.yml`).
@@ -159,8 +197,10 @@ A first product publication explicitly says there is no previous successful app
 release and lists the complete mainline history through its candidate, without
 inventing a comparison baseline. A separate **Technical provenance** section
 retains `Source commit: <subject>` for the exact final candidate, plus the exact
-source SHA, trusted CI run/attempt, authoritative `Main validation` qualification
-run/attempt and cohort ID, asset-provenance reference and signing explanation.
+source SHA, trusted CI run/attempt, either authoritative `Main validation`
+qualification run/attempt and cohort ID (for automatic releases) or owner-dispatched
+`release.yml` run/attempt with `Main validation not run` (for manual CI dispatches),
+asset-provenance reference and signing explanation.
 Subjects come from local Git at these exact sources, never the checkout's HEAD,
 full commit bodies or fetched PR descriptions. Padded inline code spans keep every
 subject's Unicode and Markdown-significant punctuation literal, including embedded
@@ -181,10 +221,14 @@ Only a completely uploaded, verified **draft** becomes public/latest. Assets:
 - unsigned `package-metadata.json` inventory;
 - protocol-1 `org-explorer-update.win-x64.json`;
 - `release-provenance.json`, recording `kind=product-release`, exact source, comparison
-  baseline, CI and `Main validation` run IDs, durable `upstreamQualification` provenance
-  (binding the `ci-health-data` qualification path/commit/digest, cohort identity/health,
-  higher-tier graph selection/job, and lower-tier CI provenance), and actual artifact
-  SHA256/lengths.
+  baseline, CI and verification/release run IDs, either durable `upstreamQualification`
+  provenance (for automatic `Main validation`-qualified releases, binding the
+  `ci-health-data` qualification path/commit/digest, cohort identity/health,
+  higher-tier graph selection/job, and lower-tier CI provenance) or explicit
+  `manualCiDispatch` provenance (for owner-dispatched `workflow_dispatch` CI releases,
+  recording `source=manual-ci-dispatch`, `authority=owner-manual-ci-dispatch`,
+  `mainValidationRun=false`, CI run/attempt, and release run/attempt), and actual
+  artifact SHA256/lengths.
 
 The three feeds must identify the same full package/version. Legacy SHA1 is
 checked for index consistency only; it is never authentication. There is no
@@ -268,14 +312,22 @@ application binaries' durable original qualification:
   record's commit ancestry, immutable digest, and exact binding to the published
   `release-provenance.json`. Expiry of raw 30-day GitHub Actions artifacts does
   not break renewal of unchanged binaries.
-- **Pre-cutover historical product releases (no `upstreamQualification`, source
-  predating `ci-two-tier-v2`):** renewal authenticates the release's actual
-  original `release.yml` verification run and original `ci.yml` layout (pinned
-  in `ReleaseGitHub.ps1`) and records `source=historical-pre-cutover-release`
-  without relabelling it as a `Main validation` run. If that historic proof
-  cannot be authenticated, renewal fails closed with an actionable **Migration
-  blocker** instructing the owner to ship a new authoritative `Main validation`-qualified
-  product release rather than inventing acceptance or running hidden scale tests.
+- **Owner-dispatched manual-CI product releases (`manualCiDispatch` present):**
+  `Assert-RenewalOriginalQualification` authenticates the original `main`-push
+  `ci.yml` run/attempt via `Assert-TrustedCi` and the original passing `release.yml`
+  `workflow_dispatch` run/attempt (`plan` + `publish` passing, zero renewal jobs
+  executed, without depending on 30-day Actions artifacts), and records
+  `source=manual-ci-dispatch` (`relabeledAsMainValidation=false`,
+  `mainValidationRun=false`) without relabelling it as `Main validation`.
+- **Pre-cutover historical product releases (neither `upstreamQualification` nor
+  `manualCiDispatch`, source predating `ci-two-tier-v2`):** renewal authenticates
+  the release's actual original `release.yml` verification run and original `ci.yml`
+  layout (pinned in `ReleaseGitHub.ps1`) and records
+  `source=historical-pre-cutover-release` without relabelling it as a
+  `Main validation` run. If that historic proof cannot be authenticated, renewal
+  fails closed with an actionable **Migration blocker** instructing the owner to
+  ship a new authoritative `Main validation`-qualified product release rather than
+  inventing acceptance or running hidden scale tests.
 - **Changed binaries:** any change to shipped application binaries requires a new
   authoritative `main`-push `Main validation` qualification and product release,
   never a metadata-only renewal exemption.
