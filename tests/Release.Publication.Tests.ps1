@@ -540,6 +540,109 @@ try {
         ) -join "`n"
         Assert ($createdBody -ceq "$expectedChanges`nSource commit: $expectedSubject`n`n$expectedProvenance") 'The description must cover all three pending mainline changes chronologically, including durable Workspace saves, with literal subjects, exact-source links and upstream qualification technical provenance; released history, newer HEAD and private bodies must not enter it.'
 
+        # --- Manual CI release dispatch provenance & Publish-Release -ManualCiDispatch ---
+        $manualMeta = [ordered]@{
+            source = 'manual-ci-dispatch'; authority = 'owner-manual-ci-dispatch'
+            workflowPath = '.github/workflows/release.yml'; releaseRunId = [long]780; releaseRunAttempt = 1
+            ciWorkflowPath = '.github/workflows/ci.yml'; candidate = $candidate; ciRunId = [long]420; ciRunAttempt = 2
+            mainValidationRun = $false
+        }
+        # Reject passing Main validation provenance to Publish-Release -ManualCiDispatch (zero side effects)!
+        $effects.Clear(); $draft = $false
+        Rejects {
+            Publish-Release -Plan $plan -ReleaseDirectory $fixture -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+                -ManualCiDispatch -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1
+        } 'upstreamQualification provenance passed to Publish-Release -ManualCiDispatch'
+        Assert ($effects.Count -eq 0 -and !$draft) 'Mismatched provenance on -ManualCiDispatch must fail before tag/draft creation.'
+
+        # Create valid manualCiDispatch provenance and check all fields + tamper rejections!
+        Remove-Item "$fixture\release-provenance.json"
+        New-ReleaseProvenance -Plan $plan -ReleaseDirectory $fixture -CiRunId 420 -VerificationRunId 780 -ManualCiDispatch $manualMeta
+        $manualProv = Get-Content "$fixture\release-provenance.json" -Raw | ConvertFrom-Json
+        Assert ($manualProv.kind -ceq 'product-release' -and $manualProv.ciRunId -eq 420 -and
+            $manualProv.verificationRunId -eq 780 -and
+            !($manualProv.PSObject.Properties.Name -ccontains 'upstreamQualification') -and
+            $manualProv.manualCiDispatch.source -ceq 'manual-ci-dispatch' -and
+            $manualProv.manualCiDispatch.authority -ceq 'owner-manual-ci-dispatch' -and
+            $manualProv.manualCiDispatch.workflowPath -ceq '.github/workflows/release.yml' -and
+            $manualProv.manualCiDispatch.releaseRunId -eq 780 -and
+            $manualProv.manualCiDispatch.releaseRunAttempt -eq 1 -and
+            $manualProv.manualCiDispatch.ciWorkflowPath -ceq '.github/workflows/ci.yml' -and
+            $manualProv.manualCiDispatch.ciRunId -eq 420 -and
+            $manualProv.manualCiDispatch.ciRunAttempt -eq 2 -and
+            $manualProv.manualCiDispatch.mainValidationRun -eq $false) 'Manual CI dispatch release-provenance.json must record honest manualCiDispatch provenance without upstreamQualification.'
+        Assert-ReleaseInventory -ReleaseDirectory $fixture -Version 0.1.0 -Key $key -KeyId test-active
+
+        $savedManualProvText = Get-Content "$fixture\release-provenance.json" -Raw
+        foreach ($tamperCase in @(
+            @{ name = 'wrong-source'; edit = { param($p) $p.manualCiDispatch.source = 'main-validation' } },
+            @{ name = 'wrong-authority'; edit = { param($p) $p.manualCiDispatch.authority = 'trusted-main-push' } },
+            @{ name = 'mainValidationRun-true'; edit = { param($p) $p.manualCiDispatch.mainValidationRun = $true } },
+            @{ name = 'ci-equals-release-run'; edit = { param($p) $p.verificationRunId = 420; $p.manualCiDispatch.releaseRunId = 420 } },
+            @{ name = 'mismatched-ciRunId'; edit = { param($p) $p.manualCiDispatch.ciRunId = 999 } },
+            @{ name = 'null-manualCiDispatch'; edit = { param($p) $p.manualCiDispatch = $null } },
+            @{ name = 'extra-smuggled-field'; edit = { param($p) $p.manualCiDispatch | Add-Member -NotePropertyName qualificationVersion -NotePropertyValue 'main-qualification-v1' } },
+            @{ name = 'both-upstream-and-manual'; edit = { param($p) $p | Add-Member -NotePropertyName upstreamQualification -NotePropertyValue @{ source = 'main-validation' } } },
+            @{ name = 'wrong-kind'; edit = { param($p) $p.kind = 'metadata-renewal' } }
+        )) {
+            $tp = $savedManualProvText | ConvertFrom-Json
+            & $tamperCase.edit $tp
+            $tp | ConvertTo-Json -Depth 10 | Set-Content "$fixture\release-provenance.json"
+            Rejects { Assert-ReleaseInventory -ReleaseDirectory $fixture -Version 0.1.0 -Key $key -KeyId test-active } "tampered manualCiDispatch ($($tamperCase.name))"
+        }
+        $savedManualProvText | Set-Content "$fixture\release-provenance.json" -NoNewline
+
+        # Get-PublishedReleaseProvenance accepts valid manualCiDispatch and rejects tampered manualCiDispatch.
+        $savedReleasesManual = $releases; $savedAssetRespManual = $assetResponse
+        $releases = @(@{ id = 11; draft = $false; prerelease = $false; published_at = '2026-12-02T00:00:00Z'
+            tag_name = 'v0.1.0'; assets = @(@{ name = 'release-provenance.json'; id = 7 }) })
+        $assetResponse = $savedManualProvText
+        $publishedManualProv = Get-LastSuccessfulRelease
+        Assert ($publishedManualProv.sourceSha -ceq $candidate -and $publishedManualProv.manualCiDispatch.source -ceq 'manual-ci-dispatch' -and
+            $publishedManualProv.manualCiDispatch.ciRunId -eq 420 -and $publishedManualProv.manualCiDispatch.releaseRunId -eq 780) `
+            'Get-PublishedReleaseProvenance must read valid manualCiDispatch provenance cleanly.'
+        $tpPub = $savedManualProvText | ConvertFrom-Json; $tpPub.manualCiDispatch.mainValidationRun = $true
+        $assetResponse = $tpPub | ConvertTo-Json -Depth 10
+        Rejects { Get-LastSuccessfulRelease } 'tampered published manualCiDispatch provenance'
+        $releases = $savedReleasesManual; $assetResponse = $savedAssetRespManual
+
+        # Publish-Release -ManualCiDispatch: BeforePromotion blocks promotion on CI failing during upload, force-push, and rollback!
+        $failUpstreamCiOnUpload = $true; $effects.Clear(); $draft = $false
+        Rejects {
+            Publish-Release -Plan $plan -ReleaseDirectory $fixture -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+                -ManualCiDispatch -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1
+        } 'manual CI failing during upload'
+        Assert (!$effects.Contains('publish') -and $draft) 'Failing live CI during upload must block manual-CI draft promotion.'
+        $failUpstreamCiOnUpload = $false
+        $qualFixtureA.ciLatest.run_attempt = 2; $qualFixtureA.ciLatest.conclusion = 'success'
+
+        $moveMainOnUpload = $true; $moveMainTargetOnUpload = 'b' * 40; $effects.Clear(); $draft = $false
+        Rejects {
+            Publish-Release -Plan $plan -ReleaseDirectory $fixture -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+                -ManualCiDispatch -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1
+        } 'main force-pushed off candidate during manual-CI upload'
+        Assert (!$effects.Contains('publish') -and $draft) 'Off-mainline force-push during upload must block manual-CI draft promotion.'
+        $moveMainOnUpload = $false; $moveMainTargetOnUpload = $null; $main = $newerSource
+
+        $publishNewerOnUpload = $true; $effects.Clear(); $draft = $false
+        Rejects {
+            Publish-Release -Plan $plan -ReleaseDirectory $fixture -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+                -ManualCiDispatch -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1
+        } 'newer product publishing during manual-CI upload (anti-rollback)'
+        Assert (!$effects.Contains('publish') -and $draft) 'Anti-rollback must block manual-CI draft promotion.'
+        $publishNewerOnUpload = $false; $releases = $savedReleasesManual; $main = $newerSource
+
+        # Clean manual-CI publication formats honest Release body (never claiming Main validation)!
+        $effects.Clear(); $draft = $false
+        Publish-Release -Plan $plan -ReleaseDirectory $fixture -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+            -ManualCiDispatch -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1
+        $expectedManualFooter = "Exact source: $candidate. Trusted main CI: 420 (attempt 2). Owner-dispatched release run: 780 (attempt 1; Main validation not run). See release-provenance.json for manual CI dispatch provenance and immutable asset hashes. Project-key authenticated updates; not Windows publisher signing."
+        Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and
+            $createdBody -ceq "$expectedChanges`nSource commit: $expectedSubject`n`n$expectedManualFooter" -and
+            !$createdBody.Contains('Authoritative Main validation')) `
+            "Manual-CI release publication must emit honest owner-dispatched trusted main CI provenance.`nBody:`n$createdBody"
+        Update-FixtureProvenance -Plan $plan
+
         # Passing descendant B can publish after failed ancestor A without forcing A to rerun/pass!
         # Simulate A having NO qualification / failing, while B (qualFixtureB) is qualified and ships from v0.0.9 -> B!
         $savedCandidateForDesc = $candidate
@@ -733,6 +836,66 @@ try {
         Publish-MetadataRenewal -Plan $renewalPlan -OriginalDirectory $fixture -RenewalDirectory $renewalDirectory -ControllerCiRunId 44 -Key $key -KeyId test-active -SourceDirectory $history -History $qualFixtureA.history
         Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and $currentTag -ceq 'metadata-v0.1.0-123-1') 'Renewal must publish only an immutable metadata tag while preserving the original app version.'
         Assert ($createdBody -ceq "Metadata renewal only. Original app/package remains v0.1.0 at $candidate; no new app version. Bootstrap assets are byte-identical. Durable original Main validation qualification (900 attempt 1; cohort $candidate-900-1) and renewal provenance are recorded in release-provenance.json.") 'Post-cutover metadata renewal description must record durable original Main validation qualification truthfully without claiming fresh scale execution.'
+
+        # Metadata renewal of a manual-CI product release must record honest manual-ci-dispatch description without claiming Main validation!
+        $manualOrigQual = [ordered]@{
+            source = 'manual-ci-dispatch'; relabeledAsMainValidation = $false
+            authoritative = $true; productionQualified = $true; durableHistoryUsed = $false
+            authority = 'owner-manual-ci-dispatch'; ciWorkflowPath = '.github/workflows/ci.yml'
+            ciRunId = [long]420; ciRunAttempt = 2; originalReleaseWorkflowPath = '.github/workflows/release.yml'
+            originalReleaseRunId = [long]780; originalReleaseRunAttempt = 1; mainValidationRun = $false
+        }
+        $manualProdMeta = [ordered]@{
+            source = 'manual-ci-dispatch'; authority = 'owner-manual-ci-dispatch'
+            workflowPath = '.github/workflows/release.yml'; releaseRunId = [long]780; releaseRunAttempt = 1
+            ciWorkflowPath = '.github/workflows/ci.yml'; candidate = $candidate; ciRunId = [long]420; ciRunAttempt = 2
+            mainValidationRun = $false
+        }
+        $manualOrigDir = "$fixture-manual-orig"
+        $manualRenDir = "$fixture-manual-ren"
+        New-Item $manualOrigDir -ItemType Directory -Force | Out-Null
+        foreach ($fn in @('geevensingh.OrgExplorer-win-Setup.exe', 'geevensingh.OrgExplorer-0.1.0-full.nupkg',
+            'geevensingh.OrgExplorer-win-Portable.zip', 'releases.win.json', 'assets.win.json', 'RELEASES',
+            'package-metadata.json', 'org-explorer-update.win-x64.json')) {
+            Copy-Item -LiteralPath (Join-Path $fixture $fn) -Destination (Join-Path $manualOrigDir $fn)
+        }
+        New-ReleaseProvenance -Plan $plan -ReleaseDirectory $manualOrigDir -CiRunId 420 -VerificationRunId 780 -ManualCiDispatch $manualProdMeta
+        $savedAssetRespForManualRen = $assetResponse; $savedReleasesForManualRen = $releases; $savedLatestForManualRen = $latestRelease; $savedUploadDirForManualRen = $uploadDirectory; $savedCurrentTagForManualRen = $currentTag
+        $assetResponse = Get-Content "$manualOrigDir\release-provenance.json" -Raw
+        $manualOriginalRelease = @{ id = 100; draft = $false; prerelease = $false; tag_name = 'v0.1.0'; published_at = [DateTimeOffset]::UtcNow.AddDays(-8).ToString('O')
+            assets = @(Get-ReleaseInventory $manualOrigDir | ForEach-Object {
+                @{ id = if ($_.fileName -ceq 'release-provenance.json') { 7 } else { 8 }; name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
+            }) }
+        $releases = @($manualOriginalRelease); $latestRelease = $manualOriginalRelease; $uploadDirectory = $manualRenDir
+        $manualRenState = Get-ReleasePublicationState
+        $manualRenPlan = Get-MetadataRenewalPlan -State $manualRenState -Authorization $renewalAuthorization -ControllerRevision ('d' * 40) -RunId 124 -Attempt 1 -OriginalQualification $manualOrigQual
+        New-MetadataRenewalArtifacts -OriginalDirectory $manualOrigDir -Destination $manualRenDir -Plan $manualRenPlan -Key $key -KeyId test-active -VerificationRunId 124 -ControllerCiRunId 44
+        $manualRenReadApi = {
+            param($Endpoint, $Paginate)
+            if ($Endpoint -ceq 'repos/geevensingh/org-explorer/actions/runs/420/attempts/2') { return $qualFixtureA.ciExact }
+            if ($Endpoint -ceq 'repos/geevensingh/org-explorer/actions/runs/420/attempts/2/jobs?per_page=100') { return @(@{ jobs = $qualFixtureA.ciJobs }) }
+            if ($Endpoint -ceq 'repos/geevensingh/org-explorer/actions/runs/780/attempts/1') {
+                return @{ id = 780; run_attempt = 1; path = '.github/workflows/release.yml'; event = 'workflow_dispatch'
+                    head_branch = 'main'; head_sha = $newerSource; status = 'completed'; conclusion = 'success'
+                    head_repository = @{ full_name = 'geevensingh/org-explorer' } }
+            }
+            if ($Endpoint -ceq 'repos/geevensingh/org-explorer/actions/runs/780/attempts/1/jobs?per_page=100') {
+                return @(@{ jobs = @(
+                    @{ name = 'plan'; status = 'completed'; conclusion = 'success' },
+                    @{ name = 'publish'; status = 'completed'; conclusion = 'success' },
+                    @{ name = 'renewal-plan'; status = 'completed'; conclusion = 'skipped' },
+                    @{ name = 'renew-metadata'; status = 'completed'; conclusion = 'skipped' }
+                ) })
+            }
+            throw "Unexpected manual-CI renewal API endpoint: $Endpoint"
+        }
+        $effects.Clear(); $draft = $false; $main = 'd' * 40
+        Publish-MetadataRenewal -Plan $manualRenPlan -OriginalDirectory $manualOrigDir -RenewalDirectory $manualRenDir -ControllerCiRunId 44 -Key $key -KeyId test-active -SourceDirectory $history -ReadApi $manualRenReadApi
+        Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and $currentTag -ceq 'metadata-v0.1.0-124-1' -and
+            $createdBody -ceq "Metadata renewal only. Original app/package remains v0.1.0 at $candidate; no new app version. Bootstrap assets are byte-identical. Preserved owner-dispatched trusted main CI release provenance (release.yml run 780 attempt 1; CI run 420 attempt 2; Main validation not run) and renewal provenance are recorded in release-provenance.json.") `
+            "Manual-CI metadata renewal must publish with honest owner-dispatched CI provenance wording.`nBody:`n$createdBody"
+        $assetResponse = $savedAssetRespForManualRen; $releases = $savedReleasesForManualRen; $latestRelease = $savedLatestForManualRen; $uploadDirectory = $savedUploadDirForManualRen; $currentTag = $savedCurrentTagForManualRen
+        Remove-Item $manualOrigDir, $manualRenDir -Recurse -Force
         $renewalProvenanceResponse = Get-Content "$renewalDirectory\release-provenance.json" -Raw
         $renewedRelease = @{ id = 99; tag_name = $currentTag; draft = $false; prerelease = $false; published_at = [DateTimeOffset]::UtcNow.ToString('O')
             assets = @(Get-ReleaseInventory $renewalDirectory | ForEach-Object {

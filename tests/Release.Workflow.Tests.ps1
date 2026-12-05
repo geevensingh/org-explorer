@@ -10,21 +10,29 @@ foreach ($required in @(
     'github.repository == ''geevensingh/org-explorer''',
     'github.event.workflow_run.conclusion == ''success''', 'github.event.workflow_run.head_branch == ''main''',
     "github.event_name == 'schedule'", "cron: '17 1,3,5,7,9,11,13,15,17,19,21,23 * * *'",
+    'workflow_dispatch:', 'ci_run_id:', 'ci_run_attempt:', 'candidate:',
+    "github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/main'",
     "needs.publish.result != 'success'",
     'ref: ${{ github.workflow_sha }}', 'ref: ${{ needs.plan.outputs.candidate }}', 'fetch-depth: 0', 'persist-credentials: false',
     'path: controller', 'path: candidate',
     'needs: [plan]', 'needs.plan.result == ''success''', 'needs.plan.outputs.publish == ''true''',
+    'needs.plan.outputs.ci-run-id', 'needs.plan.outputs.ci-run-attempt',
     'needs.plan.outputs.validation-run-id', 'needs.plan.outputs.validation-run-attempt',
     'secrets.ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', 'vars.ORG_EXPLORER_UPDATE_KEY_ID',
-    'Invoke-Release.ps1 -Mode Plan', '.\controller\eng\Invoke-Release.ps1 -Mode Publish -CandidateRoot candidate', 'actions: read', 'contents: write'
+    'Invoke-Release.ps1 -Mode Plan', '-CiRunId $env:DISPATCH_CI_RUN_ID -CiRunAttempt $env:DISPATCH_CI_RUN_ATTEMPT -Candidate $env:DISPATCH_CANDIDATE',
+    '.\controller\eng\Invoke-Release.ps1 -Mode Publish -CandidateRoot candidate',
+    '-CiRunId $env:CI_RUN_ID -CiRunAttempt $env:CI_RUN_ATTEMPT', 'actions: read', 'contents: write'
 )) {
     if (!$release.Contains($required)) { throw "Production release contract missing: $required" }
 }
-if ($release.Contains('workflow_dispatch')) {
-    throw 'release.yml must NEVER admit workflow_dispatch triggers (human diagnostic-manual/queue-status runs on main must not invoke Product release; queued main-push qualifications are swept on schedule).'
+$planJobBlock = [regex]::Match($release, '(?ms)^  plan:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+if (!$planJobBlock.Contains("github.event_name == 'workflow_dispatch' &&") -or
+    !$planJobBlock.Contains("github.ref == 'refs/heads/main'") -or
+    !$planJobBlock.Contains("github.event.workflow_run.event == 'workflow_run'")) {
+    throw 'release.yml plan job must restrict workflow_dispatch to refs/heads/main while keeping workflow_run restricted to Main validation workflow_run events.'
 }
 if ($release.Contains('workflows: [Continuous integration]')) {
-    throw 'Product release must trigger from authoritative Main validation, never from Continuous integration alone.'
+    throw 'Product release must trigger automatically from authoritative Main validation, never from Continuous integration alone.'
 }
 if ($release -match '(?m)^  scale:' -or $release.Contains('needs: [plan, scale]') -or $release.Contains('needs.scale.result')) {
     throw 'Product release must not contain a release-time scale job.'
@@ -45,8 +53,8 @@ foreach ($forbidden in @('scale-verification.yml', 'actions/download-artifact', 
         throw "release.yml (Product release and scheduled metadata renewal) must run zero scale/performance suites and download zero scale artifacts: $forbidden"
     }
 }
-if ($release -match '(?m)^  (pull_request|push|workflow_dispatch):' -or
-    $release -match '(?i)--clobber|--force|secrets:\s*inherit') { throw 'Production publication must have no PR/manual entry or force/implicit secret path.' }
+if ($release -match '(?m)^  (pull_request|push):' -or
+    $release -match '(?i)--clobber|--force|secrets:\s*inherit') { throw 'Production publication must have no PR/push entry or force/implicit secret path.' }
 
 $invokeRelease = Get-Content "$root\eng\Invoke-Release.ps1" -Raw
 foreach ($forbidden in @('Assert-ReleaseVerification', 'GatesDirectory', 'non-ui-performance', 'ui-scale', 'Assert-TrustedMainCi')) {
@@ -409,6 +417,24 @@ try {
             head_branch = 'main'; status = 'in_progress'; conclusion = $null
             head_repository = @{ full_name = 'geevensingh/org-explorer' }
         }
+        manualDispatchRun = @{
+            id = 780; run_attempt = 1; event = 'workflow_dispatch'; path = '.github/workflows/release.yml'; head_sha = $revB
+            head_branch = 'main'; status = 'in_progress'; conclusion = $null
+            repository = @{ full_name = 'geevensingh/org-explorer' }
+            head_repository = @{ full_name = 'geevensingh/org-explorer' }
+        }
+        manualCompletedRelRun = @{
+            id = 780; run_attempt = 1; event = 'workflow_dispatch'; path = '.github/workflows/release.yml'; head_sha = $revB
+            head_branch = 'main'; status = 'completed'; conclusion = 'success'
+            repository = @{ full_name = 'geevensingh/org-explorer' }
+            head_repository = @{ full_name = 'geevensingh/org-explorer' }
+        }
+        manualCompletedRelJobs = @(
+            @{ id = 7801; name = 'plan'; status = 'completed'; conclusion = 'success' },
+            @{ id = 7802; name = 'publish'; status = 'completed'; conclusion = 'success' },
+            @{ id = 7803; name = 'renewal-plan'; status = 'completed'; conclusion = 'skipped' },
+            @{ id = 7804; name = 'renew-metadata'; status = 'completed'; conclusion = 'skipped' }
+        )
     }
     $downloadStub = {
         param($Repo, $ArtifactId, $Dir)
@@ -506,6 +532,11 @@ try {
             '/actions/runs/777$' { $fx.scheduleRun | ConvertTo-Json -Depth 10 -Compress; return }
             '/actions/runs/778$' { $fx.controllerCiRun | ConvertTo-Json -Depth 10 -Compress; return }
             '/actions/runs/778/jobs\?per_page=100$' { ConvertTo-Json -InputObject @(@{ jobs = $fx.controllerCiJobs }) -Depth 10 -Compress; return }
+            '/actions/runs/780$' { $fx.manualDispatchRun | ConvertTo-Json -Depth 10 -Compress; return }
+            '/actions/runs/780/attempts/1$' { $fx.manualCompletedRelRun | ConvertTo-Json -Depth 10 -Compress; return }
+            '/actions/runs/780/attempts/1/jobs\?per_page=100$' { ConvertTo-Json -InputObject @(@{ jobs = $fx.manualCompletedRelJobs }) -Depth 10 -Compress; return }
+            '/actions/runs/420/attempts/2$' { $fx.manualRenewalCiRun | ConvertTo-Json -Depth 10 -Compress; return }
+            '/actions/runs/420/attempts/2/jobs\?per_page=100$' { ConvertTo-Json -InputObject @(@{ jobs = $fx.manualRenewalCiJobs }) -Depth 10 -Compress; return }
             '/actions/workflows/ci\.yml/runs\?' { @{ workflow_runs = @($fx.controllerCiRun) } | ConvertTo-Json -Depth 10 -Compress; return }
             '/releases/latest$' { $fx.latestRelease | ConvertTo-Json -Depth 10 -Compress; return }
             '/git/ref/heads/main$' { @{ object = @{ sha = $fx.liveMain } } | ConvertTo-Json -Compress; return }
@@ -893,7 +924,149 @@ foreach (`$fn in @('geevensingh.OrgExplorer-win-Setup.exe', "geevensingh.OrgExpl
             }
         } catch { $ctrlMismatchRejected = $true }
         if (!$ctrlMismatchRejected) { throw 'Invoke-Release -Mode Publish -CandidateRoot accepted controller checkout differing from GITHUB_WORKFLOW_SHA.' }
+
+        # 4c. End-to-end manual CI workflow_dispatch Plan & Publish (passing retry-composed main-push CI 420/2 for $revA)!
+        $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+        $env:GITHUB_REPOSITORY = 'geevensingh/org-explorer'
+        $env:GITHUB_REF = 'refs/heads/main'
+        $env:GITHUB_RUN_ID = '780'
+        $env:GITHUB_RUN_ATTEMPT = '1'
+        $env:GITHUB_WORKFLOW_SHA = $revB
+
+        # (a) Plan with blank candidate resolves head_sha ($revA) from CI run 420 attempt 2 without touching ci-health-data!
+        $outManAuto = Join-Path $work 'out-man-auto.txt'; $sumManAuto = Join-Path $work 'sum-man-auto.md'
+        $env:GITHUB_OUTPUT = $outManAuto; $env:GITHUB_STEP_SUMMARY = $sumManAuto
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{
+            Mode = 'Plan'; CiRunId = '420'; CiRunAttempt = '2'; Candidate = ''; RepositoryRoot = $repo; AllowLocalFixture = $true
+        }
+        $outManAutoText = Get-Content -LiteralPath $outManAuto -Raw
+        $sumManAutoText = Get-Content -LiteralPath $sumManAuto -Raw
+        $planManAuto = Get-Content (Join-Path $repo '.artifacts\release-plan.json') -Raw | ConvertFrom-Json
+        if (!$outManAutoText.Contains('publish=true') -or !$outManAutoText.Contains('version=0.1.1') -or
+            !$outManAutoText.Contains("candidate=$revA") -or !$outManAutoText.Contains('ci-run-id=420') -or
+            !$outManAutoText.Contains('ci-run-attempt=2') -or
+            ($outManAutoText -cnotmatch '(?m)^validation-run-id=\r?$') -or
+            ($outManAutoText -cnotmatch '(?m)^validation-run-attempt=\r?$') -or
+            !$planManAuto.manualCiDispatch -or $planManAuto.mainValidationRun -ne $false -or $planManAuto.releaseRunId -ne 780 -or
+            !$sumManAutoText.Contains('Owner-dispatched trusted main CI is authenticated') -or
+            $sumManAutoText.Contains('Upstream Main validation qualification')) {
+            throw "Manual CI workflow_dispatch Plan (blank candidate) failed.`nOutputs:`n$outManAutoText`nSummary:`n$sumManAutoText"
+        }
+
+        # (b) Plan with explicit matching candidate succeeds identically!
+        $outManExp = Join-Path $work 'out-man-exp.txt'; $sumManExp = Join-Path $work 'sum-man-exp.md'
+        $env:GITHUB_OUTPUT = $outManExp; $env:GITHUB_STEP_SUMMARY = $sumManExp
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{
+            Mode = 'Plan'; CiRunId = '420'; CiRunAttempt = '2'; Candidate = $revA; RepositoryRoot = $repo; AllowLocalFixture = $true
+        }
+        $outManExpText = Get-Content -LiteralPath $outManExp -Raw
+        if (!$outManExpText.Contains('publish=true') -or !$outManExpText.Contains("candidate=$revA")) {
+            throw "Manual CI workflow_dispatch Plan (explicit candidate) failed.`nOutputs:`n$outManExpText"
+        }
+
+        # (c) Plan with docs-only candidate ($revD, CI run 421/1) emits clean publish=false no-op with honest manual-CI summary!
+        $outManDocs = Join-Path $work 'out-man-docs.txt'; $sumManDocs = Join-Path $work 'sum-man-docs.md'
+        $env:GITHUB_OUTPUT = $outManDocs; $env:GITHUB_STEP_SUMMARY = $sumManDocs
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{
+            Mode = 'Plan'; CiRunId = '421'; CiRunAttempt = '1'; Candidate = ''; RepositoryRoot = $repo; AllowLocalFixture = $true
+        }
+        $outManDocsText = Get-Content -LiteralPath $outManDocs -Raw
+        $sumManDocsText = Get-Content -LiteralPath $sumManDocs -Raw
+        if (!$outManDocsText.Contains('publish=false') -or !$outManDocsText.Contains("candidate=$revD") -or
+            !$sumManDocsText.Contains('Trusted main CI succeeded for this candidate (manual CI dispatch; Main validation not run)') -or
+            $sumManDocsText.Contains('Upstream Main validation qualification')) {
+            throw "Manual CI workflow_dispatch Plan (docs-only) failed.`nOutputs:`n$outManDocsText`nSummary:`n$sumManDocsText"
+        }
+
+        # (d) Plan for already-published / superseded candidate emits clean publish=false expected no-op,
+        #     while Publish mode strictly refuses rollback and already-published candidates!
+        $global:ReleaseWorkflowFixture.tagTargets['v0.1.1'] = $revB
+        $global:ReleaseWorkflowFixture.publishedReleases = @(
+            @{ id = 1; draft = $false; prerelease = $false; published_at = '2026-11-20T00:00:00Z'; tag_name = 'v0.1.0'; assets = @(@{ id = 7; name = 'release-provenance.json' }) },
+            @{ id = 2; draft = $false; prerelease = $false; published_at = '2026-12-01T12:00:00Z'; tag_name = 'v0.1.1'; assets = @(@{ id = 8; name = 'release-provenance.json' }) }
+        )
+        $outManSup = Join-Path $work 'out-man-sup.txt'; $sumManSup = Join-Path $work 'sum-man-sup.md'
+        $env:GITHUB_OUTPUT = $outManSup; $env:GITHUB_STEP_SUMMARY = $sumManSup
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{
+            Mode = 'Plan'; CiRunId = '420'; CiRunAttempt = '2'; RepositoryRoot = $repo; AllowLocalFixture = $true
+        }
+        $outManSupText = Get-Content -LiteralPath $outManSup -Raw
+        if (!$outManSupText.Contains('publish=false') -or $outManSupText.Contains('publish=true')) {
+            throw "Manual CI workflow_dispatch Plan did not emit clean no-op for superseded candidate A.`nOutputs:`n$outManSupText"
+        }
+        $manRollbackErr = $null
+        try {
+            $env:GITHUB_WORKFLOW_SHA = $ctrlHead
+            Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{
+                Mode = 'Publish'; Candidate = $revA; CiRunId = '420'; CiRunAttempt = '2'; ExpectedVersion = '0.1.2'
+                RepositoryRoot = $ctrlDir; CandidateRoot = $candDir; AllowLocalFixture = $true
+            }
+        } catch { $manRollbackErr = $_.Exception.Message }
+        if (!$manRollbackErr -or $manRollbackErr -notmatch 'roll back') {
+            throw "Manual CI workflow_dispatch Publish failed to refuse rollback of newer B by older A: $manRollbackErr"
+        }
+        $global:ReleaseWorkflowFixture.tagTargets['v0.1.1'] = $revA
+        $global:ReleaseWorkflowFixture.publishedReleases[1].assets[0].id = 9
+        $manAlreadyPubErr = $null
+        try {
+            Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{
+                Mode = 'Publish'; Candidate = $revA; CiRunId = '420'; CiRunAttempt = '2'; ExpectedVersion = '0.1.2'
+                RepositoryRoot = $ctrlDir; CandidateRoot = $candDir; AllowLocalFixture = $true
+            }
+        } catch { $manAlreadyPubErr = $_.Exception.Message }
+        if (!$manAlreadyPubErr -or $manAlreadyPubErr -notmatch 'already-published') {
+            throw "Manual CI workflow_dispatch Publish failed to refuse replacing already-published candidate A: $manAlreadyPubErr"
+        }
+        $global:ReleaseWorkflowFixture.publishedReleases = @($global:ReleaseWorkflowFixture.publishedReleases[0])
+        $env:GITHUB_WORKFLOW_SHA = $revB
+
+        # (e) Refusals: non-main ref, mismatched candidate, non-push/PR/failed CI, off-mainline candidate, invalid CI inputs, wrong dispatch run event!
+        $sideTree = (& git -C $repo rev-parse "$revA^{tree}").Trim()
+        $offMainRev = (& git -C $repo -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree $sideTree -p $revL -m 'Off-mainline side commit').Trim()
+        foreach ($badMan in @(
+            @{ name = 'non-main-ref'; apply = { $env:GITHUB_REF = 'refs/heads/feature' }; restore = { $env:GITHUB_REF = 'refs/heads/main' }; p = @{ Mode = 'Plan'; CiRunId = '420'; CiRunAttempt = '2'; RepositoryRoot = $repo; AllowLocalFixture = $true } },
+            @{ name = 'mismatched-candidate'; apply = {}; restore = {}; p = @{ Mode = 'Plan'; CiRunId = '420'; CiRunAttempt = '2'; Candidate = $revB; RepositoryRoot = $repo; AllowLocalFixture = $true } },
+            @{ name = 'off-mainline-candidate'; apply = { $qualA.ciExact.head_sha = $offMainRev; $qualA.ciLatest.head_sha = $offMainRev }; restore = { $qualA.ciExact.head_sha = $revA; $qualA.ciLatest.head_sha = $revA }; p = @{ Mode = 'Plan'; CiRunId = '420'; CiRunAttempt = '2'; RepositoryRoot = $repo; AllowLocalFixture = $true } },
+            @{ name = 'missing-ci-run-id'; apply = {}; restore = {}; p = @{ Mode = 'Plan'; CiRunId = ''; CiRunAttempt = '1'; RepositoryRoot = $repo; AllowLocalFixture = $true } },
+            @{ name = 'invalid-ci-attempt'; apply = {}; restore = {}; p = @{ Mode = 'Plan'; CiRunId = '420'; CiRunAttempt = '0'; RepositoryRoot = $repo; AllowLocalFixture = $true } },
+            @{ name = 'pr-ci-run'; apply = { $qualA.ciExact.event = 'pull_request'; $qualA.ciLatest.event = 'pull_request' }; restore = { $qualA.ciExact.event = 'push'; $qualA.ciLatest.event = 'push' }; p = @{ Mode = 'Plan'; CiRunId = '420'; CiRunAttempt = '2'; RepositoryRoot = $repo; AllowLocalFixture = $true } },
+            @{ name = 'failed-ci-run'; apply = { $qualA.ciExact.conclusion = 'failure'; $qualA.ciLatest.conclusion = 'failure' }; restore = { $qualA.ciExact.conclusion = 'success'; $qualA.ciLatest.conclusion = 'success' }; p = @{ Mode = 'Plan'; CiRunId = '420'; CiRunAttempt = '2'; RepositoryRoot = $repo; AllowLocalFixture = $true } },
+            @{ name = 'wrong-release-run-event'; apply = { $global:ReleaseWorkflowFixture.manualDispatchRun.event = 'pull_request' }; restore = { $global:ReleaseWorkflowFixture.manualDispatchRun.event = 'workflow_dispatch' }; p = @{ Mode = 'Plan'; CiRunId = '420'; CiRunAttempt = '2'; RepositoryRoot = $repo; AllowLocalFixture = $true } }
+        )) {
+            & $badMan.apply
+            $badManRej = $false
+            try { Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" $badMan.p } catch { $badManRej = $true }
+            & $badMan.restore
+            if (!$badManRej) { throw "Manual CI workflow_dispatch accepted invalid case: $($badMan.name)" }
+        }
+
+        # (f) Full end-to-end manual CI workflow_dispatch Publish with -CandidateRoot!
+        $candRelDir = Join-Path $candDir '.artifacts\installer\0.1.1'
+        if (Test-Path -LiteralPath $candRelDir) { Remove-Item -LiteralPath $candRelDir -Recurse -Force }
+        $global:ReleaseWorkflowFixture.publishState = @{ uploadedAssets = @(); draft = $null; published = $false; createdTag = ''; createdSha = '' }
+        $env:GITHUB_WORKFLOW_SHA = $ctrlHead
+        $env:ORG_EXPLORER_UPDATE_KEY_ID = 'wf-ren-key'
+        $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 = [Convert]::ToBase64String($renTrustKey.ExportPkcs8PrivateKey())
+        Invoke-WorkflowScript "$root\eng\Invoke-Release.ps1" @{
+            Mode = 'Publish'; Candidate = $revA; CiRunId = '420'; CiRunAttempt = '2'; ExpectedVersion = '0.1.1'
+            RepositoryRoot = $ctrlDir; CandidateRoot = $candDir; AllowLocalFixture = $true
+        }
+        $manPublishedProv = Get-Content (Join-Path $candDir '.artifacts\installer\0.1.1\releases\release-provenance.json') -Raw | ConvertFrom-Json
+        $manDraftBody = [string]$global:ReleaseWorkflowFixture.publishState.draft.body
+        if (!$global:ReleaseWorkflowFixture.publishState.published -or
+            $global:ReleaseWorkflowFixture.publishState.createdTag -cne 'v0.1.1' -or
+            $global:ReleaseWorkflowFixture.publishState.createdSha -cne $revA -or
+            ($manPublishedProv.PSObject.Properties.Name -ccontains 'upstreamQualification') -or
+            $manPublishedProv.manualCiDispatch.source -cne 'manual-ci-dispatch' -or
+            $manPublishedProv.manualCiDispatch.ciRunId -ne 420 -or $manPublishedProv.manualCiDispatch.ciRunAttempt -ne 2 -or
+            $manPublishedProv.manualCiDispatch.releaseRunId -ne 780 -or $manPublishedProv.manualCiDispatch.releaseRunAttempt -ne 1 -or
+            $manPublishedProv.manualCiDispatch.mainValidationRun -ne $false -or
+            !$manDraftBody.Contains('Trusted main CI: 420 (attempt 2). Owner-dispatched release run: 780 (attempt 1; Main validation not run).') -or
+            $manDraftBody.Contains('Authoritative Main validation')) {
+            throw "Manual CI workflow_dispatch Publish did not produce honest manualCiDispatch provenance and release body.`nBody:`n$manDraftBody"
+        }
     } finally {
+        $env:GITHUB_EVENT_NAME = 'workflow_run'
         $env:GITHUB_WORKFLOW_SHA = $revB
         [Environment]::SetEnvironmentVariable('ORG_EXPLORER_UPDATE_KEY_ID', $savedKeyId)
         [Environment]::SetEnvironmentVariable('ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', $savedPrivKey)
@@ -975,6 +1148,35 @@ foreach (`$fn in @('geevensingh.OrgExplorer-win-Setup.exe', "geevensingh.OrgExpl
         Invoke-WorkflowScript "$root\eng\Invoke-MetadataRenewal.ps1" @{ Mode = 'Plan'; ControllerRevision = $revB; RepositoryRoot = $repo; HistoryRemote = $remA; AllowLocalFixture = $true }
     } catch { $nonSchedRejected = $true }
     if (!$nonSchedRejected) { throw 'Invoke-MetadataRenewal accepted non-schedule trigger.' }
+
+    # 5b. Scheduled Invoke-MetadataRenewal.ps1 Plan for a release originally published via manual-CI dispatch!
+    $global:ReleaseWorkflowFixture.manualRenewalCiRun = $qualA.ciExact.Clone()
+    $global:ReleaseWorkflowFixture.manualRenewalCiJobs = @($qualA.ciJobs | ForEach-Object { $_.Clone() })
+    Remove-Item (Join-Path $renPkgDir 'release-provenance.json')
+    $manRenProdDispatch = [ordered]@{
+        source = 'manual-ci-dispatch'; authority = 'owner-manual-ci-dispatch'
+        workflowPath = '.github/workflows/release.yml'; releaseRunId = [long]780; releaseRunAttempt = 1
+        ciWorkflowPath = '.github/workflows/ci.yml'; candidate = $revA; ciRunId = [long]420; ciRunAttempt = 2
+        mainValidationRun = $false
+    }
+    New-ReleaseProvenance -Plan $renProdPlan -ReleaseDirectory $renPkgDir -CiRunId 420 -VerificationRunId 780 -ManualCiDispatch $manRenProdDispatch
+    $manRenProdAssets = @(Get-ReleaseInventory $renPkgDir | ForEach-Object {
+        @{ id = if ($_.fileName -ceq 'release-provenance.json') { 71 } elseif ($_.fileName -ceq 'org-explorer-update.win-x64.json') { 72 } else { 73 }
+           name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
+    })
+    $manRenProdRel = @{ id = 75; draft = $false; prerelease = $false; published_at = '2026-11-01T00:00:00Z'; tag_name = 'v0.1.0'; assets = $manRenProdAssets }
+    $global:ReleaseWorkflowFixture.publishedReleases = @($manRenProdRel)
+    $global:ReleaseWorkflowFixture.latestRelease = $manRenProdRel
+    $global:ReleaseWorkflowFixture.provByAssetId['71'] = Get-Content (Join-Path $renPkgDir 'release-provenance.json') -Raw
+    $outManRen = Join-Path $work 'out-man-ren.txt'
+    $env:GITHUB_EVENT_NAME = 'schedule'
+    $env:GITHUB_OUTPUT = $outManRen
+    Invoke-WorkflowScript "$root\eng\Invoke-MetadataRenewal.ps1" @{ Mode = 'Plan'; ControllerRevision = $revB; RepositoryRoot = $repo; HistoryRemote = $remEmpty; AllowLocalFixture = $true }
+    $outManRenText = Get-Content -LiteralPath $outManRen -Raw
+    if (!$outManRenText.Contains('renew=true') -or !$outManRenText.Contains("product-revision=$revA") -or
+        !$outManRenText.Contains('previous-publication=v0.1.0') -or !$outManRenText.Contains('qualification-source=manual-ci-dispatch')) {
+        throw "Invoke-MetadataRenewal Plan failed to authenticate manual-CI product release for renewal.`nOutputs:`n$outManRenText"
+    }
 
     # 6. End-to-end Test-ReleaseCandidate.ps1 fail-closed boundary checks (before any packaging runs):
     # (a) Missing diagnostic validation run ID fails closed.
