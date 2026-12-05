@@ -71,14 +71,11 @@ internal static partial class Program
             Console.Error.WriteLine("Original installed desktop failure: " + original);
             try
             {
-                if (process is not null && !process.HasExited)
+                if (process is not null)
                 {
-                    var observed = AutomationElement.RootElement.FindFirst(TreeScope.Children,
-                        new PropertyCondition(AutomationElement.ProcessIdProperty, process.Id));
-                    if (observed is not null)
-                        foreach (AutomationElement control in observed.FindAll(TreeScope.Descendants, Condition.TrueCondition))
-                            if (control.Current.AutomationId.Length > 0)
-                                Console.Error.WriteLine($"{control.Current.AutomationId}: {control.Current.Name}");
+                    process.Refresh();
+                    if (!process.HasExited)
+                        Console.Error.Write(BuildAbnormalExitDiagnostics(process));
                 }
             }
             catch (Exception diagnostic) when (diagnostic is ElementNotAvailableException or InvalidOperationException or
