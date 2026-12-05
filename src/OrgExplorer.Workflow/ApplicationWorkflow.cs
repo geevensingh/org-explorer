@@ -71,6 +71,7 @@ public partial interface IApplicationWorkflow : IDisposable
     bool CanNavigatePeople { get; }
     bool CanEnterImport { get; }
     bool HasFailedImport { get; }
+    Guid? PendingImportPreviewId { get; }
     string? LocalSaveError { get; }
     string? OperationError { get; }
     long OperationErrorGeneration { get; }
@@ -104,9 +105,10 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
     private Dictionary<string, AcceptedBatch> batches = [];
     private string? workspace;
     private string? revision;
-    private Pending? pending;
+    private volatile Pending? pending;
     private string? importPath;
     private string? importHash;
+    public Guid? PendingImportPreviewId => pending?.Preview.Id;
     private sealed record Pending(ImportPreview Preview, Dictionary<string, PersonProfile> People,
         string BatchId, string Fingerprint, JsonElement Source, Dictionary<string, byte[]> Photos,
         IReadOnlyList<PhotoResource> Resources);

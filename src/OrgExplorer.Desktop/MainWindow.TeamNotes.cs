@@ -7,8 +7,7 @@ public partial class MainWindow
         TeamNotes.Attach(workflow, () =>
         {
             if (syncingNoteControls) return;
-            ApplyButton.IsEnabled = false;
-            preview = null;
+            SyncImportPreviewState();
             ShowStatus();
         });
         TeamNotes.OwnerRequested += noteId =>

@@ -13,6 +13,12 @@ an Import preview built from an older revision before Apply can overwrite its
 population/order. All three paths preserve same-revision previews;
 changed-revision cases reject stale Apply,
 reopen the complete incoming Favorites and accept a fresh preview.
+Periodic and manual synchronization status/phase/same-revision publication
+notifications (including deferred incoming adoption) preserve an open Import
+preview and enabled Apply control before, during and after `PreviewImport`,
+while genuine changed-revision refreshes and preserved divergence invalidate the
+preview and replace stale rendered review controls with explicit guidance to
+preview again (`--verify-import-preview-sync`, also in `--verify-profile-refresh`).
 For local membership/order and exact saved state, read [Favorites storage](workspace-storage-recovery.md#favorites-ordering-and-initialization).
 For complete-snapshot transport, read [Favorites snapshots](workspace-synchronization.md#favorites-ordering-in-complete-snapshots).
 

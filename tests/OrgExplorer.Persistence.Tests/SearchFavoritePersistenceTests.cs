@@ -500,6 +500,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
             """;
         var preview = reader.PreviewImport(import);
         Assert.True(preview.CanApply, reader.Status);
+        Assert.Equal(preview.Id, reader.PendingImportPreviewId);
         if (changeRevision)
             Apply(writer, """{"email":"incoming@example.com","displayName":"Incoming","managerEmail":null,"isFavorite":true}""", 2);
 
@@ -511,7 +512,9 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
             _ => throw new InvalidOperationException("Unknown local reload operation.")
         }, reader.Status);
         var refreshedRevision = reader.Synchronization.LocalRevision;
+        Assert.Equal(changeRevision ? (Guid?)null : preview.Id, reader.PendingImportPreviewId);
         var applied = reader.ApplyImport(preview.Id);
+        Assert.Null(reader.PendingImportPreviewId);
         using var reopened = ApplicationWorkflow.CreateFileBacked();
         var opened = reopened.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly);
         if (changeRevision)
@@ -533,6 +536,117 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
             Assert.Equal(["alex@example.com", "incoming@example.com"], reopened.FavoritePeople.Select(person => person.Email));
             Assert.Equal("Previewed office", reopened.GetRelationships("avery@example.com")!.Person.OfficeNumber);
         }
+    }
+
+    [Fact]
+    public void Periodic_synchronization_preserves_same_revision_preview_and_invalidates_changed_revision_or_divergence()
+    {
+        var writer = Seed();
+        var transport = Path.Combine(root, "periodic-transport");
+        Assert.True(writer.ConfigureSynchronizationFolder(transport, false), writer.Status);
+        Assert.True(writer.SyncNow(), writer.Status);
+
+        var clock = new SnapshotClock();
+        using var view = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), synchronizationTimeProvider: clock);
+        Assert.True(view.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), view.Status);
+
+        var events = new System.Collections.Concurrent.ConcurrentQueue<EventArgs>();
+        var syncCompletions = 0;
+        view.WorkspaceChanged += (_, e) =>
+        {
+            events.Enqueue(e);
+            if (!view.IsSynchronizing) Interlocked.Increment(ref syncCompletions);
+        };
+
+        void RunPeriodicSyncTick()
+        {
+            while (events.TryDequeue(out _)) { }
+            var before = Volatile.Read(ref syncCompletions);
+            clock.Advance(TimeSpan.FromSeconds(60));
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref syncCompletions) > before && !view.IsSynchronizing,
+                TimeSpan.FromSeconds(10)));
+        }
+
+        // Same-revision periodic publication preserves PendingImportPreviewId and emits status-only notifications.
+        Assert.True(view.EditFavorite("avery@example.com", true), view.Status);
+        Assert.True(view.Synchronization.HasUnpublishedChanges);
+        const string batch1 = """
+            {"schemaVersion":1,"batchId":"20000000-0013-4000-8000-000000000011",
+             "observedAt":"2026-11-08T17:00:00Z","people":[
+             {"email":"avery@example.com","officeNumber":"Periodic 1"}]}
+            """;
+        var preview1 = view.PreviewImport(batch1);
+        Assert.True(preview1.CanApply, view.Status);
+        Assert.Equal(preview1.Id, view.PendingImportPreviewId);
+
+        RunPeriodicSyncTick();
+        Assert.False(view.Synchronization.HasUnpublishedChanges);
+        Assert.Equal(preview1.Id, view.PendingImportPreviewId);
+        Assert.All(events, e => Assert.True(e is WorkspaceChangedEventArgs { StatusOnly: true }));
+        Assert.True(view.ApplyImport(preview1.Id), view.Status);
+        Assert.Null(view.PendingImportPreviewId);
+        Assert.Equal("Periodic 1", view.GetRelationships("avery@example.com")!.Person.OfficeNumber);
+
+        // Publish batch1 so peer can join on the shared ancestor.
+        RunPeriodicSyncTick();
+        Assert.False(view.Synchronization.HasUnpublishedChanges);
+
+        using var peer = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(peer.OpenWorkspace(Path.Combine(root, "periodic-peer")), peer.Status);
+        Assert.True(peer.ConfigureSynchronizationFolder(transport, joinExistingWorkspace: true), peer.Status);
+        Assert.True(peer.SyncNow(), peer.Status);
+
+        // Incoming remote continuation is deferred while preview is open, keeping status-only notifications and valid preview.
+        const string batch2 = """
+            {"schemaVersion":1,"batchId":"20000000-0013-4000-8000-000000000012",
+             "observedAt":"2026-11-09T17:00:00Z","people":[
+             {"email":"avery@example.com","officeNumber":"Periodic 2"}]}
+            """;
+        var preview2 = view.PreviewImport(batch2);
+        Assert.True(preview2.CanApply, view.Status);
+        Assert.True(peer.EditFavorite("morgan@example.com", true), peer.Status);
+        Assert.True(peer.SyncNow(), peer.Status);
+
+        RunPeriodicSyncTick();
+        Assert.Contains("Incoming version is waiting", view.Synchronization.Error ?? "", StringComparison.Ordinal);
+        Assert.Equal(preview2.Id, view.PendingImportPreviewId);
+        Assert.All(events, e => Assert.True(e is WorkspaceChangedEventArgs { StatusOnly: true }));
+
+        // Another local SQLite commit invalidates the preview on periodic sync and emits a full WorkspaceChanged event.
+        Assert.True(writer.RefreshWorkspace(), writer.Status);
+        Apply(writer, """{"email":"local-sibling@example.com","displayName":"Local Sibling","managerEmail":null,"isFavorite":true}""", 20);
+        RunPeriodicSyncTick();
+        Assert.Null(view.PendingImportPreviewId);
+        Assert.Contains(events, e => e is not WorkspaceChangedEventArgs { StatusOnly: true });
+        Assert.False(view.ApplyImport(preview2.Id));
+        Assert.NotNull(view.GetRelationships("local-sibling@example.com"));
+
+        // Local sibling commit diverged from peer's continuation; previewing before sync and then detecting divergence
+        // clears PendingImportPreviewId so explicit ChooseWorkspaceVersion can proceed.
+        Assert.True(view.Synchronization.Diverged);
+        var review = Assert.IsType<WorkspaceVersionReview>(view.GetWorkspaceVersionReview());
+        Assert.True(view.ChooseWorkspaceVersion(review.Id, review.Versions.Single(v => v.IsLocal).Revision), view.Status);
+
+        // Create a fresh divergence while a preview is open.
+        Assert.True(view.SyncNow(), view.Status);
+        Assert.True(peer.SyncNow(), peer.Status);
+        Assert.True(peer.EditPersonText("avery@example.com", PersonTextField.OfficeBuilding, "Peer Branch"), peer.Status);
+        Assert.True(peer.SyncNow(), peer.Status);
+        Assert.True(view.EditFavorite("morgan@example.com", true), view.Status);
+        const string batch3 = """
+            {"schemaVersion":1,"batchId":"20000000-0013-4000-8000-000000000013",
+             "observedAt":"2026-11-10T17:00:00Z","people":[
+             {"email":"avery@example.com","officeNumber":"Periodic 3"}]}
+            """;
+        var preview3 = view.PreviewImport(batch3);
+        Assert.True(preview3.CanApply, view.Status);
+        Assert.Equal(preview3.Id, view.PendingImportPreviewId);
+        RunPeriodicSyncTick();
+        Assert.True(view.Synchronization.Diverged);
+        Assert.Null(view.PendingImportPreviewId);
+        Assert.Contains(events, e => e is not WorkspaceChangedEventArgs { StatusOnly: true });
+        var divergedReview = Assert.IsType<WorkspaceVersionReview>(view.GetWorkspaceVersionReview());
+        Assert.True(view.ChooseWorkspaceVersion(divergedReview.Id, divergedReview.Versions.Single(v => v.IsLocal).Revision), view.Status);
     }
 
     [Theory]

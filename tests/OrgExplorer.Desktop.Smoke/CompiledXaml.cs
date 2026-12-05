@@ -278,6 +278,8 @@ internal static partial class Program
                     VerifyImportApplyObservation(type, Path.Combine(settings, "ia")));
                 HarnessRuntime.Run("compiled-import-recovery-admission", () =>
                     VerifyImportRecoveryAdmission(type, Path.Combine(settings, "ir")));
+                HarnessRuntime.Run("compiled-import-preview-sync", () =>
+                    VerifyImportPreviewSynchronization(type, Path.Combine(settings, "ips")));
                 HarnessRuntime.Run("compiled-independent-note-leave", () =>
                     VerifyIndependentNoteLeaveContract(type, Path.Combine(settings, "il")));
                 HarnessRuntime.Run("compiled-manager-choice-demand", () =>

@@ -59,13 +59,14 @@ public sealed partial class WorkspaceViewModel
     private bool RunSynchronization()
     {
         var ended = false;
+        var selectionChanged = false;
         try
         {
             while (true)
             {
                 Volatile.Write(ref synchronizationWorkerError, null);
                 Volatile.Write(ref synchronizationWorkerErrorGeneration, 0);
-                NotifySynchronization();
+                NotifySynchronization(statusOnly: true);
                 bool result;
                 // VM requests/generations can outlive the core commit and its return.
                 try
@@ -74,7 +75,10 @@ public sealed partial class WorkspaceViewModel
                         result = Observe(() =>
                         {
                             var synchronized = workflow.SyncNow();
+                            var previousSelection = PeopleNavigation.SelectedEmail;
                             if (synchronized) EnsurePeopleSelection();
+                            if (!string.Equals(previousSelection, PeopleNavigation.SelectedEmail, StringComparison.OrdinalIgnoreCase))
+                                selectionChanged = true;
                             return synchronized;
                         });
                 }
@@ -100,7 +104,7 @@ public sealed partial class WorkspaceViewModel
         finally
         {
             if (!ended) lock (synchronizationLifecycle) synchronizationTask = null;
-            NotifySynchronization();
+            NotifySynchronization(statusOnly: !selectionChanged);
         }
     }
 
@@ -130,11 +134,13 @@ public sealed partial class WorkspaceViewModel
         }
     }
 
-    private void NotifySynchronization()
+    private void NotifySynchronization(bool statusOnly = true)
     {
         if (noteAutosaveStopped) return;
         Notify();
-        WorkspaceChanged?.Invoke(this, EventArgs.Empty);
+        WorkspaceChanged?.Invoke(this, statusOnly
+            ? WorkspaceChangedEventArgs.SynchronizationStatus
+            : WorkspaceChangedEventArgs.Workspace);
     }
 
     private Task<bool>? StopSynchronization()

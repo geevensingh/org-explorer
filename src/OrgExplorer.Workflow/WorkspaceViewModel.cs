@@ -49,6 +49,7 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
     public bool CanEnterImport => !LocalSave.HasUnresolvedOutcome && !HasLocalNoteDrafts &&
         !HasLocalPersonTextDrafts && workflow.CanEnterImport;
     public bool HasFailedImport => workflow.HasFailedImport;
+    public Guid? PendingImportPreviewId => workflow.PendingImportPreviewId;
     public bool LastWorkspaceOpenWasRejected { get; private set; }
     public bool RestartWhenSafe(Action<string?> restart) => Observe(() =>
     {
@@ -67,7 +68,8 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
     public void DiscardImportChanges() => Observe(() => { workflow.DiscardImportChanges(); return true; });
     private void ForwardWorkspaceChange(object? sender, EventArgs e)
     {
-        Interlocked.Increment(ref peopleSearchRequest);
+        if (e is not WorkspaceChangedEventArgs { StatusOnly: true })
+            Interlocked.Increment(ref peopleSearchRequest);
         Notify();
         WorkspaceChanged?.Invoke(this, e);
     }
@@ -353,6 +355,7 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanNavigatePeople)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanEnterImport)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasFailedImport)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PendingImportPreviewId)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(LastWorkspaceOpenWasRejected)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(LocalSaveError)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Synchronization)));

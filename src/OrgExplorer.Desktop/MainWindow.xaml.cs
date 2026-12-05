@@ -63,14 +63,19 @@ public partial class MainWindow : Window
         PersonNotes.Attach(workflow, () =>
         {
             if (syncingNoteControls) return;
-            ApplyButton.IsEnabled = false;
-            preview = null;
+            SyncImportPreviewState();
             ShowStatus();
         });
         AttachTeamNotes();
         Photo.PhotoEdited += EditPersonPhoto;
-        workflow.WorkspaceChanged += (_, _) => Dispatcher.BeginInvoke(() =>
+        workflow.WorkspaceChanged += (_, e) => Dispatcher.BeginInvoke(() =>
         {
+            if (e is WorkspaceChangedEventArgs { StatusOnly: true })
+            {
+                if (workPending) ShowSynchronizationStatus();
+                else ShowStatus();
+                return;
+            }
             if (workPending)
             {
                 externalRefreshPending = true;
@@ -150,6 +155,48 @@ public partial class MainWindow : Window
         ImportImpactText.Text = ImportActionsText.Text = ImportObservationText.Text = "";
         PreviewText.ItemsSource = Array.Empty<object>();
         System.Windows.Automation.AutomationProperties.SetName(PreviewText, message);
+    }
+
+    private bool IsCurrentImportPreviewValid() =>
+        preview is { } id && workflow.IsWorkspaceCurrent &&
+        CanEditCurrentWorkspace && workflow.CanEnterImport &&
+        workflow.PendingImportPreviewId == id;
+
+    private string GetStaleImportPreviewMessage() =>
+        !workflow.IsWorkspaceCurrent
+            ? "Workspace became unavailable. Validate or reopen the Workspace and preview again before Apply. No data changes until Apply."
+            : workflow.Synchronization.Diverged
+                ? "Workspace versions diverged. Resolve versions in Settings and preview again before Apply. No data changes until Apply."
+                : workflow.LocalSave.EditsPaused
+                    ? "Local saving is paused. Reconcile local storage and preview again before Apply. No data changes until Apply."
+                    : "Workspace changed since this preview was generated. Preview again before Apply. No data changes until Apply.";
+
+    private void InvalidateStaleImportPreview(string message)
+    {
+        preview = null;
+        ApplyButton.IsEnabled = false;
+        ImportDiagnostics.Text = message;
+        ImportDiagnostics.Visibility = Visibility.Visible;
+        System.Windows.Automation.AutomationProperties.SetName(ImportDiagnostics, message);
+        ImportImpactText.Visibility = ImportActionsText.Visibility = ImportObservationText.Visibility = Visibility.Collapsed;
+        ImportImpactText.Text = ImportActionsText.Text = ImportObservationText.Text = "";
+        PreviewText.ItemsSource = new[] { message };
+        System.Windows.Automation.AutomationProperties.SetName(PreviewText, message);
+    }
+
+    private void SyncImportPreviewState()
+    {
+        if (preview is null)
+        {
+            ApplyButton.IsEnabled = false;
+            return;
+        }
+        if (IsCurrentImportPreviewValid())
+        {
+            ApplyButton.IsEnabled = !workPending;
+            return;
+        }
+        InvalidateStaleImportPreview(GetStaleImportPreviewMessage());
     }
     private void DiscardImportChanges(object sender, RoutedEventArgs e)
     {
@@ -259,9 +306,17 @@ public partial class MainWindow : Window
                     if (previewResult.IsFileReadError && workflow.OperationError is { } readError)
                         handledInlineImportReadError = (workflow.OperationErrorGeneration, readError);
                 });
-            ShowImportReview(result);
-            preview = result.CanApply ? result.Id : null;
-            ApplyButton.IsEnabled = result.CanApply;
+            if (result.CanApply && (!workflow.IsWorkspaceCurrent || !CanEditCurrentWorkspace ||
+                !workflow.CanEnterImport || workflow.PendingImportPreviewId != result.Id))
+            {
+                InvalidateStaleImportPreview(GetStaleImportPreviewMessage());
+            }
+            else
+            {
+                ShowImportReview(result);
+                preview = result.CanApply ? result.Id : null;
+                ApplyButton.IsEnabled = result.CanApply;
+            }
             ShowStatus();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -274,9 +329,10 @@ public partial class MainWindow : Window
     {
         if (!TryLeaveLocalEdits(forImport: true)) return;
         ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
-        if (preview is { } id) await RunWorkflowAsync(() => workflow.ApplyImport(id), "Applying reviewed Import…", isImport: true);
-        ApplyButton.IsEnabled = false;
+        var id = preview;
         preview = null;
+        ApplyButton.IsEnabled = false;
+        if (id is { } previewId) await RunWorkflowAsync(() => workflow.ApplyImport(previewId), "Applying reviewed Import…", isImport: true);
         var prepared = RefreshPeople();
         PresentPreparedContext(prepared);
         ShowStatus();
@@ -615,8 +671,7 @@ public partial class MainWindow : Window
     {
         queryDirty = true;
         var prepared = workflow.IsWorkspaceCurrent && RefreshPeople();
-        ApplyButton.IsEnabled = false;
-        preview = null;
+        SyncImportPreviewState();
         UpdateProfileMode();
         RefreshNoteControlsForLocalSave();
         PresentPreparedContext(prepared);
