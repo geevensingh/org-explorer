@@ -217,13 +217,22 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
     }
 }
 
-function Write-ReleasePlanSummary([System.Collections.IDictionary]$Plan, [string]$Path, [System.Collections.IDictionary]$UpstreamQualification = $null) {
+function Write-ReleasePlanSummary(
+    [System.Collections.IDictionary]$Plan,
+    [string]$Path,
+    [System.Collections.IDictionary]$UpstreamQualification = $null,
+    [System.Collections.IDictionary]$ManualCiDispatch = $null
+) {
     $repositoryUrl = "https://github.com/$ReleaseRepository"
     $summary = @(
         if ($Plan.publish) {
             '## Release planned - publication pending'
             ''
-            "Upstream Main validation qualification is authenticated for this candidate. Release **$($Plan.tag)** still requires packaging, signing, verification and publication. This plan is not confirmation of a published release."
+            if ($null -ne $ManualCiDispatch) {
+                "Owner-dispatched trusted main CI is authenticated for this candidate (Main validation not run). Release **$($Plan.tag)** still requires packaging, signing, verification and publication. This plan is not confirmation of a published release."
+            } else {
+                "Upstream Main validation qualification is authenticated for this candidate. Release **$($Plan.tag)** still requires packaging, signing, verification and publication. This plan is not confirmation of a published release."
+            }
         } else {
             '## No release published - expected no-op'
             ''
@@ -231,7 +240,11 @@ function Write-ReleasePlanSummary([System.Collections.IDictionary]$Plan, [string
             ''
             "**$($Plan.lastTag) remains the current app release.** No shipped product inputs changed since that release."
             ''
-            '**Upstream Main validation qualification succeeded for this candidate; product packaging and publication were intentionally skipped.**'
+            if ($null -ne $ManualCiDispatch) {
+                '**Trusted main CI succeeded for this candidate (manual CI dispatch; Main validation not run); product packaging and publication were intentionally skipped.**'
+            } else {
+                '**Upstream Main validation qualification succeeded for this candidate; product packaging and publication were intentionally skipped.**'
+            }
         }
         ''
         [System.Net.WebUtility]::HtmlEncode($Plan.reason)
@@ -246,6 +259,8 @@ function Write-ReleasePlanSummary([System.Collections.IDictionary]$Plan, [string
         "| Candidate | [$($Plan.sourceSha)]($repositoryUrl/commit/$($Plan.sourceSha)) |"
         if ($null -ne $UpstreamQualification) {
             "| Authoritative Main validation | [run $($UpstreamQualification.validationRunId) attempt $($UpstreamQualification.validationRunAttempt)]($repositoryUrl/actions/runs/$($UpstreamQualification.validationRunId)/attempts/$($UpstreamQualification.validationRunAttempt)) (CI run $($UpstreamQualification.ciRunId) attempt $($UpstreamQualification.ciRunAttempt)) |"
+        } elseif ($null -ne $ManualCiDispatch) {
+            "| Trusted main CI (manual dispatch) | [CI run $($ManualCiDispatch.ciRunId) attempt $($ManualCiDispatch.ciRunAttempt)]($repositoryUrl/actions/runs/$($ManualCiDispatch.ciRunId)/attempts/$($ManualCiDispatch.ciRunAttempt)) (release run $($ManualCiDispatch.releaseRunId) attempt $($ManualCiDispatch.releaseRunAttempt); Main validation not run) |"
         }
         ''
         '<details>'

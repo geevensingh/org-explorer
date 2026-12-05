@@ -654,6 +654,76 @@ try {
     $dfMismatch = @{ runLatest = $diagFixture.runLatest.Clone(); runExact = $diagFixture.runExact.Clone(); jobs = $diagFixture.jobs; artifacts = $diagFixture.artifacts; artDir = $mismatchArtDir }
     Rejects { $null = Invoke-DiagRehearsalGate $dfMismatch } 'disagreeing qualification.json and diagnostic-validation.json'
 
+    # --- Manual CI release dispatch gates (Assert-ManualReleaseDispatchRun + Assert-ReleaseManualCiQualification) ---
+    $manualDispatchRun = @{
+        id = 780; run_attempt = 1; event = 'workflow_dispatch'; path = '.github/workflows/release.yml'
+        head_branch = 'main'; head_sha = $revB; status = 'in_progress'; conclusion = $null
+        repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+        head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+    }
+    $manualDispatchReadApi = {
+        param($Endpoint, $Paginate)
+        if ($Endpoint -ceq 'repos/geevensingh/org-explorer/actions/runs/780') { return $manualDispatchRun }
+        throw "Unexpected manual dispatch API endpoint: $Endpoint"
+    }
+    $verifiedDispatch = Assert-ManualReleaseDispatchRun -ReleaseRunId 780 -ReleaseRunAttempt 1 -ReadApi $manualDispatchReadApi
+    if ($verifiedDispatch.id -ne 780) { throw 'Assert-ManualReleaseDispatchRun failed on valid main workflow_dispatch run.' }
+    $checks++
+    foreach ($badDisp in @(
+        @{ name = 'wrong-event'; apply = { $manualDispatchRun.event = 'pull_request' }; restore = { $manualDispatchRun.event = 'workflow_dispatch' } },
+        @{ name = 'wrong-workflow'; apply = { $manualDispatchRun.path = '.github/workflows/ci.yml' }; restore = { $manualDispatchRun.path = '.github/workflows/release.yml' } },
+        @{ name = 'non-main-branch'; apply = { $manualDispatchRun.head_branch = 'feature' }; restore = { $manualDispatchRun.head_branch = 'main' } },
+        @{ name = 'fork-repo'; apply = { $manualDispatchRun.head_repository = @{ id = 99; full_name = 'attacker/org-explorer' } }; restore = { $manualDispatchRun.head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' } } },
+        @{ name = 'stale-attempt'; apply = { $manualDispatchRun.run_attempt = 0 }; restore = { $manualDispatchRun.run_attempt = 1 } }
+    )) {
+        & $badDisp.apply
+        try { Rejects { $null = Assert-ManualReleaseDispatchRun -ReleaseRunId 780 -ReleaseRunAttempt 1 -ReadApi $manualDispatchReadApi } "manual dispatch run $($badDisp.name)" }
+        finally { & $badDisp.restore }
+    }
+
+    # Valid retry-composed ci-two-tier-v2 main-push CI run (attempt 2): blank candidate auto-resolves head_sha, explicit candidate matches.
+    $manualCiAuto = Assert-ReleaseManualCiQualification -CiRunId 420 -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1 -ReadApi (New-UpstreamReadApi $qualA)
+    if ($manualCiAuto.source -cne 'manual-ci-dispatch' -or $manualCiAuto.authority -cne 'owner-manual-ci-dispatch' -or
+        $manualCiAuto.candidate -cne $revA -or $manualCiAuto.ciRunId -ne 420 -or $manualCiAuto.ciRunAttempt -ne 2 -or
+        $manualCiAuto.releaseRunId -ne 780 -or $manualCiAuto.releaseRunAttempt -ne 1 -or $manualCiAuto.mainValidationRun) {
+        throw 'Assert-ReleaseManualCiQualification failed to resolve retry-composed main-push CI run with blank candidate.'
+    }
+    $checks++
+    $manualCiExplicit = Assert-ReleaseManualCiQualification -CiRunId 420 -CiRunAttempt 2 -Candidate $revA -ReleaseRunId 780 -ReleaseRunAttempt 1 -ReadApi (New-UpstreamReadApi $qualA)
+    if ($manualCiExplicit.candidate -cne $revA) {
+        throw 'Assert-ReleaseManualCiQualification failed with explicit matching candidate.'
+    }
+    $checks++
+    # Refusals: mismatched candidate, ReleaseRunId == CiRunId, PR/manual/fork/non-main/incomplete/failed CI, latest attempt failing, failed required job!
+    Rejects { $null = Assert-ReleaseManualCiQualification -CiRunId 420 -CiRunAttempt 2 -Candidate $revB -ReleaseRunId 780 -ReleaseRunAttempt 1 -ReadApi (New-UpstreamReadApi $qualA) } 'manual CI mismatched candidate vs CI head_sha'
+    Rejects { $null = Assert-ReleaseManualCiQualification -CiRunId 420 -CiRunAttempt 2 -Candidate 'not-a-sha' -ReleaseRunId 780 -ReleaseRunAttempt 1 -ReadApi (New-UpstreamReadApi $qualA) } 'manual CI malformed candidate SHA'
+    Rejects { $null = Assert-ReleaseManualCiQualification -CiRunId 420 -CiRunAttempt 2 -ReleaseRunId 420 -ReleaseRunAttempt 1 -ReadApi (New-UpstreamReadApi $qualA) } 'manual CI ReleaseRunId equalling CiRunId'
+    foreach ($mcCase in @(
+        @{ name = 'pr-event'; mutate = { param($s) $s.ciLatest.event = 'pull_request'; $s.ciExact.event = 'pull_request' } },
+        @{ name = 'manual-ci-event'; mutate = { param($s) $s.ciLatest.event = 'workflow_dispatch'; $s.ciExact.event = 'workflow_dispatch' } },
+        @{ name = 'non-main-branch'; mutate = { param($s) $s.ciLatest.head_branch = 'feature'; $s.ciExact.head_branch = 'feature' } },
+        @{ name = 'fork-repo'; mutate = { param($s) $s.ciLatest.head_repository = @{ id = 99; full_name = 'attacker/org-explorer' }; $s.ciExact.head_repository = @{ id = 99; full_name = 'attacker/org-explorer' } } },
+        @{ name = 'wrong-workflow'; mutate = { param($s) $s.ciLatest.path = '.github/workflows/main-validation.yml'; $s.ciExact.path = '.github/workflows/main-validation.yml' } },
+        @{ name = 'failed-ci'; mutate = { param($s) $s.ciLatest.conclusion = 'failure'; $s.ciExact.conclusion = 'failure' } },
+        @{ name = 'in-progress-ci'; mutate = { param($s) $s.ciLatest.status = 'in_progress'; $s.ciLatest.conclusion = $null; $s.ciExact.status = 'in_progress'; $s.ciExact.conclusion = $null } },
+        @{ name = 'latest-attempt-failing'; mutate = { param($s) $s.ciLatest.run_attempt = 3; $s.ciLatest.conclusion = 'failure' } },
+        @{ name = 'failed-required-job'; mutate = { param($s) $s.ciJobs[6].conclusion = 'failure' } },
+        @{ name = 'missing-desktop-partition'; mutate = { param($s) $s.ciJobs = @($s.ciJobs | Where-Object { $_.name -cne 'Actual Windows desktop smoke (workspace)' }) } }
+    )) {
+        $mcMut = @{
+            ciRunId = $qualA.ciRunId; ciConsumingAttempt = $qualA.ciConsumingAttempt
+            validationRunId = $qualA.validationRunId; validationRunAttempt = $qualA.validationRunAttempt
+            ciLatest = $qualA.ciLatest.Clone(); ciExact = $qualA.ciExact.Clone()
+            ciJobs = @($qualA.ciJobs | ForEach-Object { $_.Clone() })
+            mvLatest = $qualA.mvLatest.Clone(); mvExact = $qualA.mvExact.Clone()
+            mvJobs = @($qualA.mvJobs | ForEach-Object { $_.Clone() })
+        }
+        & $mcCase.mutate $mcMut
+        Rejects {
+            $null = Assert-ReleaseManualCiQualification -CiRunId 420 -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1 -ReadApi (New-UpstreamReadApi $mcMut)
+        } "manual CI $($mcCase.name)"
+    }
+
     Write-Host "PASS: $checks fail-closed release and upstream qualification gate checks."
 } finally {
     if (Test-Path $root) { Remove-Item $root -Recurse -Force }

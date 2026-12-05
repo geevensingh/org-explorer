@@ -52,6 +52,10 @@ function Assert-RenewalOriginalQualification {
 
     $resolvedGitDir = Resolve-ReleaseGitDirectory -GitDirectory $GitDirectory -SourceDirectory $SourceDirectory
     $hasUpstream = Test-ReleaseProperty $Product 'upstreamQualification'
+    $hasManualCi = Test-ReleaseProperty $Product 'manualCiDispatch'
+    if ($hasUpstream -and $hasManualCi) {
+        throw 'Original product release provenance cannot combine upstreamQualification and manualCiDispatch.'
+    }
 
     if ($hasUpstream) {
         Assert-ReleaseUpstreamQualificationProvenance $Product
@@ -166,6 +170,78 @@ function Assert-RenewalOriginalQualification {
             if ($ownedHistoryDir -and (Test-Path -LiteralPath $ownedHistoryDir)) {
                 Remove-Item -LiteralPath $ownedHistoryDir -Recurse -Force -ErrorAction SilentlyContinue
             }
+        }
+    }
+
+    if ($hasManualCi) {
+        Assert-ReleaseManualCiDispatchProvenance $Product
+        $mc = $Product.manualCiDispatch
+        try {
+            $ciArgs = @{
+                Candidate = [string]$Product.sourceSha
+                CiRunId = [long]$mc.ciRunId
+                RunAttempt = [int]$mc.ciRunAttempt
+                RequireCurrentLayout = $true
+            }
+            if ($ReadApi) { $ciArgs.ReadApi = $ReadApi }
+            Assert-TrustedCi @ciArgs
+
+            $readManualApi = {
+                param([string]$Endpoint, [bool]$Paginate = $false)
+                if ($ReadApi) { return & $ReadApi $Endpoint $Paginate }
+                if ($Paginate) { return Invoke-ReleaseApi $Endpoint @('--paginate', '--slurp') }
+                return Invoke-ReleaseApi $Endpoint
+            }
+            $relRunId = [long]$mc.releaseRunId
+            $relRunAttempt = [int]$mc.releaseRunAttempt
+            $relRunPath = "repos/$Repository/actions/runs/$relRunId/attempts/$relRunAttempt"
+            $relRun = & $readManualApi $relRunPath $false
+            if (!$relRun -or [long]$relRun.id -ne $relRunId -or
+                [int]$relRun.run_attempt -ne $relRunAttempt -or
+                $relRun.path -cne '.github/workflows/release.yml' -or
+                $relRun.event -cne 'workflow_dispatch' -or
+                !(Test-ReleaseProperty $relRun 'head_branch') -or $relRun.head_branch -cne 'main' -or
+                !(Test-ReleaseProperty $relRun 'head_sha') -or $relRun.head_sha -cnotmatch '^[0-9a-f]{40}\z' -or
+                $relRun.status -cne 'completed' -or $relRun.conclusion -cne 'success' -or
+                !(Test-ReleaseProperty $relRun 'head_repository') -or $relRun.head_repository.full_name -cne $Repository -or
+                ((Test-ReleaseProperty $relRun 'repository') -and $relRun.repository.full_name -cne $Repository)) {
+                throw "Original manual-CI release.yml run $relRunId attempt $relRunAttempt is missing, failed, or mismatched."
+            }
+            $relPages = & $readManualApi "$relRunPath/jobs?per_page=100" $true
+            $relJobs = @($relPages | ForEach-Object { $_.jobs })
+            if ($relJobs.Count -eq 0) { throw "Original manual-CI release.yml run $relRunId attempt $relRunAttempt has no jobs." }
+            foreach ($job in $relJobs) {
+                if ($job.status -cne 'completed' -or $job.conclusion -cnotin @('success', 'skipped')) {
+                    throw "Manual-CI release.yml run $relRunId attempt $relRunAttempt contains non-passing job '$($job.name)' ($($job.status)/$($job.conclusion))."
+                }
+                if ($job.name -cin @('renewal-plan', 'renew-metadata') -and $job.conclusion -cne 'skipped') {
+                    throw "Manual-CI release.yml run $relRunId attempt $relRunAttempt unexpectedly executed renewal job '$($job.name)'."
+                }
+            }
+            foreach ($requiredJob in @('plan', 'publish')) {
+                $matched = @($relJobs | Where-Object { $_.name -ceq $requiredJob })
+                if ($matched.Count -ne 1 -or $matched[0].conclusion -cne 'success') {
+                    throw "Manual-CI release.yml run $relRunId attempt $relRunAttempt lacks passing required job '$requiredJob'."
+                }
+            }
+
+            return [ordered]@{
+                source = 'manual-ci-dispatch'
+                relabeledAsMainValidation = $false
+                authoritative = $true
+                productionQualified = $true
+                durableHistoryUsed = $false
+                authority = 'owner-manual-ci-dispatch'
+                ciWorkflowPath = '.github/workflows/ci.yml'
+                ciRunId = [long]$mc.ciRunId
+                ciRunAttempt = [int]$mc.ciRunAttempt
+                originalReleaseWorkflowPath = '.github/workflows/release.yml'
+                originalReleaseRunId = $relRunId
+                originalReleaseRunAttempt = $relRunAttempt
+                mainValidationRun = $false
+            }
+        } catch {
+            throw "Manual-CI original qualification proof for $($Product.tag) ($($Product.sourceSha)) cannot be authenticated ($($_.Exception.Message)). Migration blocker: metadata renewal does not fabricate acceptance; ship a new product release instead."
         }
     }
 
@@ -638,6 +714,110 @@ function Select-PendingQualifiedMainCandidate {
         lastIndex = $selected.lastIndex
         selected = $selected
         candidates = $candidates
+    }
+}
+
+function Assert-ManualReleaseDispatchRun {
+    param(
+        [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ReleaseRunId,
+        [ValidateRange(1, [int]::MaxValue)][int]$ReleaseRunAttempt = 1,
+        [string]$Repository = $ReleaseRepository,
+        [scriptblock]$ReadApi
+    )
+    if ($Repository -cne $ReleaseRepository) {
+        throw "Manual CI release dispatch requires repository $ReleaseRepository, not $Repository."
+    }
+    $read = {
+        param([string]$Endpoint, [bool]$Paginate = $false)
+        if ($ReadApi) { return & $ReadApi $Endpoint $Paginate }
+        if ($Paginate) { return Invoke-ReleaseApi $Endpoint @('--paginate', '--slurp') }
+        return Invoke-ReleaseApi $Endpoint
+    }
+    $run = & $read "repos/$Repository/actions/runs/$ReleaseRunId" $false
+    if (!$run -or [long]$run.id -ne $ReleaseRunId -or
+        $run.event -cne 'workflow_dispatch' -or
+        $run.path -cne '.github/workflows/release.yml' -or
+        !(Test-ReleaseProperty $run 'head_branch') -or $run.head_branch -cne 'main' -or
+        !(Test-ReleaseProperty $run 'head_repository') -or $run.head_repository.full_name -cne $Repository -or
+        ((Test-ReleaseProperty $run 'repository') -and $run.repository.full_name -cne $Repository) -or
+        ((Test-ReleaseProperty $run 'run_attempt') -and [int]$run.run_attempt -lt $ReleaseRunAttempt)) {
+        throw 'Manual CI release dispatch is not an authenticated main workflow_dispatch Product release run.'
+    }
+    return $run
+}
+
+function Assert-ReleaseManualCiQualification {
+    param(
+        [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$CiRunId,
+        [ValidateRange(1, [int]::MaxValue)][int]$CiRunAttempt = 1,
+        [AllowEmptyString()][string]$Candidate = '',
+        [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ReleaseRunId,
+        [ValidateRange(1, [int]::MaxValue)][int]$ReleaseRunAttempt = 1,
+        [string]$Repository = $ReleaseRepository,
+        [scriptblock]$ReadApi
+    )
+    if ($Repository -cne $ReleaseRepository) {
+        throw "Manual CI release dispatch requires repository $ReleaseRepository, not $Repository."
+    }
+    if ($ReleaseRunId -eq $CiRunId) {
+        throw 'Manual CI release dispatch ci_run_id cannot equal the executing release run ID.'
+    }
+    $trimmedCandidate = if ($null -ne $Candidate) { $Candidate.Trim() } else { '' }
+    if ($trimmedCandidate -and $trimmedCandidate -cnotmatch '^[0-9a-f]{40}\z') {
+        throw 'Manual CI release dispatch candidate must be an exact 40-character lowercase commit SHA or blank.'
+    }
+    $read = {
+        param([string]$Endpoint, [bool]$Paginate = $false)
+        if ($ReadApi) { return & $ReadApi $Endpoint $Paginate }
+        if ($Paginate) { return Invoke-ReleaseApi $Endpoint @('--paginate', '--slurp') }
+        return Invoke-ReleaseApi $Endpoint
+    }
+    $ciLatest = & $read "repos/$Repository/actions/runs/$CiRunId" $false
+    $ciExact = & $read "repos/$Repository/actions/runs/$CiRunId/attempts/$CiRunAttempt" $false
+    if (!$ciExact -or [long]$ciExact.id -ne $CiRunId -or
+        [int]$ciExact.run_attempt -ne $CiRunAttempt -or
+        !(Test-ReleaseProperty $ciExact 'head_sha') -or $ciExact.head_sha -cnotmatch '^[0-9a-f]{40}\z' -or
+        $ciExact.event -cne 'push' -or $ciExact.head_branch -cne 'main' -or
+        $ciExact.path -cne '.github/workflows/ci.yml' -or
+        $ciExact.status -cne 'completed' -or $ciExact.conclusion -cne 'success' -or
+        !(Test-ReleaseProperty $ciExact 'head_repository') -or $ciExact.head_repository.full_name -cne $Repository -or
+        ((Test-ReleaseProperty $ciExact 'repository') -and $ciExact.repository.full_name -cne $Repository)) {
+        throw "Manual CI release dispatch requires a completed passing main-push ci.yml run $CiRunId attempt $CiRunAttempt from $Repository; PR, fork, manual, incomplete, or failed CI runs cannot authorize publication."
+    }
+    $resolvedCandidate = [string]$ciExact.head_sha
+    if ($trimmedCandidate -and $trimmedCandidate -cne $resolvedCandidate) {
+        throw "Requested candidate $trimmedCandidate does not match authenticated CI run $CiRunId attempt $CiRunAttempt head_sha $resolvedCandidate."
+    }
+    if (!$ciLatest -or [long]$ciLatest.id -ne $CiRunId -or
+        $ciLatest.event -cne 'push' -or $ciLatest.head_branch -cne 'main' -or
+        $ciLatest.head_sha -cne $resolvedCandidate -or
+        $ciLatest.path -cne '.github/workflows/ci.yml' -or
+        $ciLatest.status -cne 'completed' -or $ciLatest.conclusion -cne 'success' -or
+        !(Test-ReleaseProperty $ciLatest 'head_repository') -or $ciLatest.head_repository.full_name -cne $Repository -or
+        ((Test-ReleaseProperty $ciLatest 'repository') -and $ciLatest.repository.full_name -cne $Repository) -or
+        ((Test-ReleaseProperty $ciLatest 'run_attempt') -and [int]$ciLatest.run_attempt -lt $CiRunAttempt)) {
+        throw "Manual CI release dispatch requires live CI run $CiRunId to remain completed and successful on main at $resolvedCandidate."
+    }
+    $ciArgs = @{
+        Candidate = $resolvedCandidate
+        CiRunId = $CiRunId
+        RunAttempt = $CiRunAttempt
+        RequireCurrentLayout = $true
+    }
+    if ($ReadApi) { $ciArgs.ReadApi = $ReadApi }
+    Assert-TrustedCi @ciArgs
+
+    return [ordered]@{
+        source = 'manual-ci-dispatch'
+        authority = 'owner-manual-ci-dispatch'
+        workflowPath = '.github/workflows/release.yml'
+        releaseRunId = $ReleaseRunId
+        releaseRunAttempt = $ReleaseRunAttempt
+        ciWorkflowPath = '.github/workflows/ci.yml'
+        candidate = $resolvedCandidate
+        ciRunId = $CiRunId
+        ciRunAttempt = $CiRunAttempt
+        mainValidationRun = $false
     }
 }
 
