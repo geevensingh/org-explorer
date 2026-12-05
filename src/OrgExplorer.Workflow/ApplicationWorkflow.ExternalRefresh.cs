@@ -3,6 +3,14 @@ using System.Text.RegularExpressions;
 
 namespace OrgExplorer.Workflow;
 
+public sealed class WorkspaceChangedEventArgs : EventArgs
+{
+    public bool StatusOnly { get; }
+    private WorkspaceChangedEventArgs(bool statusOnly) => StatusOnly = statusOnly;
+    public static WorkspaceChangedEventArgs Workspace { get; } = new(statusOnly: false);
+    public static WorkspaceChangedEventArgs SynchronizationStatus { get; } = new(statusOnly: true);
+}
+
 public sealed partial class ApplicationWorkflow
 {
     private readonly object workspaceGate = new();

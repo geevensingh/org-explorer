@@ -300,8 +300,24 @@ public sealed partial class ApplicationWorkflow
     public bool SyncNow()
     {
         bool result;
+        var workspaceDataChanged = false;
         lock (synchronizationGate)
         {
+            string? previousRevision;
+            bool previousCurrent, previousDiverged;
+            WorkspaceCompatibility previousCompatibility;
+            LocalSaveStatus? previousLocalSaveFault, previousLocalWalFault;
+            Guid? previousPendingId;
+            lock (workspaceGate)
+            {
+                previousRevision = revision;
+                previousCurrent = workspaceCurrent;
+                previousCompatibility = compatibility;
+                previousDiverged = synchronization.Diverged;
+                previousLocalSaveFault = localSaveFault;
+                previousLocalWalFault = localWalFault;
+                previousPendingId = PendingImportPreviewId;
+            }
             try
             {
                 string path, folder;
@@ -395,8 +411,21 @@ public sealed partial class ApplicationWorkflow
                 result = true;
             }
             catch (Exception error) when (StorageError(error)) { result = SynchronizationFailed(error.Message); }
+            lock (workspaceGate)
+            {
+                var previewInvalidated = previousPendingId is not null && PendingImportPreviewId != previousPendingId;
+                workspaceDataChanged = previousRevision != revision ||
+                    previousCurrent != workspaceCurrent ||
+                    previousCompatibility != compatibility ||
+                    previousDiverged != synchronization.Diverged ||
+                    !Equals(previousLocalSaveFault, localSaveFault) ||
+                    !Equals(previousLocalWalFault, localWalFault) ||
+                    previewInvalidated;
+            }
         }
-        WorkspaceChanged?.Invoke(this, EventArgs.Empty);
+        WorkspaceChanged?.Invoke(this, workspaceDataChanged
+            ? WorkspaceChangedEventArgs.Workspace
+            : WorkspaceChangedEventArgs.SynchronizationStatus);
         return result;
     }
 
@@ -414,7 +443,7 @@ public sealed partial class ApplicationWorkflow
     private void SetSynchronizationPhase(WorkspaceSynchronizationPhase phase)
     {
         synchronization = Synchronization with { Phase = phase };
-        WorkspaceChanged?.Invoke(this, EventArgs.Empty);
+        WorkspaceChanged?.Invoke(this, WorkspaceChangedEventArgs.SynchronizationStatus);
     }
 
     private static Guid ParseSnapshotId(string value) =>
@@ -783,6 +812,7 @@ public sealed partial class ApplicationWorkflow
                 teamContextRevisions = accepted.teamContextRevisions;
                 photos = accepted.photos;
                 revision = incoming.Data.Revision.ToString("D");
+                pending = null;
                 localAncestry = incoming.Data.Ancestry;
                 localResolvedRevisions = incoming.Data.ResolvedRevisions ?? [];
                 localSnapshotFormat = 2;
@@ -827,6 +857,7 @@ public sealed partial class ApplicationWorkflow
                 {
                     Diverged = true, Error = error, ErrorGeneration = WorkspaceSynchronization.NextErrorGeneration()
                 };
+                pending = null;
                 compatibility = compatibility with { SupportsOrdinaryEdits = false, SupportsNoteEdits = false };
             }
             var directory = Path.Combine(path, "snapshot-conflicts");

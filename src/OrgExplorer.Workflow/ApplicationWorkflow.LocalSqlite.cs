@@ -328,7 +328,8 @@ public sealed partial class ApplicationWorkflow
                 IsReadOnly: true);
         }
         ObservePreparationCancellation();
-        if (revision != committedRevision) pending = null;
+        var previousRevision = revision;
+        if (previousRevision != committedRevision) pending = null;
         revision = committedRevision;
         var evidenceReady = ReconcileOpeningWriteEvidence();
         if (recoverLocalSaves && walReady && evidenceReady)
@@ -390,6 +391,7 @@ public sealed partial class ApplicationWorkflow
             canInitialize = false;
         }
         ObservePreparationCancellation();
+        if (previousRevision != committedRevision) pending = null;
         people = loaded;
         batches = accepted;
         profileHistory = history;
