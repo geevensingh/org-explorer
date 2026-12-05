@@ -1,0 +1,17 @@
+{
+  "bootstrapRevision": "74386959e02ba41488e307727d02a33a65a52e91",
+  "comparisonCommit": "042f7a25cc303973bddeaf93ff9e2549b220130e",
+  "mainRevision": "206c8cc9f4d1bc97c256456cfc2beccb205c8a9e",
+  "recordType": "timing-reference",
+  "schemaVersion": 1,
+  "observedAt": "2026-12-05T21:23:33.9245866+00:00",
+  "repository": "geevensingh/org-explorer",
+  "predecessorPath": null,
+  "policyVersion": "ci-timing-v5",
+  "cohortRunId": "47565952635",
+  "cohortRunAttempt": "1",
+  "seriesKey": "f2bba07d95c57ffeeb8e9282d753340ba73530dd3a977f18c8b2aea7f0a78489",
+  "revision": "206c8cc9f4d1bc97c256456cfc2beccb205c8a9e",
+  "recordPath": "rich-scale-cohorts/206c8cc9f4d1bc97c256456cfc2beccb205c8a9e/47565952635/1.json",
+  "authority": "trusted-main-push"
+}
