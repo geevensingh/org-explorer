@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "recordType": "main-validation-queue-release",
+  "queueVersion": "main-validation-queue-v1",
+  "repository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "claimSeq": 5,
+  "entryKind": "diagnostic-nightly",
+  "entryId": "a049342adc7c5a67a6ffe820b0d521334f2ab7f9-47555914064-1",
+  "revision": "a049342adc7c5a67a6ffe820b0d521334f2ab7f9",
+  "validationRunId": "47555914064",
+  "validationRunAttempt": "1",
+  "disposition": "diagnostic-passed",
+  "reason": "Main validation run 47555914064/1 finished (diagnostic-passed).",
+  "releasedByRunId": "47555914064",
+  "releasedByRunAttempt": "1",
+  "controllerRevision": "a049342adc7c5a67a6ffe820b0d521334f2ab7f9",
+  "releasedAt": "2026-12-05T19:36:55.9430286+00:00"
+}
