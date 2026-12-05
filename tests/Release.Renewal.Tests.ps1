@@ -177,6 +177,74 @@ try {
     try { $null = Assert-RenewalOriginalQualification -Product $downgraded -SourceDirectory $postRepo -History $qualP.history -ReadApi $forbidApi } catch { $downgradeError = $_.Exception.Message }
     Assert ($downgradeError -and $downgradeError -match 'ci-two-tier-v2|upstreamQualification|Migration blocker') 'Post-cutover ci-two-tier-v2 release without upstreamQualification must be refused.'
 
+    # Owner-dispatched manual-CI product release (on ci-two-tier-v2 commit P, dispatched when main was at C) authenticates cleanly without /artifacts!
+    $manualProduct = [ordered]@{
+        schemaVersion = 1; kind = 'product-release'; sourceSha = $revP; version = '0.1.0'; tag = 'v0.1.0'
+        ciRunId = 420; verificationRunId = 780
+        manualCiDispatch = [ordered]@{
+            source = 'manual-ci-dispatch'; authority = 'owner-manual-ci-dispatch'
+            workflowPath = '.github/workflows/release.yml'; releaseRunId = 780; releaseRunAttempt = 1
+            ciWorkflowPath = '.github/workflows/ci.yml'; ciRunId = 420; ciRunAttempt = 2
+            mainValidationRun = $false
+        }
+    }
+    $manualApiState = @{
+        ciRun = $qualP.ciExact.Clone()
+        ciJobs = @($qualP.ciJobs | ForEach-Object { $_.Clone() })
+        relRun = @{
+            id = 780; run_attempt = 1; path = '.github/workflows/release.yml'; event = 'workflow_dispatch'
+            head_branch = 'main'; head_sha = $revC; status = 'completed'; conclusion = 'success'
+            repository = @{ full_name = 'geevensingh/org-explorer' }
+            head_repository = @{ full_name = 'geevensingh/org-explorer' }
+        }
+        relJobs = @(
+            @{ name = 'plan'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'publish'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'renewal-plan'; status = 'completed'; conclusion = 'skipped' },
+            @{ name = 'renew-metadata'; status = 'completed'; conclusion = 'skipped' }
+        )
+        failRelApi = $false
+    }
+    $manualReadApi = {
+        param($Endpoint, $Paginate)
+        if ($Endpoint -match '/artifacts') { throw "Manual-CI renewal must never depend on 30-day Actions artifacts: $Endpoint" }
+        switch -Regex ($Endpoint) {
+            '/actions/runs/420/attempts/2$' { return $manualApiState.ciRun }
+            '/actions/runs/420/attempts/2/jobs\?per_page=100$' { return @(@{ jobs = $manualApiState.ciJobs }) }
+            '/actions/runs/780/attempts/1$' { if ($manualApiState.failRelApi) { throw 'HTTP 404: Not Found' }; return $manualApiState.relRun }
+            '/actions/runs/780/attempts/1/jobs\?per_page=100$' { if ($manualApiState.failRelApi) { throw 'HTTP 404: Not Found' }; return @(@{ jobs = $manualApiState.relJobs }) }
+            default { throw "Unexpected manual-CI renewal API endpoint: $Endpoint" }
+        }
+    }
+    $verifiedManual = Assert-RenewalOriginalQualification -Product $manualProduct -SourceDirectory $postRepo -ReadApi $manualReadApi
+    Assert ($verifiedManual.source -ceq 'manual-ci-dispatch' -and !$verifiedManual.relabeledAsMainValidation -and
+        $verifiedManual.authoritative -and $verifiedManual.productionQualified -and !$verifiedManual.durableHistoryUsed -and
+        $verifiedManual.authority -ceq 'owner-manual-ci-dispatch' -and !$verifiedManual.mainValidationRun -and
+        $verifiedManual.ciRunId -eq 420 -and $verifiedManual.ciRunAttempt -eq 2 -and
+        $verifiedManual.originalReleaseRunId -eq 780 -and $verifiedManual.originalReleaseRunAttempt -eq 1) `
+        'Manual-CI product release must authenticate truthfully for metadata renewal without relabelling as Main validation or touching artifacts.'
+    # Refusals: missing/failed/wrong-event release run, executed renewal job, failed/PR CI run, combined upstreamQualification + manualCiDispatch!
+    $savedManualRelJobs = $manualApiState.relJobs
+    foreach ($badManual in @(
+        @{ name = 'missing-release-run'; apply = { $manualApiState.failRelApi = $true }; restore = { $manualApiState.failRelApi = $false } },
+        @{ name = 'failed-release-run'; apply = { $manualApiState.relRun.conclusion = 'failure' }; restore = { $manualApiState.relRun.conclusion = 'success' } },
+        @{ name = 'wrong-release-event'; apply = { $manualApiState.relRun.event = 'workflow_run' }; restore = { $manualApiState.relRun.event = 'workflow_dispatch' } },
+        @{ name = 'wrong-release-workflow'; apply = { $manualApiState.relRun.path = '.github/workflows/ci.yml' }; restore = { $manualApiState.relRun.path = '.github/workflows/release.yml' } },
+        @{ name = 'missing-publish-job'; apply = { $manualApiState.relJobs = @($manualApiState.relJobs | Where-Object { $_.name -cne 'publish' }) }; restore = { $manualApiState.relJobs = $savedManualRelJobs } },
+        @{ name = 'executed-renewal-job'; apply = { $manualApiState.relJobs[2].conclusion = 'success' }; restore = { $manualApiState.relJobs[2].conclusion = 'skipped' } },
+        @{ name = 'pr-ci-run'; apply = { $manualApiState.ciRun.event = 'pull_request' }; restore = { $manualApiState.ciRun.event = 'push' } },
+        @{ name = 'failed-ci-job'; apply = { $manualApiState.ciJobs[6].conclusion = 'failure' }; restore = { $manualApiState.ciJobs[6].conclusion = 'success' } }
+    )) {
+        & $badManual.apply
+        $mErr = $null
+        try { $null = Assert-RenewalOriginalQualification -Product $manualProduct -SourceDirectory $postRepo -ReadApi $manualReadApi } catch { $mErr = $_.Exception.Message }
+        & $badManual.restore
+        Assert ($mErr -and $mErr -match 'Migration blocker') "Manual-CI renewal failed to block $($badManual.name) with migration blocker: $mErr"
+    }
+    $combinedProduct = $postProduct | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+    $combinedProduct | Add-Member -NotePropertyName manualCiDispatch -NotePropertyValue $manualProduct.manualCiDispatch
+    Rejects { $null = Assert-RenewalOriginalQualification -Product $combinedProduct -SourceDirectory $postRepo -History $qualP.history -ReadApi $manualReadApi } 'product combining upstreamQualification and manualCiDispatch'
+
     # Pre-cutover historical source repo (no ci-two-tier-v2 policy, no obsolete scale opt-out test required).
     & git -C $histRepo init --quiet -b main
     'historical pre-cutover product' | Set-Content (Join-Path $histRepo 'app.txt')
@@ -343,6 +411,54 @@ try {
             $histRenProv.originalQualification.originalVerificationRunId -eq 43 -and
             $histRenProv.originalQualification.originalVerificationWorkflowPath -ceq '.github/workflows/release.yml') `
             'Historical pre-cutover renewal provenance must retain its actual original qualification source without relabelling as Main validation.'
+
+        # Owner-dispatched manual-CI renewal artifacts preserve manual-ci-dispatch originalQualification honestly without Main validation relabelling!
+        $origManualDir = Join-Path $renWork 'orig-manual'
+        $outManualDir = Join-Path $renWork 'out-manual'
+        New-Item -ItemType Directory -Path $origManualDir -Force | Out-Null
+        foreach ($fn in @('geevensingh.OrgExplorer-win-Setup.exe', 'geevensingh.OrgExplorer-0.1.0-full.nupkg',
+            'geevensingh.OrgExplorer-win-Portable.zip', 'releases.win.json', 'assets.win.json', 'RELEASES',
+            'package-metadata.json', 'org-explorer-update.win-x64.json')) {
+            Copy-Item -LiteralPath (Join-Path $origPostDir $fn) -Destination (Join-Path $origManualDir $fn)
+        }
+        $manualDispatchForDir = [ordered]@{
+            source = 'manual-ci-dispatch'; authority = 'owner-manual-ci-dispatch'
+            workflowPath = '.github/workflows/release.yml'; releaseRunId = [long]780; releaseRunAttempt = 1
+            ciWorkflowPath = '.github/workflows/ci.yml'; candidate = $revP; ciRunId = [long]420; ciRunAttempt = 2
+            mainValidationRun = $false
+        }
+        New-ReleaseProvenance -Plan @{ sourceSha = $revP; version = '0.1.0'; tag = 'v0.1.0'; lastSourceSha = ''; lastTag = '' } `
+            -ReleaseDirectory $origManualDir -CiRunId 420 -VerificationRunId 780 -ManualCiDispatch $manualDispatchForDir
+        $origManualProv = Get-Content (Join-Path $origManualDir 'release-provenance.json') -Raw | ConvertFrom-Json
+        $origManualAssets = @(Get-ReleaseInventory $origManualDir | ForEach-Object { @{ name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 } })
+        $origManualRel = @{ id = 105; tag_name = 'v0.1.0'; assets = $origManualAssets }
+        $manualStateRel = @{ product = $origManualProv; productRelease = $origManualRel; publication = $origManualProv; publicationRelease = $origManualRel }
+        $manualPlan = Get-MetadataRenewalPlan -State $manualStateRel -Authorization $dueAuth -ControllerRevision $revC -RunId 504 -Attempt 1 -OriginalQualification $verifiedManual
+        New-MetadataRenewalArtifacts -OriginalDirectory $origManualDir -Destination $outManualDir -Plan $manualPlan -Key $renKey -KeyId 'ren-key' `
+            -VerificationRunId 504 -ControllerCiRunId 777
+        $manualRenProv = Get-Content (Join-Path $outManualDir 'release-provenance.json') -Raw | ConvertFrom-Json
+        Assert ($manualRenProv.kind -ceq 'metadata-renewal' -and $manualRenProv.version -ceq '0.1.0' -and
+            !($manualRenProv.PSObject.Properties.Name -ccontains 'upstreamQualification') -and
+            !($manualRenProv.PSObject.Properties.Name -ccontains 'manualCiDispatch') -and
+            $manualRenProv.originalQualification.source -ceq 'manual-ci-dispatch' -and
+            !$manualRenProv.originalQualification.relabeledAsMainValidation -and
+            !$manualRenProv.originalQualification.mainValidationRun -and
+            $manualRenProv.originalQualification.ciRunId -eq 420 -and $manualRenProv.originalQualification.ciRunAttempt -eq 2 -and
+            $manualRenProv.originalQualification.originalReleaseRunId -eq 780 -and $manualRenProv.originalQualification.originalReleaseRunAttempt -eq 1) `
+            'Manual-CI metadata renewal must record preserved manual-ci-dispatch originalQualification without relabelling or carrying product manualCiDispatch.'
+        # Refuse relabelling/downgrading/tampering manual-CI renewal provenance!
+        Rejects { $null = Get-MetadataRenewalPlan -State $manualStateRel -Authorization $dueAuth -ControllerRevision $revC -RunId 505 -Attempt 1 -OriginalQualification $verifiedPost } 'manual-CI product relabelled as main-validation'
+        Rejects { $null = Get-MetadataRenewalPlan -State $manualStateRel -Authorization $dueAuth -ControllerRevision $revC -RunId 505 -Attempt 1 -OriginalQualification $verifiedHist } 'manual-CI product downgraded to historical-pre-cutover-release'
+        Rejects { $null = Get-MetadataRenewalPlan -State $postState -Authorization $dueAuth -ControllerRevision $revC -RunId 505 -Attempt 1 -OriginalQualification $verifiedManual } 'main-validation product relabelled as manual-ci-dispatch'
+        $tamperedManualRen = $manualRenProv | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+        $tamperedManualRen.originalQualification.mainValidationRun = $true
+        $tamperedManualRen | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $outManualDir 'release-provenance.json') -Encoding utf8NoBOM
+        Rejects { Assert-RenewalArtifacts -OriginalDirectory $origManualDir -RenewalDirectory $outManualDir -Plan $manualPlan -Key $renKey -KeyId 'ren-key' } 'manual-CI renewal with mainValidationRun=true'
+        $tamperedManualRen = $manualRenProv | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+        $tamperedManualRen | Add-Member -NotePropertyName manualCiDispatch -NotePropertyValue $manualDispatchForDir
+        $tamperedManualRen | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $outManualDir 'release-provenance.json') -Encoding utf8NoBOM
+        Rejects { Assert-RenewalArtifacts -OriginalDirectory $origManualDir -RenewalDirectory $outManualDir -Plan $manualPlan -Key $renKey -KeyId 'ren-key' } 'renewal provenance carrying manualCiDispatch property'
+        $manualRenProv | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $outManualDir 'release-provenance.json') -Encoding utf8NoBOM
 
         # Changed application binary in either original download or renewal directory MUST fail closed!
         $origNupkg = Join-Path $origPostDir 'geevensingh.OrgExplorer-0.1.0-full.nupkg'

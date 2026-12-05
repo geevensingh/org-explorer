@@ -10,6 +10,22 @@ on:
     # (includes 09:17 UTC without duplicate cron triggers; publishes queued main-push drains
     # and recovers any missed/evicted renewal while staying serialized inside org-explorer-production-release).
     - cron: '17 1,3,5,7,9,11,13,15,17,19,21,23 * * *'
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: 'Passing main-push Continuous integration (ci.yml) run ID to publish from'
+        required: true
+        type: string
+      ci_run_attempt:
+        description: 'Exact attempt of the passing Continuous integration run (default: 1)'
+        required: false
+        default: '1'
+        type: string
+      candidate:
+        description: 'Optional 40-char commit SHA on main (blank resolves from CI run head_sha; if set, must match)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -29,6 +45,8 @@ jobs:
          github.event.workflow_run.conclusion == 'success' &&
          github.event.workflow_run.head_branch == 'main') ||
         (github.event_name == 'schedule' &&
+         github.ref == 'refs/heads/main') ||
+        (github.event_name == 'workflow_dispatch' &&
          github.ref == 'refs/heads/main')
       )
     runs-on: windows-latest
@@ -47,16 +65,21 @@ jobs:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Authenticate upstream Main validation qualification and plan against the last successful publication
+      - name: Authenticate upstream Main validation qualification or manual main CI and plan against the last successful publication
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           VALIDATION_RUN_ID: ${{ github.event.workflow_run.id }}
           VALIDATION_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          DISPATCH_CI_RUN_ID: ${{ inputs.ci_run_id }}
+          DISPATCH_CI_RUN_ATTEMPT: ${{ inputs.ci_run_attempt }}
+          DISPATCH_CANDIDATE: ${{ inputs.candidate }}
         run: |
           if ($env:EVENT_NAME -ceq 'workflow_run') {
             .\eng\Invoke-Release.ps1 -Mode Plan -ValidationRunId ([long]$env:VALIDATION_RUN_ID) -ValidationRunAttempt ([int]$env:VALIDATION_RUN_ATTEMPT)
+          } elseif ($env:EVENT_NAME -ceq 'workflow_dispatch') {
+            .\eng\Invoke-Release.ps1 -Mode Plan -CiRunId $env:DISPATCH_CI_RUN_ID -CiRunAttempt $env:DISPATCH_CI_RUN_ATTEMPT -Candidate $env:DISPATCH_CANDIDATE
           } else {
             .\eng\Invoke-Release.ps1 -Mode Plan
           }
@@ -87,16 +110,24 @@ jobs:
           dotnet-version: 10.0.x
           cache: true
           cache-dependency-path: 'candidate/**/packages.lock.json'
-      - name: Re-authenticate upstream qualification, validate owner signer, package, sign, verify and publish complete draft
+      - name: Re-authenticate upstream qualification or manual main CI, validate owner signer, package, sign, verify and publish complete draft
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
           CANDIDATE: ${{ needs.plan.outputs.candidate }}
+          CI_RUN_ID: ${{ needs.plan.outputs.ci-run-id }}
+          CI_RUN_ATTEMPT: ${{ needs.plan.outputs.ci-run-attempt }}
           VALIDATION_RUN_ID: ${{ needs.plan.outputs.validation-run-id }}
           VALIDATION_RUN_ATTEMPT: ${{ needs.plan.outputs.validation-run-attempt }}
           EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
           ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8: ${{ secrets.ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 }}
           ORG_EXPLORER_UPDATE_KEY_ID: ${{ vars.ORG_EXPLORER_UPDATE_KEY_ID }}
-        run: .\controller\eng\Invoke-Release.ps1 -Mode Publish -CandidateRoot candidate -Candidate $env:CANDIDATE -ValidationRunId ([long]$env:VALIDATION_RUN_ID) -ValidationRunAttempt ([int]$env:VALIDATION_RUN_ATTEMPT) -ExpectedVersion $env:EXPECTED_VERSION
+        run: |
+          if ($env:EVENT_NAME -ceq 'workflow_dispatch') {
+            .\controller\eng\Invoke-Release.ps1 -Mode Publish -CandidateRoot candidate -Candidate $env:CANDIDATE -CiRunId $env:CI_RUN_ID -CiRunAttempt $env:CI_RUN_ATTEMPT -ExpectedVersion $env:EXPECTED_VERSION
+          } else {
+            .\controller\eng\Invoke-Release.ps1 -Mode Publish -CandidateRoot candidate -Candidate $env:CANDIDATE -ValidationRunId ([long]$env:VALIDATION_RUN_ID) -ValidationRunAttempt ([int]$env:VALIDATION_RUN_ATTEMPT) -ExpectedVersion $env:EXPECTED_VERSION
+          }
 
   renewal-plan:
     needs: [plan, publish]

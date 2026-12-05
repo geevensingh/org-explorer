@@ -136,6 +136,46 @@ function Assert-RenewalOriginalQualificationProvenance {
         return
     }
 
+    if ($source -ceq 'manual-ci-dispatch') {
+        $actualManualProps = if ($oq -is [Collections.IDictionary]) { @($oq.Keys) }
+            else { @($oq.PSObject.Properties.Name) }
+        $expectedManualProps = @(
+            'source', 'relabeledAsMainValidation', 'authoritative', 'productionQualified',
+            'durableHistoryUsed', 'authority', 'ciWorkflowPath', 'ciRunId', 'ciRunAttempt',
+            'originalReleaseWorkflowPath', 'originalReleaseRunId', 'originalReleaseRunAttempt',
+            'mainValidationRun'
+        )
+        if ($actualManualProps.Count -ne $expectedManualProps.Count -or
+            (Compare-Object @($expectedManualProps | Sort-Object) @($actualManualProps | Sort-Object) -CaseSensitive) -or
+            $oq.durableHistoryUsed -or
+            $oq.authority -cne 'owner-manual-ci-dispatch' -or
+            $oq.ciWorkflowPath -cne '.github/workflows/ci.yml' -or
+            ($oq.ciRunId -isnot [int] -and $oq.ciRunId -isnot [long]) -or [long]$oq.ciRunId -le 0 -or
+            ($oq.ciRunAttempt -isnot [int] -and $oq.ciRunAttempt -isnot [long]) -or [int]$oq.ciRunAttempt -lt 1 -or
+            $oq.originalReleaseWorkflowPath -cne '.github/workflows/release.yml' -or
+            ($oq.originalReleaseRunId -isnot [int] -and $oq.originalReleaseRunId -isnot [long]) -or [long]$oq.originalReleaseRunId -le 0 -or
+            ($oq.originalReleaseRunAttempt -isnot [int] -and $oq.originalReleaseRunAttempt -isnot [long]) -or [int]$oq.originalReleaseRunAttempt -lt 1 -or
+            [long]$oq.originalReleaseRunId -eq [long]$oq.ciRunId -or
+            $oq.mainValidationRun -isnot [bool] -or $oq.mainValidationRun) {
+            throw 'Manual-CI dispatch originalQualification provenance in renewal is incomplete or tampered.'
+        }
+        if ($null -ne $Product) {
+            if ((Test-ReleaseProperty $Product 'upstreamQualification') -or !(Test-ReleaseProperty $Product 'manualCiDispatch')) {
+                throw 'Renewal manual-ci-dispatch originalQualification requires a product release carrying manualCiDispatch provenance.'
+            }
+            $mc = $Product.manualCiDispatch
+            if ([long]$oq.ciRunId -ne [long]$mc.ciRunId -or
+                [long]$oq.ciRunId -ne [long]$Product.ciRunId -or
+                [int]$oq.ciRunAttempt -ne [int]$mc.ciRunAttempt -or
+                [long]$oq.originalReleaseRunId -ne [long]$mc.releaseRunId -or
+                [long]$oq.originalReleaseRunId -ne [long]$Product.verificationRunId -or
+                [int]$oq.originalReleaseRunAttempt -ne [int]$mc.releaseRunAttempt) {
+                throw 'Renewal manual-ci-dispatch originalQualification disagrees with the original product release provenance.'
+            }
+        }
+        return
+    }
+
     if ($source -ceq 'historical-pre-cutover-release') {
         if ($oq.durableHistoryUsed -or
             !(Test-ReleaseProperty $oq 'ciRunId') -or [long]$oq.ciRunId -le 0 -or
@@ -146,8 +186,8 @@ function Assert-RenewalOriginalQualificationProvenance {
             throw 'Historical pre-cutover originalQualification provenance in renewal is incomplete or tampered.'
         }
         if ($null -ne $Product) {
-            if (Test-ReleaseProperty $Product 'upstreamQualification') {
-                throw 'Post-cutover release carrying upstreamQualification cannot downgrade to historical-pre-cutover-release renewal provenance.'
+            if ((Test-ReleaseProperty $Product 'upstreamQualification') -or (Test-ReleaseProperty $Product 'manualCiDispatch')) {
+                throw 'Post-cutover or manual-CI release cannot downgrade to historical-pre-cutover-release renewal provenance.'
             }
             if ([long]$oq.ciRunId -ne [long]$Product.ciRunId -or
                 [long]$oq.originalVerificationRunId -ne [long]$Product.verificationRunId) {
@@ -309,8 +349,9 @@ function Assert-RenewalArtifacts(
     }
     Assert-ReleaseInventory -ReleaseDirectory $RenewalDirectory -Version $Plan.version -Key $Key -KeyId $KeyId
     $renewal = Get-Content (Join-Path $RenewalDirectory 'release-provenance.json') -Raw | ConvertFrom-Json
-    if ($renewal.PSObject.Properties.Name -ccontains 'upstreamQualification') {
-        throw 'Metadata renewal provenance must record preserved originalQualification, never a new product upstreamQualification.'
+    if (($renewal.PSObject.Properties.Name -ccontains 'upstreamQualification') -or
+        ($renewal.PSObject.Properties.Name -ccontains 'manualCiDispatch')) {
+        throw 'Metadata renewal provenance must record preserved originalQualification, never a new product upstreamQualification or manualCiDispatch.'
     }
     if ($renewal.kind -cne 'metadata-renewal' -or $renewal.publicationTag -cne $Plan.publicationTag -or
         $renewal.version -cne $Plan.version -or $renewal.tag -cne $Plan.tag -or
@@ -391,6 +432,8 @@ function Publish-MetadataRenewal(
     $oq = $Plan.originalQualification
     $qualText = if ($oq.source -ceq 'main-validation') {
         "Durable original Main validation qualification ($($oq.validationRunId) attempt $($oq.validationRunAttempt); cohort $($oq.cohortId)) and renewal provenance are recorded in release-provenance.json."
+    } elseif ($oq.source -ceq 'manual-ci-dispatch') {
+        "Preserved owner-dispatched trusted main CI release provenance (release.yml run $($oq.originalReleaseRunId) attempt $($oq.originalReleaseRunAttempt); CI run $($oq.ciRunId) attempt $($oq.ciRunAttempt); Main validation not run) and renewal provenance are recorded in release-provenance.json."
     } else {
         "Preserved historical pre-cutover release qualification (release.yml run $($oq.originalVerificationRunId); CI run $($oq.ciRunId)) and renewal provenance are recorded in release-provenance.json."
     }

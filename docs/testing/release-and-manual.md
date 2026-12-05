@@ -67,10 +67,10 @@ Omit the flag for ordinary focused lower-tier CI only.
 
 ## Active pre-publication integration
 
-`release.yml` (**Product release**) runs only on `main` via two trusted paths inside
-one `org-explorer-production-release` concurrency group — never from lower-tier
-`ci.yml` alone, never from retired `non-ui-cohorts.yml` or `scale-verification.yml`,
-and never from PRs, forks, or human `workflow_dispatch` runs:
+`release.yml` (**Product release**) runs only on `main` inside one
+`org-explorer-production-release` concurrency group — never automatically from
+lower-tier `ci.yml` alone, never from retired `non-ui-cohorts.yml` or
+`scale-verification.yml`, and never from PRs or forks:
 
 1. Direct `workflow_run` completions of `Main validation` on `main` strictly restricted
    to `github.event.workflow_run.event == 'workflow_run'` (so human `diagnostic-manual`
@@ -84,6 +84,17 @@ and never from PRs, forks, or human `workflow_dispatch` runs:
    `GITHUB_TOKEN` does not fire `workflow_run`), re-authenticates its live `Main validation`
    and lower-tier CI runs via `Assert-ReleaseUpstreamQualification`, and publishes
    through the exact same `publish` job/gates when product inputs changed.
+3. An optional, non-default owner **`workflow_dispatch`** entry restricted to
+   `geevensingh/org-explorer` `refs/heads/main` (`ci_run_id`, optional `ci_run_attempt`
+   default `'1'`, optional `candidate` SHA matching the CI run `head_sha`) to publish
+   directly from an authenticated passing `main`-push `Continuous integration` (`ci.yml`)
+   run without waiting on `Main validation`. It authenticates the executing `release.yml`
+   run and exact CI run/attempt via `Assert-ManualReleaseDispatchRun`,
+   `Assert-ReleaseManualCiQualification`, and `Assert-TrustedCi`, preserves all mainline
+   ordering, anti-rollback, product-impact, packaging, trust, signing, SHA256 digest, and
+   `BeforePromotion` checks, records explicit `manualCiDispatch` provenance
+   (`mainValidationRun=false`) instead of fabricating `main-qualification-v1`, and keeps
+   `renewal-plan` / `renew-metadata` `schedule`-only. See [release operations](../releasing.md).
 
 **Product release, scheduled metadata-only renewal, and diagnostic release rehearsal
 run zero scale or performance suites themselves.**
@@ -112,10 +123,12 @@ evaluated on each scheduled main sweep whenever `needs.publish.result != 'succes
 including after a failed product-release sweep) runs zero scale
 suites: `Assert-RenewalOriginalQualification`
 validates unchanged product binaries' durable original `main-qualification` offline
-from `ci-health-data` (surviving 30-day Actions artifact expiry), recognizes
-pre-cutover historical releases' actual original `release.yml` proof without
+from `ci-health-data` (surviving 30-day Actions artifact expiry), authenticates
+owner-dispatched manual-CI releases' original `main`-push `ci.yml` and `release.yml`
+`workflow_dispatch` runs (`source=manual-ci-dispatch`, `mainValidationRun=false`),
+recognizes pre-cutover historical releases' actual original `release.yml` proof without
 relabelling them as `Main validation`, and fails closed with an actionable migration
-blocker if historic proof cannot be authenticated.
+blocker if original proof cannot be authenticated.
 
 Before merge, the registered `ci.yml` default-off `run_release_verification=true`
 bridge invokes `release-verification.yml` (`package` job only — zero rehearsal-time

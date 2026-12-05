@@ -105,6 +105,25 @@ try {
         $summary.Contains('<code>src/product.txt</code>') -and
         !$summary.Contains('expected no-op') -and !$summary.Contains('intentionally skipped')) 'Pending product effects must not be presented as a no-op or a successful publication.'
     Remove-Item -LiteralPath $summaryPath
+    $manualCiSummaryInput = [ordered]@{
+        source = 'manual-ci-dispatch'; authority = 'owner-manual-ci-dispatch'
+        ciRunId = [long]420; ciRunAttempt = 2; releaseRunId = [long]780; releaseRunAttempt = 1; mainValidationRun = $false
+    }
+    Write-ReleasePlanSummary -Plan $plan -Path $summaryPath -ManualCiDispatch $manualCiSummaryInput
+    $manualSummary = Get-Content -LiteralPath $summaryPath -Raw
+    Assert ($manualSummary.Contains('Release planned - publication pending') -and
+        $manualSummary.Contains('Owner-dispatched trusted main CI is authenticated for this candidate (Main validation not run)') -and
+        $manualSummary.Contains('Trusted main CI (manual dispatch)') -and
+        $manualSummary.Contains('CI run 420 attempt 2') -and
+        $manualSummary.Contains('release run 780 attempt 1; Main validation not run') -and
+        !$manualSummary.Contains('Upstream Main validation qualification')) 'Manual CI dispatch summary must honestly report trusted main CI without claiming Main validation.'
+    Remove-Item -LiteralPath $summaryPath
+    Write-ReleasePlanSummary -Plan $docsPlan -Path $summaryPath -ManualCiDispatch $manualCiSummaryInput
+    $manualNoopSummary = Get-Content -LiteralPath $summaryPath -Raw
+    Assert ($manualNoopSummary.Contains('No release published - expected no-op') -and
+        $manualNoopSummary.Contains('Trusted main CI succeeded for this candidate (manual CI dispatch; Main validation not run); product packaging and publication were intentionally skipped.') -and
+        !$manualNoopSummary.Contains('Upstream Main validation qualification')) 'Manual CI dispatch docs-only no-op summary must not claim Main validation ran.'
+    Remove-Item -LiteralPath $summaryPath
     $last = @{ sourceSha = $candidate; version = '0.1.1'; tag = 'v0.1.1' }
     'changed shipped Markdown' | Set-Content "$fixture\docs\help.md"
     $candidate = Commit-Fixture 'In-app help'
