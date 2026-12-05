@@ -1,5 +1,8 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Automation;
 
@@ -8,6 +11,7 @@ namespace OrgExplorer.Desktop.Smoke;
 internal static partial class Program
 {
     private static readonly List<Process> Applications = [];
+    private static readonly ConditionalWeakTable<Process, BoundedProcessOutput> LaunchedOutputs = new();
     private static string diagnostics = "";
 
     [STAThread]
@@ -187,60 +191,360 @@ internal static partial class Program
         var settings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
         if (string.IsNullOrWhiteSpace(settings) || !Path.IsPathFullyQualified(settings))
             throw new InvalidOperationException("Desktop fixtures require an explicit isolated app-settings directory before launching.");
-        var process = Process.Start(new ProcessStartInfo(Path.GetFullPath(path)) { UseShellExecute = false })
+        var start = new ProcessStartInfo(Path.GetFullPath(path))
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        var process = Process.Start(start)
             ?? throw new InvalidOperationException("WPF application did not launch.");
+        var output = new BoundedProcessOutput();
+        output.Attach(process);
+        LaunchedOutputs.Add(process, output);
         Applications.Add(process);
         return process;
+    }
+
+    internal static ProcessOutputSnapshot SnapshotProcessOutput(Process process, bool waitBrieflyIfExited = false)
+    {
+        if (!LaunchedOutputs.TryGetValue(process, out var captured))
+            return ProcessOutputSnapshot.NotCaptured;
+        if (waitBrieflyIfExited)
+            captured.WaitForCompletion(TimeSpan.FromMilliseconds(250));
+        return captured.Snapshot();
+    }
+
+    internal static string ReadProcessStandardError(Process process)
+    {
+        if (LaunchedOutputs.TryGetValue(process, out var captured))
+        {
+            captured.WaitForCompletion(TimeSpan.FromMilliseconds(250));
+            return captured.SnapshotStderr().Text;
+        }
+        try
+        {
+            return process.StartInfo.RedirectStandardError ? process.StandardError.ReadToEnd() : "<stderr not redirected>";
+        }
+        catch (InvalidOperationException error)
+        {
+            return $"<stderr unavailable: {error.Message}>";
+        }
+    }
+
+    private static ProcessStateSnapshot CaptureProcessState(Process process, int? knownPid = null)
+    {
+        var pid = knownPid ?? SafeProcessRead(() => (int?)process.Id) ?? -1;
+        string? probeError = null;
+        try { process.Refresh(); }
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception)
+        {
+            probeError = $"{error.GetType().Name}: {error.Message}";
+        }
+        var hasExited = SafeProcessRead(() => (bool?)process.HasExited);
+        var exitCode = hasExited == true ? SafeProcessRead(() => (int?)process.ExitCode) : null;
+        var responding = hasExited == false ? SafeProcessRead(() => (bool?)process.Responding) : null;
+        var mainWindowHandle = hasExited == false ? SafeProcessRead(() => (long?)process.MainWindowHandle.ToInt64()) : null;
+        var mainWindowTitle = hasExited == false ? SafeProcessRead(() => process.MainWindowTitle) : null;
+        var totalProcessorMs = SafeProcessRead(() => (double?)process.TotalProcessorTime.TotalMilliseconds);
+        var userProcessorMs = SafeProcessRead(() => (double?)process.UserProcessorTime.TotalMilliseconds);
+        var threadCount = hasExited == false ? SafeProcessRead(() => (int?)process.Threads.Count) : null;
+        var ageMs = SafeProcessRead(() => (double?)(DateTime.UtcNow - process.StartTime.ToUniversalTime()).TotalMilliseconds);
+        var workingSetBytes = hasExited == false ? SafeProcessRead(() => (long?)process.WorkingSet64) : null;
+        return new(pid, hasExited, exitCode, responding, mainWindowHandle, mainWindowTitle,
+            totalProcessorMs, userProcessorMs, threadCount, ageMs, workingSetBytes, probeError);
+    }
+
+    private static T? SafeProcessRead<T>(Func<T> read)
+    {
+        try { return read(); }
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception or NotSupportedException)
+        {
+            return default;
+        }
+    }
+
+    private static (IReadOnlyList<TopLevelWindowSnapshot> Windows, IReadOnlyList<WindowControlsSnapshot> Controls, string? CaptureError)
+        CaptureTopLevelWindowDiagnostics(ProcessStateSnapshot processState, bool includeControls)
+    {
+        var windows = new List<TopLevelWindowSnapshot>();
+        var controls = new List<WindowControlsSnapshot>();
+        if (processState.ProcessId <= 0 || processState.HasExited == true)
+            return (windows, controls, null);
+
+        var budget = Stopwatch.StartNew();
+        var budgetLimit = TimeSpan.FromSeconds(5);
+        try
+        {
+            var pid = processState.ProcessId;
+            var windowCache = new CacheRequest { TreeScope = TreeScope.Element };
+            windowCache.Add(AutomationElement.ProcessIdProperty);
+            windowCache.Add(AutomationElement.NativeWindowHandleProperty);
+            windowCache.Add(AutomationElement.ClassNameProperty);
+            windowCache.Add(AutomationElement.ControlTypeProperty);
+            windowCache.Add(AutomationElement.NameProperty);
+            windowCache.Add(AutomationElement.AutomationIdProperty);
+            windowCache.Add(AutomationElement.IsOffscreenProperty);
+            windowCache.Add(AutomationElement.IsEnabledProperty);
+            windowCache.Add(AutomationElement.BoundingRectangleProperty);
+
+            var candidates = new List<(AutomationElement Element, bool FromFallback)>();
+            var seenHandles = new HashSet<long>();
+            using (windowCache.Activate())
+            {
+                var found = AutomationElement.RootElement.FindAll(TreeScope.Children,
+                    new PropertyCondition(AutomationElement.ProcessIdProperty, pid));
+                for (var i = 0; i < found.Count; i++)
+                {
+                    var item = found[i];
+                    candidates.Add((item, false));
+                    try
+                    {
+                        var hwnd = (long)item.Cached.NativeWindowHandle;
+                        if (hwnd != 0) seenHandles.Add(hwnd);
+                    }
+                    catch (ElementNotAvailableException) { }
+                }
+            }
+
+            if (processState.MainWindowHandle is { } mainHwnd and not 0 && !seenHandles.Contains(mainHwnd))
+            {
+                try
+                {
+                    var fromHandle = AutomationElement.FromHandle((IntPtr)mainHwnd);
+                    if (fromHandle is not null)
+                    {
+                        var cachedFallback = fromHandle.GetUpdatedCache(windowCache);
+                        if (cachedFallback.Cached.ProcessId == pid)
+                            candidates.Add((cachedFallback, true));
+                    }
+                }
+                catch (Exception error) when (error is ElementNotAvailableException or ArgumentException or InvalidOperationException or COMException)
+                {
+                    windows.Add(new(mainHwnd, null, null, null, null, null, null, null, null, null,
+                        FromMainWindowHandleFallback: true, ProbeError: $"{error.GetType().Name}: {error.Message}"));
+                    if (includeControls)
+                        controls.Add(new(mainHwnd, Array.Empty<WindowControlEntry>(),
+                            $"fallback handle probe failed: {error.GetType().Name}: {error.Message}"));
+                }
+            }
+
+            var markerCondition = new OrCondition(
+                new PropertyCondition(AutomationElement.AutomationIdProperty, "OpenSettings"),
+                new PropertyCondition(AutomationElement.AutomationIdProperty, "WorkspaceOpening"));
+            var markerCache = new CacheRequest { TreeScope = TreeScope.Element };
+            markerCache.Add(AutomationElement.AutomationIdProperty);
+            var controlCache = new CacheRequest { TreeScope = TreeScope.Element };
+            controlCache.Add(AutomationElement.AutomationIdProperty);
+            controlCache.Add(AutomationElement.NameProperty);
+
+            foreach (var (element, fromFallback) in candidates)
+            {
+                long hwnd = 0;
+                string? className = null, controlType = null, name = null, automationId = null, bounds = null, probeError = null;
+                bool? isOffscreen = null, isEnabled = null, hasOpenSettings = null, hasWorkspaceOpening = null;
+                IReadOnlyList<WindowControlEntry> entries = Array.Empty<WindowControlEntry>();
+                string? controlsStatus = null;
+                try
+                {
+                    var cached = element.Cached;
+                    hwnd = cached.NativeWindowHandle;
+                    className = cached.ClassName;
+                    controlType = cached.ControlType?.ProgrammaticName;
+                    name = cached.Name;
+                    automationId = cached.AutomationId;
+                    isOffscreen = cached.IsOffscreen;
+                    isEnabled = cached.IsEnabled;
+                    bounds = cached.BoundingRectangle.ToString();
+
+                    if (processState.Responding == false)
+                    {
+                        probeError = "descendant probe skipped because process is not responding";
+                        controlsStatus = probeError;
+                    }
+                    else if (windows.Count >= StartupDiagnostics.MaxFormattedWindows)
+                    {
+                        probeError = "descendant probe skipped beyond formatted window limit";
+                        controlsStatus = probeError;
+                    }
+                    else if (budget.Elapsed >= budgetLimit)
+                    {
+                        probeError = "descendant probe skipped after 5s diagnostic budget";
+                        controlsStatus = probeError;
+                    }
+                    else if (includeControls)
+                    {
+                        var list = new List<WindowControlEntry>();
+                        var openSettings = false;
+                        var workspaceOpening = false;
+                        using (controlCache.Activate())
+                        {
+                            var descendants = element.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+                            for (var j = 0; j < descendants.Count; j++)
+                            {
+                                var id = descendants[j].Cached.AutomationId;
+                                if (id.Length == 0) continue;
+                                if (id == "OpenSettings") openSettings = true;
+                                else if (id == "WorkspaceOpening") workspaceOpening = true;
+                                list.Add(new(id, descendants[j].Cached.Name));
+                            }
+                        }
+                        hasOpenSettings = openSettings;
+                        hasWorkspaceOpening = workspaceOpening;
+                        entries = list;
+                    }
+                    else
+                    {
+                        var openSettings = false;
+                        var workspaceOpening = false;
+                        using (markerCache.Activate())
+                        {
+                            var markers = element.FindAll(TreeScope.Descendants, markerCondition);
+                            for (var j = 0; j < markers.Count; j++)
+                            {
+                                var id = markers[j].Cached.AutomationId;
+                                if (id == "OpenSettings") openSettings = true;
+                                else if (id == "WorkspaceOpening") workspaceOpening = true;
+                            }
+                        }
+                        hasOpenSettings = openSettings;
+                        hasWorkspaceOpening = workspaceOpening;
+                    }
+                }
+                catch (Exception error) when (error is ElementNotAvailableException or InvalidOperationException or COMException)
+                {
+                    probeError = $"{error.GetType().Name}: {error.Message}";
+                    controlsStatus = probeError;
+                }
+
+                windows.Add(new(hwnd, className, controlType, name, automationId, isOffscreen, isEnabled,
+                    bounds, hasOpenSettings, hasWorkspaceOpening, fromFallback, probeError));
+                if (includeControls)
+                    controls.Add(new(hwnd, entries, controlsStatus));
+            }
+
+            return (windows, controls, null);
+        }
+        catch (Exception error)
+        {
+            return (windows, controls, $"{error.GetType().Name}: {error.Message}");
+        }
+    }
+
+    private static string BuildAbnormalExitDiagnostics(Process process)
+    {
+        var processState = CaptureProcessState(process);
+        var (windows, controls, captureError) = CaptureTopLevelWindowDiagnostics(processState, includeControls: true);
+        var output = SnapshotProcessOutput(process);
+        return StartupDiagnostics.FormatAbnormalExitReport(processState, windows, controls, output, captureError);
     }
 
     private static void StopApplication(Process process)
     {
         try
         {
+            process.Refresh();
             if (process.HasExited) return;
-            var text = new StringBuilder($"Abnormal scenario exit; app PID {process.Id}.{Environment.NewLine}");
+            var report = BuildAbnormalExitDiagnostics(process);
             try
             {
-                var window = AutomationElement.RootElement.FindFirst(TreeScope.Children,
-                    new PropertyCondition(AutomationElement.ProcessIdProperty, process.Id));
-                if (window is not null)
-                    foreach (AutomationElement control in window.FindAll(TreeScope.Descendants, Condition.TrueCondition))
-                        if (control.Current.AutomationId.Length > 0)
-                            text.AppendLine($"{control.Current.AutomationId}: {control.Current.Name}");
+                if (!string.IsNullOrWhiteSpace(diagnostics))
+                    File.AppendAllText(diagnostics, report);
             }
-            catch (Exception error) { text.AppendLine("UI diagnostic capture failed: " + error.Message); }
-            File.AppendAllText(diagnostics, text.ToString());
-            process.Kill(true);
-            process.WaitForExit(5000);
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(true);
+                    process.WaitForExit(5000);
+                }
+            }
         }
-        catch (InvalidOperationException) { /* A using-scoped scenario already disposed this process. */ }
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception)
+        { /* A using-scoped scenario already disposed this process or it exited during teardown. */ }
     }
 
     internal static AutomationElement FindWindow(Process process, bool allowOpening = false)
     {
-        AutomationElement? window = null;
-        Await(() =>
-        {
-            process.Refresh();
-            if (process.HasExited) throw new InvalidOperationException($"App exited with {process.ExitCode}.");
-            window = AutomationElement.RootElement.FindFirst(TreeScope.Children,
-                new PropertyCondition(AutomationElement.ProcessIdProperty, process.Id));
-            return window is not null && ControlReadiness.IsApplicationWindow(id =>
-                window.FindFirst(TreeScope.Descendants,
-                    new PropertyCondition(AutomationElement.AutomationIdProperty, id)) is not null, allowOpening);
-        });
-        return window!;
+        var pid = process.Id;
+        var processCondition = new PropertyCondition(AutomationElement.ProcessIdProperty, pid);
+        var openSettingsCondition = new PropertyCondition(AutomationElement.AutomationIdProperty, "OpenSettings");
+        var openingCondition = new PropertyCondition(AutomationElement.AutomationIdProperty, "WorkspaceOpening");
+        return ControlReadiness.AwaitApplicationWindow<AutomationElement>(
+            ensureRunning: polls =>
+            {
+                process.Refresh();
+                if (process.HasExited)
+                    throw new InvalidOperationException(StartupDiagnostics.FormatEarlyExit(
+                        pid, process.ExitCode, allowOpening, polls,
+                        SnapshotProcessOutput(process, waitBrieflyIfExited: true)));
+            },
+            findTopLevelWindows: () =>
+            {
+                using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery);
+                var found = AutomationElement.RootElement.FindAll(TreeScope.Children, processCondition);
+                if (found.Count == 0) return Array.Empty<AutomationElement>();
+                var list = new AutomationElement[found.Count];
+                for (var i = 0; i < found.Count; i++) list[i] = found[i];
+                return list;
+            },
+            findFallbackWindow: candidates =>
+            {
+                IntPtr handle;
+                try { handle = process.MainWindowHandle; }
+                catch (Exception error) when (error is InvalidOperationException or Win32Exception) { return null; }
+                if (handle == IntPtr.Zero) return null;
+                foreach (var candidate in candidates)
+                {
+                    try
+                    {
+                        if ((IntPtr)candidate.Current.NativeWindowHandle == handle) return null;
+                    }
+                    catch (ElementNotAvailableException) { }
+                }
+                using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery);
+                AutomationElement? element;
+                try { element = AutomationElement.FromHandle(handle); }
+                catch (ArgumentException) { return null; }
+                if (element is null) return null;
+                return element.Current.ProcessId == pid ? element : null;
+            },
+            containsControl: (window, id) =>
+            {
+                using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery);
+                var condition = id switch
+                {
+                    "OpenSettings" => openSettingsCondition,
+                    "WorkspaceOpening" => openingCondition,
+                    _ => new PropertyCondition(AutomationElement.AutomationIdProperty, id)
+                };
+                return window.FindFirst(TreeScope.Descendants, condition) is not null;
+            },
+            isTransientCandidateError: error => error is ElementNotAvailableException,
+            awaitState: Await,
+            allowOpening: allowOpening,
+            onTimeout: (summary, error) =>
+            {
+                var processState = CaptureProcessState(process, pid);
+                var (windows, _, captureError) = CaptureTopLevelWindowDiagnostics(processState, includeControls: false);
+                var output = SnapshotProcessOutput(process, waitBrieflyIfExited: processState.HasExited == true);
+                return new TimeoutException(
+                    StartupDiagnostics.FormatWindowDiscoveryTimeout(
+                        pid, allowOpening, summary, processState, windows, output, captureError),
+                    error);
+            });
     }
 
     internal static AutomationElement Window(Process process, bool allowOpening = false)
     {
         var window = FindWindow(process, allowOpening);
-        MaximizeWindow(process, window);
+        MaximizeWindow(process, window, allowOpening);
         return window;
     }
 
-    private static void MaximizeWindow(Process process, AutomationElement window)
+    private static void MaximizeWindow(Process process, AutomationElement window, bool allowOpening = false)
     {
+        var pid = process.Id;
         var windowState = new CacheRequest { TreeScope = TreeScope.Element };
         windowState.Add(AutomationElement.NativeWindowHandleProperty);
         windowState.Add(AutomationElement.BoundingRectangleProperty);
@@ -251,6 +555,7 @@ internal static partial class Program
         windowState.Add(WindowPattern.IsModalProperty);
         var maximizeRequested = false;
         var patternObserved = false;
+        var polls = 0;
         WindowVisualState? actualState = null;
         WindowInteractionState? interactionState = null;
         bool? canMaximize = null, isModal = null, nativeMaximized = null;
@@ -261,8 +566,12 @@ internal static partial class Program
             ControlReadiness.AwaitMaximizedWindow<WindowPattern>(
                 () =>
                 {
+                    polls++;
                     process.Refresh();
-                    if (process.HasExited) throw new InvalidOperationException($"App exited with {process.ExitCode}.");
+                    if (process.HasExited)
+                        throw new InvalidOperationException(StartupDiagnostics.FormatEarlyExit(
+                            pid, process.ExitCode, allowOpening, polls,
+                            SnapshotProcessOutput(process, waitBrieflyIfExited: true), phase: "window maximize"));
                     var cached = window.GetUpdatedCache(windowState);
                     handle = (IntPtr)cached.Cached.NativeWindowHandle;
                     observedBounds = cached.Cached.BoundingRectangle;

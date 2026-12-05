@@ -7,6 +7,108 @@ internal static class ControlReadiness
     internal static bool IsApplicationWindow(Func<string, bool> containsControl, bool allowOpening = false) =>
         containsControl("OpenSettings") || allowOpening && containsControl("WorkspaceOpening");
 
+    internal sealed record WindowDiscoverySummary(
+        int Polls,
+        bool EverSawCandidateWindow,
+        int MaxCandidateCount,
+        int LastCandidateCount,
+        int TransientCandidateErrors,
+        int FallbackCandidatesTried);
+
+    internal static TWindow AwaitApplicationWindow<TWindow>(
+        Action<int> ensureRunning,
+        Func<IReadOnlyList<TWindow>> findTopLevelWindows,
+        Func<IReadOnlyList<TWindow>, TWindow?> findFallbackWindow,
+        Func<TWindow, string, bool> containsControl,
+        Func<Exception, bool> isTransientCandidateError,
+        Action<Func<bool>> awaitState,
+        bool allowOpening = false,
+        Func<WindowDiscoverySummary, TimeoutException, TimeoutException>? onTimeout = null) where TWindow : class
+    {
+        TWindow? matched = null;
+        var polls = 0;
+        var everSawCandidate = false;
+        var maxCandidates = 0;
+        var lastCandidates = 0;
+        var transientErrors = 0;
+        var fallbackTried = 0;
+
+        bool Matches(TWindow candidate)
+        {
+            try
+            {
+                return IsApplicationWindow(id => containsControl(candidate, id), allowOpening);
+            }
+            catch (Exception error) when (isTransientCandidateError(error))
+            {
+                transientErrors++;
+                return false;
+            }
+        }
+
+        try
+        {
+            awaitState(() =>
+            {
+                polls++;
+                ensureRunning(polls);
+                IReadOnlyList<TWindow> candidates;
+                try
+                {
+                    candidates = findTopLevelWindows();
+                }
+                catch (Exception error) when (isTransientCandidateError(error))
+                {
+                    transientErrors++;
+                    candidates = Array.Empty<TWindow>();
+                }
+                var count = candidates.Count;
+                foreach (var candidate in candidates)
+                {
+                    if (!Matches(candidate)) continue;
+                    matched = candidate;
+                    lastCandidates = count;
+                    if (count > 0) everSawCandidate = true;
+                    if (count > maxCandidates) maxCandidates = count;
+                    return true;
+                }
+                TWindow? fallback = null;
+                try
+                {
+                    fallback = findFallbackWindow(candidates);
+                }
+                catch (Exception error) when (isTransientCandidateError(error))
+                {
+                    transientErrors++;
+                }
+                if (fallback is not null)
+                {
+                    fallbackTried++;
+                    count++;
+                    if (Matches(fallback))
+                    {
+                        matched = fallback;
+                        lastCandidates = count;
+                        everSawCandidate = true;
+                        if (count > maxCandidates) maxCandidates = count;
+                        return true;
+                    }
+                }
+                lastCandidates = count;
+                if (count > 0) everSawCandidate = true;
+                if (count > maxCandidates) maxCandidates = count;
+                return false;
+            });
+            return matched!;
+        }
+        catch (TimeoutException error) when (onTimeout is not null)
+        {
+            var summary = new WindowDiscoverySummary(
+                polls, everSawCandidate, maxCandidates, lastCandidates, transientErrors, fallbackTried);
+            throw onTimeout(summary, error);
+        }
+    }
+
     internal sealed record WindowMaximizeObservation<TPattern>(
         TPattern Pattern,
         bool ReadyForUserInteraction,

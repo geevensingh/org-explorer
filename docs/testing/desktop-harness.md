@@ -192,8 +192,24 @@ provider regressions prove this observation protocol, not the historical Windows
 actor behind a hosted missing-control failure or native acceptance.
 
 Initial window discovery separates locating an existing window (`FindWindow`)
-from maximizing a freshly acquired application window (`Window`). `Window`
-waits within one existing 20-second observation bound for `WindowPattern`
+from maximizing a freshly acquired application window (`Window`). `FindWindow`
+keeps the unchanged 20-second observation bound and scans all top-level UIA
+windows for the target PID (`FindAll`) rather than stopping on a single
+`FindFirst` child that may be an auxiliary window, ignores per-candidate
+`ElementNotAvailableException` races within the same poll so remaining
+candidates are still checked, and falls back to `process.MainWindowHandle`
+(verified against the target PID and the same `IsApplicationWindow` predicate)
+only when top-level enumeration finds no match. Remembered full-scale launches
+pass `allowOpening: true` so `FindWindow` and `Window` can discover and
+maximize the loading window within the 20-second bound while `AwaitScale`
+retains the 180-second workspace restoration wait. `Launch` asynchronously
+drains bounded child `stdout`/`stderr` without blocking, adding no per-poll
+UIA reads; on discovery timeout, early exit or abnormal scenario teardown
+(`StopApplication` and installed-flow failure diagnostics), the harness records
+discovery counters, process state (`Responding`, `MainWindowHandle`, CPU time,
+thread count), all top-level windows for the PID (skipping descendant probes if
+unresponsive or over a 5-second diagnostic budget) and captured child output.
+`Window` waits within one existing 20-second observation bound for `WindowPattern`
 readiness (`ReadyForUserInteraction`, `CanMaximize`, non-modal), requests
 `WindowVisualState.Maximized` once when not already maximized, and requires
 both `WindowVisualState.Maximized` and native `IsZoomed` before returning;
@@ -201,8 +217,9 @@ timeout reports the last UIA visual/interaction state and native window/monitor
 bounds rather than silently returning an unmaximized window. Close helpers
 (`Close`, `ClosePublishedWorkspace`, `CloseUnpublishedWorkspace`) use
 `FindWindow` instead of issuing an extra maximize request before shutdown.
-Controlled Runner regressions cover readiness gating, single-request
-verification, refusal propagation and timeout bounds without opening a window;
+Controlled Runner regressions cover multi-window discovery, fallback and
+readiness gating, single-request verification, refusal propagation, bounded
+output capture and timeout/teardown diagnostics without opening a window;
 hosted WPF remains the actual native proof.
 
 ## Clipboard observation
