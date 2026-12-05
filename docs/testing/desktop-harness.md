@@ -203,12 +203,19 @@ only when top-level enumeration finds no match. Remembered full-scale launches
 pass `allowOpening: true` so `FindWindow` and `Window` can discover and
 maximize the loading window within the 20-second bound while `AwaitScale`
 retains the 180-second workspace restoration wait. `Launch` asynchronously
-drains bounded child `stdout`/`stderr` without blocking, adding no per-poll
-UIA reads; on discovery timeout, early exit or abnormal scenario teardown
-(`StopApplication` and installed-flow failure diagnostics), the harness records
-discovery counters, process state (`Responding`, `MainWindowHandle`, CPU time,
-thread count), all top-level windows for the PID (skipping descendant probes if
-unresponsive or over a 5-second diagnostic budget) and captured child output.
+drains bounded child `stdout`/`stderr` with fixed-size stream reads (capturing
+partial unterminated output and continuing to drain past the 4,096-character
+cap without deadlocking), adding no per-poll UIA reads; on discovery timeout,
+early exit or abnormal scenario teardown (`StopApplication` and installed-flow
+failure diagnostics), the harness runs UI Automation capture on an independent
+background MTA worker with a hard 5-second deadline (falling back to process
+state and child output without delaying failure reporting or termination, and
+skipping duplicate probes after a prior timeout for the same process) while
+recording discovery counters, process state (`Responding`, `MainWindowHandle`,
+CPU time, thread count), all top-level windows for the PID (skipping descendant
+probes when unresponsive) and captured child output. `StopApplication` suppresses
+`Win32Exception` from `process.Kill(true)` only when process exit is confirmed,
+propagating genuine termination failures.
 `Window` waits within one existing 20-second observation bound for `WindowPattern`
 readiness (`ReadyForUserInteraction`, `CanMaximize`, non-modal), requests
 `WindowVisualState.Maximized` once when not already maximized, and requires

@@ -12,6 +12,7 @@ internal static partial class Program
 {
     private static readonly List<Process> Applications = [];
     private static readonly ConditionalWeakTable<Process, BoundedProcessOutput> LaunchedOutputs = new();
+    private static readonly ConditionalWeakTable<Process, object> TimedOutUiDiagnosticProbes = new();
     private static string diagnostics = "";
 
     [STAThread]
@@ -264,16 +265,32 @@ internal static partial class Program
         }
     }
 
-    private static (IReadOnlyList<TopLevelWindowSnapshot> Windows, IReadOnlyList<WindowControlsSnapshot> Controls, string? CaptureError)
-        CaptureTopLevelWindowDiagnostics(ProcessStateSnapshot processState, bool includeControls)
+    private static UiDiagnosticCaptureResult CaptureTopLevelWindowDiagnostics(
+        Process process, ProcessStateSnapshot processState, bool includeControls)
+    {
+        if (processState.ProcessId <= 0 || processState.HasExited == true)
+            return new(Array.Empty<TopLevelWindowSnapshot>(), Array.Empty<WindowControlsSnapshot>(), null, TimedOut: false);
+        if (TimedOutUiDiagnosticProbes.TryGetValue(process, out _))
+            return new(Array.Empty<TopLevelWindowSnapshot>(), Array.Empty<WindowControlsSnapshot>(),
+                "UI diagnostic probe skipped because a prior UI diagnostic probe already timed out for this process.",
+                TimedOut: true);
+
+        var result = StartupDiagnostics.CaptureBoundedUiDiagnostics(
+            isCancelled => CaptureTopLevelWindowDiagnosticsCore(processState, includeControls, isCancelled),
+            StartupDiagnostics.DefaultUiCaptureTimeout);
+        if (result.TimedOut)
+            TimedOutUiDiagnosticProbes.AddOrUpdate(process, new object());
+        return result;
+    }
+
+    private static UiDiagnosticCaptureResult CaptureTopLevelWindowDiagnosticsCore(
+        ProcessStateSnapshot processState, bool includeControls, Func<bool> isCancelled)
     {
         var windows = new List<TopLevelWindowSnapshot>();
         var controls = new List<WindowControlsSnapshot>();
-        if (processState.ProcessId <= 0 || processState.HasExited == true)
-            return (windows, controls, null);
+        if (processState.ProcessId <= 0 || processState.HasExited == true || isCancelled())
+            return new(windows, controls, null, TimedOut: false);
 
-        var budget = Stopwatch.StartNew();
-        var budgetLimit = TimeSpan.FromSeconds(5);
         try
         {
             var pid = processState.ProcessId;
@@ -296,6 +313,7 @@ internal static partial class Program
                     new PropertyCondition(AutomationElement.ProcessIdProperty, pid));
                 for (var i = 0; i < found.Count; i++)
                 {
+                    if (isCancelled()) return new(windows, controls, null, TimedOut: true);
                     var item = found[i];
                     candidates.Add((item, false));
                     try
@@ -306,6 +324,8 @@ internal static partial class Program
                     catch (ElementNotAvailableException) { }
                 }
             }
+
+            if (isCancelled()) return new(windows, controls, null, TimedOut: true);
 
             if (processState.MainWindowHandle is { } mainHwnd and not 0 && !seenHandles.Contains(mainHwnd))
             {
@@ -340,6 +360,7 @@ internal static partial class Program
 
             foreach (var (element, fromFallback) in candidates)
             {
+                if (isCancelled()) return new(windows, controls, null, TimedOut: true);
                 long hwnd = 0;
                 string? className = null, controlType = null, name = null, automationId = null, bounds = null, probeError = null;
                 bool? isOffscreen = null, isEnabled = null, hasOpenSettings = null, hasWorkspaceOpening = null;
@@ -367,10 +388,9 @@ internal static partial class Program
                         probeError = "descendant probe skipped beyond formatted window limit";
                         controlsStatus = probeError;
                     }
-                    else if (budget.Elapsed >= budgetLimit)
+                    else if (isCancelled())
                     {
-                        probeError = "descendant probe skipped after 5s diagnostic budget";
-                        controlsStatus = probeError;
+                        return new(windows, controls, null, TimedOut: true);
                     }
                     else if (includeControls)
                     {
@@ -423,20 +443,20 @@ internal static partial class Program
                     controls.Add(new(hwnd, entries, controlsStatus));
             }
 
-            return (windows, controls, null);
+            return new(windows, controls, null, TimedOut: false);
         }
         catch (Exception error)
         {
-            return (windows, controls, $"{error.GetType().Name}: {error.Message}");
+            return new(windows, controls, $"{error.GetType().Name}: {error.Message}", TimedOut: false);
         }
     }
 
     private static string BuildAbnormalExitDiagnostics(Process process)
     {
         var processState = CaptureProcessState(process);
-        var (windows, controls, captureError) = CaptureTopLevelWindowDiagnostics(processState, includeControls: true);
+        var ui = CaptureTopLevelWindowDiagnostics(process, processState, includeControls: true);
         var output = SnapshotProcessOutput(process);
-        return StartupDiagnostics.FormatAbnormalExitReport(processState, windows, controls, output, captureError);
+        return StartupDiagnostics.FormatAbnormalExitReport(processState, ui.Windows, ui.Controls, output, ui.CaptureError);
     }
 
     private static void StopApplication(Process process)
@@ -445,23 +465,27 @@ internal static partial class Program
         {
             process.Refresh();
             if (process.HasExited) return;
-            var report = BuildAbnormalExitDiagnostics(process);
-            try
-            {
-                if (!string.IsNullOrWhiteSpace(diagnostics))
-                    File.AppendAllText(diagnostics, report);
-            }
-            finally
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(true);
-                    process.WaitForExit(5000);
-                }
-            }
         }
-        catch (Exception error) when (error is InvalidOperationException or Win32Exception)
-        { /* A using-scoped scenario already disposed this process or it exited during teardown. */ }
+        catch (InvalidOperationException)
+        {
+            /* A using-scoped scenario already disposed this process. */
+            return;
+        }
+
+        var report = BuildAbnormalExitDiagnostics(process);
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(diagnostics))
+                File.AppendAllText(diagnostics, report);
+        }
+        finally
+        {
+            StartupDiagnostics.TerminateProcess(
+                refresh: process.Refresh,
+                hasExited: () => process.HasExited,
+                kill: () => process.Kill(true),
+                waitForExit: () => process.WaitForExit(5000));
+        }
     }
 
     internal static AutomationElement FindWindow(Process process, bool allowOpening = false)
@@ -526,11 +550,11 @@ internal static partial class Program
             onTimeout: (summary, error) =>
             {
                 var processState = CaptureProcessState(process, pid);
-                var (windows, _, captureError) = CaptureTopLevelWindowDiagnostics(processState, includeControls: false);
+                var ui = CaptureTopLevelWindowDiagnostics(process, processState, includeControls: false);
                 var output = SnapshotProcessOutput(process, waitBrieflyIfExited: processState.HasExited == true);
                 return new TimeoutException(
                     StartupDiagnostics.FormatWindowDiscoveryTimeout(
-                        pid, allowOpening, summary, processState, windows, output, captureError),
+                        pid, allowOpening, summary, processState, ui.Windows, output, ui.CaptureError),
                     error);
             });
     }

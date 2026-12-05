@@ -1,5 +1,7 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Text;
 
 namespace OrgExplorer.Desktop.Smoke;
@@ -7,16 +9,15 @@ namespace OrgExplorer.Desktop.Smoke;
 internal sealed class BoundedProcessOutput
 {
     internal const int DefaultMaxChars = 4096;
+    internal const int ReadBufferChars = 1024;
     private readonly int maxChars;
     private readonly object gate = new();
     private readonly StringBuilder stdout = new();
     private readonly StringBuilder stderr = new();
-    private readonly ManualResetEventSlim stdoutClosed = new(false);
-    private readonly ManualResetEventSlim stderrClosed = new(false);
-    private int stdoutTotalChars;
-    private int stderrTotalChars;
-    private int stdoutLines;
-    private int stderrLines;
+    private readonly TaskCompletionSource stdoutClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource stderrClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private long stdoutTotalChars;
+    private long stderrTotalChars;
     private bool stdoutTruncated;
     private bool stderrTruncated;
     private bool attached;
@@ -34,35 +35,28 @@ internal sealed class BoundedProcessOutput
             if (attached) throw new InvalidOperationException("Process output capture is already attached.");
             attached = true;
         }
-        process.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is null) stdoutClosed.Set();
-            else AppendStdout(e.Data);
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is null) stderrClosed.Set();
-            else AppendStderr(e.Data);
-        };
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
+        _ = Task.Run(() => DrainStreamAsync(process.StandardOutput, AppendStdoutBuffer, stdoutClosed));
+        _ = Task.Run(() => DrainStreamAsync(process.StandardError, AppendStderrBuffer, stderrClosed));
     }
 
-    internal void AppendStdout(string? line) => Append(stdout, line, ref stdoutLines, ref stdoutTotalChars, ref stdoutTruncated);
-
-    internal void AppendStderr(string? line) => Append(stderr, line, ref stderrLines, ref stderrTotalChars, ref stderrTruncated);
-
-    internal void CompleteStdout() => stdoutClosed.Set();
-
-    internal void CompleteStderr() => stderrClosed.Set();
-
-    internal bool WaitForCompletion(TimeSpan timeout)
+    internal void AppendStdout(string? text)
     {
-        var deadline = Stopwatch.StartNew();
-        if (!stdoutClosed.Wait(timeout)) return false;
-        var remaining = timeout - deadline.Elapsed;
-        return remaining > TimeSpan.Zero ? stderrClosed.Wait(remaining) : stderrClosed.IsSet;
+        if (string.IsNullOrEmpty(text)) return;
+        AppendChunk(stdout, text.AsSpan(), ref stdoutTotalChars, ref stdoutTruncated);
     }
+
+    internal void AppendStderr(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        AppendChunk(stderr, text.AsSpan(), ref stderrTotalChars, ref stderrTruncated);
+    }
+
+    internal void CompleteStdout() => stdoutClosed.TrySetResult();
+
+    internal void CompleteStderr() => stderrClosed.TrySetResult();
+
+    internal bool WaitForCompletion(TimeSpan timeout) =>
+        Task.WhenAll(stdoutClosed.Task, stderrClosed.Task).Wait(timeout);
 
     internal StreamSnapshot SnapshotStdout()
     {
@@ -83,15 +77,43 @@ internal sealed class BoundedProcessOutput
                 new(stderr.ToString(), stderrTotalChars, stderrTruncated));
     }
 
-    private void Append(StringBuilder target, string? line, ref int lines, ref int totalChars, ref bool truncated)
+    private void AppendStdoutBuffer(char[] buffer, int count) =>
+        AppendChunk(stdout, buffer.AsSpan(0, count), ref stdoutTotalChars, ref stdoutTruncated);
+
+    private void AppendStderrBuffer(char[] buffer, int count) =>
+        AppendChunk(stderr, buffer.AsSpan(0, count), ref stderrTotalChars, ref stderrTruncated);
+
+    private static async Task DrainStreamAsync(
+        StreamReader reader,
+        Action<char[], int> append,
+        TaskCompletionSource completed)
     {
-        if (line is null) return;
+        var buffer = new char[ReadBufferChars];
+        try
+        {
+            while (true)
+            {
+                var read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false);
+                if (read <= 0) break;
+                append(buffer, read);
+            }
+        }
+        catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // Process disposal or broken pipe ends capture cleanly without faulting background tasks.
+        }
+        finally
+        {
+            completed.TrySetResult();
+        }
+    }
+
+    private void AppendChunk(StringBuilder target, ReadOnlySpan<char> chunk, ref long totalChars, ref bool truncated)
+    {
+        if (chunk.IsEmpty) return;
         lock (gate)
         {
-            var prefix = lines > 0 ? Environment.NewLine : "";
-            lines++;
-            var combined = prefix + line;
-            totalChars += combined.Length;
+            totalChars += chunk.Length;
             if (truncated) return;
             var remaining = maxChars - target.Length;
             if (remaining <= 0)
@@ -99,19 +121,19 @@ internal sealed class BoundedProcessOutput
                 truncated = true;
                 return;
             }
-            if (combined.Length <= remaining)
+            if (chunk.Length <= remaining)
             {
-                target.Append(combined);
+                target.Append(chunk);
             }
             else
             {
-                target.Append(combined, 0, remaining);
+                target.Append(chunk[..remaining]);
                 truncated = true;
             }
         }
     }
 
-    internal sealed record StreamSnapshot(string Text, int TotalChars, bool Truncated);
+    internal sealed record StreamSnapshot(string Text, long TotalChars, bool Truncated);
 }
 
 internal sealed record ProcessOutputSnapshot(
@@ -160,10 +182,90 @@ internal sealed record WindowControlsSnapshot(
     IReadOnlyList<WindowControlEntry> Controls,
     string? SkippedOrError);
 
+internal sealed record UiDiagnosticCaptureResult(
+    IReadOnlyList<TopLevelWindowSnapshot> Windows,
+    IReadOnlyList<WindowControlsSnapshot> Controls,
+    string? CaptureError,
+    bool TimedOut);
+
 internal static class StartupDiagnostics
 {
     internal const int MaxFormattedWindows = 16;
+    internal static readonly TimeSpan DefaultUiCaptureTimeout = TimeSpan.FromSeconds(5);
     private const int MaxInlineStreamChars = 1024;
+
+    internal static UiDiagnosticCaptureResult CaptureBoundedUiDiagnostics(
+        Func<Func<bool>, UiDiagnosticCaptureResult> probe,
+        TimeSpan timeout)
+    {
+        if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
+        var cancelled = false;
+        var completion = new TaskCompletionSource<UiDiagnosticCaptureResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = new Thread(() =>
+        {
+            try
+            {
+                var result = probe(() => Volatile.Read(ref cancelled));
+                completion.TrySetResult(result);
+            }
+            catch (Exception error)
+            {
+                completion.TrySetResult(new(
+                    Array.Empty<TopLevelWindowSnapshot>(),
+                    Array.Empty<WindowControlsSnapshot>(),
+                    $"{error.GetType().Name}: {error.Message}",
+                    TimedOut: false));
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "OrgExplorer.StartupDiagnostics.UiProbe"
+        };
+        if (OperatingSystem.IsWindows())
+            worker.SetApartmentState(ApartmentState.MTA);
+        worker.Start();
+        if (completion.Task.Wait(timeout))
+            return completion.Task.Result;
+
+        Volatile.Write(ref cancelled, true);
+        return new(
+            Array.Empty<TopLevelWindowSnapshot>(),
+            Array.Empty<WindowControlsSnapshot>(),
+            string.Create(CultureInfo.InvariantCulture,
+                $"UI diagnostic probe timed out after {timeout.TotalSeconds:F1}s; continuing without waiting for UI Automation."),
+            TimedOut: true);
+    }
+
+    internal static void TerminateProcess(
+        Action refresh,
+        Func<bool> hasExited,
+        Action kill,
+        Action waitForExit)
+    {
+        bool ConfirmedExited()
+        {
+            try
+            {
+                refresh();
+                return hasExited();
+            }
+            catch (Exception error) when (error is InvalidOperationException or Win32Exception)
+            {
+                return false;
+            }
+        }
+
+        if (ConfirmedExited()) return;
+        try
+        {
+            kill();
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException && ConfirmedExited())
+        {
+            return;
+        }
+        waitForExit();
+    }
 
     internal static string FormatEarlyExit(
         int processId,
@@ -222,7 +324,8 @@ internal static class StartupDiagnostics
             text.AppendLine("UI diagnostic capture failed: " + uiCaptureError);
         if (windows.Count == 0)
         {
-            text.AppendLine(CultureInfo.InvariantCulture, $"Top-level UIA windows for PID {processState.ProcessId}: none.");
+            text.AppendLine(CultureInfo.InvariantCulture,
+                $"Top-level UIA windows for PID {processState.ProcessId}: {(string.IsNullOrWhiteSpace(uiCaptureError) ? "none" : "unavailable")}.");
             return text.ToString();
         }
         text.AppendLine(CultureInfo.InvariantCulture, $"Top-level UIA windows for PID {processState.ProcessId}: {windows.Count}.");
@@ -292,7 +395,7 @@ internal static class StartupDiagnostics
         if (windows.Count == 0)
             return string.IsNullOrWhiteSpace(uiCaptureError)
                 ? "[none]"
-                : $"[none; uiCaptureError={Quote(uiCaptureError)}]";
+                : $"[unavailable; uiCaptureError={Quote(uiCaptureError)}]";
         var limit = Math.Min(windows.Count, MaxFormattedWindows);
         var entries = new List<string>(limit + 2);
         for (var i = 0; i < limit; i++)
