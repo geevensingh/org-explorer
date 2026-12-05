@@ -203,9 +203,10 @@ only when top-level enumeration finds no match. Remembered full-scale launches
 pass `allowOpening: true` so `FindWindow` and `Window` can discover and
 maximize the loading window within the 20-second bound while `AwaitScale`
 retains the 180-second workspace restoration wait. `Launch` asynchronously
-drains bounded child `stdout`/`stderr` with fixed-size stream reads (capturing
-partial unterminated output and continuing to drain past the 4,096-character
-cap without deadlocking), adding no per-poll UIA reads; on discovery timeout,
+drains bounded child `stdout`/`stderr` on dedicated background threads using
+fixed-size stream reads (avoiding ThreadPool starvation, capturing partial
+unterminated output and continuing to drain past the 4,096-character cap
+without deadlocking), adding no per-poll UIA reads; on discovery timeout,
 early exit or abnormal scenario teardown (`StopApplication` and installed-flow
 failure diagnostics), the harness runs UI Automation capture on an independent
 background MTA worker with a hard 5-second deadline (falling back to process

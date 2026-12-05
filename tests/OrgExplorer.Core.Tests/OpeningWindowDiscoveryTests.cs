@@ -226,14 +226,15 @@ public sealed class OpeningWindowDiscoveryTests
         Assert.Equal(1, waits);
     }
 
-    [Fact]
+    [Theory]
     [Trait("Category", "Runner")]
-    public void Bounded_process_output_captures_unterminated_stderr_while_child_is_stalled()
+    [InlineData("!")]
+    [InlineData("unterminated-startup-error-without-newline")]
+    public void Bounded_process_output_captures_unterminated_stderr_while_child_is_stalled(string message)
     {
         var token = Guid.NewGuid().ToString("N");
         var flushedName = @"Local\OrgExplorer-stream-flushed-" + token;
         var releaseName = @"Local\OrgExplorer-stream-release-" + token;
-        const string message = "unterminated-startup-error-without-newline";
         using var flushed = new EventWaitHandle(false, EventResetMode.ManualReset, flushedName);
         using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName);
         using var process = Process.Start(ProcessFixtureStart("stream-partial-stall", flushedName, releaseName, message));
@@ -266,7 +267,8 @@ public sealed class OpeningWindowDiscoveryTests
         finally
         {
             release.Set();
-            if (!process!.HasExited)
+            process!.Refresh();
+            if (!process.HasExited)
             {
                 process.Kill(true);
                 process.WaitForExit(5000);
@@ -304,7 +306,8 @@ public sealed class OpeningWindowDiscoveryTests
         }
         finally
         {
-            if (!process!.HasExited)
+            process!.Refresh();
+            if (!process.HasExited)
             {
                 process.Kill(true);
                 process.WaitForExit(5000);

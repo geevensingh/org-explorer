@@ -9,7 +9,7 @@ namespace OrgExplorer.Desktop.Smoke;
 internal sealed class BoundedProcessOutput
 {
     internal const int DefaultMaxChars = 4096;
-    internal const int ReadBufferChars = 1024;
+    internal const int ReadBufferBytes = 1024;
     private readonly int maxChars;
     private readonly object gate = new();
     private readonly StringBuilder stdout = new();
@@ -35,8 +35,8 @@ internal sealed class BoundedProcessOutput
             if (attached) throw new InvalidOperationException("Process output capture is already attached.");
             attached = true;
         }
-        _ = Task.Run(() => DrainStreamAsync(process.StandardOutput, AppendStdoutBuffer, stdoutClosed));
-        _ = Task.Run(() => DrainStreamAsync(process.StandardError, AppendStderrBuffer, stderrClosed));
+        StartDrainThread("OrgExplorer.BoundedProcessOutput.Stdout", process.StandardOutput, AppendStdoutBuffer, stdoutClosed);
+        StartDrainThread("OrgExplorer.BoundedProcessOutput.Stderr", process.StandardError, AppendStderrBuffer, stderrClosed);
     }
 
     internal void AppendStdout(string? text)
@@ -77,30 +77,65 @@ internal sealed class BoundedProcessOutput
                 new(stderr.ToString(), stderrTotalChars, stderrTruncated));
     }
 
-    private void AppendStdoutBuffer(char[] buffer, int count) =>
-        AppendChunk(stdout, buffer.AsSpan(0, count), ref stdoutTotalChars, ref stdoutTruncated);
+    private void AppendStdoutBuffer(char[] buffer, int offset, int count) =>
+        AppendChunk(stdout, buffer.AsSpan(offset, count), ref stdoutTotalChars, ref stdoutTruncated);
 
-    private void AppendStderrBuffer(char[] buffer, int count) =>
-        AppendChunk(stderr, buffer.AsSpan(0, count), ref stderrTotalChars, ref stderrTruncated);
+    private void AppendStderrBuffer(char[] buffer, int offset, int count) =>
+        AppendChunk(stderr, buffer.AsSpan(offset, count), ref stderrTotalChars, ref stderrTruncated);
 
-    private static async Task DrainStreamAsync(
+    private static void StartDrainThread(
+        string name,
         StreamReader reader,
-        Action<char[], int> append,
+        Action<char[], int, int> append,
         TaskCompletionSource completed)
     {
-        var buffer = new char[ReadBufferChars];
+        var thread = new Thread(() => DrainStream(reader, append, completed))
+        {
+            IsBackground = true,
+            Name = name
+        };
+        thread.Start();
+    }
+
+    private static void DrainStream(
+        StreamReader reader,
+        Action<char[], int, int> append,
+        TaskCompletionSource completed)
+    {
+        var stream = reader.BaseStream;
+        var encoding = reader.CurrentEncoding;
+        var decoder = encoding.GetDecoder();
+        var byteBuffer = new byte[ReadBufferBytes];
+        var charBuffer = new char[encoding.GetMaxCharCount(ReadBufferBytes) + 1];
+        var checkBom = true;
         try
         {
             while (true)
             {
-                var read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false);
-                if (read <= 0) break;
-                append(buffer, read);
+                var bytesRead = stream.Read(byteBuffer, 0, byteBuffer.Length);
+                if (bytesRead <= 0) break;
+                var charsRead = decoder.GetChars(byteBuffer, 0, bytesRead, charBuffer, 0, flush: false);
+                if (charsRead <= 0) continue;
+                var offset = 0;
+                if (checkBom)
+                {
+                    checkBom = false;
+                    if (charBuffer[0] == '\uFEFF')
+                    {
+                        offset = 1;
+                        charsRead--;
+                    }
+                }
+                if (charsRead > 0)
+                    append(charBuffer, offset, charsRead);
             }
+            var trailing = decoder.GetChars(Array.Empty<byte>(), 0, 0, charBuffer, 0, flush: true);
+            if (trailing > 0)
+                append(charBuffer, 0, trailing);
         }
         catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException)
         {
-            // Process disposal or broken pipe ends capture cleanly without faulting background tasks.
+            // Process disposal or broken pipe ends capture cleanly without faulting background threads.
         }
         finally
         {
