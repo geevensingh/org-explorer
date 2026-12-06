@@ -58,19 +58,23 @@ public partial class MainWindow
             return;
         }
 
-        // Priority 2: Subtle animated spinner (no visual hover ToolTip).
+        // Priority 2: Subtle animated spinner (with concise activity hover ToolTip).
         if (saveSpinnerWorkPending || phase == Workflow.LocalSavePhase.Pending ||
             localSave.OutstandingRequests > 0 || workflow.HasPendingLocalNoteDrafts)
         {
-            var activityName = recoveryWorkPending ? "Workspace save status: Reconciling local saves"
-                : validationWorkPending ? "Workspace save status: Validating local Workspace"
-                : localImportPending ? "Workspace save status: Applying reviewed Import"
-                : "Workspace save status: Saving locally";
-            WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Saving, activityName, tooltip: null);
+            var activity = recoveryWorkPending
+                ? "Reconciling local saves"
+                : validationWorkPending
+                    ? "Validating local Workspace"
+                    : localImportPending
+                        ? "Applying reviewed Import"
+                        : "Saving locally";
+            WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Saving,
+                $"Workspace save status: {activity}", $"{activity}...");
             return;
         }
 
-        // Priority 3: Blank reserved slot (no Workspace open or unsubmitted explicit edit).
+        // Priority 3: Blank reserved slot (no Workspace open or unsubmitted explicit edit; tooltip-free).
         if (!hasOpenWorkspace)
         {
             WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Blank,
@@ -86,6 +90,6 @@ public partial class MainWindow
 
         // Priority 4: Quiet muted checkmark (healthy and locally saved, even during non-diverged sync errors).
         WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Saved,
-            "Workspace save status: All local changes saved", tooltip: null);
+            "Workspace save status: All local changes saved", "All local changes saved");
     }
 }

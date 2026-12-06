@@ -249,7 +249,7 @@ is not accepted. Its headless replay
 covers the collapsed-label hosted failure and rejects wrong-folder, pending and
 stale observations without retrying Open. Failed-startup smoke still requires
 the actual visible error and enabled Retry/Choose recovery controls.
-The exact opened folder is read from the quiet Workspace label's accessibility
+The exact opened folder is read from the non-visual `WorkspaceChrome` accessibility
 description; the full copyable path is display text in Settings. Restore checks
 still require the exact folder and live current-data/owner/recovery observations
 within the same bounded wait, not just a successful folder-name match.
@@ -262,7 +262,10 @@ Copy or reseeding the clipboard. That ordered input proves WPF processed the pri
 click, rather than sampling early.
 
 The compiled chrome contract keeps folder management and Import inside Settings,
-the quiet Workspace name non-interactive, and search outside the People-only view.
+omits the Workspace folder-name label from the everyday toolbar while placing the
+fixed-footprint save-status indicator immediately left of Settings, omits the
+visible `People` pane heading and compact `Close People` button, and keeps search
+outside the People-only view.
 Settings occupies the bounded main work area rather than growing above it;
 operational feedback stays outside that scrolling view. Persistent opening
 failure recovery is at the top of Settings, with its own technical disclosure.
@@ -270,8 +273,9 @@ It requires one Open Workspace action and a focusable, copyable displayed path,
 without a pending-path TextBox or separate Choose action. Healthy reading collapses
 the operational notice rather than keeping Ready/validated/saved furniture.
 The Window's accessible ItemStatus and HelpText expose the actual existing
-workflow activity and operation feedback; the Workspace label's ItemStatus exposes
-actual validation/freshness. These are bound to the same detailed status, not
+workflow activity and operation feedback; the non-visual `WorkspaceChrome`
+container's ItemStatus and HelpText expose actual validation/freshness and the
+opened Workspace path. These are bound to the same detailed status, not
 test-only readiness or success flags.
 Notice classification uses the workflow's operation error and actual retained
 local-save/recovery state, not English success-message lists or maintenance substrings.

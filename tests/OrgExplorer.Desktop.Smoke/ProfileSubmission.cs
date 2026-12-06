@@ -43,7 +43,7 @@ internal static class ProfileSubmission
             var editing = !controls.Required("ProfileEditingState").Offscreen;
             if (!editing)
                 throw new InvalidOperationException("The explicit profile Save owner is not editing.");
-            var workspace = controls.Required("WorkspaceName").HelpText;
+            var workspace = controls.Required("WorkspaceChrome").HelpText;
             if (string.IsNullOrWhiteSpace(workspace)) return null!;
             var text = TextFields.Select(field =>
                 controls.Required(field.Control).ReadValue() is { Length: > 0 } value ? value : null).ToArray();

@@ -554,10 +554,7 @@ internal static partial class Program
                     throw new InvalidOperationException("Accepted search did not expand the selected Person's reporting path.");
         }
         if (compact)
-        {
-            Click(window, "ClosePeople");
-            Await(() => Find(window, "OpenPeople").Current.HasKeyboardFocus);
-        }
+            DismissCompactPeopleOverlay(window, requireOpenPeopleFocus: true);
     }
 
     private static void AssertQueryKeyboardNavigation(AutomationElement window, bool responsive)

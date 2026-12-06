@@ -98,29 +98,40 @@ or a separate visual language for every control.
 
 ## Everyday toolbar
 
-Use one compact row containing the quiet Workspace name paired with a
-fixed-footprint local save-status icon, local search, and a small gear-labelled
-Settings action. The Workspace name and save-status icon are non-interactive,
-not a switcher, button, or dropdown. The Workspace's full path belongs in
-Settings and remains accessible for orientation.
+*December 5, 2026 amendment (approved design; implementation and hosted
+verification pending): supersedes the earlier toolbar Workspace-name label,
+left-side save-status placement, and tooltip-free healthy/saving states.*
+
+Use one compact row containing local search filling the available horizontal
+space, a fixed-footprint local save-status icon immediately to the left of
+Settings, and a small gear-labelled Settings action:
+
+- Wide: `[Search local information] [Save-status icon] [Settings]`
+- Compact: `[People] [Search local information] [Save-status icon] [Settings]`
+
+Omit the Workspace folder-name label from the everyday toolbar; the Workspace's
+full copyable path (and `No Workspace open` state) remains in Settings for
+orientation. The save-status icon is non-interactive, not a switcher, button,
+or dropdown. Back/Forward Person navigation is not part of this amendment and
+remains a separate future feature.
 
 Search has a magnifier, an empty-state hint such as "Search here...", and a
 clear action when populated. Keep one search field, not a second one inside
 People. Compact mode adds the People trigger on the left.
 
-### Fixed-footprint Workspace save-status icon (December 2, 2026 amendment)
+### Fixed-footprint Workspace save-status icon (December 2, 2026; amended December 5, 2026)
 
 *Status: approved design; implementation and hosted verification pending.*
 
-Reserve a fixed-width slot directly beside the Workspace name so state changes
-never shift the search bar, Workspace label, or workspace content at wide or
+Reserve a fixed-width slot immediately to the left of `Settings` so state
+changes never shift the search bar, `Settings`, or workspace content at wide or
 compact (700 px) sizes. Scope the icon to **local save and Workspace health**
 (not non-diverged external-folder synchronization errors):
 
 | State | Visual | Hover tooltip |
 |---|---|---|
-| Healthy & saved locally | Quiet muted checkmark | None |
-| Local save pending/committing (including note autosave from first keystroke through durable SQLite commit, favorites, archival, profile/Preferred-name saves) or already-open Workspace validation / reconciliation / Import apply in progress | Subtle animated spinner | None |
+| Healthy & saved locally | Quiet muted checkmark | Concise confirmation (e.g., `"All local changes saved"`) |
+| Local save pending/committing (including note autosave from first keystroke through durable SQLite commit, favorites, archival, profile/Preferred-name saves) or already-open Workspace validation / reconciliation / Import apply in progress | Subtle animated spinner | Concise activity description matching the active operation (e.g., `"Saving locally..."`, `"Reconciling local saves..."`, `"Validating local Workspace..."`, `"Applying reviewed Import..."`) |
 | No Workspace open, or explicit edit (`Edit profile` / `Preferred name`) has unsubmitted changes waiting for `Save` | Blank reserved slot (never claims unsubmitted edits are saved) | None |
 | Local saving stalled (>3 s), failed, indeterminate, or recovered with retained unsaved drafts; open Workspace unavailable/incompatible; or synchronization diverged (edits paused) | Warning / error icon | Concise explanation of meaning/cause |
 
@@ -130,8 +141,8 @@ so this toolbar icon covers already-open Workspace work rather than opening
 progress. Non-diverged synchronization failures keep this local icon healthy
 (`✓` or spinner) because local editing continues normally; those failures
 surface in the unified infobar and Settings. Retain a meaningful screen-reader
-accessible name on the indicator in every state even when no visual hover
-tooltip is shown.
+accessible name on the indicator in every state, including when the reserved
+slot is blank and tooltip-free.
 
 Remove permanent Ready/validated/saved rows, inactive Retry/Discard controls,
 and healthy-work notices from ordinary reading and editing. Stalled (>3 s) or
@@ -264,6 +275,18 @@ Compact mode retains the same field order and readable type, reduces facts
 columns, and puts notes below them. The left People trigger opens a left-side
 temporary overlay. It covers the Person viewport rather than shifting or
 squeezing it. Never place the trigger and flyout on opposite sides.
+
+*December 5, 2026 People-chrome amendment (approved design; implementation and
+hosted verification pending):* omit the visible `People` pane heading in both
+wide and compact modes while retaining the accessible `"People"` landmark name
+for screen readers—browsing begins directly at `Favorites` / reporting tree and
+search begins directly at the match count. In compact mode, omit any internal
+`Close People` button (or corner `×` button) from the overlay: dismiss it by
+toggling the toolbar `People` button, clicking outside the overlay, or pressing
+`Escape`. Opening the compact overlay in browsing mode moves initial keyboard
+focus directly into `Favorites` (when populated) or the reporting tree (search
+mode continues focusing results); dismissing via `Escape` or toggling returns
+focus to the toolbar `People` trigger button.
 
 Preserve accepted/rejected navigation behavior, overlay dismissal/focus return,
 and in-session tree expansion/scroll restoration. A rejected destination must

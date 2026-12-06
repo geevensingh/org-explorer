@@ -439,7 +439,11 @@
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <Grid x:Name="ExplorerChrome" Grid.RowSpan="3">
+    <GroupBox x:Name="WorkspaceChrome" Grid.RowSpan="3"
+              AutomationProperties.AutomationId="WorkspaceChrome" AutomationProperties.Name="Workspace"
+              AutomationProperties.ItemStatus="{Binding Text, ElementName=WorkspaceFreshness}">
+      <GroupBox.Template><ControlTemplate TargetType="GroupBox"><ContentPresenter/></ControlTemplate></GroupBox.Template>
+    <Grid x:Name="ExplorerChrome">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
@@ -453,17 +457,13 @@
           <AccessText Text="_Settings"/>
         </StackPanel>
       </Button>
+      <local:WorkspaceSaveStatusIndicator x:Name="WorkspaceSaveStatus" DockPanel.Dock="Right"
+                 AutomationProperties.AutomationId="WorkspaceSaveStatus"
+                 VerticalAlignment="Center" Margin="0,0,6,0"/>
       <Button x:Name="OpenPeopleButton" DockPanel.Dock="Left" Content="_People" Visibility="Collapsed"
               AutomationProperties.AutomationId="OpenPeople" AutomationProperties.Name="People"
               Click="TogglePeople" Margin="0,0,12,0"/>
-      <TextBlock x:Name="WorkspaceName" AutomationProperties.AutomationId="WorkspaceName" Text="No Workspace open"
-                 AutomationProperties.ItemStatus="{Binding Text, ElementName=WorkspaceFreshness}"
-                 Foreground="DimGray" MaxWidth="150" Margin="0,0,6,0" VerticalAlignment="Center"
-                 TextTrimming="CharacterEllipsis"/>
-      <local:WorkspaceSaveStatusIndicator x:Name="WorkspaceSaveStatus" DockPanel.Dock="Left"
-                 AutomationProperties.AutomationId="WorkspaceSaveStatus"
-                 VerticalAlignment="Center" Margin="0,0,12,0"/>
-      <Grid Margin="0,0,16,0">
+      <Grid Margin="0,0,10,0">
         <TextBox x:Name="SearchQuery" AutomationProperties.AutomationId="SearchQuery" AutomationProperties.Name="Local search"
                  Padding="32,6,36,6" VerticalContentAlignment="Center"
                  TextChanged="ChangeSearchQuery" PreviewKeyDown="ConfirmSearchQuery"
@@ -693,20 +693,26 @@
         <ColumnDefinition x:Name="PeopleDividerColumn" Width="8"/>
         <ColumnDefinition Width="75*"/>
       </Grid.ColumnDefinitions>
-      <GroupBox x:Name="PeoplePanel" Header="People" BorderThickness="0" Padding="0" Background="#FAFBFC"
-                AutomationProperties.AutomationId="PeopleNavigation">
+      <GroupBox x:Name="PeoplePanel" BorderThickness="0" Padding="0" Background="#FAFBFC"
+                AutomationProperties.AutomationId="PeopleNavigation" AutomationProperties.Name="People">
+      <GroupBox.Template>
+        <ControlTemplate TargetType="GroupBox">
+          <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+            <ContentPresenter/>
+          </Border>
+        </ControlTemplate>
+      </GroupBox.Template>
       <Grid Margin="0,0,8,0">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <Button x:Name="ClosePeopleButton" Content="Close People" HorizontalAlignment="Right"
-                AutomationProperties.AutomationId="ClosePeople" Click="ClosePeople" Visibility="Collapsed" Margin="0,0,0,8"/>
-        <DockPanel x:Name="TreeExpansionPanel" Grid.Row="2" Visibility="Collapsed" Margin="0,8,0,0">
+        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel x:Name="TreeExpansionPanel" Grid.Row="1" Visibility="Collapsed" Margin="0,8,0,0">
           <Button x:Name="CancelTreeExpansionButton" DockPanel.Dock="Right" Content="Cancel expansion"
                   AutomationProperties.AutomationId="CancelTreeExpansion" Click="CancelTreeExpansion"
                   Style="{StaticResource QuietButton}" Margin="8,0,0,0"/>
           <TextBlock x:Name="TreeExpansionStatus" AutomationProperties.AutomationId="TreeExpansionStatus"
                      AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" VerticalAlignment="Center"/>
         </DockPanel>
-        <DockPanel x:Name="SearchPanel" Grid.Row="1" Visibility="Collapsed">
+        <DockPanel x:Name="SearchPanel" Grid.Row="0" Visibility="Collapsed">
           <TextBlock DockPanel.Dock="Top" x:Name="SearchCount" AutomationProperties.AutomationId="SearchCount"
                      Text="Enter text to search local information." TextWrapping="Wrap" Margin="0,0,0,8"/>
           <ListBox x:Name="SearchResults" AutomationProperties.AutomationId="SearchResults" AutomationProperties.Name="Local search results"
@@ -734,9 +740,9 @@
             </ListBox.ItemTemplate>
           </ListBox>
         </DockPanel>
-        <DockPanel x:Name="BrowsingPanel" Grid.Row="1">
+        <DockPanel x:Name="BrowsingPanel" Grid.Row="0">
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-          <TextBlock x:Name="FavoriteCount" AutomationProperties.AutomationId="FavoriteCount" Text="Favorites: 0" FontWeight="SemiBold" Margin="0,8,0,4"/>
+          <TextBlock x:Name="FavoriteCount" AutomationProperties.AutomationId="FavoriteCount" Text="Favorites: 0" FontWeight="SemiBold" Margin="0,0,0,4"/>
           <ListBox x:Name="FavoritesList" AutomationProperties.AutomationId="Favorites" AutomationProperties.Name="Favorites" MaxHeight="90"
                    SelectionChanged="SelectFavoritePerson" Background="Transparent" BorderThickness="0"
                    AllowDrop="True" PreviewDragOver="ShowFavoriteDrop" PreviewDragLeave="LeaveFavoriteDrop"
@@ -1329,6 +1335,7 @@
     </StackPanel>
     </GroupBox>
     </Grid>
+    </GroupBox>
     <GroupBox x:Name="OpeningPanel" Grid.RowSpan="3" Visibility="Collapsed" BorderThickness="0"
             HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="600" Margin="20"
             AutomationProperties.AutomationId="WorkspaceOpening" AutomationProperties.Name="Opening workspace">
