@@ -1,0 +1,1114 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "core",
+  "revision": "7642de6c1299b258df49b69150dcfe3a7f922024",
+  "controllerRevision": "f8d80014cd288d1ddddb6e298b1c2f5436320ed5",
+  "runId": "47707507691",
+  "runAttempt": "1",
+  "writerRevision": "ddec7e50185119042da86392dea6ca1b7de7ea9e",
+  "writerRunId": "47709099968",
+  "writerScope": "workflow controller",
+  "candidateState": "validated-runner-binding",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "pull_request",
+  "sourceBranch": "geevens-fix-exit-sync-race",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 146265330375,
+  "jobName": "Core and view models",
+  "jobOutcome": "success",
+  "observedAt": "2026-12-06T22:18:20.1356330+00:00",
+  "hosted": {
+    "seconds": 303.0,
+    "clockValid": true,
+    "finishedAt": "2026-12-06T22:06:54Z",
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "steps": [
+      {
+        "seconds": 1.0,
+        "clockValid": true,
+        "finishedAt": "2026-12-06T22:01:53Z",
+        "name": "Set up job",
+        "outcome": "success",
+        "startedAt": "2026-12-06T22:01:52Z"
+      },
+      {
+        "seconds": 0.0,
+        "clockValid": true,
+        "finishedAt": "2026-12-06T22:01:53Z",
+        "name": "Start execution budget before setup",
+        "outcome": "success",
+        "startedAt": "2026-12-06T22:01:53Z"
+      },
+      {
+        "seconds": 5.0,
+        "clockValid": true,
+        "finishedAt": "2026-12-06T22:01:58Z",
+        "name": "Run actions/checkout@v4",
+        "outcome": "success",
+        "startedAt": "2026-12-06T22:01:53Z"
+      },
+      {
+        "seconds": 12.0,
+        "clockValid": true,
+        "finishedAt": "2026-12-06T22:02:10Z",
+        "name": "Run actions/setup-dotnet@v4",
+        "outcome": "success",
+        "startedAt": "2026-12-06T22:01:58Z"
+      },
+      {
+        "seconds": 279.0,
+        "clockValid": true,
+        "finishedAt": "2026-12-06T22:06:49Z",
+        "name": "Run .\\eng\\Run-CiLane.ps1 core",
+        "outcome": "success",
+        "startedAt": "2026-12-06T22:02:10Z"
+      },
+      {
+        "seconds": 1.0,
+        "clockValid": true,
+        "finishedAt": "2026-12-06T22:06:50Z",
+        "name": "Run actions/upload-artifact@v4",
+        "outcome": "success",
+        "startedAt": "2026-12-06T22:06:49Z"
+      },
+      {
+        "seconds": 0.0,
+        "clockValid": true,
+        "finishedAt": "2026-12-06T22:06:50Z",
+        "name": "Publish successful execution receipt",
+        "outcome": "success",
+        "startedAt": "2026-12-06T22:06:50Z"
+      },
+      {
+        "seconds": 1.0,
+        "clockValid": true,
+        "finishedAt": "2026-12-06T22:06:51Z",
+        "name": "Post Run actions/setup-dotnet@v4",
+        "outcome": "success",
+        "startedAt": "2026-12-06T22:06:50Z"
+      },
+      {
+        "seconds": 1.0,
+        "clockValid": true,
+        "finishedAt": "2026-12-06T22:06:52Z",
+        "name": "Post Run actions/checkout@v4",
+        "outcome": "success",
+        "startedAt": "2026-12-06T22:06:51Z"
+      },
+      {
+        "seconds": 1.0,
+        "clockValid": true,
+        "finishedAt": "2026-12-06T22:06:53Z",
+        "name": "Complete job",
+        "outcome": "success",
+        "startedAt": "2026-12-06T22:06:52Z"
+      }
+    ],
+    "startedAt": "2026-12-06T22:01:51Z"
+  },
+  "measuredAt": "2026-12-06T22:06:48.9662885+00:00",
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "core-goal-safety-v2",
+  "effectivePolicyVersion": "ci-timing-v5",
+  "sourcePolicyRevision": "7642de6c1299b258df49b69150dcfe3a7f922024",
+  "seriesKey": "5b4ed236adb9500de694ff32865c3b46a57c382660e9fd5d82d79d55f96f69e0",
+  "configuration": {
+    "workload": "OrgExplorer.Core.Tests",
+    "testTree": "b917cbb1b8302e53bd5d309ef3151a9ba13b4f04",
+    "imageVersion": "20261129.326.1",
+    "processors": 4,
+    "powershell": "7.6.10",
+    "runtimes": [
+      "Microsoft.AspNetCore.App 8.0.6",
+      "Microsoft.AspNetCore.App 8.0.22",
+      "Microsoft.AspNetCore.App 8.0.34",
+      "Microsoft.AspNetCore.App 9.0.6",
+      "Microsoft.AspNetCore.App 9.0.23",
+      "Microsoft.AspNetCore.App 10.0.8",
+      "Microsoft.AspNetCore.App 10.0.11",
+      "Microsoft.AspNetCore.App 10.0.15",
+      "Microsoft.AspNetCore.App 11.0.0",
+      "Microsoft.NETCore.App 8.0.6",
+      "Microsoft.NETCore.App 8.0.22",
+      "Microsoft.NETCore.App 8.0.34",
+      "Microsoft.NETCore.App 9.0.6",
+      "Microsoft.NETCore.App 9.0.23",
+      "Microsoft.NETCore.App 10.0.8",
+      "Microsoft.NETCore.App 10.0.11",
+      "Microsoft.NETCore.App 10.0.15",
+      "Microsoft.NETCore.App 11.0.0",
+      "Microsoft.WindowsDesktop.App 8.0.6",
+      "Microsoft.WindowsDesktop.App 8.0.22",
+      "Microsoft.WindowsDesktop.App 8.0.34",
+      "Microsoft.WindowsDesktop.App 9.0.6",
+      "Microsoft.WindowsDesktop.App 9.0.23",
+      "Microsoft.WindowsDesktop.App 10.0.8",
+      "Microsoft.WindowsDesktop.App 10.0.11",
+      "Microsoft.WindowsDesktop.App 10.0.15",
+      "Microsoft.WindowsDesktop.App 11.0.0"
+    ],
+    "setup": "locked-restore;isolated-build;setup-and-cleanup-included",
+    "architecture": "X64",
+    "fixtureTree": "0d8c20f7cb9dd68ecc1195ac0440bfd02b48de08",
+    "os": "Microsoft Windows 10.0.26100",
+    "image": "win25-vs2026",
+    "coreContracts": {
+      "manifest": "core-contracts-v1",
+      "scheduling": "bounded-process-queue-v1",
+      "reporting": "per-companion-github-files-v1",
+      "maxParallelism": 4,
+      "ownership": "windows-job-admission-v1",
+      "process": "pwsh-no-profile"
+    },
+    "sdk": "10.0.404"
+  },
+  "nativeBinding": null,
+  "selector": "Category!=HigherTierGraph",
+  "validation": "success",
+  "verificationScope": "runner",
+  "diagnostics": [],
+  "measurements": {
+    "executionSeconds": 295.3215055,
+    "metrics": [],
+    "steps": [
+      {
+        "finishedAt": "2026-12-06T22:02:15.6280932+00:00",
+        "startedAt": "2026-12-06T22:02:11.3077127+00:00",
+        "status": "Passed",
+        "seconds": 4.3183619,
+        "outcome": "success",
+        "name": "restore"
+      },
+      {
+        "finishedAt": "2026-12-06T22:03:34.3812623+00:00",
+        "startedAt": "2026-12-06T22:02:15.6322960+00:00",
+        "status": "Passed",
+        "seconds": 78.7482976,
+        "outcome": "success",
+        "name": "test"
+      },
+      {
+        "name": "CiGate.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "2-CiGate.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "2-CiGate.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "2-CiGate.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:05:23.3900234+00:00",
+        "processId": 7796,
+        "stderr": "2-CiGate.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:03:34.5870149+00:00",
+        "status": "Passed",
+        "stdout": "2-CiGate.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 108.8016201
+      },
+      {
+        "name": "CiRunner.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "3-CiRunner.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "3-CiRunner.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "3-CiRunner.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:05:36.3986279+00:00",
+        "processId": 4444,
+        "stderr": "3-CiRunner.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:03:37.5739506+00:00",
+        "status": "Passed",
+        "stdout": "3-CiRunner.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 118.8236109
+      },
+      {
+        "name": "FilesystemHealth.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "4-FilesystemHealth.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "4-FilesystemHealth.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "4-FilesystemHealth.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:21.8667205+00:00",
+        "processId": 11048,
+        "stderr": "4-FilesystemHealth.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:05:56.6618459+00:00",
+        "status": "Passed",
+        "stdout": "4-FilesystemHealth.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 25.2046223
+      },
+      {
+        "name": "LaneHealth.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "5-LaneHealth.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "5-LaneHealth.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "5-LaneHealth.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:05:55.6617042+00:00",
+        "processId": 8704,
+        "stderr": "5-LaneHealth.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:05:23.4140881+00:00",
+        "status": "Passed",
+        "stdout": "5-LaneHealth.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 32.2473315
+      },
+      {
+        "name": "MixedHealth.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "6-MixedHealth.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "6-MixedHealth.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "6-MixedHealth.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:05:29.3383951+00:00",
+        "processId": 2824,
+        "stderr": "6-MixedHealth.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:04:55.0670459+00:00",
+        "status": "Passed",
+        "stdout": "6-MixedHealth.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 34.2709776
+      },
+      {
+        "name": "ImplementationBaseline.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "7-ImplementationBaseline.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "7-ImplementationBaseline.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "7-ImplementationBaseline.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:30.5908104+00:00",
+        "processId": 5112,
+        "stderr": "7-ImplementationBaseline.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:05:55.6985613+00:00",
+        "status": "Passed",
+        "stdout": "7-ImplementationBaseline.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 34.891893
+      },
+      {
+        "name": "DocumentationHandoff.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "8-DocumentationHandoff.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "8-DocumentationHandoff.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "8-DocumentationHandoff.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:46.3025014+00:00",
+        "processId": 8300,
+        "stderr": "8-DocumentationHandoff.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:06:31.6329205+00:00",
+        "status": "Passed",
+        "stdout": "8-DocumentationHandoff.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 14.6694206
+      },
+      {
+        "name": "TestingDocumentation.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "9-TestingDocumentation.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "9-TestingDocumentation.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "9-TestingDocumentation.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:47.3553652+00:00",
+        "processId": 1712,
+        "stderr": "9-TestingDocumentation.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:06:37.9718441+00:00",
+        "status": "Passed",
+        "stdout": "9-TestingDocumentation.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 9.3834085
+      },
+      {
+        "name": "DraftDiscard.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "10-DraftDiscard.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "10-DraftDiscard.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "10-DraftDiscard.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:46.9809561+00:00",
+        "processId": 8200,
+        "stderr": "10-DraftDiscard.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:06:42.9322295+00:00",
+        "status": "Passed",
+        "stdout": "10-DraftDiscard.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 4.0486799
+      },
+      {
+        "name": "Performance.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "11-Performance.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "11-Performance.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "11-Performance.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:21.8656985+00:00",
+        "processId": 10744,
+        "stderr": "11-Performance.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:05:36.4377620+00:00",
+        "status": "Passed",
+        "stdout": "11-Performance.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 45.42761
+      },
+      {
+        "name": "HostedCleanup.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "12-HostedCleanup.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "12-HostedCleanup.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "12-HostedCleanup.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:31.5974827+00:00",
+        "processId": 5016,
+        "stderr": "12-HostedCleanup.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:05:34.3886548+00:00",
+        "status": "Passed",
+        "stdout": "12-HostedCleanup.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 57.208276
+      },
+      {
+        "name": "NonUiCohort.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "13-NonUiCohort.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "13-NonUiCohort.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "13-NonUiCohort.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:04:53.3296093+00:00",
+        "processId": 7472,
+        "stderr": "13-NonUiCohort.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:03:37.5778879+00:00",
+        "status": "Passed",
+        "stdout": "13-NonUiCohort.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 75.7522013
+      },
+      {
+        "name": "DesktopResults.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "14-DesktopResults.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "14-DesktopResults.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "14-DesktopResults.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:44.7434157+00:00",
+        "processId": 6056,
+        "stderr": "14-DesktopResults.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:06:42.9417141+00:00",
+        "status": "Passed",
+        "stdout": "14-DesktopResults.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 1.8016879
+      },
+      {
+        "name": "UiScale.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "15-UiScale.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "15-UiScale.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "15-UiScale.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:05:56.6343739+00:00",
+        "processId": 10808,
+        "stderr": "15-UiScale.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:05:29.3694476+00:00",
+        "status": "Passed",
+        "stdout": "15-UiScale.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 27.2646919
+      },
+      {
+        "name": "Release.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "16-Release.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "16-Release.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "16-Release.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:37.9348936+00:00",
+        "processId": 2448,
+        "stderr": "16-Release.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:06:21.9138578+00:00",
+        "status": "Passed",
+        "stdout": "16-Release.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 16.0208617
+      },
+      {
+        "name": "Release.Gates.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "17-Release.Gates.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "17-Release.Gates.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "17-Release.Gates.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:42.9024425+00:00",
+        "processId": 9140,
+        "stderr": "17-Release.Gates.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:06:21.9010201+00:00",
+        "status": "Passed",
+        "stdout": "17-Release.Gates.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 21.0011695
+      },
+      {
+        "name": "Release.Publication.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "18-Release.Publication.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "18-Release.Publication.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "18-Release.Publication.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:05:34.3474740+00:00",
+        "processId": 2848,
+        "stderr": "18-Release.Publication.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:04:53.3635430+00:00",
+        "status": "Passed",
+        "stdout": "18-Release.Publication.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 40.9835186
+      },
+      {
+        "name": "Release.Renewal.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "19-Release.Renewal.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "19-Release.Renewal.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "19-Release.Renewal.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:42.9033186+00:00",
+        "processId": 10120,
+        "stderr": "19-Release.Renewal.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:06:30.6194421+00:00",
+        "status": "Passed",
+        "stdout": "19-Release.Renewal.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 12.2837163
+      },
+      {
+        "name": "Release.Workflow.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "20-Release.Workflow.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "20-Release.Workflow.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "20-Release.Workflow.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:04:55.0346495+00:00",
+        "processId": 7988,
+        "stderr": "20-Release.Workflow.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:03:37.5801528+00:00",
+        "status": "Passed",
+        "stdout": "20-Release.Workflow.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 77.453861
+      },
+      {
+        "name": "Release.Payload.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "21-Release.Payload.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "21-Release.Payload.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "21-Release.Payload.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:47.0587925+00:00",
+        "processId": 4988,
+        "stderr": "21-Release.Payload.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:06:46.3357018+00:00",
+        "status": "Passed",
+        "stdout": "21-Release.Payload.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 0.7230728
+      },
+      {
+        "name": "Update.TrustLifetime.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "22-Update.TrustLifetime.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "22-Update.TrustLifetime.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "22-Update.TrustLifetime.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:47.3563687+00:00",
+        "processId": 2268,
+        "stderr": "22-Update.TrustLifetime.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:06:44.7730709+00:00",
+        "status": "Passed",
+        "stdout": "22-Update.TrustLifetime.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 2.5832571
+      },
+      {
+        "name": "ApplicationIcon.Tests.ps1",
+        "reporting": {
+          "GITHUB_STEP_SUMMARY": "23-ApplicationIcon.Tests.ps1-GITHUB_STEP_SUMMARY.log",
+          "GITHUB_ENV": "23-ApplicationIcon.Tests.ps1-GITHUB_ENV.log",
+          "GITHUB_OUTPUT": "23-ApplicationIcon.Tests.ps1-GITHUB_OUTPUT.log"
+        },
+        "outcome": "success",
+        "error": null,
+        "finishedAt": "2026-12-06T22:06:48.6919188+00:00",
+        "processId": 7152,
+        "stderr": "23-ApplicationIcon.Tests.ps1-errors.log",
+        "startedAt": "2026-12-06T22:06:47.0097368+00:00",
+        "status": "Passed",
+        "stdout": "23-ApplicationIcon.Tests.ps1.log",
+        "exitCode": 0,
+        "seconds": 1.6821553
+      }
+    ],
+    "ceilingSeconds": 420,
+    "headroomSeconds": 124.6784945
+  },
+  "tests": {
+    "failed": 0,
+    "notExecuted": 0,
+    "failedNames": [],
+    "passed": 1074,
+    "skippedNames": [],
+    "workloads": [
+      {
+        "failed": 0,
+        "total": 4,
+        "unavailableDurations": 0,
+        "seconds": 0.310073,
+        "name": "AutomaticHostLifecycleTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 4
+      },
+      {
+        "failed": 0,
+        "total": 16,
+        "unavailableDurations": 0,
+        "seconds": 5.4155989,
+        "name": "BoundedProcessRunnerTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 16
+      },
+      {
+        "failed": 0,
+        "total": 7,
+        "unavailableDurations": 0,
+        "seconds": 0.0044164,
+        "name": "ClipboardObservationTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 7
+      },
+      {
+        "failed": 0,
+        "total": 112,
+        "unavailableDurations": 0,
+        "seconds": 0.04497930000000002,
+        "name": "ControlReadinessTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 112
+      },
+      {
+        "failed": 0,
+        "total": 4,
+        "unavailableDurations": 0,
+        "seconds": 0.032096700000000006,
+        "name": "DesktopScenarioRunnerTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 4
+      },
+      {
+        "failed": 0,
+        "total": 16,
+        "unavailableDurations": 0,
+        "seconds": 0.018760599999999995,
+        "name": "DesktopScenarioSelectionTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 16
+      },
+      {
+        "failed": 0,
+        "total": 15,
+        "unavailableDurations": 0,
+        "seconds": 9.3834603,
+        "name": "ExternalRefreshWorkflowTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 15
+      },
+      {
+        "failed": 0,
+        "total": 7,
+        "unavailableDurations": 0,
+        "seconds": 0.1481706,
+        "name": "HarnessRuntimeTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 7
+      },
+      {
+        "failed": 0,
+        "total": 5,
+        "unavailableDurations": 0,
+        "seconds": 0.007551799999999999,
+        "name": "HistoricalTeamContextTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 5
+      },
+      {
+        "failed": 0,
+        "total": 15,
+        "unavailableDurations": 0,
+        "seconds": 0.0053045,
+        "name": "HostedDisplayPreparationTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 15
+      },
+      {
+        "failed": 0,
+        "total": 2,
+        "unavailableDurations": 0,
+        "seconds": 0.0143188,
+        "name": "ImportNavigationTimingTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 2
+      },
+      {
+        "failed": 0,
+        "total": 9,
+        "unavailableDurations": 0,
+        "seconds": 0.030914699999999996,
+        "name": "InitialsRejectionEvidenceTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 9
+      },
+      {
+        "failed": 0,
+        "total": 47,
+        "unavailableDurations": 0,
+        "seconds": 0.0145748,
+        "name": "LocalWorkObservationTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 47
+      },
+      {
+        "failed": 0,
+        "total": 9,
+        "unavailableDurations": 0,
+        "seconds": 0.0112777,
+        "name": "MainReadingNavigationTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 9
+      },
+      {
+        "failed": 0,
+        "total": 7,
+        "unavailableDurations": 0,
+        "seconds": 0.002003,
+        "name": "NavigationRejectionTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 7
+      },
+      {
+        "failed": 0,
+        "total": 8,
+        "unavailableDurations": 0,
+        "seconds": 0.46241920000000003,
+        "name": "OpeningWindowDiscoveryTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 8
+      },
+      {
+        "failed": 0,
+        "total": 57,
+        "unavailableDurations": 0,
+        "seconds": 4.2660842,
+        "name": "OrgExportSourceTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 57
+      },
+      {
+        "failed": 0,
+        "total": 176,
+        "unavailableDurations": 0,
+        "seconds": 24.743739100000003,
+        "name": "OrgExportTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 176
+      },
+      {
+        "failed": 0,
+        "total": 20,
+        "unavailableDurations": 0,
+        "seconds": 0.1995006,
+        "name": "PersonArchivalTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 20
+      },
+      {
+        "failed": 0,
+        "total": 73,
+        "unavailableDurations": 0,
+        "seconds": 8.5669605,
+        "name": "PersonAttributeTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 73
+      },
+      {
+        "failed": 0,
+        "total": 23,
+        "unavailableDurations": 0,
+        "seconds": 8.714140800000001,
+        "name": "PersonNoteTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 23
+      },
+      {
+        "failed": 0,
+        "total": 14,
+        "unavailableDurations": 0,
+        "seconds": 0.0033013000000000005,
+        "name": "PersonSelectionTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 14
+      },
+      {
+        "failed": 0,
+        "total": 6,
+        "unavailableDurations": 0,
+        "seconds": 0.0008958999999999998,
+        "name": "PhotoWorkflowTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 6
+      },
+      {
+        "failed": 0,
+        "total": 5,
+        "unavailableDurations": 0,
+        "seconds": 0.0042461,
+        "name": "ProfileHistoryTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 5
+      },
+      {
+        "failed": 0,
+        "total": 42,
+        "unavailableDurations": 0,
+        "seconds": 0.5558319,
+        "name": "ProfileSessionTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 42
+      },
+      {
+        "failed": 0,
+        "total": 1,
+        "unavailableDurations": 0,
+        "seconds": 0.9756113,
+        "name": "ReleaseSignerInteropTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 1
+      },
+      {
+        "failed": 0,
+        "total": 58,
+        "unavailableDurations": 0,
+        "seconds": 0.08059720000000004,
+        "name": "ReleaseUpdateTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 58
+      },
+      {
+        "failed": 0,
+        "total": 53,
+        "unavailableDurations": 0,
+        "seconds": 0.03551559999999999,
+        "name": "ReportingImportTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 53
+      },
+      {
+        "failed": 0,
+        "total": 9,
+        "unavailableDurations": 0,
+        "seconds": 0.0030066,
+        "name": "RetryRejectionTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 9
+      },
+      {
+        "failed": 0,
+        "total": 111,
+        "unavailableDurations": 0,
+        "seconds": 52.265622799999974,
+        "name": "SearchFavoriteTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 111
+      },
+      {
+        "failed": 0,
+        "total": 41,
+        "unavailableDurations": 0,
+        "seconds": 0.018268999999999994,
+        "name": "SnapshotNativeUsabilityTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 41
+      },
+      {
+        "failed": 0,
+        "total": 16,
+        "unavailableDurations": 0,
+        "seconds": 10.0138849,
+        "name": "TeamNoteTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 16
+      },
+      {
+        "failed": 0,
+        "total": 47,
+        "unavailableDurations": 0,
+        "seconds": 0.0347741,
+        "name": "TreeItemRealizationTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 47
+      },
+      {
+        "failed": 0,
+        "total": 2,
+        "unavailableDurations": 0,
+        "seconds": 2.6216455,
+        "name": "UninstallProcessTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 2
+      },
+      {
+        "failed": 0,
+        "total": 18,
+        "unavailableDurations": 0,
+        "seconds": 0.0114491,
+        "name": "WorkflowTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 18
+      },
+      {
+        "failed": 0,
+        "total": 3,
+        "unavailableDurations": 0,
+        "seconds": 0.030120499999999998,
+        "name": "WorkspaceCompatibilityTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 3
+      },
+      {
+        "failed": 0,
+        "total": 16,
+        "unavailableDurations": 0,
+        "seconds": 0.06554689999999999,
+        "name": "WorkspaceRestorationTests",
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 16
+      }
+    ],
+    "summary": "Completed",
+    "executed": 1074,
+    "total": 1074
+  },
+  "runnerOutcome": "success",
+  "runnerComplete": true,
+  "correctnessChecks": "success",
+  "originalPolicyAcceptance": "success",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 114,
+    "success": 48,
+    "failure": 38,
+    "incomplete": 25,
+    "cancelled": 0,
+    "skipped": 3,
+    "failureRatePercent": 33.333333333333336
+  },
+  "recent": [
+    {
+      "revision": "4496d908c63ebf5088f123ae35ae1a8d6e1c4e6d",
+      "validation": "success",
+      "executionSeconds": 398.4527206,
+      "runAttempt": "2",
+      "runId": "47694399103"
+    },
+    {
+      "revision": "4496d908c63ebf5088f123ae35ae1a8d6e1c4e6d",
+      "validation": "failure",
+      "executionSeconds": 423.1888079,
+      "runAttempt": "1",
+      "runId": "47694399103"
+    },
+    {
+      "revision": "10196a10622763c046b8c58a4675bb4ed7c61b51",
+      "validation": "failure",
+      "executionSeconds": 420.480913,
+      "runAttempt": "2",
+      "runId": "47623936214"
+    },
+    {
+      "revision": "10196a10622763c046b8c58a4675bb4ed7c61b51",
+      "validation": "failure",
+      "executionSeconds": 420.4489866,
+      "runAttempt": "1",
+      "runId": "47623936214"
+    },
+    {
+      "revision": "f382d2de11e1180b0474485bde19c844b98cb16e",
+      "validation": "success",
+      "executionSeconds": 391.8914908,
+      "runAttempt": "1",
+      "runId": "47620369261"
+    },
+    {
+      "revision": "337a4a5db01590cb299e2c0bdf525b05506cca48",
+      "validation": "success",
+      "executionSeconds": 372.0230465,
+      "runAttempt": "1",
+      "runId": "47618135368"
+    },
+    {
+      "revision": "0dfb0ffcd9fa15b89317d124074fffb5390c1125",
+      "validation": "failure",
+      "executionSeconds": 420.5217815,
+      "runAttempt": "6",
+      "runId": "47611663215"
+    },
+    {
+      "revision": "0dfb0ffcd9fa15b89317d124074fffb5390c1125",
+      "validation": "failure",
+      "executionSeconds": 420.4485588,
+      "runAttempt": "5",
+      "runId": "47611663215"
+    },
+    {
+      "revision": "0dfb0ffcd9fa15b89317d124074fffb5390c1125",
+      "validation": "failure",
+      "executionSeconds": 420.4647872,
+      "runAttempt": "4",
+      "runId": "47611663215"
+    },
+    {
+      "revision": "0dfb0ffcd9fa15b89317d124074fffb5390c1125",
+      "validation": "failure",
+      "executionSeconds": 420.462782,
+      "runAttempt": "3",
+      "runId": "47611663215"
+    }
+  ],
+  "historySnapshot": "3ece7251b883e27cdf66e48c8291537911e9da39",
+  "evidence": {
+    "state": "available",
+    "artifactName": "core-attempt-1",
+    "digest": "sha256:ea26171ac0fee7404393ae8e9a9ab4c14cb54b1ecc503cf85edb33e631a4b5dd",
+    "artifactId": 16012491131,
+    "expiresAt": "2027-01-05T22:06:49Z",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/47707507691/attempts/1"
+  },
+  "executionOrigin": {
+    "selectionArtifactId": "16012642475",
+    "contractVersion": "ci-two-tier-v2",
+    "state": "new",
+    "producerAttempt": "1"
+  },
+  "timingEvaluation": {
+    "metrics": {
+      "executionSeconds": {
+        "limit": 420,
+        "goal": 300,
+        "range": null,
+        "health": "unbaselined",
+        "count": 1,
+        "reference": null,
+        "goalMet": true,
+        "headroom": 124.6784945,
+        "reason": "A single lane execution is not an independent three-to-five reference cohort.",
+        "median": 295.3215055
+      }
+    },
+    "version": "ci-timing-v5",
+    "practicalFloors": {
+      "durationIncreaseSeconds": 30,
+      "medianIncreasePercent": 20,
+      "productLatencyIncreaseMs": 100
+    },
+    "health": "unbaselined",
+    "eligibility": "eligible",
+    "validationBlocking": false,
+    "approval": "approved",
+    "historySnapshot": "",
+    "prefixWatchdogMinutes": 30,
+    "currentValidation": "success",
+    "additionalSamples": [],
+    "mode": "enforced",
+    "prefixSafetySeconds": 900,
+    "blocking": false,
+    "promotion": "external; never a release prerequisite"
+  }
+}
