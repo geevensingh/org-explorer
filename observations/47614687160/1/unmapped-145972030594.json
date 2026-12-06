@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "unmapped-145972030594",
+  "revision": "ddec7e50185119042da86392dea6ca1b7de7ea9e",
+  "controllerRevision": "ddec7e50185119042da86392dea6ca1b7de7ea9e",
+  "runId": "47614687160",
+  "runAttempt": "1",
+  "writerRevision": "ddec7e50185119042da86392dea6ca1b7de7ea9e",
+  "writerRunId": "47616318222",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevens-core-ci-capacity",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 145972030594,
+  "jobName": "Nonaccepting core capacity calibration (2)",
+  "jobOutcome": "success",
+  "observedAt": "2026-12-06T06:08:32.0035048+00:00",
+  "hosted": {
+    "clockValid": true,
+    "startedAt": "2026-12-06T05:54:08Z",
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "finishedAt": "2026-12-06T06:00:44Z",
+    "seconds": 396.0,
+    "steps": [
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-06T05:54:10Z",
+        "name": "Set up job",
+        "seconds": 1.0,
+        "startedAt": "2026-12-06T05:54:09Z"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-06T05:54:11Z",
+        "name": "Start bounded diagnostic observation before setup",
+        "seconds": 1.0,
+        "startedAt": "2026-12-06T05:54:10Z"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-06T05:54:16Z",
+        "name": "Run actions/checkout@v4",
+        "seconds": 5.0,
+        "startedAt": "2026-12-06T05:54:11Z"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-06T05:54:27Z",
+        "name": "Run actions/setup-dotnet@v4",
+        "seconds": 11.0,
+        "startedAt": "2026-12-06T05:54:16Z"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-06T06:00:37Z",
+        "name": "Observe original compiled selection and all required companions",
+        "seconds": 370.0,
+        "startedAt": "2026-12-06T05:54:27Z"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-06T06:00:39Z",
+        "name": "Run actions/upload-artifact@v4",
+        "seconds": 2.0,
+        "startedAt": "2026-12-06T06:00:37Z"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-06T06:00:40Z",
+        "name": "Post Run actions/setup-dotnet@v4",
+        "seconds": 1.0,
+        "startedAt": "2026-12-06T06:00:39Z"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-06T06:00:41Z",
+        "name": "Post Run actions/checkout@v4",
+        "seconds": 1.0,
+        "startedAt": "2026-12-06T06:00:40Z"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-06T06:00:42Z",
+        "name": "Complete job",
+        "seconds": 1.0,
+        "startedAt": "2026-12-06T06:00:41Z"
+      }
+    ]
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": "ci-timing-v5",
+  "sourcePolicyRevision": "ddec7e50185119042da86392dea6ca1b7de7ea9e",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "success",
+  "verificationScope": "controller job only",
+  "diagnostics": [
+    "Missing or duplicate current-attempt artifact; stale evidence cannot fill the gap.",
+    "Controller/job outcome only: optional skips or planning no-ops are not executed scale, product publication or release acceptance.",
+    "Unmapped hosted job: workload/acceptance scope is unknown, not guessed.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "success",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 1,
+    "success": 1,
+    "failure": 0,
+    "incomplete": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "failureRatePercent": 0
+  },
+  "recent": [],
+  "historySnapshot": "025c585f6a5d126be3835832fbadb648dc70ad34",
+  "evidence": {
+    "digest": null,
+    "artifactId": null,
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/47614687160/attempts/1",
+    "state": "missing",
+    "expiresAt": null
+  },
+  "timingEvaluation": {
+    "approval": "approved",
+    "promotion": "external; never a release prerequisite",
+    "version": "ci-timing-v5",
+    "practicalFloors": {
+      "medianIncreasePercent": 20,
+      "productLatencyIncreaseMs": 100,
+      "durationIncreaseSeconds": 30
+    },
+    "historySnapshot": "",
+    "mode": "enforced",
+    "prefixWatchdogMinutes": 30,
+    "additionalSamples": [],
+    "validationBlocking": false,
+    "blocking": false,
+    "prefixSafetySeconds": 900,
+    "health": "unbaselined",
+    "currentValidation": "success",
+    "eligibility": "eligible",
+    "metrics": {}
+  }
+}
