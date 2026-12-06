@@ -137,7 +137,7 @@ public sealed partial class WorkspaceViewModel
         }
     }
 
-    private IDisposable SuppressPeriodicSynchronization()
+    public IDisposable SuppressPeriodicSynchronization()
     {
         lock (synchronizationLifecycle)
             periodicSynchronizationSuppressions++;

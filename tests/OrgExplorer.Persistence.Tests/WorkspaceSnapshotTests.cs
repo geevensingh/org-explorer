@@ -1250,6 +1250,63 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task External_periodic_synchronization_suppression_covers_post_prepare_exit_gap_and_restores_cadence_on_dispose()
+    {
+        var clock = new SnapshotClock();
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
+        var boundary = (SnapshotSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked();
+        var syncCalls = 0;
+        boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
+        using var first = new WorkspaceViewModel(proxy, synchronizationTimeProvider: clock);
+        Assert.True(first.OpenWorkspace(Local("first")), first.Status);
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+        Assert.True(first.ConfigureSynchronizationFolder(Local("outgoing")), first.Synchronization.Error);
+        Assert.True(first.SyncNow(), first.Synchronization.Error);
+        Assert.Equal(1, Volatile.Read(ref syncCalls));
+
+        using (var outer = first.SuppressPeriodicSynchronization())
+        {
+            var duplicate = first.SuppressPeriodicSynchronization();
+            duplicate.Dispose();
+            duplicate.Dispose(); // Idempotent dispose must not release the remaining outer suppression.
+
+            clock.Advance(TimeSpan.FromSeconds(20));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await first.PrepareForExitAsync(timeout.Token);
+
+            // Simulate a 60 s timer tick in the post-PrepareForExitAsync yield/close gap.
+            clock.Advance(TimeSpan.FromSeconds(40));
+            Assert.False(first.IsSynchronizing);
+            Assert.Equal(1, Volatile.Read(ref syncCalls));
+            Assert.True(first.ExitStatus.CanClose);
+            Assert.Null(first.Synchronization.Error);
+            clock.Advance(TimeSpan.FromSeconds(15));
+        }
+
+        Assert.True(first.EditPreferredName("report@example.com", "Published after outer suppression release"), first.Status);
+        var latest = first.Synchronization.LocalRevision;
+        Assert.True(first.Synchronization.HasUnpublishedChanges);
+
+        clock.Advance(TimeSpan.FromSeconds(44));
+        Assert.False(first.IsSynchronizing);
+        Assert.Equal(1, Volatile.Read(ref syncCalls));
+        Assert.True(first.Synchronization.HasUnpublishedChanges);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await AwaitSnapshot(() => !first.IsSynchronizing && !first.Synchronization.HasUnpublishedChanges);
+        Assert.Equal(2, Volatile.Read(ref syncCalls));
+        Assert.Equal(latest, first.Synchronization.PublishedRevision);
+        Assert.Null(first.Synchronization.Error);
+        Deliver("outgoing", "incoming");
+        using var receiver = Create("receiver");
+        Assert.True(receiver.ConfigureSynchronizationFolder(Local("incoming"), true), receiver.Synchronization.Error);
+        Assert.True(receiver.SyncNow(), receiver.Synchronization.Error);
+        Assert.Equal(latest, receiver.Synchronization.LocalRevision);
+        Assert.Equal("Published after outer suppression release", receiver.GetRelationships("report@example.com")!.Person.PreferredName);
+    }
+
+    [Fact]
     public async Task Injected_synchronization_clock_does_not_freeze_or_advance_the_save_request_deadline()
     {
         var savingClock = new SnapshotClock();

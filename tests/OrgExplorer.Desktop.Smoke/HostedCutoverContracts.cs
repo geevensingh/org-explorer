@@ -115,12 +115,14 @@ internal static partial class Program
     {
         public IApplicationWorkflow Inner = null!;
         public Action? BeforeConfigure;
+        public Action? BeforeSync;
         public Action? AfterExitVerification;
         public bool CallerOwnsLifetime;
         protected override object? Invoke(MethodInfo? method, object?[]? arguments)
         {
             if (method!.Name == nameof(IDisposable.Dispose) && CallerOwnsLifetime) return null;
             if (method!.Name == nameof(IApplicationWorkflow.ConfigureSynchronizationFolder)) BeforeConfigure?.Invoke();
+            if (method!.Name == nameof(IApplicationWorkflow.SyncNow)) BeforeSync?.Invoke();
             try
             {
                 var result = method.Invoke(Inner, arguments);

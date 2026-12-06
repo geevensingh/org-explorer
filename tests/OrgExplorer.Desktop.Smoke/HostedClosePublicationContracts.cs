@@ -1,9 +1,12 @@
 using System.IO;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Threading;
+using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
 
 namespace OrgExplorer.Desktop.Smoke;
@@ -70,6 +73,7 @@ internal static partial class Program
         VerifyHostedUnavailableClosePublication(windowType, root);
         VerifyHostedDivergedClosePublication(windowType, root);
         VerifyHostedQueuedSynchronizationClose(windowType, root);
+        VerifyHostedClosePeriodicSuppression(windowType, root);
         var existingExitRoot = Path.Combine(root, "close-existing");
         Directory.CreateDirectory(existingExitRoot);
         VerifyCompiledWorkspaceExit(windowType, existingExitRoot);
@@ -119,6 +123,111 @@ internal static partial class Program
         if (reopened.Synchronization.Folder != selectedFolder || reopened.Synchronization.HasUnpublishedChanges)
             throw new InvalidOperationException("Normal close did not finish and publish its accepted folder configuration.");
         Console.WriteLine("PASS: actual compiled normal close waits for queued synchronization work and its latest publication.");
+    }
+
+    private static void VerifyHostedClosePeriodicSuppression(Type windowType, string root)
+    {
+        var path = Path.Combine(root, "close-periodic-suppression");
+        var folder = path + "-snapshots";
+        using var store = SeedClosePublicationWorkspace(path, folder);
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, QueuedSynchronizationBoundary>();
+        var boundary = (QueuedSynchronizationBoundary)(object)proxy;
+        boundary.Inner = store;
+        boundary.CallerOwnsLifetime = true;
+        var syncCalls = 0;
+        boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
+        var clock = new SnapshotClock();
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, [proxy, (Func<Window, string?>)(_ => throw new InvalidOperationException("Close must not open a picker.")),
+                (Action<string>)(_ => { }), clock], null)!;
+        var model = (WorkspaceViewModel)((TreeView)window.FindName("PeopleList")).DataContext;
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        var gapProbed = false;
+        Exception? probeFailure = null;
+        try
+        {
+            // Part 1: Pre-PrepareForExitAsync yield stays suppressed, and Cancel releases outer suppression cleanly.
+            var owner = model.GetRelationships("owner@example.com")!.Person;
+            model.RetainPersonTextDraft(owner, PersonTextField.PreferredName, "Unsubmitted draft holding exit");
+            clock.Advance(TimeSpan.FromSeconds(20));
+            RequireNoNativeCloseWindow(window);
+            window.Close();
+            if (closed || ((FrameworkElement)window.FindName("ExitDecision")).Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Closing with an unsubmitted draft must keep the window open with ExitDecision visible.");
+            clock.Advance(TimeSpan.FromSeconds(40));
+            if (model.IsSynchronizing || Volatile.Read(ref syncCalls) != 0)
+                throw new InvalidOperationException("A 60 s periodic tick fired during the pre-PrepareForExitAsync yield gap.");
+            clock.Advance(TimeSpan.FromSeconds(15));
+            ((Button)window.FindName("CancelExitButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => ((FrameworkElement)window.FindName("ExitDecision")).Visibility == Visibility.Collapsed);
+            PumpDispatcherIdle(window.Dispatcher);
+            model.DiscardPersonTextDraft(owner, PersonTextField.PreferredName);
+            if (!model.EditPreferredName("owner@example.com", "Published after compiled cancel"))
+                throw new InvalidOperationException("Could not edit PreferredName after canceling exit: " + model.Status);
+            var latest = model.Synchronization.LocalRevision;
+            clock.Advance(TimeSpan.FromSeconds(44));
+            if (model.IsSynchronizing || Volatile.Read(ref syncCalls) != 0 || !model.Synchronization.HasUnpublishedChanges)
+                throw new InvalidOperationException("Canceling exit shifted the 60 s periodic synchronization cadence.");
+            clock.Advance(TimeSpan.FromSeconds(1));
+            PumpUntil(() => !model.IsSynchronizing && !model.Synchronization.HasUnpublishedChanges);
+            if (Volatile.Read(ref syncCalls) != 1 || model.Synchronization.PublishedRevision != latest || model.Synchronization.Error is not null)
+                throw new InvalidOperationException("Canceling exit did not restore periodic synchronization on its 60 s cadence.");
+
+            // Part 2: Both pre- and post-PrepareForExitAsync yield/close gaps stay suppressed through Close().
+            var probeArmed = 1;
+            boundary.AfterExitVerification = () =>
+            {
+                if (Interlocked.Exchange(ref probeArmed, 0) != 1) return;
+                window.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+                {
+                    // Allow PrepareForExitAsync to finish on the ThreadPool and post ContinueExitAsync at Normal,
+                    // while preventing Background (Close) from running until the nested Input probe executes.
+                    Thread.Sleep(50);
+                    window.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+                    {
+                        try
+                        {
+                            if (closed)
+                                throw new InvalidOperationException("Window closed before the post-PrepareForExitAsync yield probe ran.");
+                            clock.Advance(TimeSpan.FromSeconds(60));
+                            if (model.IsSynchronizing || Volatile.Read(ref syncCalls) != 1)
+                                throw new InvalidOperationException("A 60 s periodic tick fired during the post-PrepareForExitAsync yield/close gap.");
+                            gapProbed = true;
+                        }
+                        catch (Exception error) { probeFailure = error; }
+                    });
+                });
+            };
+            RequireNoNativeCloseWindow(window);
+            window.Close();
+            clock.Advance(TimeSpan.FromSeconds(60));
+            if (model.IsSynchronizing || Volatile.Read(ref syncCalls) != 1)
+                throw new InvalidOperationException("A 60 s periodic tick fired before PrepareForExitAsync started on an already-published head.");
+            PumpUntil(() => closed || probeFailure is not null);
+            if (probeFailure is not null) ExceptionDispatchInfo.Capture(probeFailure).Throw();
+            if (!closed || !gapProbed || Volatile.Read(ref syncCalls) != 1 || model.Synchronization.Error is not null)
+                throw new InvalidOperationException("Normal close did not keep periodic synchronization suppressed through the post-PrepareForExitAsync yield/close gap.");
+            RequireNoNativeCloseWindow(window);
+            Console.WriteLine("PASS: compiled MainWindow suppresses periodic synchronization across the entire exit intent including pre- and post-PrepareForExitAsync yields, and restores its 60 s cadence on cancel.");
+        }
+        finally
+        {
+            boundary.AfterExitVerification = null;
+            if (!closed)
+            {
+                ((Button)window.FindName("CancelExitButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => !model.IsSynchronizing);
+                model.Dispose();
+            }
+        }
+    }
+
+    private static void PumpDispatcherIdle(Dispatcher dispatcher)
+    {
+        var frame = new DispatcherFrame();
+        dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
     }
 
     private static IApplicationWorkflow SeedClosePublicationWorkspace(string path, string folder,
