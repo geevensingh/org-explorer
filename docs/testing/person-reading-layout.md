@@ -223,6 +223,15 @@ The actual tree selection, routed actions, recycled expansion and protected
 profile/note writing assertions remain intact.
 
 The hosted responsive-workspace fixture carries the same deep/long-name risk.
+Its root ordering places the browse rows before the deep subtree and Morgan
+after it, keeping both the long deep header and the next browsing setup's
+Manager available after the existing end-scroll. The original ordering recycled
+Morgan out of the viewport and failed the subsequent actual-control lookup.
+An invisible compiled replay reproduces that missing-control failure and checks
+the full growth/manual/end-scroll sequence, both visible headers, retained owner
+and compact already-expanded Manager without corrective reveal input.
+The constrained-row fixture ordering is explicit; cold selection/search replays
+retain their original ordering and independent exact-row restoration contract.
 Before its unchanged browsing baselines, it expands the deep subtree once in
 wide mode and observes the retained expansion in compact mode. It requires
 bounded accessible header/disclosure geometry, no horizontal Scroll provider,

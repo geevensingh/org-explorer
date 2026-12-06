@@ -6,6 +6,8 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Input;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Media;
 using System.Globalization;
 using System.Windows.Threading;
@@ -16,6 +18,127 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static partial class Program
 {
+    private static void VerifyBrowsingManagerAfterConstrainedRows(Type type, string settings, Func<Window, string?> chooseFolder)
+    {
+        var folder = Path.Combine(settings, "browsing-manager-after-constrained-rows");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+            if (!seed.OpenWorkspace(folder) || !seed.ApplyImport(seed.PreviewImport(
+                """{"schemaVersion":1,"batchId":"22300000-0000-4000-8000-000000000002","observedAt":"2026-12-05T00:00:00Z","people":[""" +
+                SearchBrowsingPeople(responsive: true, constrainedRows: true) + "]}").Id))
+                throw new InvalidOperationException("Hosted browsing replay fixture failed: " + seed.Status);
+        if (!new WorkspaceSettings(Path.Combine(settings, "workspace-settings.json")).SetPaneProportions(folder, new(27, 35)))
+            throw new InvalidOperationException("Hosted browsing replay preference fixture failed.");
+        var clock = new SnapshotClock();
+        var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), chooseFolder, (Action<string>)(_ => { }),
+                TimeProvider.System, TimeProvider.System, TimeProvider.System, clock], null)!;
+        try
+        {
+            ChooseCompiledWorkspace(window, folder);
+            if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility == Visibility.Visible)
+                ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var root = (FrameworkElement)window.Content;
+            var tree = (TreeView)window.FindName("PeopleList");
+            var host = (Grid)window.FindName("ExplorerPanel");
+            var divider = (GridSplitter)window.FindName("PeopleDivider");
+            var model = (WorkspaceViewModel)tree.DataContext;
+            var manager = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "morgan@example.com");
+            void Settle(double width = 1920, double height = 1040)
+            {
+                root.Measure(new Size(width, height));
+                root.Arrange(new Rect(0, 0, width, height));
+                root.UpdateLayout();
+                var done = false;
+                window.Dispatcher.BeginInvoke(() => done = true, DispatcherPriority.ApplicationIdle);
+                PumpUntil(() => done);
+                root.UpdateLayout();
+            }
+            void DragPercent(double percent)
+            {
+                var delta = (host.ActualWidth - 8) * percent / 100 - host.ColumnDefinitions[0].ActualWidth;
+                divider.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+                divider.RaiseEvent(new DragDeltaEventArgs(delta, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+                Settle();
+                divider.RaiseEvent(new DragCompletedEventArgs(delta, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+                Settle();
+            }
+            Settle();
+            tree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(null!,
+                manager.Reports.Single(node => node.Person.Email == "avery@example.com"), TreeView.SelectedItemChangedEvent));
+            Settle();
+            Settle();
+            if (tree.ItemContainerGenerator.ContainerFromItem(manager) is TreeViewItem initialManager)
+                initialManager.IsExpanded = false;
+            Settle();
+            var scroll = VisualDescendants(tree).OfType<ScrollViewer>().First();
+            if (tree.ItemContainerGenerator.ContainerFromItem(manager) is not TreeViewItem)
+                throw new InvalidOperationException("The initial captured-stage replay must expose Morgan before deep scrolling.");
+            var depth = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "depth00@example.com");
+            scroll.ScrollToBottom();
+            Settle();
+            var branch = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(depth);
+            DragPercent(45);
+            clock.Advance(TimeSpan.FromSeconds(2.1));
+            Settle();
+            var expandCommand = (RoutedUICommand)type.GetProperty("ExpandSubtreeCommand")!.GetValue(null)!;
+            expandCommand.Execute(depth.Person.Email, branch);
+            PumpUntil(() => model.PeopleTreeExpansion is not { IsRunning: true });
+            Settle();
+            clock.Advance(TimeSpan.FromMilliseconds(150));
+            Settle();
+            if (Math.Abs(host.ColumnDefinitions[0].ActualWidth - (host.ActualWidth - 8) / 2) > 1)
+                throw new InvalidOperationException("The original captured replay must exercise actual bounded automatic growth.");
+            DragPercent(45);
+            divider.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Left)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Settle();
+            clock.Advance(TimeSpan.FromSeconds(2.1));
+            Settle();
+            DragPercent(27);
+            scroll.ScrollToBottom();
+            Settle();
+            var treePeer = UIElementAutomationPeer.CreatePeerForElement(tree);
+            TreeItemRealization.ReportingTarget(AutomationPeerDescendants(treePeer), "morgan@example.com",
+                peer => peer.GetAutomationId(), peer => peer.GetAutomationControlType() == AutomationControlType.TreeItem);
+            TreeViewItem VisibleRow(string email)
+            {
+                var row = VisualDescendants(tree).OfType<TreeViewItem>().Single(item =>
+                    item.DataContext is ReportingNode node && node.Person.Email == email);
+                var header = (FrameworkElement)row.Template.FindName("PART_Header", row);
+                var viewport = (FrameworkElement)scroll.Template.FindName("PART_ScrollContentPresenter", scroll);
+                var bounds = header.TransformToAncestor(viewport).TransformBounds(new Rect(header.RenderSize));
+                if (!new Rect(viewport.RenderSize).Contains(bounds))
+                    throw new InvalidOperationException("The captured-stage fixture requires a genuinely visible header: " + email);
+                return row;
+            }
+            VisibleRow("depth22@example.com");
+            var managerRow = VisibleRow("morgan@example.com");
+            var expansion = (IExpandCollapseProvider)UIElementAutomationPeer.CreatePeerForElement(managerRow)
+                .GetPattern(PatternInterface.ExpandCollapse);
+            TreeItemRealization.AwaitExpanded(true,
+                () => expansion.ExpandCollapseState == System.Windows.Automation.ExpandCollapseState.Expanded,
+                expansion.Expand, PumpUntil);
+            Settle();
+            Settle(700, 900);
+            scroll.ScrollToBottom();
+            Settle(700, 900);
+            VisibleRow("depth22@example.com");
+            managerRow = VisibleRow("morgan@example.com");
+            var compactExpansion = (IExpandCollapseProvider)UIElementAutomationPeer.CreatePeerForElement(managerRow)
+                .GetPattern(PatternInterface.ExpandCollapse);
+            TreeItemRealization.AwaitExpanded(false,
+                () => compactExpansion.ExpandCollapseState == System.Windows.Automation.ExpandCollapseState.Expanded,
+                () => throw new InvalidOperationException("Compact browsing must never re-expand Morgan."), PumpUntil);
+            if (model.PeopleNavigation.SelectedEmail != "avery@example.com" ||
+                !model.PeopleNavigation.ExpandedPeople.Contains("depth21@example.com"))
+                throw new InvalidOperationException("The captured replay must preserve its actual owner and deep expansion.");
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Captured browsing replay must remain invisible.");
+            Console.WriteLine("PASS: captured responsive growth/manual/end-scroll sequence retains discoverable, visible deep/Morgan headers and already-expanded Morgan at compact width without corrective reveal input.");
+        }
+        finally { ClosePublishedCompiledWindow(window); }
+    }
+
     private static void VerifyAdaptiveTreeGrowth(Type type, string settings, Func<Window, string?> chooseFolder)
     {
         var folder = Path.Combine(settings, "adaptive-tree-growth");

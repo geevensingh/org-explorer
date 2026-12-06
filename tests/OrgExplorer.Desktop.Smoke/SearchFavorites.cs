@@ -22,7 +22,7 @@ internal static partial class Program
         Directory.CreateDirectory(workspace);
         var import = Path.Combine(root, "search-import.json");
         if (responsive) CreatePhotoFixture(Path.Combine(root, "avery.png"));
-        File.WriteAllText(import, SearchImport(SearchBrowsingPeople(responsive, photo: responsive), 1));
+        File.WriteAllText(import, SearchImport(SearchBrowsingPeople(responsive, photo: responsive, constrainedRows: responsive), 1));
         try
         {
             process = Launch(executable);
@@ -286,7 +286,7 @@ internal static partial class Program
                 {"email":"refresh{{index:00}}@example.com","displayName":"B offscreen context {{index:00}}","managerEmail":null}
                 """));
 
-    private static string SearchBrowsingPeople(bool responsive, bool photo = false) => $$"""
+    private static string SearchBrowsingPeople(bool responsive, bool photo = false, bool constrainedRows = false) => $$"""
             {"email":"avery@example.com","displayName":"Avery Directory","preferredName":"Ave Preferred","alias":"avhandle",
              "jobTitle":"Scientist","department":"Research","officeBuilding":"Juniper","officeNumber":"007B",
              "officeState":"Ontario","officeCountry":"Canada","linkedInProfileUrl":"https://www.linkedin.com/in/fictitious-avery",
@@ -306,10 +306,10 @@ internal static partial class Program
                 displayName = $"ZZZ Nested Directory {depth:00}",
                 preferredName = depth >= 22
                     ? "ZZZ Nested Preferred with a deliberately long complete name that must remain discoverable at every reporting depth"
-                    : $"ZZZ Nested Person {depth:00}",
+                    : constrainedRows && depth == 0 ? "M Nested Person 00" : $"ZZZ Nested Person {depth:00}",
                 managerEmail = depth == 0 ? null : $"depth{depth - 1:00}@example.com"
             }))) : "") + "," + string.Join(",", Enumerable.Range(1, 40).Select(i => $$"""
-                {"email":"browse{{i:00}}@example.com","displayName":"Z Browse {{i:00}}","managerEmail":null}
+                {"email":"browse{{i:00}}@example.com","displayName":"{{(constrainedRows ? "B" : "Z")}} Browse {{i:00}}","managerEmail":null}
                 """));
 
     private static string SearchBrowsingParagraphs() => string.Join("\n\n", Enumerable.Range(1, 32).Select(i =>
