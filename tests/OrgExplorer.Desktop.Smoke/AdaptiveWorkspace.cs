@@ -193,24 +193,26 @@ internal static partial class Program
         }
         void AssertPeoplePaneHeaderless(string mode)
         {
-            var peopleNav = Find(window, "PeopleNavigation");
-            if (peopleNav.Current.Name != "People")
-                throw new InvalidOperationException($"PeopleNavigation lost its accessible 'People' landmark name ({mode}): '{peopleNav.Current.Name}'.");
+            var pane = ControlObservation.Capture(window, "PeopleNavigation", "ClosePeople");
+            var peopleNav = pane["PeopleNavigation"];
+            if (peopleNav.Cached.Name != "People")
+                throw new InvalidOperationException($"PeopleNavigation lost its accessible 'People' landmark name ({mode}): '{peopleNav.Cached.Name}'.");
+            if (pane.Contains("ClosePeople"))
+                throw new InvalidOperationException($"PeopleNavigation must omit ClosePeople ({mode}).");
             if (peopleNav.FindFirst(TreeScope.Children, new AndCondition(
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text),
                 new PropertyCondition(AutomationElement.NameProperty, "People"))) is not null)
                 throw new InvalidOperationException($"PeopleNavigation still renders a visible 'People' heading ({mode}).");
-            if (window.FindFirst(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.AutomationIdProperty, "ClosePeople")) is not null)
-                throw new InvalidOperationException($"PeopleNavigation must omit ClosePeople ({mode}).");
         }
         void AtSize(bool wide, string stateName)
         {
             Await(() => Visible("OpenPeople") != wide);
-            if (window.FindFirst(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.AutomationIdProperty, "WorkspaceName")) is not null)
+            string[] toolbarIds = wide
+                ? ["WorkspaceName", "SearchQuery", "WorkspaceSaveStatus", "OpenSettings", "AdaptiveWorkspace"]
+                : ["WorkspaceName", "SearchQuery", "WorkspaceSaveStatus", "OpenSettings", "AdaptiveWorkspace", "OpenPeople"];
+            var toolbar = ControlObservation.Capture(window, toolbarIds);
+            if (toolbar.Contains("WorkspaceName"))
                 throw new InvalidOperationException($"Everyday toolbar must omit WorkspaceName ({stateName}).");
-            var toolbar = ControlObservation.Capture(window, "SearchQuery", "WorkspaceSaveStatus", "OpenSettings", "AdaptiveWorkspace");
             var saveBounds = toolbar.Bounds("WorkspaceSaveStatus");
             var searchBounds = toolbar.Bounds("SearchQuery");
             var settingsBounds = toolbar.Bounds("OpenSettings");
@@ -218,8 +220,12 @@ internal static partial class Program
                 throw new InvalidOperationException($"WorkspaceSaveStatus must sit immediately left of Settings ({stateName}): search={searchBounds}, icon={saveBounds}, settings={settingsBounds}.");
             if (wide && Math.Abs(searchBounds.Left - toolbar.Bounds("AdaptiveWorkspace").Left) > 2 * scale)
                 throw new InvalidOperationException($"Wide SearchQuery must start flush left ({stateName}): search={searchBounds}, host={toolbar.Bounds("AdaptiveWorkspace")}.");
-            if (!wide && searchBounds.Left < Bounds("OpenPeople").Right - scale)
-                throw new InvalidOperationException($"Compact SearchQuery must sit to the right of OpenPeople ({stateName}): openPeople={Bounds("OpenPeople")}, search={searchBounds}.");
+            if (!wide)
+            {
+                var openPeopleBounds = toolbar.Bounds("OpenPeople");
+                if (searchBounds.Left < openPeopleBounds.Right - scale)
+                    throw new InvalidOperationException($"Compact SearchQuery must sit to the right of OpenPeople ({stateName}): openPeople={openPeopleBounds}, search={searchBounds}.");
+            }
             PhotoAndInitials();
             var scroll = (ScrollPattern)Find(window, "ProfileScroll").GetCurrentPattern(ScrollPattern.Pattern);
             if (scroll.Current.HorizontallyScrollable)
@@ -281,10 +287,13 @@ internal static partial class Program
                 Click(window, "OpenPeople");
                 Await(() => Visible("People"));
                 AssertPeoplePaneHeaderless(stateName);
-                var after = Bounds("ProfileScroll");
-                if (before != after || Bounds("PeopleNavigation").Width / scale > 361)
+                var overlay = ControlObservation.Capture(window, "ProfileScroll", "PeopleNavigation", "OpenPeople");
+                var after = overlay.Bounds("ProfileScroll");
+                var peopleNavBounds = overlay.Bounds("PeopleNavigation");
+                var openPeopleBounds = overlay.Bounds("OpenPeople");
+                if (before != after || peopleNavBounds.Width / scale > 361)
                     throw new InvalidOperationException($"People overlay moved or narrowed the Person workspace: {before} -> {after}.");
-                if (Bounds("PeopleNavigation").Left > Bounds("OpenPeople").Left + 2 * scale)
+                if (peopleNavBounds.Left > openPeopleBounds.Left + 2 * scale)
                     throw new InvalidOperationException("The compact People trigger and overlay do not share the left edge.");
                 var hasFavorites = Find(window, "Favorites").FindFirst(TreeScope.Children,
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)) is not null;
@@ -292,7 +301,7 @@ internal static partial class Program
                 Await(() => IsFocusWithin(expectedFocusId));
                 if (originalContrast is { } baselineContrast)
                 {
-                    if (sample.Left <= Bounds("PeopleNavigation").Right)
+                    if (sample.Left <= peopleNavBounds.Right)
                         throw new InvalidOperationException("The backdrop pixel check overlaps the People panel.");
                     if (!SetCursorPos((int)(sample.Left + sample.Width / 2), (int)(sample.Top + sample.Height / 2)))
                         throw new InvalidOperationException("The hosted desktop could not hover the People backdrop.");
@@ -303,20 +312,25 @@ internal static partial class Program
                 CaptureVisualEvidence(window, stateName + "-left-overlay");
                 if (stateName == "reading-minimum-700-500")
                 {
-                    Click(window, "OpenPeople");
-                    Await(() => !Visible("People") && Find(window, "OpenPeople").Current.HasKeyboardFocus);
+                    DismissCompactPeopleOverlay(window, requireOpenPeopleFocus: true);
                     Click(window, "OpenPeople");
                     Await(() => Visible("People") && IsFocusWithin(expectedFocusId));
+                    var reopenedNav = Bounds("PeopleNavigation");
+                    var windowBounds = window.Current.BoundingRectangle;
+                    if (sample.IsEmpty || sample.Width <= 0 || sample.Height <= 0 ||
+                        sample.Left <= reopenedNav.Right || !windowBounds.Contains(sample))
+                        throw new InvalidOperationException(
+                            $"Backdrop click target must be non-empty, to the right of PeopleNavigation, and inside the window ({stateName}): sample={sample}, peopleNav={reopenedNav}, window={windowBounds}.");
                     if (!SetCursorPos((int)(sample.Left + sample.Width / 2), (int)(sample.Top + sample.Height / 2)))
                         throw new InvalidOperationException("The hosted desktop could not click the People backdrop.");
                     mouse_event(2, 0, 0, 0, 0);
                     mouse_event(4, 0, 0, 0, 0);
-                    Await(() => !Visible("People") && Find(window, "OpenPeople").Current.HasKeyboardFocus);
+                    AwaitCompactPeopleOverlayDismissed(window, requireOpenPeopleFocus: true);
                     Click(window, "OpenPeople");
                     Await(() => Visible("People") && IsFocusWithin(expectedFocusId));
                 }
                 PressCopyKey(0x1B);
-                Await(() => !Visible("People") && Find(window, "OpenPeople").Current.HasKeyboardFocus);
+                AwaitCompactPeopleOverlayDismissed(window, requireOpenPeopleFocus: true);
             }
             if (!Visible("SearchQuery") || !Visible("OpenSettings"))
                 throw new InvalidOperationException("Adaptive navigation concealed search or Settings.");
@@ -1090,10 +1104,7 @@ internal static partial class Program
             !Visible(restored, "PeopleNavigation"))
             throw new InvalidOperationException($"Archived-list fixture restoration changed the profile/writing or closed People at {state}.");
         if (compact && !panelWasOpen)
-        {
-            Click(window, "OpenPeople");
-            Await(() => !IsVisible(window, "PeopleNavigation"));
-        }
+            DismissCompactPeopleOverlay(window);
     }
 
     private static void AssertResponsiveProfileForm(AutomationElement window)
@@ -1434,8 +1445,7 @@ internal static partial class Program
         Click(window, "ClearSearch");
         Await(() => IsVisible(window, "People") && Value(window, "SearchQuery") == "");
         AssertRestored("query-cleared");
-        Click(window, "OpenPeople");
-        Await(() => !IsVisible(window, "PeopleNavigation") && Find(window, "OpenPeople").Current.HasKeyboardFocus);
+        DismissCompactPeopleOverlay(window, requireOpenPeopleFocus: true);
         AssertRestored("overlay-dismissed");
         var state = (WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern);
         state.SetWindowVisualState(WindowVisualState.Maximized);

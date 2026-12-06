@@ -72,16 +72,12 @@ internal static partial class Program
                     $"Focused: id='{focused.AutomationId}', name='{focused.Name}', type={focused.ControlType.ProgrammaticName}.", error);
             }
             CaptureVisualEvidence(window, "settings-grouped-first-run");
-            var orientation = (Find(window, "WorkspaceChrome").Current.HelpText,
-                Find(window, "WorkspaceChrome").Current.ItemStatus,
-                Find(window, "WorkspacePath").Current.Name);
+            var orientation = (WorkspacePath(window), Freshness(window), Find(window, "WorkspacePath").Current.Name);
             var preferencePath = Path.Combine(root, "app-settings", "workspace-settings.json");
             var preference = File.Exists(preferencePath) ? File.ReadAllBytes(preferencePath) : null;
             PickWorkspaceFolder(window, null, observePicker: () => CaptureVisualEvidence(window, "settings-native-picker-cancel"));
             Await(() => Find(window, "OpenWorkspace").Current.HasKeyboardFocus);
-            if (orientation != (Find(window, "WorkspaceChrome").Current.HelpText,
-                    Find(window, "WorkspaceChrome").Current.ItemStatus,
-                    Find(window, "WorkspacePath").Current.Name) ||
+            if (orientation != (WorkspacePath(window), Freshness(window), Find(window, "WorkspacePath").Current.Name) ||
                 File.Exists(preferencePath) != (preference is not null) ||
                 preference is not null && !File.ReadAllBytes(preferencePath).SequenceEqual(preference) ||
                 Directory.GetFileSystemEntries(workspace).Length != 0)
@@ -1424,13 +1420,18 @@ internal static partial class Program
 
     private static void AssertEverydayChrome(AutomationElement window)
     {
-        Await(() => !Find(window, "SearchQuery").Current.IsOffscreen && !Find(window, "OpenSettings").Current.IsOffscreen &&
-            !Find(window, "WorkspaceSaveStatus").Current.IsOffscreen &&
-            Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Saved");
-        if (window.FindFirst(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.AutomationIdProperty, "WorkspaceName")) is not null)
+        Await(() =>
+        {
+            var readiness = new CacheRequest { TreeScope = TreeScope.Element };
+            readiness.Add(AutomationElement.ItemStatusProperty);
+            var ready = ControlObservation.Capture(window, readiness, "SearchQuery", "OpenSettings", "WorkspaceSaveStatus");
+            return ready.IsVisible("SearchQuery") && ready.IsVisible("OpenSettings") &&
+                ready.IsVisible("WorkspaceSaveStatus") && ready["WorkspaceSaveStatus"].Cached.ItemStatus == "Saved";
+        });
+        var toolbar = ControlObservation.Capture(window, "WorkspaceName", "SearchQuery", "WorkspaceSaveStatus", "OpenSettings",
+            "WorkspacePath", "OpenWorkspace", "ChooseWorkspace", "OpenImport");
+        if (toolbar.Contains("WorkspaceName"))
             throw new InvalidOperationException("Everyday chrome must not display a Workspace folder-name label.");
-        var toolbar = ControlObservation.Capture(window, "SearchQuery", "WorkspaceSaveStatus", "OpenSettings");
         var icon = toolbar["WorkspaceSaveStatus"].Cached;
         var scale = DpiScale(window);
         if (icon.IsKeyboardFocusable || string.IsNullOrWhiteSpace(icon.Name) ||
@@ -1441,12 +1442,8 @@ internal static partial class Program
                 $"name='{icon.Name}', focusable={icon.IsKeyboardFocusable}, icon={icon.BoundingRectangle}, " +
                 $"search={toolbar.Bounds("SearchQuery")}, settings={toolbar.Bounds("OpenSettings")}.");
         foreach (var id in new[] { "WorkspacePath", "OpenWorkspace", "ChooseWorkspace", "OpenImport" })
-        {
-            var control = window.FindFirst(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.AutomationIdProperty, id));
-            if (control is not null && !control.Current.IsOffscreen)
+            if (toolbar.IsVisible(id))
                 throw new InvalidOperationException($"Infrequent management still occupies everyday chrome: {id}.");
-        }
     }
 
     private static void AssertCompactProfile(AutomationElement window)

@@ -682,6 +682,22 @@ internal static partial class Program
     private static string NoteFeedback(AutomationElement window, string scope) =>
         Find(window, scope + "NotesSurface").Current.ItemStatus;
     private static string Freshness(AutomationElement window) => Find(window, "WorkspaceChrome").Current.ItemStatus;
+    private static string WorkspacePath(AutomationElement window) => Find(window, "WorkspaceChrome").Current.HelpText;
+
+    private static void AwaitCompactPeopleOverlayDismissed(AutomationElement window, bool requireOpenPeopleFocus = false) =>
+        Await(() =>
+        {
+            if (!requireOpenPeopleFocus) return !IsVisible(window, "PeopleNavigation");
+            var state = ControlObservation.Capture(window, "PeopleNavigation", "OpenPeople");
+            return !state.IsVisible("PeopleNavigation") && state.Contains("OpenPeople") &&
+                state["OpenPeople"].Cached.HasKeyboardFocus;
+        });
+
+    private static void DismissCompactPeopleOverlay(AutomationElement window, bool requireOpenPeopleFocus = false)
+    {
+        Click(window, "OpenPeople");
+        AwaitCompactPeopleOverlayDismissed(window, requireOpenPeopleFocus);
+    }
 
     private static void PickWorkspaceFolder(AutomationElement window, string? folder,
         string action = "OpenWorkspace", Action? observePicker = null)

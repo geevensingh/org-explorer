@@ -272,7 +272,7 @@ internal static partial class Program
         var viewRecoveryVisible = noticeSummary is not null && !noticeSummary.Current.IsOffscreen &&
             (noticeSummary.Current.Name.Contains("remembered", StringComparison.OrdinalIgnoreCase) ||
              noticeSummary.Current.Name.Contains("no replacement was opened", StringComparison.OrdinalIgnoreCase));
-        return new(Find(window, "WorkspaceChrome").Current.HelpText, Activity(window),
+        return new(WorkspacePath(window), Activity(window),
             Freshness(window), CurrentPersonEmail(window),
             viewRecoveryVisible ? false : recovery?.Current.IsOffscreen);
     }
@@ -295,7 +295,7 @@ internal static partial class Program
     private static void AwaitUnavailableView(AutomationElement window, string workspace, string expectedEmail,
         params string[] ancestors)
     {
-        Await(() => Find(window, "WorkspaceChrome").Current.HelpText == Path.GetFullPath(workspace) &&
+        Await(() => WorkspacePath(window) == Path.GetFullPath(workspace) &&
             Activity(window) == "Ready" &&
             Freshness(window) == "Current validated local Workspace." &&
             CurrentPersonEmail(window) == expectedEmail &&
@@ -335,7 +335,7 @@ internal static partial class Program
         Await(() => IsVisible(window, "ImportPath") && IsVisible(window, "BackToPeople") && !IsVisible(window, "People"));
         var settings = new WorkspaceSettings(preferences);
         if (settings.PreferenceError is { } error) throw new InvalidOperationException(error);
-        if (settings.GetLastView(Find(window, "WorkspaceChrome").Current.HelpText) is not null)
+        if (settings.GetLastView(WorkspacePath(window)) is not null)
             throw new InvalidOperationException("Automatic Import selection published a remembered destination.");
     }
 
@@ -391,10 +391,7 @@ internal static partial class Program
                 throw new InvalidOperationException("Automatic selection did not expand its reporting ancestors.");
         }
         if (openedOverlay)
-        {
-            Click(window, "OpenPeople");
-            Await(() => !IsVisible(window, "PeopleNavigation"));
-        }
+            DismissCompactPeopleOverlay(window);
     }
 
     private static void AssertRestoredNote(AutomationElement window, string scope, string id, string title)

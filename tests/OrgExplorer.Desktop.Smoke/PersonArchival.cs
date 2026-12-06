@@ -348,10 +348,7 @@ internal static partial class Program
         finally
         {
             if (overlayClosed)
-            {
-                Click(window, "OpenPeople");
-                Await(() => !IsVisible(window, "PeopleNavigation"));
-            }
+                DismissCompactPeopleOverlay(window);
         }
     }
 }

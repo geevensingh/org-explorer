@@ -126,8 +126,10 @@ internal static partial class Program
                 BoundsOf(Control<FrameworkElement>("WorkspaceSaveStatus")),
                 BoundsOf(Control<FrameworkElement>("OpenSettingsButton")));
         }
-        void AssertIconState(string expectedState, string? expectedTooltip, string context)
+        void AssertIconState(string expectedState, string? expectedTooltip, string context, bool requireNonEmptyTooltip = false)
         {
+            if (expectedTooltip is not null && requireNonEmptyTooltip)
+                throw new ArgumentException("Specify either an exact expectedTooltip or requireNonEmptyTooltip, not both.", nameof(requireNonEmptyTooltip));
             var icon = Control<FrameworkElement>("WorkspaceSaveStatus");
             var actualState = AutomationProperties.GetItemStatus(icon);
             var accessibleName = AutomationProperties.GetName(icon);
@@ -137,26 +139,32 @@ internal static partial class Program
                 throw new InvalidOperationException($"{context}: expected icon state '{expectedState}', got '{actualState}' (name='{accessibleName}', tooltip='{tooltip}').");
             if (string.IsNullOrWhiteSpace(accessibleName))
                 throw new InvalidOperationException($"{context}: screen-reader AutomationProperties.Name must be populated in state '{expectedState}'.");
-            if (expectedState == "Warning")
+            if (requireNonEmptyTooltip)
             {
-                if (string.IsNullOrWhiteSpace(tooltip) || string.IsNullOrWhiteSpace(helpText))
-                    throw new InvalidOperationException($"{context}: Warning state must expose a concise explanatory hover ToolTip and HelpText, got tooltip='{tooltip}', helpText='{helpText}'.");
+                if (string.IsNullOrWhiteSpace(tooltip))
+                    throw new InvalidOperationException($"{context}: state '{expectedState}' must expose a concise explanatory hover ToolTip, got '{icon.ToolTip}'.");
             }
             else if (expectedTooltip is not null)
             {
                 if (!string.Equals(tooltip, expectedTooltip, StringComparison.Ordinal))
                     throw new InvalidOperationException($"{context}: expected hover ToolTip '{expectedTooltip}' for state '{expectedState}', got '{icon.ToolTip}'.");
-                if (!string.IsNullOrEmpty(helpText))
-                    throw new InvalidOperationException($"{context}: non-Warning state '{expectedState}' must keep AutomationProperties.HelpText empty, got '{helpText}'.");
             }
-            else
+            else if (icon.ToolTip is not null)
             {
-                if (icon.ToolTip is not null)
-                    throw new InvalidOperationException($"{context}: state '{expectedState}' must not show a visual hover ToolTip, got '{icon.ToolTip}'.");
-                if (!string.IsNullOrEmpty(helpText))
-                    throw new InvalidOperationException($"{context}: state '{expectedState}' must keep AutomationProperties.HelpText empty, got '{helpText}'.");
+                throw new InvalidOperationException($"{context}: state '{expectedState}' must not show a visual hover ToolTip, got '{icon.ToolTip}'.");
+            }
+            if (expectedState == "Warning")
+            {
+                if (string.IsNullOrWhiteSpace(helpText))
+                    throw new InvalidOperationException($"{context}: Warning state must expose concise explanatory AutomationProperties.HelpText, got '{helpText}'.");
+            }
+            else if (!string.IsNullOrEmpty(helpText))
+            {
+                throw new InvalidOperationException($"{context}: non-Warning state '{expectedState}' must keep AutomationProperties.HelpText empty, got '{helpText}'.");
             }
         }
+        void AssertWarningIconState(string context) =>
+            AssertIconState("Warning", expectedTooltip: null, context, requireNonEmptyTooltip: true);
         void AssertSameGeometry((Rect? OpenPeople, Rect Search, Rect Icon, Rect Settings) baseline,
             (Rect? OpenPeople, Rect Search, Rect Icon, Rect Settings) current, string context)
         {
@@ -278,7 +286,7 @@ internal static partial class Program
             // 7. Actual note save failure (blank title) -> Warning icon with explanatory hover ToolTip, invariant toolbar geometry.
             ((TextBox)personNotes.FindName("NoteTitle")).Text = "";
             PumpUntil(() => model.HasFailedLocalNoteDrafts);
-            AssertIconState("Warning", expectedTooltip: null, "note-save-failed-blank-title");
+            AssertWarningIconState("note-save-failed-blank-title");
             AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-warning");
             AssertSameGeometry(compactSaved, ToolbarGeometry(700, 500), "compact-warning");
             ((Button)personNotes.FindName("DiscardButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -300,7 +308,7 @@ internal static partial class Program
             }
             model.SyncNow();
             PumpUntil(() => model.Synchronization.Diverged);
-            AssertIconState("Warning", expectedTooltip: null, "sync-diverged");
+            AssertWarningIconState("sync-diverged");
             var review = model.GetWorkspaceVersionReview()!;
             if (!model.ChooseWorkspaceVersion(review.Id, review.Versions.First(v => v.IsLocal).Revision))
                 throw new InvalidOperationException("Failed to resolve divergence: " + model.Status);
@@ -352,6 +360,14 @@ internal static partial class Program
                 Control<Button>("DiscardProfileButton").Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException($"{stage}: RetryProfileButton and DiscardProfileButton must stay Collapsed during healthy editing.");
         }
+        void RequireSavingIcon(string stage, string expectedTooltip)
+        {
+            var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+            if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
+                !string.Equals(saveIcon.ToolTip as string, expectedTooltip, StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    $"{stage}: expected Saving spinner with tooltip '{expectedTooltip}', got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
+        }
 
         try
         {
@@ -382,10 +398,7 @@ internal static partial class Program
                 PumpUntil(() => observer.Entered.IsSet);
                 RequireNoticeCollapsed("profile-save-in-flight");
                 RequireProfileRetryCollapsed("profile-save-in-flight");
-                var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
-                if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
-                    saveIcon.ToolTip as string != "Saving locally...")
-                    throw new InvalidOperationException($"SaveProfileButton in-flight did not show Saving spinner and tooltip, got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
+                RequireSavingIcon("profile-save-in-flight", "Saving locally...");
             }
             finally { observer.ClearHold(); }
             PumpUntil(() => model.ProfileEdit is null && Control<TextBlock>("WorkflowActivity").Text == "Ready");
@@ -416,10 +429,7 @@ internal static partial class Program
                 Invoke("FavoriteButton");
                 PumpUntil(() => observer.Entered.IsSet);
                 RequireNoticeCollapsed("favorite-save-in-flight");
-                var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
-                if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
-                    saveIcon.ToolTip as string != "Saving locally...")
-                    throw new InvalidOperationException($"Favorite save in-flight did not show Saving spinner and tooltip, got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
+                RequireSavingIcon("favorite-save-in-flight", "Saving locally...");
             }
             finally { observer.ClearHold(); }
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" && model.CanSafelyClose);
@@ -432,10 +442,7 @@ internal static partial class Program
                 Invoke("RetryWorkspaceButton");
                 PumpUntil(() => observer.Entered.IsSet);
                 RequireNoticeCollapsed("workspace-validation-in-flight");
-                var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
-                if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
-                    saveIcon.ToolTip as string != "Validating local Workspace...")
-                    throw new InvalidOperationException($"Workspace validation in-flight did not show Saving spinner and tooltip, got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
+                RequireSavingIcon("workspace-validation-in-flight", "Validating local Workspace...");
             }
             finally { observer.ClearHold(); }
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready");
@@ -461,10 +468,7 @@ internal static partial class Program
                 Invoke("ApplyButton");
                 PumpUntil(() => observer.Entered.IsSet);
                 RequireNoticeCollapsed("import-apply-in-flight");
-                var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
-                if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
-                    saveIcon.ToolTip as string != "Applying reviewed Import...")
-                    throw new InvalidOperationException($"Import apply in-flight did not show Saving spinner and tooltip, got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
+                RequireSavingIcon("import-apply-in-flight", "Applying reviewed Import...");
             }
             finally { observer.ClearHold(); }
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
@@ -547,10 +551,7 @@ internal static partial class Program
             {
                 Invoke("NoticeRetryButton");
                 PumpUntil(() => observer.Entered.IsSet);
-                var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
-                if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
-                    saveIcon.ToolTip as string != "Reconciling local saves...")
-                    throw new InvalidOperationException($"Reconciling local saves in-flight did not show Saving spinner and tooltip, got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
+                RequireSavingIcon("reconciling-local-saves-in-flight", "Reconciling local saves...");
             }
             finally { observer.ClearHold(); }
             PumpUntil(() => model.CanEditLocalWorkspace);

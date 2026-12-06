@@ -62,14 +62,15 @@ public partial class MainWindow
         if (saveSpinnerWorkPending || phase == Workflow.LocalSavePhase.Pending ||
             localSave.OutstandingRequests > 0 || workflow.HasPendingLocalNoteDrafts)
         {
-            var (activityName, activityTooltip) = recoveryWorkPending
-                ? ("Workspace save status: Reconciling local saves", "Reconciling local saves...")
+            var activity = recoveryWorkPending
+                ? "Reconciling local saves"
                 : validationWorkPending
-                    ? ("Workspace save status: Validating local Workspace", "Validating local Workspace...")
+                    ? "Validating local Workspace"
                     : localImportPending
-                        ? ("Workspace save status: Applying reviewed Import", "Applying reviewed Import...")
-                        : ("Workspace save status: Saving locally", "Saving locally...");
-            WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Saving, activityName, activityTooltip);
+                        ? "Applying reviewed Import"
+                        : "Saving locally";
+            WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Saving,
+                $"Workspace save status: {activity}", $"{activity}...");
             return;
         }
 
