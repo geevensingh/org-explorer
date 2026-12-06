@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "recordType": "main-validation-queue-release",
+  "queueVersion": "main-validation-queue-v1",
+  "repository": "geevensingh/org-explorer",
+  "authority": "trusted-main-push",
+  "claimSeq": 7,
+  "entryKind": "main-push",
+  "entryId": "59616d01fa79fd71ce2cb5421b2e836366ef4ff7-47595683980-1",
+  "revision": "59616d01fa79fd71ce2cb5421b2e836366ef4ff7",
+  "validationRunId": "47596967346",
+  "validationRunAttempt": "1",
+  "disposition": "blocked",
+  "reason": "Main validation run 47596967346/1 finished (blocked).",
+  "releasedByRunId": "47596967346",
+  "releasedByRunAttempt": "1",
+  "controllerRevision": "59616d01fa79fd71ce2cb5421b2e836366ef4ff7",
+  "releasedAt": "2026-12-06T03:25:45.4178750+00:00"
+}
