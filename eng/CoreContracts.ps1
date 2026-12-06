@@ -26,7 +26,10 @@ function Get-CoreContractManifest([string]$ArtifactBuild) {
 }
 
 function Get-CoreContractConfiguration {
-    return @{ scheduling = 'bounded-process-queue-v1'; maxParallelism = [Math]::Min(4, [Environment]::ProcessorCount)
+    $processors = [Environment]::ProcessorCount
+    $parallelism = [Math]::Min(4, $processors)
+    return @{ scheduling = 'bounded-process-queue-v2'; maxParallelism = $parallelism
+        runtimeProcessorsPerCompanion = [int][Math]::Floor($processors / $parallelism)
         manifest = 'core-contracts-v1'; process = 'pwsh-no-profile'; ownership = 'windows-job-admission-v1'
         reporting = 'per-companion-github-files-v1' }
 }
@@ -100,7 +103,8 @@ namespace OrgExplorer.Ci {
 function Invoke-CoreContracts([string]$Root, [string]$Results, [string]$ArtifactBuild,
     [DateTimeOffset]$Started, [double]$CeilingSeconds, $StepResults) {
     $manifest = @(Get-CoreContractManifest $ArtifactBuild)
-    $limit = (Get-CoreContractConfiguration).maxParallelism
+    $configuration = Get-CoreContractConfiguration
+    $limit = $configuration.maxParallelism
     $active = [Collections.Generic.List[object]]::new()
     $records = @($manifest | ForEach-Object {
         @{ name = $_.name; status = 'NotStarted'; outcome = 'not_started'; seconds = 0
@@ -157,6 +161,7 @@ function Invoke-CoreContracts([string]$Root, [string]$Results, [string]$Artifact
                 $start.RedirectStandardOutput = $true
                 $start.RedirectStandardError = $true
                 $start.WorkingDirectory = $Root
+                $start.Environment['DOTNET_PROCESSOR_COUNT'] = [string]$configuration.runtimeProcessorsPerCompanion
                 foreach ($channel in @('GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
                     $path = "$($manifestIndex + 2)-$($entry.name)-$channel.log"
                     $record.reporting[$channel] = $path

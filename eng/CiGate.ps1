@@ -11,6 +11,7 @@ function Assert-CiResults {
 }
 
 . "$PSScriptRoot\DesktopResults.ps1"
+. "$PSScriptRoot\FilesystemHealth.ps1"
 
 function Invoke-CiApi([string]$Endpoint, [bool]$Paginate = $false) {
     $arguments = @('api', $Endpoint)
@@ -74,13 +75,18 @@ function Invoke-CiGate {
         }
     }
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+    $previousSnapshotVariable = Get-Variable -Name CiSourcePolicySnapshot -Scope Script -ErrorAction SilentlyContinue
+    $previousSnapshot = if ($null -ne $previousSnapshotVariable) { $previousSnapshotVariable.Value } else { $null }
     try {
         if ($Repository -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z' -or
             $Revision -cnotmatch '^[0-9a-f]{40}\z' -or $RunHeadRevision -cnotmatch '^[0-9a-f]{40}\z' -or
             $RunId -cnotmatch '^[1-9][0-9]*\z' -or $RunAttempt -cnotmatch '^[1-9][0-9]*\z') {
             throw 'CI selection requires an explicit repository, exact candidate/run head, run and positive consuming attempt.'
         }
-        $acceptanceVersion = Get-SourceCiAcceptanceVersion -Revision $Revision -SourceDirectory $SourceDirectory
+        $gitDirectory = git -C $SourceDirectory rev-parse --absolute-git-dir
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot authenticate candidate timing policy source.' }
+        $script:CiSourcePolicySnapshot = Read-CiSourcePolicySnapshot $gitDirectory $Revision
+        $acceptanceVersion = Get-SourceCiAcceptanceVersion -Revision $Revision -GitDirectory $gitDirectory
         if (!$acceptanceVersion) {
             throw 'Authenticated candidate does not contain the retry acceptance contract; retain its original workflow semantics.'
         }
@@ -88,8 +94,6 @@ function Invoke-CiGate {
         $isTwoTier = $acceptancePolicy.version -ceq 'ci-two-tier-v2'
         $record.schemaVersion = $acceptancePolicy.selectionSchemaVersion
         $record.contractVersion = $acceptancePolicy.version
-        $gitDirectory = git -C $SourceDirectory rev-parse --absolute-git-dir
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot authenticate candidate timing policy source.' }
         $desktopPolicy = Get-SourceTimingPolicyVersion $Revision -Desktop -GitDirectory $gitDirectory
         $highPolicy = Get-SourceTimingPolicyVersion $Revision -HighResolution -GitDirectory $gitDirectory
         if ($isTwoTier) {
@@ -246,6 +250,7 @@ function Invoke-CiGate {
             $row.reason = "$($row.worker) (origin $($row.originAttempt)): CI selection refused: $_ Check metadata access/source; rerun this worker and dependent CI, or rerun all jobs if producer evidence is absent."
         }
     } finally {
+        $script:CiSourcePolicySnapshot = $previousSnapshot
         $record | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'selection.json') -Encoding utf8NoBOM
         $summary = @('## Required CI evidence selection', '',
             "Repository: $Repository; candidate: $Revision; run: $RunId; consuming attempt: $RunAttempt; contract: $($record.contractVersion).",

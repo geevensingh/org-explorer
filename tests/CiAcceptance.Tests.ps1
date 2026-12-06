@@ -186,6 +186,19 @@ $twoTierRevision = $revisions.twoTier
 $unknownRevision = $revisions.unknown
 $caseNumber = 0
 $uploadOverride = @{}
+$global:CiAcceptanceSourceReadCount = 0
+$global:CiAcceptanceMeasureSourceReads = $false
+$global:CiAcceptanceGit = @(Get-Command git -CommandType Application)[0].Source
+function git {
+    $arguments = @($args)
+    $inputLines = @($input)
+    if ($global:CiAcceptanceMeasureSourceReads -and @($arguments | Where-Object { $_ -cin @('ls-tree', 'show') }).Count) {
+        $global:CiAcceptanceSourceReadCount++
+    }
+    if ($inputLines.Count) { $inputLines | & $global:CiAcceptanceGit @arguments }
+    else { & $global:CiAcceptanceGit @arguments }
+    $global:LASTEXITCODE = $LASTEXITCODE
+}
 
 function Reset-Selection([int[]]$Origins = @(1, 1, 1, 1, 1, 1), [int]$Attempt = 1, [string]$ContractVersion = 'ci-retry-v1') {
     $script:attempt = $Attempt
@@ -266,9 +279,16 @@ $downloadArtifact = {
 function Invoke-Selection([string]$RunHeadRevision = $revision) {
     $script:caseNumber++
     $script:outputDirectory = Join-Path $root "selection-$WorkerPartition-$caseNumber"
-    Invoke-CiGate -Dependencies $dependencies -Repository geevensingh/org-explorer -Revision $revision `
-        -RunId '123' -RunAttempt ([string]$script:attempt) -RunHeadRevision $RunHeadRevision -SourceDirectory $source -OutputDirectory $outputDirectory `
-        -ReadApi $readApi -DownloadArtifact $downloadArtifact
+    $global:CiAcceptanceSourceReadCount = 0
+    $global:CiAcceptanceMeasureSourceReads = $true
+    try {
+        Invoke-CiGate -Dependencies $dependencies -Repository geevensingh/org-explorer -Revision $revision `
+            -RunId '123' -RunAttempt ([string]$script:attempt) -RunHeadRevision $RunHeadRevision -SourceDirectory $source -OutputDirectory $outputDirectory `
+            -ReadApi $readApi -DownloadArtifact $downloadArtifact
+    } finally {
+        $global:CiAcceptanceMeasureSourceReads = $false
+        Assert ($global:CiAcceptanceSourceReadCount -le 2) 'A CI selection repeatedly launched Git to read its immutable source policy snapshot.'
+    }
     return Get-Content (Join-Path $outputDirectory 'selection.json') -Raw | ConvertFrom-Json -AsHashtable
 }
 function Assert-Refused([string]$Reason, [string]$Worker) {

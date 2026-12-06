@@ -1,4 +1,5 @@
-param([ValidateRange(0, 60000)][int]$HolderStartupDelayMilliseconds = 10000, [switch]$TerminalBudgetOnly)
+param([ValidateRange(0, 60000)][int]$HolderStartupDelayMilliseconds = 10000, [switch]$TerminalBudgetOnly,
+    [switch]$RuntimeBudgetOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
@@ -269,6 +270,7 @@ if ($name -ceq 'CiRunner.Tests.ps1') {
     New-Item -ItemType File -Path (Join-Path $root 'second.started') -Force | Out-Null
 }
 Write-Output "CONTROLLED-COMPANION $name"
+Write-Output "CONTROLLED-RUNTIME $name $([Environment]::ProcessorCount)"
 if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tests.ps1') {
     throw 'Controlled required assertion failed.'
 }
@@ -284,6 +286,16 @@ if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tes
     $f2 = Join-Path $fixtureRoot 'slot 2'
     Copy-Item -LiteralPath $template -Destination $f1 -Recurse
     Copy-Item -LiteralPath $template -Destination $f2 -Recurse
+
+    if ($RuntimeBudgetOnly) {
+        $success = Invoke-ControlledCore $f2 -ProcessorCount 4
+        Assert ($success.exitCode -eq 0 -and $success.execution.complete) "Four-CPU execution failed: $($success.errors)"
+        $runtimeRows = [regex]::Matches($success.output, '(?m)^CONTROLLED-RUNTIME ([^\r\n]+) ([1-9][0-9]*)\r?$')
+        Assert ($runtimeRows.Count -eq $names.Count -and
+            @($runtimeRows | Where-Object { $_.Groups[2].Value -cne '1' }).Count -eq 0) 'Four concurrent companions each inherited the full four-CPU runtime budget.'
+        Write-Host 'PASS: all 22 isolated companions share the four-CPU runtime budget without reducing queue overlap.'
+        return
+    }
 
     if ($TerminalBudgetOnly) {
         $ctx = @{ root = $root; pwshExe = $pwshExe; holderDelayMs = $HolderStartupDelayMilliseconds; names = $names; f1 = $f1; f2 = $f2 }
@@ -415,6 +427,9 @@ return 'ok'
         $execution.selectionId -ceq 'lower-tier-core-v1' -and
         $execution.ceilingSeconds -eq 420) 'Lower-tier core runner did not record its source-authenticated two-tier selection and unchanged safety budget.'
     Assert ($execution.configuration.processors -eq 4 -and $execution.configuration.coreContracts.maxParallelism -eq 4) 'The overlap fixture did not resolve its controlled four-CPU child configuration.'
+    $runtimeRows = [regex]::Matches($success.output, '(?m)^CONTROLLED-RUNTIME ([^\r\n]+) ([1-9][0-9]*)\r?$')
+    Assert ($runtimeRows.Count -eq $names.Count -and
+        @($runtimeRows | Where-Object { $_.Groups[2].Value -cne '1' }).Count -eq 0) 'Four concurrent companions each inherited the full four-CPU runtime budget.'
     Assert (($execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $names) -join "`n")) 'Required receipts lost manifest order.'
     $first = $execution.steps[2]; $second = $execution.steps[3]
     Assert ([DateTimeOffset]$second.startedAt -lt [DateTimeOffset]$first.finishedAt) 'Required companion clocks do not overlap.'

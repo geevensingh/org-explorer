@@ -102,6 +102,12 @@ a `ci-retry-v1` receipt as valid `ci-two-tier-v2` evidence.
 Core/filesystem still use successful job outcomes for correctness; their receipts
 do not add raw-result acceptance gates. Native evidence uses the existing complete
 scenario, companion-command and source-bound deadline validators.
+Each gate invocation reads a fresh, exact-commit policy snapshot with one tree
+scan and one batched blob read, reusing the existing JSON stream parser. The
+snapshot is invocation-scoped and restored on success or refusal; later calls
+reauthenticate source objects rather than inheriting a process-wide policy cache.
+Missing entries retain their original policy defaults, while unreadable objects,
+nonregular entries and mismatched blob/JSON counts fail closed.
 
 Each worker captures an origin output before setup. Core/filesystem expose
 `origin` and `receipt`; desktop exposes `people_origin`, `people_receipt`,
@@ -214,6 +220,12 @@ runs its 22 mandatory companions exactly once, including the Testing documentati
 contract, two-tier acceptance checks, and `MainValidation` / `MainValidationQueue` core
 smoke via `Performance.Tests.ps1`. The ordered manifest uses at most four separate
 no-profile PowerShell processes, capped by actual resolved CPUs on the same worker.
+`bounded-process-queue-v2` divides the resolved managed-runtime CPU budget among
+those slots via each child's `DOTNET_PROCESSOR_COUNT`; four slots on a four-CPU
+worker each receive one runtime CPU, while a one-CPU worker retains one serial
+slot. This bounds incidental nested runtime parallelism, not process affinity or
+the explicit CPU controls inside runner fixtures. The saved configuration retains
+`runtimeProcessorsPerCompanion`, and older scheduling observations remain distinct.
 Draft-discard retains its named `-Assembly` argument; the default icon check remains
 invisible/read-only.
 
@@ -231,7 +243,9 @@ a product-speed claim or a change to the six-worker/four-lane topology.
 with compiled test/TRX output, complete serial/overlap receipts, spaced paths,
 named assembly arguments, state isolation, failures and owned-descendant expiry.
 Its separate four-CPU overlap and one-CPU serial controls preserve all22
-companions. The ownership fixture finishes actual restore/build/test setup
+companions; actual child output also verifies the shared runtime CPU budget.
+`-RuntimeBudgetOnly` selects that focused non-UI runner regression.
+The ownership fixture finishes actual restore/build/test setup
 before allocating its original synthetic eight-second queue remainder under
 the same300s ceiling/20s watchdog; other controls still reject expired setup.
 The actual parent launch PID/native creation time, not a possibly unwritten
