@@ -102,6 +102,12 @@ a `ci-retry-v1` receipt as valid `ci-two-tier-v2` evidence.
 Core/filesystem still use successful job outcomes for correctness; their receipts
 do not add raw-result acceptance gates. Native evidence uses the existing complete
 scenario, companion-command and source-bound deadline validators.
+Each gate invocation reads a fresh, exact-commit policy snapshot with one tree
+scan and one batched blob read, reusing the existing JSON stream parser. The
+snapshot is invocation-scoped and restored on success or refusal; later calls
+reauthenticate source objects rather than inheriting a process-wide policy cache.
+Missing entries retain their original policy defaults, while unreadable objects,
+nonregular entries and mismatched blob/JSON counts fail closed.
 
 Each worker captures an origin output before setup. Core/filesystem expose
 `origin` and `receipt`; desktop exposes `people_origin`, `people_receipt`,

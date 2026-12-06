@@ -9,6 +9,33 @@ $HigherTierGraphTests = @(
     'OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap'
 )
 
+function Read-CiSourcePolicySnapshot([string]$GitDirectory, [string]$Revision) {
+    if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Source policy requires an exact authenticated revision.' }
+    $paths = @('eng/ci-acceptance-policy.json', 'eng/core-timing-policy.json',
+        'eng/desktop-timing-policy.json', 'eng/high-resolution-timing-policy.json')
+    $texts = @{}
+    foreach ($path in $paths) { $texts[$path] = $null }
+    $entries = @(git "--git-dir=$GitDirectory" ls-tree "${Revision}^{commit}" -- @paths 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy revision is unavailable.' }
+    $present = [Collections.Generic.List[string]]::new()
+    foreach ($entry in $entries) {
+        if ($entry -cnotmatch '^100(644|755) blob [0-9a-f]{40}\t(?<path>.+)$' -or
+            !$texts.ContainsKey($Matches.path) -or $present.Contains($Matches.path)) {
+            throw 'Invalid source policy entry.'
+        }
+        $present.Add($Matches.path)
+    }
+    if ($present.Count) {
+        $objects = @($present | ForEach-Object { "${Revision}:$_" })
+        $raw = @(git "--git-dir=$GitDirectory" --no-pager show @objects 2>$null)
+        if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy cannot be read.' }
+        $values = @(Split-HealthHistoryJson ($raw -join "`n"))
+        if ($values.Count -ne $present.Count) { throw 'Source policy blob/JSON cardinality disagrees.' }
+        for ($index = 0; $index -lt $present.Count; $index++) { $texts[$present[$index]] = $values[$index] }
+    }
+    return @{ directory = $GitDirectory; revision = $Revision; texts = $texts }
+}
+
 function Get-SourcePolicyText {
     param(
         [Parameter(Mandatory)][string]$Revision,
@@ -19,6 +46,12 @@ function Get-SourcePolicyText {
         [string]$Repository = 'geevensingh/org-explorer'
     )
     if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Source policy requires an exact authenticated revision.' }
+    $snapshotVariable = Get-Variable -Name CiSourcePolicySnapshot -Scope Script -ErrorAction SilentlyContinue
+    if (!$ReadApi -and $null -ne $snapshotVariable -and $null -ne $snapshotVariable.Value) {
+        $snapshot = $snapshotVariable.Value
+        if ($snapshot.directory -ceq $GitDirectory -and $snapshot.revision -ceq $Revision -and
+            $snapshot.texts.ContainsKey($Path)) { return $snapshot.texts[$Path] }
+    }
     $readContextVar = Get-Variable -Name HealthHistoryReadContext -Scope Script -ErrorAction SilentlyContinue
     $readContext = if ($null -ne $readContextVar) { $readContextVar.Value } else { $null }
     if ($ReadApi) {
