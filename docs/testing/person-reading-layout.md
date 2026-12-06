@@ -19,7 +19,12 @@ Browsing-restoration acceptance compares every originally visible Person's exact
 identity and viewport-relative horizontal/vertical position within one rendered
 pixel, together with the existing Favorites, expansion and guarded-destination
 checks. A larger viewport may expose additional bottom rows; it cannot move or
-replace any original row. Scroll percentages and view sizes remain diagnostics,
+replace any original row when no intentional pane-width change occurs.
+Spec #221 explicitly supersedes horizontal-scroll-dependent restoration:
+reporting browsing has no horizontal range, and deliberate divider changes use
+the sizing contract rather than requiring unchanged horizontal row positions.
+Identity, exact vertical position, expansion, selection and protected navigation
+remain required. Scroll percentages and view sizes remain diagnostics,
 not proxies for restored content: a horizontal scrollbar disappearing increases
 the vertical viewport and changes the percentage even at an unchanged offset.
 The owner approved this assertion correction after the hosted #71 captures.
@@ -121,18 +126,17 @@ bounded readiness wait before any conditional Clear or overlay-open action.
 Its runner replay covers missing-then-present query discovery after Clear,
 without repeating either action; a permanently missing query still fails.
 The later exact-row restoration assertion and its 20-second bound are unchanged.
-The invisible compiled replay additionally drives the 46-Person/long-note
+The invisible compiled replay additionally drives the 70-Person/long-note
 fixture through real tree scrolling with cold virtualization and recorded
 available viewport geometry, grouped-result highlighting/manual clear and wide/compact
-restoration, including recycled tree-item load events. Compact replay establishes
-a real 39-DIP horizontal offset, then drops the cached measurement and invalidates
-the tree's measure while browsing is hidden, retaining all People and expansion.
-This reproduces the lost horizontal range that clamps even a correctly retained
-offset. The manual-clear fixture preserves the original selected Person while
+restoration, including recycled tree-item load events. Wide and compact replay require zero
+horizontal offset and range instead of the superseded 39-DIP horizontal setup.
+Compact replay drops the container cache and invalidates measure while browsing
+is hidden, retaining all People and expansion. The manual-clear fixture preserves the original selected Person while
 expanding its Manager, verifies that People is open before recording the baseline,
 and invokes the real clear action. Every original row must return to the same horizontal and vertical
-position; offset-only restoration goes red, while reserving the captured width
-keeps that position reachable. It does not reproduce
+position at unchanged pane width; offset-only restoration goes red. Reporting
+rows no longer reserve a remembered horizontal extent. It does not reproduce
 native focus or establish that a hosted UIA timeout is fixed. Hosted browsing
 failures retain the exact-row/visibility assertion and capture the
 before/failure pixels, viewport percentages, bounds and focus without corrective
@@ -188,6 +192,23 @@ transaction.
 
 The larger healthy reading viewport also keeps the Person scroll gutter reserved:
 switching to shorter content must not shift labelled fact slots by 17 DIP.
+The reporting-tree compiled check also uses full long Preferred/Directory names
+at constrained wide and compact widths, checking the actual trimmed header
+bounds, complete hover content and accessible email/name identity. A 24-Person
+reporting chain exercises its depth-22 disclosure and name after one end-scroll
+request per size. Indentation compresses before consuming the remaining name
+and disclosure area; ordinary shallow indentation remains bounded by 18 DIP.
+The actual tree selection, routed actions, recycled expansion and protected
+profile/note writing assertions remain intact.
+
+The hosted responsive-workspace fixture carries the same deep/long-name risk.
+Before its unchanged browsing baselines, it expands the deep subtree once in
+wide mode and observes the retained expansion in compact mode. It requires
+bounded accessible header/disclosure geometry, no horizontal Scroll provider,
+full hover identity and before/hover captures. Native ellipsis pixels, pointer
+hover, physical gestures and accessibility remain hosted evidence; compiled
+property/layout observations cannot establish rendered acceptance.
+
 Cold invisible browsing logs retain each requested scroll and its actual
 extent/viewport. Exact-row/both-axis assertions and deadlines remain unchanged;
 there is no corrective action after restoration.

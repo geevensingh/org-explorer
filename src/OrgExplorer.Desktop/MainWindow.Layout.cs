@@ -241,8 +241,7 @@ public partial class MainWindow
     private void RememberPeopleBrowsing()
     {
         var scroll = FindScrollViewer(PeopleList);
-        workflow.RememberPeopleBrowsing(expandedPeople, scroll?.VerticalOffset ?? 0, scroll?.HorizontalOffset ?? 0,
-            scroll?.ExtentWidth ?? 0);
+        workflow.RememberPeopleBrowsing(expandedPeople, scroll?.VerticalOffset ?? 0);
     }
 
     private void RestorePeopleBrowsing()
@@ -257,7 +256,6 @@ public partial class MainWindow
         {
             if (request == peopleBrowseRequest && workflow.PeopleNavigation.IsBrowsing && FindScrollViewer(PeopleList) is { } scroll)
             {
-                scroll.ScrollToHorizontalOffset(workflow.PeopleNavigation.BrowseHorizontalOffset);
                 scroll.ScrollToVerticalOffset(workflow.PeopleNavigation.BrowseOffset);
             }
         }, DispatcherPriority.Loaded);

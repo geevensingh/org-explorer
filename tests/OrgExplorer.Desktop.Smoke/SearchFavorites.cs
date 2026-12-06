@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows.Automation;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
@@ -299,7 +300,13 @@ internal static partial class Program
               "managerEmail":null}
             ,{"email":"menu-outside@example.com","displayName":"Outside nested","managerEmail":"alex@example.com"}
             ,{"email":"menu-outside-leaf@example.com","displayName":"Outside leaf","managerEmail":"menu-outside@example.com"}
-            """ : "") + "," + string.Join(",", Enumerable.Range(1, 40).Select(i => $$"""
+            """ + "," + string.Join(",", Enumerable.Range(0, 24).Select(depth => JsonSerializer.Serialize(new
+            {
+                email = $"depth{depth:00}@example.com",
+                displayName = $"ZZZ Nested Directory {depth:00}",
+                preferredName = "ZZZ Nested Preferred with a deliberately long complete name that must remain discoverable at every reporting depth",
+                managerEmail = depth == 0 ? null : $"depth{depth - 1:00}@example.com"
+            }))) : "") + "," + string.Join(",", Enumerable.Range(1, 40).Select(i => $$"""
                 {"email":"browse{{i:00}}@example.com","displayName":"Z Browse {{i:00}}","managerEmail":null}
                 """));
 

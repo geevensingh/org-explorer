@@ -224,6 +224,8 @@ internal static partial class Program
                 if (!Visible("People") || Bounds("PeopleNavigation").Width / scale < 239 ||
                     Math.Abs((Bounds("ProfileScroll").Left - Bounds("PeopleNavigation").Right) / scale - 20) > 1)
                     throw new InvalidOperationException($"Wide adaptive bounds are unusable: identity={identity}, profile={profile}, notes={notes}.");
+                if (((ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern)).Current.HorizontallyScrollable)
+                    throw new InvalidOperationException($"Reporting People has a horizontal range at {stateName}.");
             }
             else
             {
@@ -240,6 +242,8 @@ internal static partial class Program
                 }
                 Click(window, "OpenPeople");
                 Await(() => Visible("People"));
+                if (((ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern)).Current.HorizontallyScrollable)
+                    throw new InvalidOperationException($"Compact reporting People has a horizontal range at {stateName}.");
                 var after = Bounds("ProfileScroll");
                 if (before != after || Bounds("PeopleNavigation").Width / scale > 361)
                     throw new InvalidOperationException($"People overlay moved or narrowed the Person workspace: {before} -> {after}.");
@@ -478,6 +482,7 @@ internal static partial class Program
         {
             if (compact) ResizeWindow(window, 700, 900);
             EnsurePeopleBrowsing(window);
+            AssertConstrainedReportingNames(window, compact);
             var manager = Find(Find(window, "People"), "morgan@example.com");
             var branch = (ExpandCollapsePattern)manager.GetCurrentPattern(ExpandCollapsePattern.Pattern);
             TreeItemRealization.AwaitExpanded(initializeBranch: !compact,
@@ -519,6 +524,8 @@ internal static partial class Program
                 throw new InvalidOperationException("Highlighting grouped results changed the open Person.");
             Click(window, "ClearSearch");
             EnsurePeopleBrowsing(window);
+            if (((ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern)).Current.HorizontallyScrollable)
+                throw new InvalidOperationException("Search/clear restored a horizontal reporting-tree range.");
             var observedOffset = double.NaN;
             var favoritesVisible = false;
             TreeItemRealization.BrowsingPosition? observedPosition = null;
@@ -561,6 +568,59 @@ internal static partial class Program
         }
         ((WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Maximized);
         Await(() => !IsVisible(window, "OpenPeople"));
+    }
+
+    private static void AssertConstrainedReportingNames(AutomationElement window, bool compact)
+    {
+        var owner = CurrentPersonEmail(window);
+        var tree = Find(window, "People");
+        var scroll = (ScrollPattern)tree.GetCurrentPattern(ScrollPattern.Pattern);
+        if (scroll.Current.HorizontallyScrollable)
+            throw new InvalidOperationException("Reporting names must not require horizontal scrolling.");
+        if (!compact)
+        {
+            scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
+            var branch = ControlReadiness.AwaitControl(() => Find(tree, "depth00@example.com"),
+                row => !row.Current.IsOffscreen && row.Current.BoundingRectangle.IntersectsWith(tree.Current.BoundingRectangle), Await);
+            RightClickReportingRow(window, branch, "bounded-name-expansion", tree);
+            AutomationElement? menu = null;
+            Await(() => (menu = ReportingMenu(window)) is not null);
+            ((InvokePattern)Find(menu ?? throw new InvalidOperationException("Reporting menu disappeared."),
+                "ExpandSubtree").GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            Await(() => !IsVisible(window, "CancelTreeExpansion") &&
+                ((ExpandCollapsePattern)Find(tree, "depth00@example.com").GetCurrentPattern(ExpandCollapsePattern.Pattern))
+                    .Current.ExpandCollapseState == ExpandCollapseState.Expanded);
+        }
+        scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
+        var row = ControlReadiness.AwaitControl(() => Find(tree, "depth22@example.com"),
+            value => !value.Current.IsOffscreen, Await);
+        var header = row.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+        var disclosure = Find(row, "Expander");
+        var viewport = tree.Current.BoundingRectangle;
+        var scale = DpiScale(window);
+        const string displayed = "ZZZ Nested Preferred with a deliberately long complete name that must remain discoverable at every reporting depth";
+        var accessible = $"{displayed} (depth22@example.com); Directory name: ZZZ Nested Directory 22";
+        if (row.Current.Name != accessible || header is null || header.Current.Name != displayed ||
+            header.Current.BoundingRectangle.Width / scale < 30 ||
+            header.Current.BoundingRectangle.Width / scale >= 300 ||
+            !viewport.Contains(header.Current.BoundingRectangle) ||
+            !viewport.Contains(disclosure.Current.BoundingRectangle) || !disclosure.Current.IsEnabled ||
+            disclosure.Current.IsOffscreen || scroll.Current.HorizontallyScrollable || CurrentPersonEmail(window) != owner)
+            throw new InvalidOperationException($"Clipped deep reporting identity/disclosure is not accessible inside People: compact={compact}; " +
+                $"name={row.Current.Name}; header={header?.Current.BoundingRectangle}; viewport={viewport}; arrow={disclosure.Current.BoundingRectangle}.");
+        var bounds = header.Current.BoundingRectangle;
+        CaptureVisualEvidence(window, compact ? "reporting-clipped-name-before-compact" : "reporting-clipped-name-before-wide");
+        if (!SetCursorPos((int)(bounds.Left + bounds.Width / 2), (int)(bounds.Top + bounds.Height / 2)))
+            throw new InvalidOperationException("Hosted reporting-name hover could not move the pointer.");
+        Await(() => AutomationElement.RootElement.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.ProcessIdProperty, window.Current.ProcessId),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ToolTip))) is { } tooltip &&
+            !tooltip.Current.IsOffscreen && tooltip.Current.Name == accessible);
+        CaptureVisualEvidence(window, compact ? "reporting-clipped-name-hover-compact" : "reporting-clipped-name-hover-wide");
+        var query = Find(window, "SearchQuery").Current.BoundingRectangle;
+        if (!SetCursorPos((int)(query.Left + query.Width / 2), (int)(query.Top + query.Height / 2)))
+            throw new InvalidOperationException("Hosted reporting-name hover could not leave the row.");
+        Console.WriteLine($"PASS: bounded deep reporting header, full Preferred/Directory hover and accessible identity without horizontal scrolling; compact={compact}.");
     }
 
     private static TreeItemRealization.BrowsingPosition ReadBrowsingPosition(AutomationElement tree)
