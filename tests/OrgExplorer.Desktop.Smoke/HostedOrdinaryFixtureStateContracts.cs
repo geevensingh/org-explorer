@@ -144,7 +144,7 @@ internal static partial class Program
             fixture.Model.PeopleNavigation.SelectedEmail != "avery@example.com" ||
             fixture.Model.GetRetainedNoteDraft(NoteScope.Person, id) != retained)
             throw new InvalidOperationException("Search selection observation changed query, displayed owner or retained writing.");
-        fixture.Click("ClosePeopleButton");
+        fixture.Click("OpenPeopleButton");
         fixture.Arrange(700, 900);
         if (fixture.Model.PeopleNavigation.OverlayOpen || Viewport() != viewport ||
             fixture.Control<TextBox>("SearchQuery").Text != "example.com")

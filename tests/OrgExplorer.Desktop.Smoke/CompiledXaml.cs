@@ -70,7 +70,7 @@ internal static partial class Program
                 observations++;
                 return new(id => id == "DirectoryNameEditor" ? null : new(
                     id == "Email" ? "morgan@example.com" : "",
-                    id == "WorkspaceName" ? @"C:\isolated\profile workspace" : "", true, false,
+                    id == "WorkspaceChrome" ? @"C:\isolated\profile workspace" : "", true, false,
                     () => throw new InvalidOperationException("A missing required field must not be skipped."),
                     () => () => saves++));
             }, Await);
@@ -406,8 +406,13 @@ internal static partial class Program
         if (folderActions.Length != 1 ||
             System.Windows.Automation.AutomationProperties.GetAutomationId(folderActions[0]) != "OpenWorkspace")
             failures.Add("Settings must offer one picker-and-open action, not separate Choose and Open steps.");
-        if (window.FindName("WorkspaceName") is not TextBlock workspaceName || workspaceName.Focusable)
-            failures.Add("Everyday chrome needs a quiet, non-interactive Workspace name.");
+        if (window.FindName("WorkspaceName") is not null)
+            failures.Add("Everyday chrome must omit the Workspace folder-name label; Settings retains path orientation.");
+        if (window.FindName("WorkspaceChrome") is not GroupBox workspaceChrome || workspaceChrome.Focusable ||
+            KeyboardNavigation.GetIsTabStop(workspaceChrome) ||
+            UIElementAutomationPeer.CreatePeerForElement(workspaceChrome) is not { } workspaceChromePeer ||
+            workspaceChromePeer.GetAutomationId() != "WorkspaceChrome" || workspaceChromePeer.IsKeyboardFocusable())
+            failures.Add("Everyday chrome needs a non-visual, non-focusable WorkspaceChrome automation carrier for Workspace path and freshness.");
         if (window.FindName("WorkspaceSaveStatus") is not FrameworkElement saveStatus || saveStatus.Focusable ||
             KeyboardNavigation.GetIsTabStop(saveStatus) ||
             saveStatus.Width <= 0 || saveStatus.Height <= 0 || double.IsNaN(saveStatus.Width) || double.IsNaN(saveStatus.Height) ||
@@ -415,7 +420,7 @@ internal static partial class Program
             saveStatusPeer.IsKeyboardFocusable() || saveStatusPeer.GetPattern(PatternInterface.Invoke) is not null ||
             saveStatus.ToolTip is not null ||
             string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(saveStatus)))
-            failures.Add("Everyday chrome needs a fixed-footprint, non-interactive, screen-reader-named Workspace save-status icon beside WorkspaceName.");
+            failures.Add("Everyday chrome needs a fixed-footprint, non-interactive, screen-reader-named Workspace save-status icon immediately to the left of Settings.");
         var search = (FrameworkElement)window.FindName("SearchQuery");
         if (Contains((FrameworkElement)window.FindName("ExplorerPanel"), search))
             failures.Add("Search must remain directly accessible outside the People view.");
@@ -424,6 +429,19 @@ internal static partial class Program
         if (window.FindName("OpenPeopleButton") is not Button people ||
             System.Windows.Automation.AutomationProperties.GetName(people) != "People" || !people.Focusable)
             failures.Add("Compact People navigation needs a labelled keyboard-accessible entry.");
+        if (window.FindName("ClosePeopleButton") is not null)
+            failures.Add("Compact People overlay must omit ClosePeopleButton.");
+        if (window.FindName("PeoplePanel") is not GroupBox peoplePanel || peoplePanel.Header is not null ||
+            System.Windows.Automation.AutomationProperties.GetAutomationId(peoplePanel) != "PeopleNavigation" ||
+            System.Windows.Automation.AutomationProperties.GetName(peoplePanel) != "People" ||
+            UIElementAutomationPeer.CreatePeerForElement(peoplePanel)?.GetName() != "People" ||
+            LogicalDescendants(peoplePanel).OfType<Button>().Any(button =>
+                System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "ClosePeople" ||
+                string.Equals(button.Content as string, "Close People", StringComparison.OrdinalIgnoreCase) ||
+                button.Content is "\u00D7" or "\uE711") ||
+            LogicalDescendants(peoplePanel).OfType<TextBlock>().Any(text =>
+                string.Equals(text.Text, "People", StringComparison.Ordinal)))
+            failures.Add("PeoplePanel must omit any visible People heading or close button while retaining the accessible 'People' landmark name.");
         foreach (var name in new[] { "PeopleDivider" })
             if (window.FindName(name) is not GridSplitter { Focusable: true } divider ||
                 string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(divider)))
@@ -1291,9 +1309,10 @@ internal static partial class Program
         if (window.FindName("OperationalNotice") is not FrameworkElement { Visibility: Visibility.Collapsed })
             throw new InvalidOperationException("Healthy reading must not retain permanent Ready, validated, saved or inactive recovery furniture.");
         if (System.Windows.Automation.AutomationProperties.GetItemStatus(window) != "Ready" ||
-            System.Windows.Automation.AutomationProperties.GetItemStatus(Control<TextBlock>("WorkspaceName")) !=
-                "Current validated local Workspace.")
-            throw new InvalidOperationException("Quiet reading lost its actual accessible activity or Workspace validation state.");
+            System.Windows.Automation.AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceChrome")) !=
+                "Current validated local Workspace." ||
+            System.Windows.Automation.AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")) != folder)
+            throw new InvalidOperationException("Quiet reading lost its actual accessible activity or Workspace validation/path state.");
         VerifyCompiledCategoryBadge(window, null, "initial Workspace open");
         if (!noteRefreshOnly)
         {
@@ -1303,8 +1322,11 @@ internal static partial class Program
             Invoke("OpenSettingsButton");
             if (Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Collapsed ||
                 Control<FrameworkElement>("ImportPanel").Visibility != Visibility.Collapsed ||
-                Control<TextBlock>("WorkspaceName").Text != "workspace" ||
-                System.Windows.Automation.AutomationProperties.GetHelpText(Control<TextBlock>("WorkspaceName")) != folder)
+                Control<FrameworkElement>("WorkspaceChrome").Visibility != Visibility.Visible ||
+                Control<TextBlock>("WorkspacePath").Text != folder ||
+                System.Windows.Automation.AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")) != folder ||
+                System.Windows.Automation.AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceChrome")) !=
+                    "Current validated local Workspace.")
                 throw new InvalidOperationException("Settings must use the bounded main work area without navigating or opening Import.");
             Invoke("OpenSettingsButton");
         }
@@ -3146,7 +3168,7 @@ internal static partial class Program
         T Note<T>(string name) where T : FrameworkElement => (T)notes.FindName(name);
         Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         ChooseCompiledWorkspace(window, folder);
-        PumpUntil(() => Control<TextBlock>("WorkspaceName").Text == "retained-overlay" &&
+        PumpUntil(() => System.Windows.Automation.AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")) == folder &&
             Control<TextBlock>("WorkflowActivity").Text == "Ready");
         var tree = Control<TreeView>("PeopleList");
         var workflow = (WorkspaceViewModel)tree.DataContext;
@@ -3261,7 +3283,7 @@ internal static partial class Program
         Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         ChooseCompiledWorkspace(window, folder);
         PumpUntil(() => Control<TextBlock>("StatusText").Text == "Local SQLite Workspace opened." &&
-            Control<TextBlock>("WorkspaceName").Text == "empty-reading-scroll" &&
+            System.Windows.Automation.AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")) == folder &&
             Control<TextBlock>("WorkflowActivity").Text == "Ready");
         VerifyCompiledCategoryBadge(window, null, "empty reading Workspace open with no selection");
         var tree = Control<TreeView>("PeopleList");
@@ -3932,7 +3954,7 @@ internal static partial class Program
         Invoke("OpenSettingsButton");
         ChooseCompiledWorkspace(window, folder);
         PumpUntil(() => Control<TextBlock>("StatusText").Text == "Local SQLite Workspace opened." &&
-            Control<TextBlock>("WorkspaceName").Text == "responsive-browsing");
+            System.Windows.Automation.AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")) == folder);
         var tree = Control<TreeView>("PeopleList");
         // Force cold realization rather than letting an invisible host premeasure the entire small fixture.
         VirtualizingPanel.SetCacheLength(tree, new VirtualizationCacheLength(0));
@@ -4304,16 +4326,111 @@ internal static partial class Program
                 $"Directory name={Control<TextBlock>("DirectoryName").Text}; office={Control<TextBlock>("OfficeNumberValue").Text}; " +
                 $"URL={Control<TextBlock>("LinkedInProfileUrlValue").Text}; viewport={viewport.ViewportWidth}x{viewport.ViewportHeight}.");
         var wideColumns = Columns();
+        var favoriteHeading = Control<TextBlock>("FavoriteCount");
+        var searchCount = Control<TextBlock>("SearchCount");
+        void AssertPeopleHeaderlessTop(FrameworkElement topElement, string mode)
+        {
+            var panelBounds = people.TransformToAncestor(host).TransformBounds(new Rect(people.RenderSize));
+            var topBounds = topElement.TransformToAncestor(host).TransformBounds(new Rect(topElement.RenderSize));
+            if (Math.Abs(topBounds.Top - panelBounds.Top) > 1)
+                throw new InvalidOperationException($"PeoplePanel must omit any visible header or top dead space ({mode}): panel={panelBounds}, top={topBounds}.");
+            if (VisualDescendants(people).OfType<Border>().FirstOrDefault(border =>
+                (border.Background as SolidColorBrush)?.Color == Color.FromRgb(0xFA, 0xFB, 0xFC)) is null)
+                throw new InvalidOperationException($"Headerless PeoplePanel lost its opaque #FAFBFC overlay surface ({mode}).");
+        }
+        AssertPeopleHeaderlessTop(favoriteHeading, "wide browsing");
+        Control<TextBox>("SearchQuery").Text = "Researcher";
+        Layout();
+        AssertPeopleHeaderlessTop(searchCount, "wide search");
+        Control<Button>("ClearSearchButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout();
         Layout(700, 500);
         if (Columns() >= wideColumns || Control<Button>("OpenPeopleButton").Visibility != Visibility.Visible ||
             profile.ActualWidth != notes.ActualWidth || profile.ActualWidth > viewport.ViewportWidth)
             throw new InvalidOperationException("Compact facts must use fewer columns above full-width notes without shrinking type.");
+        void SettleFocus()
+        {
+            var settled = false;
+            window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.Input);
+            PumpUntil(() => settled);
+        }
+        var openPeople = Control<Button>("OpenPeopleButton");
+        var dismissSurface = Control<Button>("PeopleDismissSurface");
+        var favoritesList = Control<ListBox>("FavoritesList");
         var beforeOverlay = viewport.TransformToAncestor(host).TransformBounds(new Rect(viewport.RenderSize));
-        Control<Button>("OpenPeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Layout(700, 500);
-        if (people.Visibility != Visibility.Visible || beforeOverlay != viewport.TransformToAncestor(host).TransformBounds(new Rect(viewport.RenderSize)))
+        SettleFocus();
+        if (people.Visibility != Visibility.Visible || dismissSurface.Visibility != Visibility.Visible ||
+            KeyboardNavigation.GetTabNavigation(people) != KeyboardNavigationMode.Cycle ||
+            beforeOverlay != viewport.TransformToAncestor(host).TransformBounds(new Rect(viewport.RenderSize)))
             throw new InvalidOperationException("The compiled compact overlay moved or squeezed the Person viewport.");
-        Control<Button>("ClosePeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        AssertPeopleHeaderlessTop(favoriteHeading, "compact browsing");
+        if (!ReferenceEquals(FocusManager.GetFocusedElement(window), favoritesList.HasItems ? (object)favoritesList : tree))
+            throw new InvalidOperationException("Opening compact browsing overlay without Favorites must focus the reporting tree, got: " +
+                (FocusManager.GetFocusedElement(window) as FrameworkElement)?.Name);
+        window.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+            new UnshownInputSource { RootVisual = (Visual)window.Content }, 0, Key.Escape)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+        Layout(700, 500);
+        if (people.Visibility != Visibility.Collapsed || dismissSurface.Visibility != Visibility.Collapsed ||
+            !ReferenceEquals(FocusManager.GetFocusedElement(window), openPeople))
+            throw new InvalidOperationException("Pressing Escape must dismiss the compact overlay and return focus to OpenPeopleButton.");
+        // Populated Favorites: opening compact browsing focuses FavoritesList; toggling OpenPeople and clicking backdrop both dismiss & return focus.
+        var model = (WorkspaceViewModel)tree.DataContext;
+        if (!favoritesList.HasItems)
+        {
+            Control<Button>("FavoriteButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => favoritesList.HasItems && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+        }
+        try
+        {
+            openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(700, 500);
+            SettleFocus();
+            if (!ReferenceEquals(FocusManager.GetFocusedElement(window), favoritesList))
+                throw new InvalidOperationException("Opening compact browsing overlay with populated Favorites must focus FavoritesList, got: " +
+                    (FocusManager.GetFocusedElement(window) as FrameworkElement)?.Name);
+            openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(700, 500);
+            if (people.Visibility != Visibility.Collapsed || !ReferenceEquals(FocusManager.GetFocusedElement(window), openPeople))
+                throw new InvalidOperationException("Toggling OpenPeopleButton must dismiss the compact overlay and return focus to OpenPeopleButton.");
+            openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(700, 500);
+            SettleFocus();
+            dismissSurface.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(700, 500);
+            if (people.Visibility != Visibility.Collapsed || !ReferenceEquals(FocusManager.GetFocusedElement(window), openPeople))
+                throw new InvalidOperationException("Clicking PeopleDismissSurface must dismiss the compact overlay and return focus to OpenPeopleButton.");
+        }
+        finally
+        {
+            if (model.FavoritePeople.Any(p => p.Email == "zara@example.com"))
+            {
+                Control<Button>("FavoriteButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => !favoritesList.HasItems && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            }
+        }
+        // Compact search mode: headerless top, focuses SearchResults on open, Escape dismisses & preserves query.
+        Control<TextBox>("SearchQuery").Text = "Researcher";
+        Layout(700, 500);
+        AssertPeopleHeaderlessTop(searchCount, "compact search");
+        openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(700, 500);
+        SettleFocus();
+        if (!ReferenceEquals(FocusManager.GetFocusedElement(window), Control<ListBox>("SearchResults")))
+            throw new InvalidOperationException("Opening compact search overlay must focus SearchResults, got: " +
+                (FocusManager.GetFocusedElement(window) as FrameworkElement)?.Name);
+        window.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+            new UnshownInputSource { RootVisual = (Visual)window.Content }, 0, Key.Escape)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+        Layout(700, 500);
+        if (people.Visibility != Visibility.Collapsed || Control<TextBox>("SearchQuery").Text != "Researcher" ||
+            !ReferenceEquals(FocusManager.GetFocusedElement(window), openPeople))
+            throw new InvalidOperationException("Escape in compact search overlay must dismiss overlay, retain query, and return focus to OpenPeopleButton.");
+        Control<Button>("ClearSearchButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(700, 500);
         tree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(longPerson, originalPerson, TreeView.SelectedItemChangedEvent));
         Layout();
         Contained("restored original Person");
@@ -5443,7 +5560,9 @@ internal static partial class Program
         if (before != reports.TransformToAncestor(root).TransformBounds(new Rect(reports.RenderSize)) ||
             extent != viewport.ExtentHeight)
             throw new InvalidOperationException("Opening People must not reflow the underlying reports or profile content.");
-        Invoke("ClosePeopleButton");
+        Invoke("OpenPeopleButton");
+        if (Control<GroupBox>("PeoplePanel").Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Toggling OpenPeopleButton did not dismiss the compact People overlay.");
         Layout(1100);
         ExpectSummary("1 employee");
         Expect(false, "populated wide tree browsing");

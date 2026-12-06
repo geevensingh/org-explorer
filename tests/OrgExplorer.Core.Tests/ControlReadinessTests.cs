@@ -56,7 +56,7 @@ public sealed class ControlReadinessTests
     [Theory]
     [Trait("Category", "Runner")]
     [InlineData("Email")]
-    [InlineData("WorkspaceName")]
+    [InlineData("WorkspaceChrome")]
     [InlineData("ProfileEditingState")]
     [InlineData("DirectoryNameEditor")]
     [InlineData("Alias")]
@@ -159,7 +159,7 @@ public sealed class ControlReadinessTests
     {
         var ui = new ProfileSubmissionUi
         {
-            Missing = (poll, id) => poll == 1 && (transition == "missing-path" && id == "WorkspaceName" ||
+            Missing = (poll, id) => poll == 1 && (transition == "missing-path" && id == "WorkspaceChrome" ||
                 transition == "missing-edit-state" && id == "ProfileEditingState"),
             Workspace = poll => poll == 1 && transition == "blank-path" ? "" : @"C:\isolated\profile workspace",
             SaveEnabled = poll => poll != 1 || transition != "disabled-Save"
@@ -1293,7 +1293,7 @@ public sealed class ControlReadinessTests
                 RequirePreparation();
                 if (Missing(poll, id)) return null;
                 return new(id == "Email" ? Owner(poll) : "",
-                    id == "WorkspaceName" ? Workspace(poll) : "", id != "SaveProfile" || SaveEnabled(poll),
+                    id == "WorkspaceChrome" ? Workspace(poll) : "", id != "SaveProfile" || SaveEnabled(poll),
                     id == "ProfileEditingState" ? !Editing(poll) : id == "TeamNameEditor" && TeamOffscreen,
                     () =>
                     {

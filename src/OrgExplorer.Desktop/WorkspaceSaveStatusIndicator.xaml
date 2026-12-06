@@ -4,7 +4,7 @@
              Width="20" Height="20"
              Focusable="False" KeyboardNavigation.IsTabStop="False"
              Background="Transparent"
-             HorizontalAlignment="Left" VerticalAlignment="Center">
+             HorizontalAlignment="Center" VerticalAlignment="Center">
   <Grid Width="20" Height="20" Background="Transparent" IsHitTestVisible="False">
     <Canvas x:Name="SavedIcon" Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
       <Ellipse Width="12.5" Height="12.5" Canvas.Left="0.75" Canvas.Top="0.75"
