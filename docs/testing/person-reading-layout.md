@@ -178,10 +178,15 @@ recovery and rejected real preference writes. It never shows a window or creates
 a native handle. The existing browse/identity/expansion and no-horizontal-range
 checks remain required.
 
-The responsive diagnostic replay also imports a real photo and exercises the
-Manager button, initials and primary-query return at six compiled sizes before
-the deep-row journey. This alternative avoids a recycled tree provider; its pass
-does not approve changing the native photo action or establish hosted acceptance.
+The responsive photo/initials check deliberately exposes its Manager in the tree,
+expands only if needed and scrolls to its report before acquiring the current
+visible header and selecting once. Preparation precedes selection; it never
+retries a failed selection or substitutes search. The compiled real-photo replay
+uses the same preparation boundary for cold initialization and six return sizes:
+the initially collapsed Manager expands once and retained expansion is not
+replayed. Existing expansion survives before the deep-row journey. Actual
+native header visibility, clickable points, photo pixels and navigation remain
+hosted evidence; an invisible pass does not establish acceptance.
 
 The hosted responsive journey additionally observes bulk growth to the 50%
 ceiling, scrolling invariance and physical/keyboard manual narrowing while deep

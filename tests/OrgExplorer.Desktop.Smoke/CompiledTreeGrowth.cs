@@ -71,12 +71,71 @@ internal static partial class Program
             }
             Settle();
             var query = (TextBox)window.FindName("SearchQuery");
-            query.Text = "007b";
-            PumpUntil(() => ((ListBox)window.FindName("SearchResults")).Items.Count == 1);
-            query.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Enter)
-                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
-            PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == "avery@example.com" && query.Text == "");
-            Settle();
+            var photoSelections = 0;
+            var photoExpansions = 0;
+            var managerExposures = 0;
+            var reportExposures = 0;
+            void SelectPhotoThroughTree(Size size)
+            {
+                if (((GroupBox)window.FindName("PeoplePanel")).Visibility != Visibility.Visible)
+                    ((Button)window.FindName("OpenPeopleButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Settle(size.Width, size.Height);
+                var retainedExpansion = model.PeopleNavigation.ExpandedPeople.ToArray();
+                var photoScroll = VisualDescendants(tree).OfType<ScrollViewer>().First();
+                TreeViewItem? CurrentManager() => tree.ItemContainerGenerator.ContainerFromItem(manager) as TreeViewItem;
+                TreeViewItem? CurrentReport() => CurrentManager()?.ItemContainerGenerator.ContainerFromItem(
+                    manager.Reports.Single(node => node.Person.Email == "avery@example.com")) as TreeViewItem;
+                bool HeaderVisible(TreeViewItem row)
+                {
+                    var header = (FrameworkElement)row.Template.FindName("PART_Header", row);
+                    var viewport = (FrameworkElement)photoScroll.Template.FindName("PART_ScrollContentPresenter", photoScroll);
+                    return header.RenderSize.Width > 0 && header.RenderSize.Height > 0 &&
+                        new Rect(viewport.RenderSize).Contains(
+                            header.TransformToAncestor(viewport).TransformBounds(new Rect(header.RenderSize)));
+                }
+                var reportRow = TreeItemRealization.PrepareVisibleReport(
+                    exposeManager: () =>
+                    {
+                        managerExposures++;
+                        photoScroll.ScrollToBottom();
+                        Settle(size.Width, size.Height);
+                        PumpUntil(() => CurrentManager() is { } row && HeaderVisible(row));
+                    },
+                    expandManager: () => TreeItemRealization.AwaitExpanded(true,
+                        () => CurrentManager()!.IsExpanded, () =>
+                        {
+                            photoExpansions++;
+                            ((IExpandCollapseProvider)UIElementAutomationPeer.CreatePeerForElement(CurrentManager()!)
+                                .GetPattern(PatternInterface.ExpandCollapse)).Expand();
+                            Settle(size.Width, size.Height);
+                        }, PumpUntil),
+                    exposeReport: () =>
+                    {
+                        reportExposures++;
+                        PumpUntil(() => CurrentReport() is not null);
+                        CurrentReport()!.BringIntoView();
+                        Settle(size.Width, size.Height);
+                    },
+                    findCurrentVisibleReport: () => CurrentReport() is { } row && HeaderVisible(row) ? row : null,
+                    awaitState: PumpUntil);
+                photoSelections++;
+                ((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(reportRow)
+                    .GetPattern(PatternInterface.SelectionItem)).Select();
+                try { PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == "avery@example.com"); }
+                catch (TimeoutException error)
+                {
+                    throw new TimeoutException("The actual photo tree selection did not reach Avery within 20 seconds: " +
+                        $"size={size}; owner={((TextBlock)window.FindName("Email")).Text}; " +
+                        $"selected={model.PeopleNavigation.SelectedEmail}; " +
+                        $"realized={VisualDescendants(tree).OfType<TreeViewItem>().Any(item => item.DataContext is ReportingNode { Person.Email: "avery@example.com" })}; " +
+                        $"expanded={string.Join(",", model.PeopleNavigation.ExpandedPeople)}; status={model.Status}", error);
+                }
+                Settle(size.Width, size.Height);
+                if (query.Text != "" || retainedExpansion.Any(email => !model.PeopleNavigation.ExpandedPeople.Contains(email)) ||
+                    !model.PeopleNavigation.ExpandedPeople.Contains("morgan@example.com"))
+                    throw new InvalidOperationException("Photo tree preparation changed search or lost retained expansion.");
+            }
+            SelectPhotoThroughTree(new Size(1920, 1040));
             var importedPhoto = (FrameworkElement)window.FindName("Photo");
             var importedImage = (Image)importedPhoto.FindName("PhotoImage");
             if (importedImage.Visibility != Visibility.Visible || importedImage.Source is null)
@@ -92,27 +151,16 @@ internal static partial class Program
                 if (initials.Text != "M" || initials.Visibility != Visibility.Visible ||
                     importedImage.Visibility != Visibility.Collapsed)
                     throw new InvalidOperationException("The photo navigation replay lost Morgan's actual initials at " + size);
-                query.Text = "007b";
-                PumpUntil(() => ((ListBox)window.FindName("SearchResults")).Items.Count == 1);
-                query.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Enter)
-                    { RoutedEvent = Keyboard.PreviewKeyDownEvent });
-                try { PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == "avery@example.com"); }
-                catch (TimeoutException error)
-                {
-                    throw new TimeoutException("The actual primary photo query did not reach Avery within 20 seconds: " +
-                        $"size={size}; owner={((TextBlock)window.FindName("Email")).Text}; " +
-                        $"selected={model.PeopleNavigation.SelectedEmail}; " +
-                        $"realized={VisualDescendants(tree).OfType<TreeViewItem>().Any(item => item.DataContext is ReportingNode { Person.Email: "avery@example.com" })}; " +
-                        $"expanded={string.Join(",", model.PeopleNavigation.ExpandedPeople)}; status={model.Status}", error);
-                }
-                Settle(size.Width, size.Height);
+                SelectPhotoThroughTree(size);
                 var photo = (FrameworkElement)window.FindName("Photo");
                 var image = (Image)photo.FindName("PhotoImage");
                 if (image.Visibility != Visibility.Visible || image.Source is null ||
                     Math.Abs(image.ActualWidth - 144) > 1 || Math.Abs(image.ActualHeight - 144) > 1)
                     throw new InvalidOperationException("The photo selection replay lost Avery's actual imported image at " + size);
             }
-            Console.WriteLine("PASS: compiled primary-search alternative returns from actual Morgan initials to Avery's imported photo at six sizes; this is not approval or native acceptance.");
+            if (photoSelections != 7 || managerExposures != 7 || reportExposures != 7 || photoExpansions != 1)
+                throw new InvalidOperationException($"Photo tree preparation must expand its initially collapsed Manager once, then expose and select once per destination: selections={photoSelections}; managerExposures={managerExposures}; reportExposures={reportExposures}; expansions={photoExpansions}.");
+            Console.WriteLine("PASS: current visible tree-report selection after one-time scroll/conditional expansion returns Morgan initials to Avery's real photo at six sizes without search, selection retries or lost expansion.");
             Settle();
             if (tree.ItemContainerGenerator.ContainerFromItem(manager) is TreeViewItem initialManager)
                 ((RoutedUICommand)type.GetProperty("CollapseSubtreeCommand")!.GetValue(null)!)

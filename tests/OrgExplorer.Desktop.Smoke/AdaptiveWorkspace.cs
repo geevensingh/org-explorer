@@ -161,7 +161,7 @@ internal static partial class Program
             AssertTeamNameReading(window, null);
             AssertReportingStructure(window, "1 employee");
             AssertInitialsCircle(window, "M", photo);
-            SelectTreePerson(window, "avery@example.com");
+            SelectVisibleTreeReport(window, "morgan@example.com", "avery@example.com");
             AssertPhotoVisible(window);
             foreach (var id in new[] { "EditPreferredName", "ToggleFavorite", "EditProfile", "PersonMore" })
             {
@@ -683,6 +683,60 @@ internal static partial class Program
             () => Value(window, "SearchQuery"), () => Set(window, "SearchQuery", ""),
             () => IsVisible(window, "OpenPeople") && !IsVisible(window, "PeopleNavigation"),
             () => Click(window, "OpenPeople"), () => IsVisible(window, "People"), Await);
+
+    private static void SelectVisibleTreeReport(AutomationElement window, string managerEmail, string reportEmail) =>
+        PersonSelection.Request(PersonSelection.Mode.Ordinary, () => AwaitLocalWorkIdle(window), () =>
+        {
+            EnsurePeopleBrowsing(window);
+            var tree = Find(window, "People");
+            var scroll = (ScrollPattern)tree.GetCurrentPattern(ScrollPattern.Pattern);
+            AutomationElement? FindRow(string email) => tree.FindFirst(TreeScope.Descendants, new AndCondition(
+                new PropertyCondition(AutomationElement.AutomationIdProperty, email),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+            bool HeaderVisible(AutomationElement row)
+            {
+                try
+                {
+                    var header = row.FindFirst(TreeScope.Children,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+                    if (header is null || header.Current.IsOffscreen || !row.Current.IsEnabled) return false;
+                    var bounds = header.Current.BoundingRectangle;
+                    var viewport = tree.Current.BoundingRectangle;
+                    return !bounds.IsEmpty && bounds.Left >= viewport.Left && bounds.Left < viewport.Right &&
+                        bounds.Top >= viewport.Top && bounds.Bottom <= viewport.Bottom &&
+                        header.TryGetClickablePoint(out var point) && viewport.Contains(point);
+                }
+                catch (ElementNotAvailableException) { return false; }
+            }
+            AutomationElement? manager = null;
+            var report = TreeItemRealization.PrepareVisibleReport(
+                exposeManager: () =>
+                {
+                    if (scroll.Current.VerticallyScrollable)
+                        scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
+                    Await(() => (manager = FindRow(managerEmail)) is not null && HeaderVisible(manager));
+                },
+                expandManager: () =>
+                {
+                    var expansion = (ExpandCollapsePattern)manager!.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+                    TreeItemRealization.AwaitExpanded(true,
+                        () => expansion.Current.ExpandCollapseState == ExpandCollapseState.Expanded,
+                        expansion.Expand, Await);
+                },
+                exposeReport: () =>
+                {
+                    AutomationElement? candidate = null;
+                    Await(() => (candidate = FindRow(reportEmail)) is not null);
+                    ((ScrollItemPattern)candidate!.GetCurrentPattern(ScrollItemPattern.Pattern)).ScrollIntoView();
+                },
+                findCurrentVisibleReport: () =>
+                {
+                    var current = FindRow(reportEmail);
+                    return current is not null && HeaderVisible(current) ? current : null;
+                },
+                awaitState: Await);
+            ((SelectionItemPattern)report.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        }, () => Await(() => Find(window, "Email").Current.Name == reportEmail));
 
     private static void AssertReportingTreeMenu(AutomationElement window, string managerEmail, string reportEmail, string state)
     {

@@ -159,6 +159,17 @@ internal static class TreeItemRealization
         awaitState(isExpanded);
     }
 
+    internal static T PrepareVisibleReport<T>(Action exposeManager, Action expandManager, Action exposeReport,
+        Func<T?> findCurrentVisibleReport, Action<Func<bool>> awaitState) where T : class
+    {
+        exposeManager();
+        expandManager();
+        exposeReport();
+        T? row = null;
+        awaitState(() => (row = findCurrentVisibleReport()) is not null);
+        return row!;
+    }
+
     internal static T AwaitVisible<T>(Func<T?> find, Action<T> realize, Func<T, bool> isVisible,
         Action<Func<bool>> awaitState) where T : class
     {
