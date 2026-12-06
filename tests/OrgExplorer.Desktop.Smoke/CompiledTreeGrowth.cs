@@ -22,10 +22,17 @@ internal static partial class Program
     {
         var folder = Path.Combine(settings, "browsing-manager-after-constrained-rows");
         using (var seed = ApplicationWorkflow.CreateFileBacked())
-            if (!seed.OpenWorkspace(folder) || !seed.ApplyImport(seed.PreviewImport(
+        {
+            if (!seed.OpenWorkspace(folder))
+                throw new InvalidOperationException("Hosted browsing replay workspace failed: " + seed.Status);
+            CreatePhotoFixture(Path.Combine(folder, "avery.png"));
+            var import = Path.Combine(folder, "photo-browsing.json");
+            File.WriteAllText(import,
                 """{"schemaVersion":1,"batchId":"22300000-0000-4000-8000-000000000002","observedAt":"2026-12-05T00:00:00Z","people":[""" +
-                SearchBrowsingPeople(responsive: true, constrainedRows: true) + "]}").Id))
+                SearchBrowsingPeople(responsive: true, photo: true, constrainedRows: true) + "]}");
+            if (!seed.ApplyImport(seed.PreviewImportFile(import).Id))
                 throw new InvalidOperationException("Hosted browsing replay fixture failed: " + seed.Status);
+        }
         if (!new WorkspaceSettings(Path.Combine(settings, "workspace-settings.json")).SetPaneProportions(folder, new(27, 35)))
             throw new InvalidOperationException("Hosted browsing replay preference fixture failed.");
         var clock = new SnapshotClock();
@@ -63,12 +70,53 @@ internal static partial class Program
                 Settle();
             }
             Settle();
-            tree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(null!,
-                manager.Reports.Single(node => node.Person.Email == "avery@example.com"), TreeView.SelectedItemChangedEvent));
+            var query = (TextBox)window.FindName("SearchQuery");
+            query.Text = "007b";
+            PumpUntil(() => ((ListBox)window.FindName("SearchResults")).Items.Count == 1);
+            query.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Enter)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == "avery@example.com" && query.Text == "");
             Settle();
+            var importedPhoto = (FrameworkElement)window.FindName("Photo");
+            var importedImage = (Image)importedPhoto.FindName("PhotoImage");
+            if (importedImage.Visibility != Visibility.Visible || importedImage.Source is null)
+                throw new InvalidOperationException("The captured photo replay must begin with Avery's real imported image.");
+            foreach (var size in new[] { new Size(700, 500), new Size(1100, 900), new Size(959, 900),
+                new Size(960, 900), new Size(961, 900), new Size(1920, 1040) })
+            {
+                Settle(size.Width, size.Height);
+                ((Button)window.FindName("Manager")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == "morgan@example.com");
+                Settle(size.Width, size.Height);
+                var initials = (TextBlock)importedPhoto.FindName("Placeholder");
+                if (initials.Text != "M" || initials.Visibility != Visibility.Visible ||
+                    importedImage.Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("The photo navigation replay lost Morgan's actual initials at " + size);
+                query.Text = "007b";
+                PumpUntil(() => ((ListBox)window.FindName("SearchResults")).Items.Count == 1);
+                query.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Enter)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                try { PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == "avery@example.com"); }
+                catch (TimeoutException error)
+                {
+                    throw new TimeoutException("The actual primary photo query did not reach Avery within 20 seconds: " +
+                        $"size={size}; owner={((TextBlock)window.FindName("Email")).Text}; " +
+                        $"selected={model.PeopleNavigation.SelectedEmail}; " +
+                        $"realized={VisualDescendants(tree).OfType<TreeViewItem>().Any(item => item.DataContext is ReportingNode { Person.Email: "avery@example.com" })}; " +
+                        $"expanded={string.Join(",", model.PeopleNavigation.ExpandedPeople)}; status={model.Status}", error);
+                }
+                Settle(size.Width, size.Height);
+                var photo = (FrameworkElement)window.FindName("Photo");
+                var image = (Image)photo.FindName("PhotoImage");
+                if (image.Visibility != Visibility.Visible || image.Source is null ||
+                    Math.Abs(image.ActualWidth - 144) > 1 || Math.Abs(image.ActualHeight - 144) > 1)
+                    throw new InvalidOperationException("The photo selection replay lost Avery's actual imported image at " + size);
+            }
+            Console.WriteLine("PASS: compiled primary-search alternative returns from actual Morgan initials to Avery's imported photo at six sizes; this is not approval or native acceptance.");
             Settle();
             if (tree.ItemContainerGenerator.ContainerFromItem(manager) is TreeViewItem initialManager)
-                initialManager.IsExpanded = false;
+                ((RoutedUICommand)type.GetProperty("CollapseSubtreeCommand")!.GetValue(null)!)
+                    .Execute(manager.Person.Email, initialManager);
             Settle();
             var scroll = VisualDescendants(tree).OfType<ScrollViewer>().First();
             if (tree.ItemContainerGenerator.ContainerFromItem(manager) is not TreeViewItem)

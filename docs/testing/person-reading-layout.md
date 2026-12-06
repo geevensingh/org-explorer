@@ -178,6 +178,11 @@ recovery and rejected real preference writes. It never shows a window or creates
 a native handle. The existing browse/identity/expansion and no-horizontal-range
 checks remain required.
 
+The responsive diagnostic replay also imports a real photo and exercises the
+Manager button, initials and primary-query return at six compiled sizes before
+the deep-row journey. This alternative avoids a recycled tree provider; its pass
+does not approve changing the native photo action or establish hosted acceptance.
+
 The hosted responsive journey additionally observes bulk growth to the 50%
 ceiling, scrolling invariance and physical/keyboard manual narrowing while deep
 content remains expanded, with growth and manual-pause captures. The subsequent
