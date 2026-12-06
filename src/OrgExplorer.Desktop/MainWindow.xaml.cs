@@ -482,7 +482,7 @@ public partial class MainWindow : Window
         Email.Text = person.Email;
         ShowFavorite(person);
         ShowPersonArchival(person);
-        Photo.Show(workflow.GetPhoto(person.Email), person.Heading);
+        Photo.Show(workflow.GetPhoto(person.Email), person);
         Photo.ToolTip = person.PhotoPath is { } path ? $"Local photo: {path}" : "No local photo";
         UpdateProfileMode();
         Manager.Content = (person.Archived ? "Last stored: " : "") +
@@ -702,9 +702,7 @@ public partial class MainWindow : Window
         SyncNoteControlsForLocalSaveTransition();
         ShowWorkspaceStartup();
         var path = workflow.Compatibility.WorkspacePath;
-        WorkspaceName.Text = path is null ? "No Workspace open" : new DirectoryInfo(path).Name;
-        WorkspaceName.ToolTip = WorkspaceName.Text;
-        System.Windows.Automation.AutomationProperties.SetHelpText(WorkspaceName, path ?? "");
+        System.Windows.Automation.AutomationProperties.SetHelpText(WorkspaceChrome, path ?? "");
         WorkspacePath.Text = path ?? "No Workspace open";
         WorkspacePathLabel.Text = workflow.IsWorkspaceCurrent || path is null
             ? "Current Workspace folder" : "Workspace folder (unavailable)";
@@ -760,7 +758,7 @@ public partial class MainWindow : Window
 
     private void UpdateMainViews()
     {
-        ExplorerChrome.Visibility = openingViewPending ? Visibility.Collapsed : Visibility.Visible;
+        WorkspaceChrome.Visibility = ExplorerChrome.Visibility = openingViewPending ? Visibility.Collapsed : Visibility.Visible;
         var settingsOpen = SettingsPanel.Visibility == Visibility.Visible;
         ImportPanel.Visibility = !settingsOpen && workflow.IsImportOpen ? Visibility.Visible : Visibility.Collapsed;
         ExplorerPanel.Visibility = !settingsOpen && !workflow.IsImportOpen ? Visibility.Visible : Visibility.Collapsed;

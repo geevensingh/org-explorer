@@ -178,6 +178,14 @@ recovery and rejected real preference writes. It never shows a window or creates
 a native handle. The existing browse/identity/expansion and no-horizontal-range
 checks remain required.
 
+The upstream combined Preferred-name/cleaned-Directory-name heading participates
+in required row width wherever its suffix is displayed. Deep-row clipping checks
+retain that complete combined text in both header and accessible identity. The
+tooltip-only sizing fixture encloses its Directory name in a balanced
+parenthetical group, so current heading cleanup legitimately omits that suffix.
+The headerless People pane keeps the same sizing policy; compiled compact menu
+replays dismiss with Escape or the People toggle, not an internal Close button.
+
 The responsive photo/initials check deliberately exposes its Manager in the tree,
 expands only if needed and scrolls to its report before acquiring the current
 visible header and selecting once. Preparation precedes selection; it never

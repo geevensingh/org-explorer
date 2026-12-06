@@ -35,7 +35,7 @@ public partial class WorkspaceSaveStatusIndicator : UserControl
         WarningIcon.Visibility = state == WorkspaceSaveStatusState.Warning ? Visibility.Visible : Visibility.Collapsed;
         if (state == WorkspaceSaveStatusState.Saving && IsVisible) StartSpinner();
         else StopSpinner();
-        ToolTip = state == WorkspaceSaveStatusState.Warning ? tooltip : null;
+        ToolTip = state == WorkspaceSaveStatusState.Blank ? null : tooltip;
         AutomationProperties.SetName(this, accessibleName);
         AutomationProperties.SetItemStatus(this, state.ToString());
         AutomationProperties.SetHelpText(this, state == WorkspaceSaveStatusState.Warning ? tooltip ?? "" : "");
@@ -70,6 +70,7 @@ public partial class WorkspaceSaveStatusIndicator : UserControl
         protected override bool IsContentElementCore() => true;
         protected override bool IsKeyboardFocusableCore() => false;
         protected override string GetNameCore() => AutomationProperties.GetName(owner);
+        protected override string GetHelpTextCore() => AutomationProperties.GetHelpText(owner);
         public override object? GetPattern(PatternInterface patternInterface) => null;
     }
 }

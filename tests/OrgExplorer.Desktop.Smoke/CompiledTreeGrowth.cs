@@ -88,9 +88,8 @@ internal static partial class Program
                 {
                     ((Button)window.FindName("OpenPeopleButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Layout();
-                    var close = (Button)window.FindName("ClosePeopleButton");
-                    FocusManager.SetFocusedElement(window, close);
-                    Press(close, Key.Escape);
+                    FocusManager.SetFocusedElement(window, tree);
+                    Press(tree, Key.Escape);
                     Layout();
                     if (panel.Visibility == Visibility.Visible)
                         throw new InvalidOperationException("The complete menu replay must close compact People through Escape.");
@@ -241,7 +240,7 @@ internal static partial class Program
                     Toggle("alex@example.com");
                     ExpandManager();
                     if (!wasOpen)
-                        ((Button)window.FindName("ClosePeopleButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        ((Button)window.FindName("OpenPeopleButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 }
                 finally { tree.MaxHeight = previousHeight; Layout(); }
             }
@@ -431,11 +430,11 @@ internal static partial class Program
             email = $"report{index:D3}@example.com",
             displayName = index == 159 ? "ZZZ " + new string('W', 200) : $"Report {index:D3}",
             managerEmail = (string?)"manager@example.com", preferredName = (string?)null
-        }).Prepend(new { email = "manager@example.com", displayName = "Directory " + new string('W', 200),
+        }).Prepend(new { email = "manager@example.com", displayName = "(Directory " + new string('W', 200) + ")",
             managerEmail = (string?)null, preferredName = (string?)"Manager" })
             .Append(new { email = "second@example.com", displayName = "A Second", managerEmail = (string?)null, preferredName = (string?)null })
-            .Append(new { email = "smaller@example.com", displayName = new string('W', 25),
-                managerEmail = (string?)"second@example.com", preferredName = (string?)null })
+            .Append(new { email = "smaller@example.com", displayName = new string('W', 20),
+                managerEmail = (string?)"second@example.com", preferredName = (string?)new string('W', 5) })
             .Concat(Enumerable.Range(0, 24).Select(index => new
             {
                 email = $"depth{index:D2}@example.com", displayName = index == 0 ? "Z Depth" : "D",
@@ -672,7 +671,8 @@ internal static partial class Program
             Advance(150);
             if (Width() <= manual || Width() >= grown)
                 throw new InvalidOperationException($"Moderate exposed content must grow only as needed: preference={manual}, actual={Width()}, ceiling={grown}.");
-            var completeName = VisualDescendants(second).OfType<TextBlock>().Single(text => text.Text == new string('W', 25));
+            var completeName = VisualDescendants(second).OfType<TextBlock>().Single(
+                text => text.Text == new string('W', 5) + " (" + new string('W', 20) + ")");
             var untruncated = new FormattedText(completeName.Text, CultureInfo.CurrentCulture, completeName.FlowDirection,
                 new Typeface(completeName.FontFamily, completeName.FontStyle, completeName.FontWeight, completeName.FontStretch),
                 completeName.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(completeName).PixelsPerDip);

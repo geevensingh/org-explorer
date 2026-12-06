@@ -25,14 +25,14 @@ namespace OrgExplorer.Desktop.Smoke;
 internal static partial class Program
 {
     private static readonly Queue<string?> CompiledWorkspaceChoices = new();
-    private static readonly (string Email, string DirectoryName, string? PreferredName, bool Archived, bool ArchivedManager, string? ExpectedBadge)[] CompactIdentityStateCases =
+    private static readonly (string Email, string DirectoryName, string? PreferredName, bool Archived, bool ArchivedManager, string? ExpectedBadge, string ExpectedHeading)[] CompactIdentityStateCases =
     [
-        ("header-directory@example.com", "Avery\r\nExample", null, false, false, null),
-        ("header-preferred@example.com", "Preferred Directory", "Preferred\r\nPerson", false, false, null),
-        ("header-archived@example.com", "Archived Example", null, true, false, null),
-        ("header-archived-name@example.com", "Archived Directory", "Archived\r\nPreferred", true, true, null),
-        ("V-header@example.com", "Vendor\r\nExample", null, false, false, "Vendor"),
-        ("v-header-archived@example.com", "Archived Vendor", null, true, true, "Vendor")
+        ("header-directory@example.com", "Avery\r\nExample", null, false, false, null, "Avery\r\nExample"),
+        ("header-preferred@example.com", "Preferred Directory", "Preferred\r\nPerson", false, false, null, "Preferred\r\nPerson (Preferred Directory)"),
+        ("header-archived@example.com", "Archived Example", null, true, false, null, "Archived Example"),
+        ("header-archived-name@example.com", "Archived Directory", "Archived\r\nPreferred", true, true, null, "Archived\r\nPreferred (Archived Directory)"),
+        ("V-header@example.com", "Vendor\r\nExample", null, false, false, "Vendor", "Vendor\r\nExample"),
+        ("v-header-archived@example.com", "Archived Vendor", null, true, true, "Vendor", "Archived Vendor")
     ];
 
     private static JsonArray CompactIdentityFixturePeople()
@@ -70,7 +70,7 @@ internal static partial class Program
                 observations++;
                 return new(id => id == "DirectoryNameEditor" ? null : new(
                     id == "Email" ? "morgan@example.com" : "",
-                    id == "WorkspaceName" ? @"C:\isolated\profile workspace" : "", true, false,
+                    id == "WorkspaceChrome" ? @"C:\isolated\profile workspace" : "", true, false,
                     () => throw new InvalidOperationException("A missing required field must not be skipped."),
                     () => () => saves++));
             }, Await);
@@ -266,6 +266,7 @@ internal static partial class Program
             case "profile-core":
                 VerifySettingsFocus(window!);
                 VerifyProfileSaveRefresh(window!, settings, heldPublisher!);
+                VerifyCombinedPersonNameDisplay(type, settings);
                 VerifyPeopleSearchRestoration(window!, settings);
                 break;
             case "sqlite-core":
@@ -409,8 +410,13 @@ internal static partial class Program
         if (folderActions.Length != 1 ||
             System.Windows.Automation.AutomationProperties.GetAutomationId(folderActions[0]) != "OpenWorkspace")
             failures.Add("Settings must offer one picker-and-open action, not separate Choose and Open steps.");
-        if (window.FindName("WorkspaceName") is not TextBlock workspaceName || workspaceName.Focusable)
-            failures.Add("Everyday chrome needs a quiet, non-interactive Workspace name.");
+        if (window.FindName("WorkspaceName") is not null)
+            failures.Add("Everyday chrome must omit the Workspace folder-name label; Settings retains path orientation.");
+        if (window.FindName("WorkspaceChrome") is not GroupBox workspaceChrome || workspaceChrome.Focusable ||
+            KeyboardNavigation.GetIsTabStop(workspaceChrome) ||
+            UIElementAutomationPeer.CreatePeerForElement(workspaceChrome) is not { } workspaceChromePeer ||
+            workspaceChromePeer.GetAutomationId() != "WorkspaceChrome" || workspaceChromePeer.IsKeyboardFocusable())
+            failures.Add("Everyday chrome needs a non-visual, non-focusable WorkspaceChrome automation carrier for Workspace path and freshness.");
         if (window.FindName("WorkspaceSaveStatus") is not FrameworkElement saveStatus || saveStatus.Focusable ||
             KeyboardNavigation.GetIsTabStop(saveStatus) ||
             saveStatus.Width <= 0 || saveStatus.Height <= 0 || double.IsNaN(saveStatus.Width) || double.IsNaN(saveStatus.Height) ||
@@ -418,7 +424,7 @@ internal static partial class Program
             saveStatusPeer.IsKeyboardFocusable() || saveStatusPeer.GetPattern(PatternInterface.Invoke) is not null ||
             saveStatus.ToolTip is not null ||
             string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(saveStatus)))
-            failures.Add("Everyday chrome needs a fixed-footprint, non-interactive, screen-reader-named Workspace save-status icon beside WorkspaceName.");
+            failures.Add("Everyday chrome needs a fixed-footprint, non-interactive, screen-reader-named Workspace save-status icon immediately to the left of Settings.");
         var search = (FrameworkElement)window.FindName("SearchQuery");
         if (Contains((FrameworkElement)window.FindName("ExplorerPanel"), search))
             failures.Add("Search must remain directly accessible outside the People view.");
@@ -427,6 +433,19 @@ internal static partial class Program
         if (window.FindName("OpenPeopleButton") is not Button people ||
             System.Windows.Automation.AutomationProperties.GetName(people) != "People" || !people.Focusable)
             failures.Add("Compact People navigation needs a labelled keyboard-accessible entry.");
+        if (window.FindName("ClosePeopleButton") is not null)
+            failures.Add("Compact People overlay must omit ClosePeopleButton.");
+        if (window.FindName("PeoplePanel") is not GroupBox peoplePanel || peoplePanel.Header is not null ||
+            System.Windows.Automation.AutomationProperties.GetAutomationId(peoplePanel) != "PeopleNavigation" ||
+            System.Windows.Automation.AutomationProperties.GetName(peoplePanel) != "People" ||
+            UIElementAutomationPeer.CreatePeerForElement(peoplePanel)?.GetName() != "People" ||
+            LogicalDescendants(peoplePanel).OfType<Button>().Any(button =>
+                System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "ClosePeople" ||
+                string.Equals(button.Content as string, "Close People", StringComparison.OrdinalIgnoreCase) ||
+                button.Content is "\u00D7" or "\uE711") ||
+            LogicalDescendants(peoplePanel).OfType<TextBlock>().Any(text =>
+                string.Equals(text.Text, "People", StringComparison.Ordinal)))
+            failures.Add("PeoplePanel must omit any visible People heading or close button while retaining the accessible 'People' landmark name.");
         foreach (var name in new[] { "PeopleDivider" })
             if (window.FindName(name) is not GridSplitter { Focusable: true } divider ||
                 string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(divider)))
@@ -500,6 +519,192 @@ internal static partial class Program
             }
         }
         if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
+    }
+
+    private static void VerifyCombinedPersonNameDisplay(Type windowType, string settings)
+    {
+        var folder = Path.Combine(settings, "combined-names-workspace");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(folder) || !seed.ApplyImport(seed.PreviewImport("""
+                {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000220",
+                 "observedAt":"2026-11-01T17:00:00Z","people":[
+                 {"email":"frank@example.com","displayName":"Dave Egbert (of Boston)","preferredName":"Frank","managerEmail":null,"isFavorite":true},
+                 {"email":"charlie@example.com","displayName":"Alice","preferredName":"Charlie","managerEmail":"frank@example.com","isFavorite":true},
+                 {"email":"moved@example.com","displayName":"Morgan Moved","managerEmail":"frank@example.com"},
+                 {"email":"v-long@example.com","displayName":"Alexandra Long-Directory Name (of North Campus Boston)",
+                  "preferredName":"Alex Preferred With Very Long Combined Heading","managerEmail":"frank@example.com",
+                  "jobTitle":"Architect","officeBuilding":"North","officeNumber":"402"},
+                 {"email":"archived@example.com","displayName":"Pat (Old Org) Lee","preferredName":"Patty","managerEmail":null,"archived":true}]}
+                """).Id))
+                throw new InvalidOperationException("Combined-name fixture failed: " + seed.Status);
+            if (!seed.BeginProfileEdit("frank@example.com") || !seed.StageProfileTeamName("Platform") || !seed.SaveProfileEdit())
+                throw new InvalidOperationException("Combined-name Team name setup failed: " + seed.Status);
+            if (seed.CreateTeamNote("frank@example.com", "Team charter", "Shared charter writing") is null)
+                throw new InvalidOperationException("Combined-name Team note setup failed: " + seed.Status);
+            if (!seed.EditPersonManager("moved@example.com", null))
+                throw new InvalidOperationException("Combined-name Historical context setup failed: " + seed.Status);
+        }
+        var copied = "";
+        Action<string> clipboard = text => copied = text;
+        Func<Window, string?> chooseFolder = _ => CompiledWorkspaceChoices.Dequeue();
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), chooseFolder, clipboard], null)!;
+        try
+        {
+            T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
+            void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var root = (FrameworkElement)window.Content;
+            void Layout(double width = 1100, double height = 900)
+            {
+                root.Measure(new Size(width, height));
+                root.Arrange(new Rect(0, 0, width, height));
+                root.UpdateLayout();
+            }
+            Invoke("OpenSettingsButton");
+            ChooseCompiledWorkspace(window, folder);
+            PumpUntil(() => Control<TextBlock>("StatusText").Text == "Local SQLite Workspace opened.");
+            var workflow = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+            var tree = Control<TreeView>("PeopleList");
+            ReportingNode FindNode(IEnumerable<ReportingNode> nodes, string email)
+            {
+                foreach (var node in nodes)
+                {
+                    if (string.Equals(node.Person.Email, email, StringComparison.OrdinalIgnoreCase)) return node;
+                    foreach (var child in node.Reports)
+                        if (string.Equals(child.Person.Email, email, StringComparison.OrdinalIgnoreCase)) return child;
+                }
+                throw new InvalidOperationException("Missing reporting node: " + email);
+            }
+            void SelectTree(string email)
+            {
+                tree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(null!, FindNode(workflow.ReportingRoots, email),
+                    TreeView.SelectedItemChangedEvent));
+                PumpUntil(() => Control<TextBlock>("Email").Text == email);
+                Layout();
+            }
+
+            // Charlie (Alice): combined heading, single-word primary-name-key initials ("C", not "C("), combined tooltip, Manager, Team name owner, inherited Team context, Favorites, raw PreferredName edit, ManagerChoices.
+            SelectTree("charlie@example.com");
+            if (Control<TextBlock>("ProfileHeading").Text != "Charlie (Alice)" ||
+                Control<TextBlock>("DirectoryName").Text != "Alice")
+                throw new InvalidOperationException("Charlie heading or Directory name binding mismatch.");
+            var photo = Control<UserControl>("Photo");
+            var placeholder = (TextBlock)photo.FindName("Placeholder");
+            if (placeholder.Text != "C" ||
+                System.Windows.Automation.AutomationProperties.GetName(placeholder) != "No local photo. Initials: C" ||
+                placeholder.ToolTip as string != "No local photo for Charlie (Alice)")
+                throw new InvalidOperationException($"Avatar placeholder did not derive initials from PrimaryNameKey or show combined tooltip: text='{placeholder.Text}', name='{System.Windows.Automation.AutomationProperties.GetName(placeholder)}', tooltip='{placeholder.ToolTip}'.");
+            if (Control<Button>("Manager").Content as string != "Frank (Dave Egbert)")
+                throw new InvalidOperationException("Manager link did not render combined heading: " + Control<Button>("Manager").Content);
+            var teamSegment = VisualDescendants(Control<ItemsControl>("TeamNames")).OfType<TextBlock>()
+                .Single(block => System.Windows.Automation.AutomationProperties.GetAutomationId(block) == "TeamNameSegment");
+            if (System.Windows.Automation.AutomationProperties.GetHelpText(teamSegment) != "Owned by Frank (Dave Egbert) (frank@example.com)")
+                throw new InvalidOperationException("Team name owner attribution did not render combined heading.");
+            var teamNotes = Control<UserControl>("TeamNotes");
+            if (!((TextBlock)teamNotes.FindName("ContextAttribution")).Text.Contains("Frank (Dave Egbert) (frank@example.com)", StringComparison.Ordinal) ||
+                !((TextBlock)teamNotes.FindName("InheritedSummary")).Text.Contains("Frank (Dave Egbert) (frank@example.com)", StringComparison.Ordinal))
+                throw new InvalidOperationException("Inherited Team context did not render combined heading.");
+            var favorites = Control<ListBox>("FavoritesList");
+            PumpUntil(() => favorites.Items.Count == 2);
+            var favoriteLabels = favorites.Items.Cast<object>()
+                .Select(item => (string)item.GetType().GetProperty("Label")!.GetValue(item)!).ToArray();
+            if (!favoriteLabels.SequenceEqual(["Charlie (Alice) (charlie@example.com)", "Frank (Dave Egbert) (frank@example.com)"]))
+                throw new InvalidOperationException("Favorites labels did not render combined headings: " + string.Join("; ", favoriteLabels));
+            if (System.Windows.Automation.AutomationProperties.GetName(Control<Button>("EditPreferredNameButton")) != "Edit preferred name")
+                throw new InvalidOperationException("EditPreferredName button did not expose Edit preferred name.");
+            Invoke("EditPreferredNameButton");
+            if (Control<TextBox>("PreferredName").Text != "Charlie")
+                throw new InvalidOperationException("EditPreferredName must edit raw PreferredName, not combined Heading: " + Control<TextBox>("PreferredName").Text);
+            Invoke("CancelPreferredNameButton");
+            Invoke("EditProfileButton");
+            var managerChoices = Control<ComboBox>("ManagerChoices").Items.Cast<object>()
+                .Select(item => (string)item.GetType().GetProperty("Label")!.GetValue(item)!).ToArray();
+            if (!managerChoices.Contains("Frank (Dave Egbert) (frank@example.com)") ||
+                !managerChoices.Contains("Patty (Pat Lee) (archived@example.com) — Archived"))
+                throw new InvalidOperationException("ManagerChoices did not render combined headings: " + string.Join("; ", managerChoices));
+            Invoke("CancelProfileButton");
+
+            // Frank (Dave Egbert): raw DirectoryName display & copy with parentheses, ImportedReports, reporting tree AutomationProperties.Name, clear/restore PreferredName.
+            SelectTree("frank@example.com");
+            if (Control<TextBlock>("ProfileHeading").Text != "Frank (Dave Egbert)" ||
+                Control<TextBlock>("DirectoryName").Text != "Dave Egbert (of Boston)")
+                throw new InvalidOperationException("Frank heading or raw DirectoryName mismatch.");
+            if (placeholder.Text != "F" || placeholder.ToolTip as string != "No local photo for Frank (Dave Egbert)")
+                throw new InvalidOperationException($"Frank initials/tooltip mismatch: '{placeholder.Text}', '{placeholder.ToolTip}'.");
+            Control<TextBlock>("DirectoryName").RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+            if (copied != "Dave Egbert (of Boston)")
+                throw new InvalidOperationException("DirectoryName Copy did not copy raw DirectoryName with parentheses: " + copied);
+            var reportHeadings = Control<ListBox>("ReportsList").Items.Cast<PersonProfile>().Select(p => p.Heading).ToArray();
+            if (!reportHeadings.Contains("Charlie (Alice)"))
+                throw new InvalidOperationException("ImportedReports did not contain combined heading for Charlie.");
+            var frankContainer = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(FindNode(workflow.ReportingRoots, "frank@example.com"));
+            if (System.Windows.Automation.AutomationProperties.GetName(frankContainer) !=
+                "Frank (Dave Egbert) (frank@example.com); Directory name: Dave Egbert (of Boston)")
+                throw new InvalidOperationException("Reporting tree accessible label mismatch: " +
+                    System.Windows.Automation.AutomationProperties.GetName(frankContainer));
+            Invoke("EditPreferredNameButton");
+            if (Control<TextBox>("PreferredName").Text != "Frank")
+                throw new InvalidOperationException("Frank PreferredName editor did not show raw PreferredName.");
+            Control<TextBox>("PreferredName").Text = "";
+            Invoke("SavePreferredNameButton");
+            PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Dave Egbert (of Boston)" &&
+                System.Windows.Automation.AutomationProperties.GetName(Control<Button>("EditPreferredNameButton")) == "Add preferred name");
+            Invoke("EditPreferredNameButton");
+            Control<TextBox>("PreferredName").Text = "Frank";
+            Invoke("SavePreferredNameButton");
+            PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Frank (Dave Egbert)");
+
+            // Archived people list binding.
+            Control<CheckBox>("ShowArchivedPeople").IsChecked = true;
+            var archivedList = Control<ListBox>("ArchivedPeopleList");
+            PumpUntil(() => archivedList.Items.Count == 1);
+            if (((PersonProfile)archivedList.Items[0]).Heading != "Patty (Pat Lee)")
+                throw new InvalidOperationException("ArchivedPeople list did not use combined heading.");
+            archivedList.SelectedItem = archivedList.Items[0];
+            PumpUntil(() => Control<TextBlock>("Email").Text == "archived@example.com");
+            if (Control<TextBlock>("ProfileHeading").Text != "Patty (Pat Lee)" ||
+                Control<TextBlock>("DirectoryName").Text != "Pat (Old Org) Lee")
+                throw new InvalidOperationException("Archived profile heading or raw DirectoryName mismatch.");
+
+            // Historical team context former chain and frozen note owner attribution.
+            SelectTree("moved@example.com");
+            var historicalDoc = Control<FlowDocumentScrollViewer>("HistoricalTeamReading").Document;
+            var historicalText = new TextRange(historicalDoc.ContentStart, historicalDoc.ContentEnd).Text;
+            if (!historicalText.Contains("Former Reporting chain: Frank (Dave Egbert) (frank@example.com)", StringComparison.Ordinal) ||
+                !historicalText.Contains("Owned by Frank (Dave Egbert) (frank@example.com)", StringComparison.Ordinal))
+                throw new InvalidOperationException("Historical team context did not render combined headings: " + historicalText);
+
+            // Search results binding.
+            Control<TextBox>("SearchQuery").Text = "Alice";
+            var searchResults = Control<ListBox>("SearchResults");
+            PumpUntil(() => searchResults.Items.Cast<PersonSearchResult>().Any(r => r.Person.Email == "charlie@example.com"));
+            var aliceResult = searchResults.Items.Cast<PersonSearchResult>().Single(r => r.Person.Email == "charlie@example.com");
+            if (aliceResult.Person.Heading != "Charlie (Alice)" ||
+                !aliceResult.Label.StartsWith("Charlie (Alice) (charlie@example.com) — ", StringComparison.Ordinal))
+                throw new InvalidOperationException("Search result did not render combined heading: " + aliceResult.Label);
+            Control<TextBox>("SearchQuery").Text = "";
+
+            // Long combined heading with Vendor badge across compact, boundary, and wide window sizes.
+            SelectTree("v-long@example.com");
+            const string expectedLongHeading = "Alex Preferred With Very Long Combined Heading (Alexandra Long-Directory Name)";
+            if (Control<TextBlock>("ProfileHeading").Text != expectedLongHeading ||
+                Control<TextBlock>("DirectoryName").Text != "Alexandra Long-Directory Name (of North Campus Boston)")
+                throw new InvalidOperationException("Long Vendor combined heading or raw DirectoryName mismatch.");
+            var layoutFailures = new List<string>();
+            foreach (var (width, height) in new[] { (684d, 461d), (700d, 500d), (959d, 900d), (960d, 900d), (1100d, 900d), (1920d, 1040d) })
+            {
+                Layout(width, height);
+                VerifyCompiledCategoryBadge(window, "Vendor", $"long combined heading at {width}x{height}", layoutFailures, checkGeometry: true);
+            }
+            if (layoutFailures.Count > 0)
+                throw new InvalidOperationException(string.Join(Environment.NewLine, layoutFailures));
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Combined person-name checks must remain invisible without a native handle.");
+            Console.WriteLine("PASS: combined person-name displays, raw DirectoryName reading/copy, raw PreferredName edit, primary-name-key initials and compact/wide Vendor header geometry verified without a native window.");
+        }
+        finally { ClosePublishedCompiledWindow(window); }
     }
 
     private static void VerifyProfileCopyControls(Type windowType, string settings)
@@ -1108,9 +1313,10 @@ internal static partial class Program
         if (window.FindName("OperationalNotice") is not FrameworkElement { Visibility: Visibility.Collapsed })
             throw new InvalidOperationException("Healthy reading must not retain permanent Ready, validated, saved or inactive recovery furniture.");
         if (System.Windows.Automation.AutomationProperties.GetItemStatus(window) != "Ready" ||
-            System.Windows.Automation.AutomationProperties.GetItemStatus(Control<TextBlock>("WorkspaceName")) !=
-                "Current validated local Workspace.")
-            throw new InvalidOperationException("Quiet reading lost its actual accessible activity or Workspace validation state.");
+            System.Windows.Automation.AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceChrome")) !=
+                "Current validated local Workspace." ||
+            System.Windows.Automation.AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")) != folder)
+            throw new InvalidOperationException("Quiet reading lost its actual accessible activity or Workspace validation/path state.");
         VerifyCompiledCategoryBadge(window, null, "initial Workspace open");
         if (!noteRefreshOnly)
         {
@@ -1120,19 +1326,26 @@ internal static partial class Program
             Invoke("OpenSettingsButton");
             if (Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Collapsed ||
                 Control<FrameworkElement>("ImportPanel").Visibility != Visibility.Collapsed ||
-                Control<TextBlock>("WorkspaceName").Text != "workspace" ||
-                System.Windows.Automation.AutomationProperties.GetHelpText(Control<TextBlock>("WorkspaceName")) != folder)
+                Control<FrameworkElement>("WorkspaceChrome").Visibility != Visibility.Visible ||
+                Control<TextBlock>("WorkspacePath").Text != folder ||
+                System.Windows.Automation.AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")) != folder ||
+                System.Windows.Automation.AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceChrome")) !=
+                    "Current validated local Workspace.")
                 throw new InvalidOperationException("Settings must use the bounded main work area without navigating or opening Import.");
             Invoke("OpenSettingsButton");
         }
         else if (Control<FrameworkElement>("SettingsPanel").Visibility == Visibility.Visible)
             Invoke("OpenSettingsButton");
         var tree = Control<TreeView>("PeopleList");
+        var workflow = (WorkspaceViewModel)tree.DataContext;
         tree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(null!, tree.Items[0], TreeView.SelectedItemChangedEvent));
         if (!noteRefreshOnly)
         {
             VerifyPreferredNameEntry(window, folder, publisher);
-            VerifyPhotoViewportLayout(window);
+            var selectedEmail = Control<TextBlock>("Email").Text;
+            var selectedPerson = workflow.GetRelationships(selectedEmail)?.Person
+                ?? throw new InvalidOperationException("Missing selected Person for photo layout verification: " + selectedEmail);
+            VerifyPhotoViewportLayout(window, selectedPerson);
             VerifyHeaderTextAndReadingOrder(window);
             VerifyCompactIdentityStates(window, folder);
             if (compactIdentityOnly) return;
@@ -1185,7 +1398,6 @@ internal static partial class Program
         var notes = Control<FrameworkElement>("PersonNotes");
         T NoteControl<T>(string name) where T : FrameworkElement => (T)notes.FindName(name);
         NoteControl<ListBox>("NotesList").SelectedIndex = 0;
-        var workflow = (WorkspaceViewModel)tree.DataContext;
         var noteId = workflow.GetPersonNotes("avery@example.com").Single().Id;
         foreach (var dirtyNote in new[] { false, true })
         {
@@ -2379,7 +2591,7 @@ internal static partial class Program
             throw new InvalidOperationException("Incoming snapshot replaced an unconfirmed Preferred-name entry or its saved base.");
         Invoke("CancelPreferredNameButton");
         if (!workflow.SyncNow()) throw new InvalidOperationException(workflow.Status);
-        PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Delivered during entry");
+        PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Delivered during entry (Avery)");
         Invoke("EditPreferredNameButton");
         if (editor.Text != "Delivered during entry")
             throw new InvalidOperationException("Reopening after cancellation did not intentionally accept the delivered name.");
@@ -2419,12 +2631,11 @@ internal static partial class Program
         Console.WriteLine("PASS: admitted Preferred-name SQLite commit survives Cancel without blocking dismissal; newer input waits for explicit Save; pending snapshot adoption waits for deliberate entry cancellation.");
     }
 
-    private static void VerifyPhotoViewportLayout(Window window)
+    private static void VerifyPhotoViewportLayout(Window window, PersonProfile person)
     {
         var photo = (FrameworkElement)window.FindName("Photo");
         var image = (Image)photo.FindName("PhotoImage");
         var show = photo.GetType().GetMethod("Show") ?? throw new MissingMethodException("Photo.Show");
-        var name = ((TextBlock)window.FindName("ProfileHeading")).Text;
         var root = (FrameworkElement)window.Content;
         try
         {
@@ -2435,7 +2646,7 @@ internal static partial class Program
                     PixelFormats.Bgr32, null, new byte[width * height * 4], width * 4)));
                 using var bytes = new MemoryStream();
                 encoder.Save(bytes);
-                show.Invoke(photo, [new PersonPhoto("image/png", width, height, bytes.ToArray()), name]);
+                show.Invoke(photo, [new PersonPhoto("image/png", width, height, bytes.ToArray()), person]);
                 root.Measure(new Size(700, 900));
                 root.Arrange(new Rect(0, 0, 700, 900));
                 root.UpdateLayout();
@@ -2443,7 +2654,7 @@ internal static partial class Program
                     throw new InvalidOperationException($"Photo image geometry exceeds its accessible viewport for {width}x{height}: {image.RenderSize}.");
             }
         }
-        finally { show.Invoke(photo, [null, name]); }
+        finally { show.Invoke(photo, [null, person]); }
         if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
             throw new InvalidOperationException("The photo-layout regression must not show a window or create a native handle.");
         Console.WriteLine("PASS: actual compiled square/non-square photo image geometry stays within its 144-DIP viewport; rendered crop/automation require hosted evidence.");
@@ -2565,7 +2776,6 @@ internal static partial class Program
                 throw;
             }
             Layout();
-            var fullName = state.PreferredName ?? state.DirectoryName;
             var manager = Control<Button>("Manager");
             var managerEmail = state.ArchivedManager ? "header-archived-manager@example.com" : "header-manager@example.com";
             if (manager.Content is not string relation ||
@@ -2573,8 +2783,8 @@ internal static partial class Program
                 state.ArchivedManager && !relation.Contains("\u2014 Archived", StringComparison.Ordinal) ||
                 manager.ToolTip as string != $"{relation} ({managerEmail})")
                 failures.Add($"Manager tooltip lost full relationship qualifiers for {state.Email}.");
-            if (heading.Text != fullName || heading.ToolTip as string != fullName ||
-                !new TextBlockAutomationPeer(heading).GetName().Contains(fullName.Split("\r\n").Last(), StringComparison.Ordinal))
+            if (heading.Text != state.ExpectedHeading || heading.ToolTip as string != state.ExpectedHeading ||
+                !new TextBlockAutomationPeer(heading).GetName().Contains(state.ExpectedHeading.Split("\r\n").Last(), StringComparison.Ordinal))
                 failures.Add($"Compact identity lost the full saved name for {state.Email}.");
             if (heading.ActualHeight > heading.FontSize * heading.FontFamily.LineSpacing + 1)
                 failures.Add($"Compact heading adds extra lines for {state.Email}: {heading.ActualHeight}.");
@@ -2628,11 +2838,14 @@ internal static partial class Program
             finally { Invoke("CancelProfileButton"); }
             if (state.Email is "header-directory@example.com" or "V-header@example.com")
             {
-                var deliveredHeading = state.ExpectedBadge is null ? "Delivered Employee" : "Delivered Vendor";
+                var deliveredPreferred = state.ExpectedBadge is null ? "Delivered Employee" : "Delivered Vendor";
+                var deliveredHeading = state.ExpectedBadge is null
+                    ? "Delivered Employee (Avery Example)"
+                    : "Delivered Vendor (Vendor Example)";
                 using var provider = new SmokeSnapshotPeer(folder);
                 var workflow = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
                 if (!workflow.RefreshWorkspace()) throw new InvalidOperationException(workflow.Status);
-                provider.Publish(source => source.EditPreferredName(state.Email, deliveredHeading) &&
+                provider.Publish(source => source.EditPreferredName(state.Email, deliveredPreferred) &&
                     source.EditPersonArchived(state.Email, true));
                 if (!workflow.SyncNow()) throw new InvalidOperationException(workflow.Synchronization.Error);
                 PumpUntil(() => heading.Text == deliveredHeading && marker.Visibility == Visibility.Visible);
@@ -2641,7 +2854,7 @@ internal static partial class Program
                 provider.Publish(source => source.EditPersonArchived(state.Email, false) &&
                     source.EditPreferredName(state.Email, null));
                 if (!workflow.SyncNow()) throw new InvalidOperationException(workflow.Synchronization.Error);
-                PumpUntil(() => heading.Text == fullName && marker.Visibility == Visibility.Collapsed);
+                PumpUntil(() => heading.Text == state.ExpectedHeading && marker.Visibility == Visibility.Collapsed);
                 Layout();
                 VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"external reactivation for {state.Email}", failures, checkGeometry: true);
             }
@@ -2959,7 +3172,7 @@ internal static partial class Program
         T Note<T>(string name) where T : FrameworkElement => (T)notes.FindName(name);
         Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         ChooseCompiledWorkspace(window, folder);
-        PumpUntil(() => Control<TextBlock>("WorkspaceName").Text == "retained-overlay" &&
+        PumpUntil(() => System.Windows.Automation.AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")) == folder &&
             Control<TextBlock>("WorkflowActivity").Text == "Ready");
         var tree = Control<TreeView>("PeopleList");
         var workflow = (WorkspaceViewModel)tree.DataContext;
@@ -3074,7 +3287,7 @@ internal static partial class Program
         Control<Button>("OpenSettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         ChooseCompiledWorkspace(window, folder);
         PumpUntil(() => Control<TextBlock>("StatusText").Text == "Local SQLite Workspace opened." &&
-            Control<TextBlock>("WorkspaceName").Text == "empty-reading-scroll" &&
+            System.Windows.Automation.AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")) == folder &&
             Control<TextBlock>("WorkflowActivity").Text == "Ready");
         VerifyCompiledCategoryBadge(window, null, "empty reading Workspace open with no selection");
         var tree = Control<TreeView>("PeopleList");
@@ -3745,7 +3958,7 @@ internal static partial class Program
         Invoke("OpenSettingsButton");
         ChooseCompiledWorkspace(window, folder);
         PumpUntil(() => Control<TextBlock>("StatusText").Text == "Local SQLite Workspace opened." &&
-            Control<TextBlock>("WorkspaceName").Text == "responsive-browsing");
+            System.Windows.Automation.AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")) == folder);
         var tree = Control<TreeView>("PeopleList");
         // Force cold realization rather than letting an invisible host premeasure the entire small fixture.
         VirtualizingPanel.SetCacheLength(tree, new VirtualizationCacheLength(0));
@@ -4127,16 +4340,111 @@ internal static partial class Program
                 $"Directory name={Control<TextBlock>("DirectoryName").Text}; office={Control<TextBlock>("OfficeNumberValue").Text}; " +
                 $"URL={Control<TextBlock>("LinkedInProfileUrlValue").Text}; viewport={viewport.ViewportWidth}x{viewport.ViewportHeight}.");
         var wideColumns = Columns();
+        var favoriteHeading = Control<TextBlock>("FavoriteCount");
+        var searchCount = Control<TextBlock>("SearchCount");
+        void AssertPeopleHeaderlessTop(FrameworkElement topElement, string mode)
+        {
+            var panelBounds = people.TransformToAncestor(host).TransformBounds(new Rect(people.RenderSize));
+            var topBounds = topElement.TransformToAncestor(host).TransformBounds(new Rect(topElement.RenderSize));
+            if (Math.Abs(topBounds.Top - panelBounds.Top) > 1)
+                throw new InvalidOperationException($"PeoplePanel must omit any visible header or top dead space ({mode}): panel={panelBounds}, top={topBounds}.");
+            if (VisualDescendants(people).OfType<Border>().FirstOrDefault(border =>
+                (border.Background as SolidColorBrush)?.Color == Color.FromRgb(0xFA, 0xFB, 0xFC)) is null)
+                throw new InvalidOperationException($"Headerless PeoplePanel lost its opaque #FAFBFC overlay surface ({mode}).");
+        }
+        AssertPeopleHeaderlessTop(favoriteHeading, "wide browsing");
+        Control<TextBox>("SearchQuery").Text = "Researcher";
+        Layout();
+        AssertPeopleHeaderlessTop(searchCount, "wide search");
+        Control<Button>("ClearSearchButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout();
         Layout(700, 500);
         if (Columns() >= wideColumns || Control<Button>("OpenPeopleButton").Visibility != Visibility.Visible ||
             profile.ActualWidth != notes.ActualWidth || profile.ActualWidth > viewport.ViewportWidth)
             throw new InvalidOperationException("Compact facts must use fewer columns above full-width notes without shrinking type.");
+        void SettleFocus()
+        {
+            var settled = false;
+            window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.Input);
+            PumpUntil(() => settled);
+        }
+        var openPeople = Control<Button>("OpenPeopleButton");
+        var dismissSurface = Control<Button>("PeopleDismissSurface");
+        var favoritesList = Control<ListBox>("FavoritesList");
         var beforeOverlay = viewport.TransformToAncestor(host).TransformBounds(new Rect(viewport.RenderSize));
-        Control<Button>("OpenPeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Layout(700, 500);
-        if (people.Visibility != Visibility.Visible || beforeOverlay != viewport.TransformToAncestor(host).TransformBounds(new Rect(viewport.RenderSize)))
+        SettleFocus();
+        if (people.Visibility != Visibility.Visible || dismissSurface.Visibility != Visibility.Visible ||
+            KeyboardNavigation.GetTabNavigation(people) != KeyboardNavigationMode.Cycle ||
+            beforeOverlay != viewport.TransformToAncestor(host).TransformBounds(new Rect(viewport.RenderSize)))
             throw new InvalidOperationException("The compiled compact overlay moved or squeezed the Person viewport.");
-        Control<Button>("ClosePeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        AssertPeopleHeaderlessTop(favoriteHeading, "compact browsing");
+        if (!ReferenceEquals(FocusManager.GetFocusedElement(window), favoritesList.HasItems ? (object)favoritesList : tree))
+            throw new InvalidOperationException("Opening compact browsing overlay without Favorites must focus the reporting tree, got: " +
+                (FocusManager.GetFocusedElement(window) as FrameworkElement)?.Name);
+        window.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+            new UnshownInputSource { RootVisual = (Visual)window.Content }, 0, Key.Escape)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+        Layout(700, 500);
+        if (people.Visibility != Visibility.Collapsed || dismissSurface.Visibility != Visibility.Collapsed ||
+            !ReferenceEquals(FocusManager.GetFocusedElement(window), openPeople))
+            throw new InvalidOperationException("Pressing Escape must dismiss the compact overlay and return focus to OpenPeopleButton.");
+        // Populated Favorites: opening compact browsing focuses FavoritesList; toggling OpenPeople and clicking backdrop both dismiss & return focus.
+        var model = (WorkspaceViewModel)tree.DataContext;
+        if (!favoritesList.HasItems)
+        {
+            Control<Button>("FavoriteButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => favoritesList.HasItems && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+        }
+        try
+        {
+            openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(700, 500);
+            SettleFocus();
+            if (!ReferenceEquals(FocusManager.GetFocusedElement(window), favoritesList))
+                throw new InvalidOperationException("Opening compact browsing overlay with populated Favorites must focus FavoritesList, got: " +
+                    (FocusManager.GetFocusedElement(window) as FrameworkElement)?.Name);
+            openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(700, 500);
+            if (people.Visibility != Visibility.Collapsed || !ReferenceEquals(FocusManager.GetFocusedElement(window), openPeople))
+                throw new InvalidOperationException("Toggling OpenPeopleButton must dismiss the compact overlay and return focus to OpenPeopleButton.");
+            openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(700, 500);
+            SettleFocus();
+            dismissSurface.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(700, 500);
+            if (people.Visibility != Visibility.Collapsed || !ReferenceEquals(FocusManager.GetFocusedElement(window), openPeople))
+                throw new InvalidOperationException("Clicking PeopleDismissSurface must dismiss the compact overlay and return focus to OpenPeopleButton.");
+        }
+        finally
+        {
+            if (model.FavoritePeople.Any(p => p.Email == "zara@example.com"))
+            {
+                Control<Button>("FavoriteButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => !favoritesList.HasItems && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            }
+        }
+        // Compact search mode: headerless top, focuses SearchResults on open, Escape dismisses & preserves query.
+        Control<TextBox>("SearchQuery").Text = "Researcher";
+        Layout(700, 500);
+        AssertPeopleHeaderlessTop(searchCount, "compact search");
+        openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        openPeople.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(700, 500);
+        SettleFocus();
+        if (!ReferenceEquals(FocusManager.GetFocusedElement(window), Control<ListBox>("SearchResults")))
+            throw new InvalidOperationException("Opening compact search overlay must focus SearchResults, got: " +
+                (FocusManager.GetFocusedElement(window) as FrameworkElement)?.Name);
+        window.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+            new UnshownInputSource { RootVisual = (Visual)window.Content }, 0, Key.Escape)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+        Layout(700, 500);
+        if (people.Visibility != Visibility.Collapsed || Control<TextBox>("SearchQuery").Text != "Researcher" ||
+            !ReferenceEquals(FocusManager.GetFocusedElement(window), openPeople))
+            throw new InvalidOperationException("Escape in compact search overlay must dismiss overlay, retain query, and return focus to OpenPeopleButton.");
+        Control<Button>("ClearSearchButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(700, 500);
         tree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(longPerson, originalPerson, TreeView.SelectedItemChangedEvent));
         Layout();
         Contained("restored original Person");
@@ -4894,7 +5202,7 @@ internal static partial class Program
             var arrow = (ToggleButton)deepRow.Template.FindName("Expander", deepRow);
             var nameBounds = name.TransformToAncestor(tree).TransformBounds(new Rect(name.RenderSize));
             var arrowBounds = arrow.TransformToAncestor(tree).TransformBounds(new Rect(arrow.RenderSize));
-            if (scrolling.ScrollableWidth != 0 || name.Text != deepName || name.ActualWidth < 30 ||
+            if (scrolling.ScrollableWidth != 0 || name.Text != deepName + " (ZZZ Nested Directory 22)" || name.ActualWidth < 30 ||
                 name.TextTrimming != TextTrimming.CharacterEllipsis ||
                 nameBounds.Right > scrolling.ViewportWidth + 1 || arrowBounds.Left < 0 ||
                 arrowBounds.Right > scrolling.ViewportWidth || arrowBounds.Top < 0 ||
@@ -5342,7 +5650,9 @@ internal static partial class Program
         if (before != reports.TransformToAncestor(root).TransformBounds(new Rect(reports.RenderSize)) ||
             extent != viewport.ExtentHeight)
             throw new InvalidOperationException("Opening People must not reflow the underlying reports or profile content.");
-        Invoke("ClosePeopleButton");
+        Invoke("OpenPeopleButton");
+        if (Control<GroupBox>("PeoplePanel").Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Toggling OpenPeopleButton did not dismiss the compact People overlay.");
         Layout(1100);
         ExpectSummary("1 employee");
         Expect(false, "populated wide tree browsing");

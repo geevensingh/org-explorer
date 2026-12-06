@@ -32,10 +32,10 @@ internal static partial class Program
             AssertNoFakeUpdater(window);
             PickWorkspaceFolder(window, workspace);
             AwaitRestoredWorkspace(window, workspace, "casey@example.com");
-            AssertEverydayChrome(window, "current");
+            AssertEverydayChrome(window);
             AssertSelectedPeopleRow(window, "casey@example.com");
             OpenPerson(window, "casey@example.com", "alex@example.com");
-            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
+            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave (Avery Example)");
             Await(() => Find(window, "FavoriteCount").Current.Name == "Favorites: 3");
             if (Find(window, "ToggleFavorite").Current.Name != "Unmark favorite")
                 throw new InvalidOperationException("Current Workspace lost favorite state.");
@@ -48,7 +48,7 @@ internal static partial class Program
             Set(entry, "PreferredName", "SQLite UI edit");
             Click(entry, "SavePreferredName");
             Await(() => Status(window) == "Saved locally.");
-            AssertPreferredNameReading(window, "SQLite UI edit", "Edit");
+            AssertPreferredNameReading(window, "SQLite UI edit (Avery Example)", "Edit");
             var unsupported = Path.Combine(root, "future-readable-format");
             WorkspaceFixtures.CopyVersion(99, unsupported);
             var before = WorkspaceFixtures.Bytes(unsupported);
@@ -93,7 +93,7 @@ internal static partial class Program
             PickWorkspaceFolder(window, workspace);
             SetSettingsVisible(window, false);
             OpenPerson(window, "casey@example.com", "alex@example.com");
-            AssertPreferredNameReading(window, "SQLite UI edit", "Edit");
+            AssertPreferredNameReading(window, "SQLite UI edit (Avery Example)", "Edit");
             Click(window, "EditPreferredName");
             entry = PreferredNameEntry(window);
             if (!Find(entry, "PreferredName").Current.IsEnabled || !Find(entry, "SavePreferredName").Current.IsEnabled)
@@ -177,9 +177,9 @@ internal static partial class Program
                 PressCopyKey(0x20);
                 AwaitRestoredWorkspace(window, workspace, "avery@example.com");
                 OpenPerson(window, "casey@example.com", "alex@example.com");
-                Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
+                Await(() => Find(window, "ProfileHeading").Current.Name == "Ave (Avery Example)");
                 AssertProfileValue(window, "OfficeNumber", "0009C");
-                AssertPreferredNameReading(window, "Ave", "Edit");
+                AssertPreferredNameReading(window, "Ave (Avery Example)", "Edit");
                 ClosePublishedWorkspace(retry, workspace);
             }
             finally { StopApplication(retry); }
@@ -248,9 +248,9 @@ internal static partial class Program
             var window = Window(reopened);
             AwaitRestoredWorkspace(window, alternate, "casey@example.com");
             OpenPerson(window, "casey@example.com", "alex@example.com");
-            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
+            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave (Avery Example)");
             AssertProfileValue(window, "OfficeNumber", "0009C");
-            AssertPreferredNameReading(window, "Ave", "Edit");
+            AssertPreferredNameReading(window, "Ave (Avery Example)", "Edit");
             ClosePublishedWorkspace(reopened, alternate);
         }
         finally { StopApplication(reopened); }
@@ -272,7 +272,7 @@ internal static partial class Program
         var viewRecoveryVisible = noticeSummary is not null && !noticeSummary.Current.IsOffscreen &&
             (noticeSummary.Current.Name.Contains("remembered", StringComparison.OrdinalIgnoreCase) ||
              noticeSummary.Current.Name.Contains("no replacement was opened", StringComparison.OrdinalIgnoreCase));
-        return new(Find(window, "WorkspaceName").Current.HelpText, Activity(window),
+        return new(WorkspacePath(window), Activity(window),
             Freshness(window), CurrentPersonEmail(window),
             viewRecoveryVisible ? false : recovery?.Current.IsOffscreen);
     }
@@ -295,7 +295,7 @@ internal static partial class Program
     private static void AwaitUnavailableView(AutomationElement window, string workspace, string expectedEmail,
         params string[] ancestors)
     {
-        Await(() => Find(window, "WorkspaceName").Current.HelpText == Path.GetFullPath(workspace) &&
+        Await(() => WorkspacePath(window) == Path.GetFullPath(workspace) &&
             Activity(window) == "Ready" &&
             Freshness(window) == "Current validated local Workspace." &&
             CurrentPersonEmail(window) == expectedEmail &&
@@ -335,7 +335,7 @@ internal static partial class Program
         Await(() => IsVisible(window, "ImportPath") && IsVisible(window, "BackToPeople") && !IsVisible(window, "People"));
         var settings = new WorkspaceSettings(preferences);
         if (settings.PreferenceError is { } error) throw new InvalidOperationException(error);
-        if (settings.GetLastView(Find(window, "WorkspaceName").Current.HelpText) is not null)
+        if (settings.GetLastView(WorkspacePath(window)) is not null)
             throw new InvalidOperationException("Automatic Import selection published a remembered destination.");
     }
 
@@ -390,7 +390,8 @@ internal static partial class Program
                 ((ExpandCollapsePattern)ancestor.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState != ExpandCollapseState.Expanded)
                 throw new InvalidOperationException("Automatic selection did not expand its reporting ancestors.");
         }
-        if (openedOverlay) Click(window, "ClosePeople");
+        if (openedOverlay)
+            DismissCompactPeopleOverlay(window);
     }
 
     private static void AssertRestoredNote(AutomationElement window, string scope, string id, string title)
@@ -420,11 +421,12 @@ internal static partial class Program
     {
         Await(() =>
         {
-            var state = ControlObservation.Capture(window, "WorkspaceStartupStatus", "WorkspaceName");
+            var state = ControlObservation.Capture(window, "WorkspaceStartupStatus", "WorkspaceChrome", "WorkspacePath");
             return !state["WorkspaceStartupStatus"].Cached.IsOffscreen &&
                 state["WorkspaceStartupStatus"].Cached.Name.Contains(workspace) &&
                 state["WorkspaceStartupStatus"].Cached.Name.Contains("could not be reopened") &&
-                state["WorkspaceName"].Cached.Name == "No Workspace open" &&
+                state["WorkspaceChrome"].Cached.HelpText == "" &&
+                state["WorkspacePath"].Cached.Name == "No Workspace open" &&
                 Activity(window) == "Ready";
         });
         var recovery = ControlObservation.Capture(window, "People", "RetryStartupWorkspace", "ChooseAnotherWorkspace");

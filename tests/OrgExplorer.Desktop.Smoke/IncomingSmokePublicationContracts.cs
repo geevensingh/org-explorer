@@ -70,7 +70,7 @@ internal static partial class Program
         Invoke("OpenSettingsButton");
         var notes = Control<UserControl>("PersonNotes");
         var reading = (FlowDocumentScrollViewer)notes.FindName("Reading");
-        PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Incoming owner" &&
+        PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Incoming owner (Owner)" &&
             new TextRange(reading.Document.ContentStart, reading.Document.ContentEnd).Text.Contains("Incoming exact writing", StringComparison.Ordinal));
         using (var independent = OpenSmokeWorkspace(path))
             if (independent.Synchronization.LocalRevision != incoming ||
@@ -105,7 +105,7 @@ internal static partial class Program
             note = model.GetPersonNotes("owner@example.com").Single()
         }));
         Invoke("OpenSettingsButton");
-        PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Second incoming owner" &&
+        PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Second incoming owner (Owner)" &&
             new TextRange(reading.Document.ContentStart, reading.Document.ContentEnd).Text.Contains("Second incoming exact writing", StringComparison.Ordinal));
         if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
             throw new InvalidOperationException("Incoming publication verification cannot create a native window.");

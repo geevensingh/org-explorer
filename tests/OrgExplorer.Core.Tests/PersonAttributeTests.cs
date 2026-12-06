@@ -337,7 +337,7 @@ public class PersonAttributeTests
         var app = new WorkspaceViewModel(ApplicationWorkflow.CreateInMemory(browser));
         Assert.True(app.OpenWorkspace("fictitious"));
         Assert.True(app.ApplyImport(app.PreviewImport(CompleteBatch).Id));
-        Assert.Equal("Ave", Assert.Single(app.People).Heading);
+        Assert.Equal("Ave (Avery Example)", Assert.Single(app.People).Heading);
         Assert.Empty(browser.Opened);
         Assert.True(app.OpenLinkedInProfile("AVERY@example.com"), app.Status);
         Assert.Equal("https://www.linkedin.com/in/avery-example", Assert.Single(browser.Opened).AbsoluteUri);
@@ -379,7 +379,7 @@ public class PersonAttributeTests
             """);
         Assert.True(app.ApplyImport(app.PreviewImport(explicitUpdate).Id), app.Status);
         var imported = app.People.Single(p => p.Email == "avery@example.com");
-        Assert.Equal("Imported Avery", imported.Heading);
+        Assert.Equal("Imported Avery (Avery Example)", imported.Heading);
         Assert.Equal("Avery Example", imported.DirectoryName);
         Assert.Equal("https://www.linkedin.com/in/avery-imported", imported.LinkedInProfileUrl);
     }
@@ -482,6 +482,105 @@ public class PersonAttributeTests
         Assert.False(app.ApplyImport(preview.Id));
         Assert.Equal("0008A", Assert.Single(app.People).OfficeNumber);
         Assert.Contains("stale", app.Status);
+    }
+
+    [Theory]
+    [InlineData("Charlie", "Alice Bob", "Charlie (Alice Bob)", "Charlie")]
+    [InlineData("Frank", "Dave Egbert (of Boston)", "Frank (Dave Egbert)", "Frank")]
+    [InlineData("Frank", "Dave (Boston) Egbert (Sales)", "Frank (Dave Egbert)", "Frank")]
+    [InlineData("Frank", "Dave ((East) Boston) Egbert", "Frank (Dave Egbert)", "Frank")]
+    [InlineData("Frank", "(North) Dave  (East)  Egbert (South)", "Frank (Dave Egbert)", "Frank")]
+    [InlineData("Frank", "Dave (Boston", "Frank (Dave (Boston)", "Frank")]
+    [InlineData("Frank", "Dave Boston)", "Frank (Dave Boston))", "Frank")]
+    [InlineData("Frank", "Dave (East) (Boston", "Frank (Dave (Boston)", "Frank")]
+    [InlineData("Frank", "Dave (East (Boston)", "Frank (Dave (East)", "Frank")]
+    [InlineData("Frank (Jr)", "Dave Egbert (of Boston)", "Frank (Jr) (Dave Egbert)", "Frank (Jr)")]
+    [InlineData("Alice Bob", "Alice Bob", "Alice Bob", "Alice Bob")]
+    [InlineData("alice bob", "  Alice Bob  ", "alice bob", "alice bob")]
+    [InlineData("  alice bob  ", "ALICE BOB", "  alice bob  ", "  alice bob  ")]
+    [InlineData("Dave Egbert", "Dave Egbert (of Boston)", "Dave Egbert", "Dave Egbert")]
+    [InlineData("dave egbert", "Dave ((East) Boston) Egbert (Sales)", "dave egbert", "dave egbert")]
+    [InlineData("Frank", null, "Frank", "Frank")]
+    [InlineData("Frank", "(Boston)", "Frank", "Frank")]
+    [InlineData("Frank", "(East) (Sales)", "Frank", "Frank")]
+    [InlineData("Frank", "((East) Boston)", "Frank", "Frank")]
+    [InlineData(null, "Dave Egbert (of Boston)", "Dave Egbert (of Boston)", "Dave Egbert (of Boston)")]
+    [InlineData(null, null, "avery@example.com", "avery@example.com")]
+    public void Combined_person_name_heading_cleans_only_balanced_directory_groups_and_preserves_raw_attributes(
+        string? preferredName, string? directoryName, string expectedHeading, string expectedPrimaryKey)
+    {
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateInMemory());
+        Assert.True(app.OpenWorkspace("fictitious"));
+        var batch = $$"""
+            {"schemaVersion":1,"batchId":"40000000-0000-4000-8000-000000000091",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"avery@example.com","displayName":"Initial Name","preferredName":{{JsonSerializer.Serialize(preferredName)}},"managerEmail":null}]}
+            """;
+        Assert.True(app.ApplyImport(app.PreviewImport(batch).Id), app.Status);
+        Assert.True(app.EditPersonText("avery@example.com", PersonTextField.DirectoryName, directoryName), app.Status);
+
+        var person = Assert.Single(app.People);
+        Assert.Equal(expectedHeading, person.Heading);
+        Assert.Equal(expectedPrimaryKey, person.PrimaryNameKey);
+        Assert.Equal(directoryName, person.DirectoryName);
+        Assert.Equal(preferredName, person.PreferredName);
+        Assert.Equal(expectedHeading, Assert.Single(app.ReportingRoots).Person.Heading);
+        Assert.Equal(expectedHeading, app.GetRelationships("avery@example.com")!.Person.Heading);
+
+        // Profile history records exact raw values, never combined display text.
+        var timeline = app.GetProfileTimeline("avery@example.com")!;
+        Assert.Contains(timeline.Changes, c => c.Field == "displayName" &&
+            (directoryName is null
+                ? c.NewValue.ValueKind == JsonValueKind.Null
+                : c.NewValue.GetString() == directoryName));
+        if (preferredName is not null)
+            Assert.Contains(timeline.Observations, o => o.Field == "preferredName" && o.Value.GetString() == preferredName);
+    }
+
+    [Fact]
+    public void Combined_person_name_heading_omits_whitespace_only_directory_name_and_flows_through_all_workflow_projections()
+    {
+        Assert.Equal("Frank", new PersonProfile("frank@example.com", "   \t  ", "Frank", null).Heading);
+
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateInMemory());
+        Assert.True(app.OpenWorkspace("fictitious"));
+        const string batch = """
+            {"schemaVersion":1,"batchId":"40000000-0000-4000-8000-000000000092",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"frank@example.com","displayName":"Dave Egbert (of Boston)","preferredName":"Frank","managerEmail":null,"isFavorite":true},
+             {"email":"charlie@example.com","displayName":"Alice Bob (Sales)","preferredName":"Charlie","managerEmail":"frank@example.com","isFavorite":true}]}
+            """;
+        Assert.True(app.ApplyImport(app.PreviewImport(batch).Id), app.Status);
+        Assert.True(app.BeginProfileEdit("frank@example.com"));
+        Assert.True(app.StageProfileTeamName("Platform"));
+        Assert.True(app.SaveProfileEdit(), app.Status);
+        var teamNote = app.CreateTeamNote("frank@example.com", "Team charter", "Shared platform charter")!;
+        Assert.NotNull(teamNote);
+
+        // Current projections: People, ReportingRoots, Relationships, FavoritePeople, TeamNames, Search, SearchPeople.
+        var relationships = app.GetRelationships("charlie@example.com")!;
+        Assert.Equal("Charlie (Alice Bob)", relationships.Person.Heading);
+        Assert.Equal("Frank (Dave Egbert)", relationships.Manager!.Heading);
+        Assert.Equal("Charlie (Alice Bob)", Assert.Single(app.GetRelationships("frank@example.com")!.ImportedReports).Heading);
+        Assert.Equal(["Charlie (Alice Bob)", "Frank (Dave Egbert)"], app.FavoritePeople.Select(p => p.Heading).ToArray());
+        Assert.Equal("Frank (Dave Egbert)", Assert.Single(app.GetTeamNames("charlie@example.com")).Owner.Heading);
+
+        var inheritedSearch = Assert.Single(app.Search("Shared platform charter"), r => r.Person.Email == "charlie@example.com");
+        Assert.Equal("Charlie (Alice Bob)", inheritedSearch.Person.Heading);
+        Assert.Equal("Frank (Dave Egbert)", inheritedSearch.NoteOwner!.Heading);
+        Assert.StartsWith("Charlie (Alice Bob) (charlie@example.com) — ", inheritedSearch.Label);
+        Assert.Contains("owned by Frank (Dave Egbert) (frank@example.com)", inheritedSearch.Label);
+
+        var grouped = Assert.Single(app.SearchPeople("Alice Bob"));
+        Assert.Equal("Charlie (Alice Bob)", grouped.Person.Heading);
+        Assert.StartsWith("Charlie (Alice Bob) (charlie@example.com) — ", grouped.Label);
+
+        // Reporting transition captures HistoricalTeamContext with combined headings.
+        Assert.True(app.EditPersonManager("charlie@example.com", null), app.Status);
+        var capture = Assert.Single(app.GetHistoricalTeamContexts("charlie@example.com"));
+        Assert.Equal("Frank (Dave Egbert)", Assert.Single(capture.ReportingChain).Heading);
+        Assert.Equal("Dave Egbert (of Boston)", Assert.Single(capture.ReportingChain).DirectoryName);
+        Assert.Equal("Frank", Assert.Single(capture.ReportingChain).PreferredName);
     }
 
     [Fact]

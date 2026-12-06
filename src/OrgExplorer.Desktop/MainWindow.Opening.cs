@@ -48,8 +48,8 @@ public partial class MainWindow
         OpeningDetails.IsExpanded = false;
         OpeningCopyFeedback.Text = "";
         SettingsPanel.Visibility = Visibility.Collapsed;
-        ExplorerChrome.Visibility = Visibility.Collapsed;
-        ExplorerChrome.IsEnabled = false;
+        WorkspaceChrome.Visibility = ExplorerChrome.Visibility = Visibility.Collapsed;
+        WorkspaceChrome.IsEnabled = ExplorerChrome.IsEnabled = false;
         SettingsPanel.IsEnabled = false;
         ExplorerPanel.IsEnabled = ImportPanel.IsEnabled = PersonNotes.IsEnabled = TeamNotes.IsEnabled = false;
         OpenWorkspaceButton.IsEnabled = CreateLocalSqliteWorkspaceButton.IsEnabled = false;
@@ -85,12 +85,12 @@ public partial class MainWindow
         openingTimer = null;
         openingViewPending = false;
         OpeningPanel.Visibility = Visibility.Collapsed;
-        ExplorerChrome.IsEnabled = true;
+        WorkspaceChrome.IsEnabled = ExplorerChrome.IsEnabled = true;
         SettingsPanel.IsEnabled = true;
         ExplorerPanel.IsEnabled = ImportPanel.IsEnabled = !updateHandoffPending;
         PersonNotes.IsEnabled = TeamNotes.IsEnabled = !workPending;
         OpenWorkspaceButton.IsEnabled = CreateLocalSqliteWorkspaceButton.IsEnabled = !workPending;
-        ExplorerChrome.Visibility = Visibility.Visible;
+        WorkspaceChrome.Visibility = ExplorerChrome.Visibility = Visibility.Visible;
         if (!workflow.IsWorkspaceCurrent) SettingsPanel.Visibility = Visibility.Visible;
         UpdateMainViews();
         ShowStatus();

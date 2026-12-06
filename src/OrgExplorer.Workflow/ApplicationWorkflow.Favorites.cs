@@ -19,7 +19,7 @@ public sealed partial class ApplicationWorkflow
         lock (workspaceGate) return favoriteOrder.Select(email => people[email]).ToArray(); } }
 
     private static IReadOnlyList<string> InitialFavoriteOrder(IEnumerable<PersonProfile> population) =>
-        Array.AsReadOnly(population.Where(person => person.IsFavorite).OrderBy(person => person.Heading)
+        Array.AsReadOnly(population.Where(person => person.IsFavorite).OrderBy(person => person.PrimaryNameKey)
             .Select(person => person.Email).ToArray());
 
     private IReadOnlyList<string> NextFavoriteOrder(Dictionary<string, PersonProfile> proposed,
@@ -28,7 +28,7 @@ public sealed partial class ApplicationWorkflow
         var retained = favoriteOrder.Where(email => proposed.TryGetValue(email, out var person) && person.IsFavorite).ToArray();
         var members = retained.ToHashSet(StringComparer.OrdinalIgnoreCase);
         return Array.AsReadOnly(retained.Concat((additions ?? proposed.Values).Where(person =>
-            person.IsFavorite && !members.Contains(person.Email)).OrderBy(person => person.Heading)
+            person.IsFavorite && !members.Contains(person.Email)).OrderBy(person => person.PrimaryNameKey)
             .Select(person => person.Email)).ToArray());
     }
 

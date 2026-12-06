@@ -56,7 +56,7 @@ internal static partial class Program
                 AssertSelectedPeopleRow(window, "alex@example.com");
             }
             QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
-            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave Preferred");
+            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave Preferred (Avery Directory)");
             AssertGroupedSearchResults(window);
             Await(() => Find(window, "OfficeNumberValue").Current.Name == "007B");
             if (window.FindFirst(TreeScope.Descendants,
@@ -130,10 +130,10 @@ internal static partial class Program
             ReconcileSmokeLocalSaves(window);
             Click(window, "RetryProfileSave");
             Await(() => Find(window, "ToggleFavorite").Current.Name == "Unmark favorite");
-            AssertPreferredNameReading(window, "Ave Preferred", "Edit");
+            AssertPreferredNameReading(window, "Ave Preferred (Avery Directory)", "Edit");
             SelectFavorite(window, "alex@example.com");
             SelectFavorite(window, "avery@example.com");
-            AssertPreferredNameReading(window, "Ave Preferred", "Edit");
+            AssertPreferredNameReading(window, "Ave Preferred (Avery Directory)", "Edit");
             Await(() => Find(window, "Email").Current.Name == "avery@example.com");
             AssertFavoriteOrder(window, "alex@example.com", "avery@example.com");
             DragFavoriteHandle(window, "avery@example.com", "alex@example.com", cancel: true);
@@ -411,7 +411,7 @@ internal static partial class Program
         var rows = Find(window, "SearchResults").FindAll(TreeScope.Children,
             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)).Cast<AutomationElement>().ToArray();
         if (rows.Length != 1 || rows[0].Current.AutomationId != "avery@example.com" ||
-            !rows[0].Current.Name.Contains("Ave Preferred") ||
+            !rows[0].Current.Name.Contains("Ave Preferred (Avery Directory)") ||
             !rows[0].Current.HelpText.Contains("Profile: email") || !rows[0].Current.HelpText.Contains("Directory name") ||
             rows[0].FindFirst(TreeScope.Descendants, new AndCondition(
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text),
@@ -563,10 +563,7 @@ internal static partial class Program
                     throw new InvalidOperationException("Accepted search did not expand the selected Person's reporting path.");
         }
         if (compact)
-        {
-            Click(window, "ClosePeople");
-            Await(() => Find(window, "OpenPeople").Current.HasKeyboardFocus);
-        }
+            DismissCompactPeopleOverlay(window, requireOpenPeopleFocus: true);
     }
 
     private static void AssertQueryKeyboardNavigation(AutomationElement window, bool responsive)

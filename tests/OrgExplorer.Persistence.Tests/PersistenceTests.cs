@@ -21,7 +21,7 @@ public sealed class PersistenceTests : IDisposable
         Assert.True(app.OpenWorkspace(folder), app.Status);
         Assert.Equal(5, app.People.Count);
         var avery = app.GetRelationships("avery@example.com")!.Person;
-        Assert.Equal(("Ave", "0009C", "alex@example.com"), (avery.Heading, avery.OfficeNumber, avery.ManagerEmail));
+        Assert.Equal(("Ave (Avery Example)", "0009C", "alex@example.com"), (avery.Heading, avery.OfficeNumber, avery.ManagerEmail));
         Assert.Equal("# Person writing\n**Preserved** café.", Assert.Single(app.GetPersonNotes(avery.Email)).Markdown);
         Assert.Equal("Retained, not deleted.", Assert.Single(app.GetPersonNotes("former@example.com", true)).Markdown);
         Assert.NotNull(app.GetPhoto(avery.Email));
@@ -43,7 +43,7 @@ public sealed class PersistenceTests : IDisposable
         using var reopened = ApplicationWorkflow.CreateFileBacked();
         Assert.True(reopened.OpenWorkspace(folder), reopened.Status);
         var person = Assert.Single(reopened.People);
-        Assert.Equal("Ave", person.Heading);
+        Assert.Equal("Ave (Avery Example)", person.Heading);
         Assert.Equal("Avery Example", person.DirectoryName);
     }
 

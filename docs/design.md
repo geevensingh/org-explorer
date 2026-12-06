@@ -107,8 +107,8 @@ automatic continuity across changed or reused email addresses.
 
 | Field | Meaning |
 |---|---|
-| Directory name | The directory display name; retain it when a preferred name exists. |
-| Preferred name | Display prominently when supplied; searchable alongside the directory name. |
+| Directory name | The directory display name; retain the raw value when a preferred name exists. |
+| Preferred name | Use the person-name display rule below when supplied; searchable alongside the directory name. |
 | Alias | Short company handle, not another name or full email address. |
 | Job title and department | Structured organizational attributes. |
 | Team name | Private manager-owned label, displayed with applicable ancestor names near Manager. |
@@ -118,6 +118,30 @@ automatic continuity across changed or reused email addresses.
 | LinkedIn profile URL | Explicit profile link, not an invitation to scrape or fetch profile data. |
 | Photo | Locally stored image; a clear placeholder is allowed when genuinely unavailable. |
 | Favorite | Quick access to frequently consulted people. |
+
+When a Preferred name exists, all person-name displays show
+`Preferred name (Directory name)`: profile-pane titles, search results, People
+lists, Favorites, manager/report links, person selectors, and contextual or
+navigation person labels. Only the Directory name portion of this combined
+display has all balanced parenthetical groups removed, including nested groups
+anywhere in the name; trim and collapse the remaining whitespace. Preserve
+unmatched parentheses and all parentheses in the Preferred name.
+
+Omit the Directory name suffix when the directory value is absent,
+whitespace-only, entirely removed by this cleanup, or equal to the Preferred
+name after trimming and case-insensitive comparison. Without a Preferred name,
+preserve the current full Directory name display, including parentheses, then
+fall back to email. This is presentation only: separate raw Directory name
+display/copy, editing controls, and stored and exported directory data remain
+unchanged.
+
+For example, Preferred name `Charlie` and Directory name `Alice Bob` display
+`Charlie (Alice Bob)`. Preferred name `Frank` and Directory name
+`Dave Egbert (of Boston)` display `Frank (Dave Egbert)`;
+`Dave (Boston) Egbert (Sales)` also cleans to `Dave Egbert` in the directory
+portion of a combined display. Identical names `Alice Bob` display `Alice Bob`
+without a suffix. Preferred name `Frank` and Directory name `(Boston)` display
+`Frank`.
 
 Ordinary non-identity profile attributes are editable in the app and importable.
 Preferred name and LinkedIn URL are not protected override layers: an explicit
@@ -214,8 +238,9 @@ access. This change adds a saved order to the existing single Favorites list,
 not a new kind of Favorite or named groups.
 
 A workspace without a saved Favorites order starts with its existing Favorites
-sorted A-Z by displayed name: Preferred name, otherwise Directory name, otherwise
-email. Equal displayed names retain their existing relative order. Initialize
+sorted A-Z by name key: Preferred name, otherwise Directory name, otherwise
+email. This ordering key is unchanged by the combined person-name display.
+Equal name keys retain their existing relative order. Initialize
 this sequence once; subsequent loads do not alphabetize it again.
 
 New Favorites append to the end. Unfavoriting discards the Person's position;
@@ -235,8 +260,8 @@ complete-snapshot sync. Divergent arrangements use the existing whole-snapshot
 conflict choice; they are not merged or treated as per-device preferences.
 
 Person Imports preserve existing Favorites' relative order. Newly favorited
-people from one accepted Import append in A-Z displayed-name order, retaining
-input order among equal displayed names. Existing Favorite omission/false
+people from one accepted Import append in A-Z order using the same name key,
+retaining input order among equal name keys. Existing Favorite omission/false
 semantics remain unchanged. Import cannot supply a custom arrangement, and
 ordinary Person export continues to omit private Favorite status and order.
 These rules do not change the ordering of People, search results or the
@@ -261,7 +286,8 @@ the draft.
 
 Keep these quick actions independent of the main profile Save/Cancel:
 
-- Preferred name appears as ordinary text with a small one-click Edit action.
+- Preferred name appears in the combined person-name display described above,
+  with a small one-click Edit action that edits only the Preferred name.
   If unset, show Add preferred name rather than hiding the quick action.
   Only explicit Save/Enter submits that entry; blur/navigation retain it.
 - Favorite remains a one-click toggle that saves immediately.

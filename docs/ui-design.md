@@ -42,11 +42,22 @@ note text in a maximized window.
 
 ## Everyday chrome and Settings
 
-Keep the everyday toolbar focused on search and Settings. A quiet,
-non-interactive Workspace-name label provides orientation; it is not a separate
-Workspace selector or dropdown. Immediately beside the Workspace name sits a
-fixed-footprint, non-interactive local save-status icon that never shifts the
-toolbar or workspace layout (see the December 2, 2026 amendment in
+*December 5, 2026 amendment (approved design; implementation and hosted
+verification pending): removes the everyday toolbar's Workspace folder-name
+label, relocates the fixed-footprint local save-status icon beside `Settings`
+with hover tooltips on visible states, removes the visible `People` pane heading
+in wide and compact modes, and removes the compact overlay's `Close People`
+button.*
+
+Keep the everyday toolbar focused on search and Settings. Omit the Workspace
+folder-name label from the everyday toolbar; full copyable path orientation
+(including `No Workspace open`) belongs in Settings. Search fills the remaining
+toolbar width (flush left in wide mode, immediately beside the `People` trigger
+in compact mode); Back/Forward Person navigation is deferred to a separate
+future feature. Immediately to the left of `Settings` sits a fixed-footprint,
+non-interactive local save-status icon that never shifts the toolbar or
+workspace layout and provides concise hover tooltips whenever an icon is visible
+(see the December 5, 2026 amendment in
 [visual-refresh-design.md](visual-refresh-design.md#everyday-toolbar)).
 
 Display the full copyable current folder path in Settings. One **Open Workspace...**
@@ -91,12 +102,12 @@ anchors that workspace outside the reading scroll. All ordinary facts sit above
 the full-width notes/context area:
 
 ```text
-Quiet Workspace label + save icon | Search local information     | Settings
+Search local information          | Save icon | Settings
 ----------------------------------+----------------------------------------
-People navigation                 | Compact anchored Person identity and actions
-                                  |----------------------------------------
-Favorites                         | All ordinary labelled facts
+Favorites                         | Compact anchored Person identity and actions
 Reporting tree                    |----------------------------------------
+                                  | All ordinary labelled facts
+                                  |----------------------------------------
                                   | Person note reading / editing surface
                                   | Secondary Team context
                                   | History access
@@ -116,8 +127,18 @@ Maintain comfortable reading line lengths; purposeful breathing room is allowed.
 ### Compact windows
 
 When the wide arrangement no longer fits, replace persistent People navigation
-with a clearly labelled People control opening a temporary panel. Keep search
-and Settings directly accessible.
+with a clearly labelled People control opening a temporary panel. Keep search,
+the fixed-footprint save-status icon, and Settings directly accessible.
+
+Omit the visible `People` pane heading in both wide and compact modes while
+retaining the accessible `"People"` landmark name for screen readers: browsing
+starts directly at `Favorites` / the reporting tree, and search starts directly
+at the match count. In compact mode, omit any `Close People` button inside the
+overlay: dismiss the overlay by toggling the toolbar `People` button, clicking
+anywhere outside the overlay, or pressing `Escape`. Opening the overlay in
+browsing mode moves initial keyboard focus directly into `Favorites` (when
+populated) or the reporting tree (search mode focuses results), and dismissing
+via `Escape` or toggling returns focus to the toolbar `People` button.
 
 Keep identity anchored above the shared facts-and-full-width-notes scroll.
 Do not squeeze three columns into the window, shrink text to compensate, or use

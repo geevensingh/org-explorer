@@ -311,6 +311,14 @@ Compact-state fixtures also cover line breaks in saved Directory/Preferred names
 and populated archived profiles. Both the invisible native-client allocation
 check and hosted minimum-window keyboard journey retain full saved names, the
 visible Archived Person marker, existing actions and usable dirty editors.
+Combined person-name displays (`Preferred name (Directory name)`, cleaning only
+balanced parenthetical groups from the directory portion and omitting empty or
+case-insensitive equivalent suffixes) are verified across workflow projections
+(`PersonAttributeTests`), real-folder SQLite reopen/snapshot refresh
+(`PersonAttributePersistenceTests`), invisible compiled-XAML bindings/raw
+`Directory name` Copy/raw `Preferred name` editing/primary-name-key avatar
+initials/long `Vendor` header bounds (`VerifyCombinedPersonNameDisplay`), and
+existing hosted desktop journeys.
 Edit-only whitespace is reclaimed rather than shrinking controls; this includes
 the taller Directory-name editor when its saved value contains a line break.
 These stored-relationship fixtures also require Manager's tooltip to retain the
