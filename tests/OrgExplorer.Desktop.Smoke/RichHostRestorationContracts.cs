@@ -56,9 +56,9 @@ internal static partial class Program
                     PumpUntil(() => model.IsWorkspaceCurrent && AutomationProperties.GetItemStatus(window) == "Ready" &&
                         Control<Button>("OpenWorkspaceButton").IsEnabled);
                     WorkspaceRestoration.Observation Observe() => new(
-                        AutomationProperties.GetHelpText(Control<TextBlock>("WorkspaceName")),
+                        AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")),
                         AutomationProperties.GetItemStatus(window),
-                        AutomationProperties.GetItemStatus(Control<TextBlock>("WorkspaceName")),
+                        AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceChrome")),
                         Control<TextBlock>("Email").Text,
                         Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible &&
                             Control<FrameworkElement>("WorkspaceStartupPanel").Visibility != Visibility.Visible);

@@ -117,63 +117,93 @@ internal static partial class Program
         }
         Rect BoundsOf(FrameworkElement element) =>
             element.TransformToAncestor(content).TransformBounds(new Rect(new Size(element.ActualWidth, element.ActualHeight)));
-        (Rect Workspace, Rect Icon, Rect Search, Rect Settings) ToolbarGeometry(double width, double height)
+        (Rect? OpenPeople, Rect Search, Rect Icon, Rect Settings) ToolbarGeometry(double width, double height)
         {
             Layout(width, height);
-            return (BoundsOf(Control<FrameworkElement>("WorkspaceName")),
-                BoundsOf(Control<FrameworkElement>("WorkspaceSaveStatus")),
+            var openPeople = Control<Button>("OpenPeopleButton");
+            return (openPeople.Visibility == Visibility.Visible ? BoundsOf(openPeople) : null,
                 BoundsOf(Control<FrameworkElement>("SearchQuery")),
+                BoundsOf(Control<FrameworkElement>("WorkspaceSaveStatus")),
                 BoundsOf(Control<FrameworkElement>("OpenSettingsButton")));
         }
-        void AssertIconState(string expectedState, bool expectTooltip, string context)
+        void AssertIconState(string expectedState, string? expectedTooltip, string context)
         {
             var icon = Control<FrameworkElement>("WorkspaceSaveStatus");
             var actualState = AutomationProperties.GetItemStatus(icon);
             var accessibleName = AutomationProperties.GetName(icon);
             var tooltip = icon.ToolTip as string;
+            var helpText = AutomationProperties.GetHelpText(icon);
             if (actualState != expectedState)
                 throw new InvalidOperationException($"{context}: expected icon state '{expectedState}', got '{actualState}' (name='{accessibleName}', tooltip='{tooltip}').");
             if (string.IsNullOrWhiteSpace(accessibleName))
                 throw new InvalidOperationException($"{context}: screen-reader AutomationProperties.Name must be populated in state '{expectedState}'.");
-            if (expectTooltip)
+            if (expectedState == "Warning")
             {
-                if (string.IsNullOrWhiteSpace(tooltip))
-                    throw new InvalidOperationException($"{context}: Warning state must expose a concise explanatory hover ToolTip.");
+                if (string.IsNullOrWhiteSpace(tooltip) || string.IsNullOrWhiteSpace(helpText))
+                    throw new InvalidOperationException($"{context}: Warning state must expose a concise explanatory hover ToolTip and HelpText, got tooltip='{tooltip}', helpText='{helpText}'.");
             }
-            else if (icon.ToolTip is not null)
-                throw new InvalidOperationException($"{context}: state '{expectedState}' must not show a visual hover ToolTip, got '{icon.ToolTip}'.");
+            else if (expectedTooltip is not null)
+            {
+                if (!string.Equals(tooltip, expectedTooltip, StringComparison.Ordinal))
+                    throw new InvalidOperationException($"{context}: expected hover ToolTip '{expectedTooltip}' for state '{expectedState}', got '{icon.ToolTip}'.");
+                if (!string.IsNullOrEmpty(helpText))
+                    throw new InvalidOperationException($"{context}: non-Warning state '{expectedState}' must keep AutomationProperties.HelpText empty, got '{helpText}'.");
+            }
+            else
+            {
+                if (icon.ToolTip is not null)
+                    throw new InvalidOperationException($"{context}: state '{expectedState}' must not show a visual hover ToolTip, got '{icon.ToolTip}'.");
+                if (!string.IsNullOrEmpty(helpText))
+                    throw new InvalidOperationException($"{context}: state '{expectedState}' must keep AutomationProperties.HelpText empty, got '{helpText}'.");
+            }
         }
-        void AssertSameGeometry((Rect Workspace, Rect Icon, Rect Search, Rect Settings) baseline,
-            (Rect Workspace, Rect Icon, Rect Search, Rect Settings) current, string context)
+        void AssertSameGeometry((Rect? OpenPeople, Rect Search, Rect Icon, Rect Settings) baseline,
+            (Rect? OpenPeople, Rect Search, Rect Icon, Rect Settings) current, string context)
         {
             static bool Close(Rect a, Rect b) =>
                 Math.Abs(a.X - b.X) < 0.5 && Math.Abs(a.Y - b.Y) < 0.5 &&
                 Math.Abs(a.Width - b.Width) < 0.5 && Math.Abs(a.Height - b.Height) < 0.5;
-            if (!Close(baseline.Workspace, current.Workspace) || !Close(baseline.Icon, current.Icon) ||
-                !Close(baseline.Search, current.Search) || !Close(baseline.Settings, current.Settings))
+            if (baseline.OpenPeople.HasValue != current.OpenPeople.HasValue ||
+                baseline.OpenPeople is { } bPeople && current.OpenPeople is { } cPeople && !Close(bPeople, cPeople) ||
+                !Close(baseline.Search, current.Search) || !Close(baseline.Icon, current.Icon) ||
+                !Close(baseline.Settings, current.Settings))
                 throw new InvalidOperationException($"{context}: toolbar shifted! baseline={baseline}, current={current}.");
-            if (current.Icon.Left < current.Workspace.Right - 1 || current.Icon.Right > current.Search.Left + 1)
-                throw new InvalidOperationException($"{context}: save-status icon must sit directly between WorkspaceName and SearchQuery: {current}.");
+            if (window.FindName("WorkspaceName") is not null)
+                throw new InvalidOperationException($"{context}: WorkspaceName must be removed from the everyday toolbar.");
+            var chromeLeft = BoundsOf(Control<FrameworkElement>("ExplorerChrome")).Left;
+            if (current.OpenPeople is { } compactPeople)
+            {
+                if (Math.Abs(compactPeople.Left - chromeLeft) > 1 || current.Search.Left < compactPeople.Right - 1)
+                    throw new InvalidOperationException($"{context}: compact SearchQuery must sit immediately to the right of OpenPeople: {current}, chromeLeft={chromeLeft}.");
+            }
+            else if (Math.Abs(current.Search.Left - chromeLeft) > 1)
+                throw new InvalidOperationException($"{context}: wide SearchQuery must start flush left at toolbar edge: {current}, chromeLeft={chromeLeft}.");
+            if (current.Icon.Left < current.Search.Right - 1 || current.Icon.Right > current.Settings.Left + 1)
+                throw new InvalidOperationException($"{context}: save-status icon must sit directly between SearchQuery and OpenSettings: {current}.");
         }
 
         try
         {
             // 1. No Workspace open -> Blank reserved slot, null ToolTip, accessible Name.
-            AssertIconState("Blank", expectTooltip: false, "no-workspace");
+            AssertIconState("Blank", expectedTooltip: null, "no-workspace");
+            Invoke("OpenSettingsButton");
             var wideNoWorkspace = ToolbarGeometry(1100, 900);
             var compactNoWorkspace = ToolbarGeometry(700, 500);
             if (wideNoWorkspace.Icon.Width != compactNoWorkspace.Icon.Width ||
                 wideNoWorkspace.Icon.Height != compactNoWorkspace.Icon.Height ||
                 wideNoWorkspace.Icon.Width < 14 || wideNoWorkspace.Icon.Height < 14)
                 throw new InvalidOperationException($"Save-status icon footprint changed between wide and compact: wide={wideNoWorkspace.Icon}, compact={compactNoWorkspace.Icon}.");
+            Invoke("OpenSettingsButton");
 
-            // 2. Open healthy Workspace -> Saved muted checkmark, null ToolTip.
+            // 2. Open healthy Workspace -> Saved muted checkmark with confirmation ToolTip.
             Invoke("OpenWorkspaceButton");
             PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
                 Control<TextBlock>("WorkflowActivity").Text == "Ready");
-            AssertIconState("Saved", expectTooltip: false, "healthy-open");
+            AssertIconState("Saved", expectedTooltip: "All local changes saved", "healthy-open");
             var wideSaved = ToolbarGeometry(1100, 900);
             var compactSaved = ToolbarGeometry(700, 500);
+            AssertSameGeometry(wideNoWorkspace, wideSaved, "wide-open-to-saved");
+            AssertSameGeometry(compactNoWorkspace, compactSaved, "compact-open-to-saved");
 
             // Select Avery.
             var avery = model.ReportingRoots.Single().Reports.Single();
@@ -182,48 +212,48 @@ internal static partial class Program
 
             // 3. Healthy explicit Edit profile: clean stays Saved; dirty transitions to Blank (even when browsing another Person).
             Invoke("EditProfileButton");
-            AssertIconState("Saved", expectTooltip: false, "profile-edit-clean");
+            AssertIconState("Saved", expectedTooltip: "All local changes saved", "profile-edit-clean");
             Control<TextBox>("Department").Text = "Unsubmitted department";
-            AssertIconState("Blank", expectTooltip: false, "profile-edit-dirty");
+            AssertIconState("Blank", expectedTooltip: null, "profile-edit-dirty");
             AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-profile-dirty");
             AssertSameGeometry(compactSaved, ToolbarGeometry(700, 500), "compact-profile-dirty");
             var casey = model.ReportingRoots.Single();
             Control<TreeView>("PeopleList").RaiseEvent(
                 new RoutedPropertyChangedEventArgs<object>(null!, casey, TreeView.SelectedItemChangedEvent));
-            AssertIconState("Blank", expectTooltip: false, "profile-edit-dirty-other-person");
+            AssertIconState("Blank", expectedTooltip: null, "profile-edit-dirty-other-person");
             Control<TreeView>("PeopleList").RaiseEvent(
                 new RoutedPropertyChangedEventArgs<object>(null!, avery, TreeView.SelectedItemChangedEvent));
             Invoke("CancelProfileButton");
-            AssertIconState("Saved", expectTooltip: false, "profile-edit-cancelled");
+            AssertIconState("Saved", expectedTooltip: "All local changes saved", "profile-edit-cancelled");
 
             // 4. Healthy explicit Preferred name: open clean stays Saved; dirty transitions to Blank; Cancel returns Saved.
             Invoke("EditPreferredNameButton");
-            AssertIconState("Saved", expectTooltip: false, "preferred-name-clean");
+            AssertIconState("Saved", expectedTooltip: "All local changes saved", "preferred-name-clean");
             Control<TextBox>("PreferredName").Text = "Ave";
-            AssertIconState("Blank", expectTooltip: false, "preferred-name-dirty");
+            AssertIconState("Blank", expectedTooltip: null, "preferred-name-dirty");
             AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-preferred-dirty");
             Invoke("CancelPreferredNameButton");
-            AssertIconState("Saved", expectTooltip: false, "preferred-name-cancelled");
+            AssertIconState("Saved", expectedTooltip: "All local changes saved", "preferred-name-cancelled");
 
-            // 5. Pending/committing Person-note autosave -> Saving spinner, null ToolTip, invariant toolbar geometry.
+            // 5. Pending/committing Person-note autosave -> Saving spinner with activity ToolTip, invariant toolbar geometry.
             var personNotes = Control<UserControl>("PersonNotes");
             ((TabControl)personNotes.FindName("Views")).SelectedItem = personNotes.FindName("EditTab");
             observer.Hold("local-sqlite-commit");
             try
             {
                 ((TextBox)personNotes.FindName("MarkdownEditor")).Text = "Saved body + autosave typing";
-                AssertIconState("Saving", expectTooltip: false, "note-autosave-pending-debounce");
+                AssertIconState("Saving", expectedTooltip: "Saving locally...", "note-autosave-pending-debounce");
                 AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-note-saving");
                 AssertSameGeometry(compactSaved, ToolbarGeometry(700, 500), "compact-note-saving");
                 PumpUntil(() => observer.Entered.IsSet);
-                AssertIconState("Saving", expectTooltip: false, "note-autosave-committing");
+                AssertIconState("Saving", expectedTooltip: "Saving locally...", "note-autosave-committing");
             }
             finally { observer.ClearHold(); }
             PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready");
-            AssertIconState("Saved", expectTooltip: false, "note-autosave-committed");
+            AssertIconState("Saved", expectedTooltip: "All local changes saved", "note-autosave-committed");
             AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-after-note-save");
 
-            // 6. Non-diverged sync failure keeps local save icon healthy (Saved, null ToolTip).
+            // 6. Non-diverged sync failure keeps local save icon healthy (Saved with confirmation ToolTip).
             var syncFolder = Path.Combine(root, "sync-folder");
             Directory.CreateDirectory(syncFolder);
             if (!model.ConfigureSynchronizationFolder(syncFolder))
@@ -236,7 +266,7 @@ internal static partial class Program
                 if (model.SyncNow())
                     throw new InvalidOperationException("Sync should fail when sync folder is replaced by a file.");
                 PumpUntil(() => model.Synchronization.Error is not null);
-                AssertIconState("Saved", expectTooltip: false, "non-diverged-sync-failure");
+                AssertIconState("Saved", expectedTooltip: "All local changes saved", "non-diverged-sync-failure");
             }
             finally
             {
@@ -248,12 +278,12 @@ internal static partial class Program
             // 7. Actual note save failure (blank title) -> Warning icon with explanatory hover ToolTip, invariant toolbar geometry.
             ((TextBox)personNotes.FindName("NoteTitle")).Text = "";
             PumpUntil(() => model.HasFailedLocalNoteDrafts);
-            AssertIconState("Warning", expectTooltip: true, "note-save-failed-blank-title");
+            AssertIconState("Warning", expectedTooltip: null, "note-save-failed-blank-title");
             AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-warning");
             AssertSameGeometry(compactSaved, ToolbarGeometry(700, 500), "compact-warning");
             ((Button)personNotes.FindName("DiscardButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             PumpUntil(() => model.CanSafelyClose);
-            AssertIconState("Saved", expectTooltip: false, "note-discarded-healthy");
+            AssertIconState("Saved", expectedTooltip: "All local changes saved", "note-discarded-healthy");
 
             // 8. Diverged synchronization (edits paused) -> Warning icon with explanatory hover ToolTip.
             var secondWorkspace = Path.Combine(root, "diverged-peer");
@@ -270,12 +300,12 @@ internal static partial class Program
             }
             model.SyncNow();
             PumpUntil(() => model.Synchronization.Diverged);
-            AssertIconState("Warning", expectTooltip: true, "sync-diverged");
+            AssertIconState("Warning", expectedTooltip: null, "sync-diverged");
             var review = model.GetWorkspaceVersionReview()!;
             if (!model.ChooseWorkspaceVersion(review.Id, review.Versions.First(v => v.IsLocal).Revision))
                 throw new InvalidOperationException("Failed to resolve divergence: " + model.Status);
             PumpUntil(() => !model.Synchronization.Diverged);
-            AssertIconState("Saved", expectTooltip: false, "sync-divergence-resolved");
+            AssertIconState("Saved", expectedTooltip: "All local changes saved", "sync-divergence-resolved");
 
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Quiet save-status verification created a native window.");
@@ -352,8 +382,10 @@ internal static partial class Program
                 PumpUntil(() => observer.Entered.IsSet);
                 RequireNoticeCollapsed("profile-save-in-flight");
                 RequireProfileRetryCollapsed("profile-save-in-flight");
-                if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saving")
-                    throw new InvalidOperationException("SaveProfileButton in-flight did not show Saving spinner.");
+                var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+                if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
+                    saveIcon.ToolTip as string != "Saving locally...")
+                    throw new InvalidOperationException($"SaveProfileButton in-flight did not show Saving spinner and tooltip, got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
             }
             finally { observer.ClearHold(); }
             PumpUntil(() => model.ProfileEdit is null && Control<TextBlock>("WorkflowActivity").Text == "Ready");
@@ -384,8 +416,10 @@ internal static partial class Program
                 Invoke("FavoriteButton");
                 PumpUntil(() => observer.Entered.IsSet);
                 RequireNoticeCollapsed("favorite-save-in-flight");
-                if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saving")
-                    throw new InvalidOperationException("Favorite save in-flight did not show Saving spinner.");
+                var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+                if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
+                    saveIcon.ToolTip as string != "Saving locally...")
+                    throw new InvalidOperationException($"Favorite save in-flight did not show Saving spinner and tooltip, got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
             }
             finally { observer.ClearHold(); }
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" && model.CanSafelyClose);
@@ -398,8 +432,10 @@ internal static partial class Program
                 Invoke("RetryWorkspaceButton");
                 PumpUntil(() => observer.Entered.IsSet);
                 RequireNoticeCollapsed("workspace-validation-in-flight");
-                if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saving")
-                    throw new InvalidOperationException("Workspace validation in-flight did not show Saving spinner.");
+                var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+                if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
+                    saveIcon.ToolTip as string != "Validating local Workspace...")
+                    throw new InvalidOperationException($"Workspace validation in-flight did not show Saving spinner and tooltip, got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
             }
             finally { observer.ClearHold(); }
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready");
@@ -425,8 +461,10 @@ internal static partial class Program
                 Invoke("ApplyButton");
                 PumpUntil(() => observer.Entered.IsSet);
                 RequireNoticeCollapsed("import-apply-in-flight");
-                if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Saving")
-                    throw new InvalidOperationException("Import apply in-flight did not show Saving spinner.");
+                var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+                if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
+                    saveIcon.ToolTip as string != "Applying reviewed Import...")
+                    throw new InvalidOperationException($"Import apply in-flight did not show Saving spinner and tooltip, got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
             }
             finally { observer.ClearHold(); }
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
@@ -504,7 +542,17 @@ internal static partial class Program
                     Control<Button>("DiscardProfileButton").Visibility != Visibility.Visible)
                     throw new InvalidOperationException("Actual failed profile save must show OperationalNotice and RetryProfile/DiscardProfile buttons.");
             }
-            Invoke("NoticeRetryButton");
+            observer.Hold("local-sqlite-read-snapshot");
+            try
+            {
+                Invoke("NoticeRetryButton");
+                PumpUntil(() => observer.Entered.IsSet);
+                var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+                if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
+                    saveIcon.ToolTip as string != "Reconciling local saves...")
+                    throw new InvalidOperationException($"Reconciling local saves in-flight did not show Saving spinner and tooltip, got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
+            }
+            finally { observer.ClearHold(); }
             PumpUntil(() => model.CanEditLocalWorkspace);
             Invoke("CancelProfileButton");
             PumpUntil(() => model.CanSafelyClose);
@@ -863,7 +911,7 @@ internal static partial class Program
             PumpUntil(() => model.CanSafelyClose && Control<TextBlock>("WorkflowActivity").Text == "Ready");
             if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed ||
                 AutomationProperties.GetItemStatus(saveIcon) != "Saved" ||
-                saveIcon.ToolTip is not null ||
+                saveIcon.ToolTip as string != "All local changes saved" ||
                 Note<TextBlock>(surface, "NoteStatus").Visibility != Visibility.Collapsed ||
                 Note<Button>(surface, "RetryButton").Visibility != Visibility.Collapsed ||
                 Note<Button>(surface, "DiscardButton").Visibility != Visibility.Collapsed)
@@ -984,7 +1032,7 @@ internal static partial class Program
             PumpUntil(() => model.CanEditLocalWorkspace &&
                 Control<FrameworkElement>("OperationalNotice").Visibility == Visibility.Collapsed);
             if (AutomationProperties.GetItemStatus(saveIcon) != "Saved" ||
-                saveIcon.ToolTip is not null ||
+                saveIcon.ToolTip as string != "All local changes saved" ||
                 !string.IsNullOrEmpty(UIElementAutomationPeer.CreatePeerForElement(saveIcon)!.GetHelpText()))
                 throw new InvalidOperationException("Reconciling read-only Workspace after releasing external reader did not restore Saved status.");
         }

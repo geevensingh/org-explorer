@@ -32,7 +32,7 @@ internal static partial class Program
             AssertNoFakeUpdater(window);
             PickWorkspaceFolder(window, workspace);
             AwaitRestoredWorkspace(window, workspace, "casey@example.com");
-            AssertEverydayChrome(window, "current");
+            AssertEverydayChrome(window);
             AssertSelectedPeopleRow(window, "casey@example.com");
             OpenPerson(window, "casey@example.com", "alex@example.com");
             Await(() => Find(window, "ProfileHeading").Current.Name == "Ave (Avery Example)");
@@ -272,7 +272,7 @@ internal static partial class Program
         var viewRecoveryVisible = noticeSummary is not null && !noticeSummary.Current.IsOffscreen &&
             (noticeSummary.Current.Name.Contains("remembered", StringComparison.OrdinalIgnoreCase) ||
              noticeSummary.Current.Name.Contains("no replacement was opened", StringComparison.OrdinalIgnoreCase));
-        return new(Find(window, "WorkspaceName").Current.HelpText, Activity(window),
+        return new(Find(window, "WorkspaceChrome").Current.HelpText, Activity(window),
             Freshness(window), CurrentPersonEmail(window),
             viewRecoveryVisible ? false : recovery?.Current.IsOffscreen);
     }
@@ -295,7 +295,7 @@ internal static partial class Program
     private static void AwaitUnavailableView(AutomationElement window, string workspace, string expectedEmail,
         params string[] ancestors)
     {
-        Await(() => Find(window, "WorkspaceName").Current.HelpText == Path.GetFullPath(workspace) &&
+        Await(() => Find(window, "WorkspaceChrome").Current.HelpText == Path.GetFullPath(workspace) &&
             Activity(window) == "Ready" &&
             Freshness(window) == "Current validated local Workspace." &&
             CurrentPersonEmail(window) == expectedEmail &&
@@ -335,7 +335,7 @@ internal static partial class Program
         Await(() => IsVisible(window, "ImportPath") && IsVisible(window, "BackToPeople") && !IsVisible(window, "People"));
         var settings = new WorkspaceSettings(preferences);
         if (settings.PreferenceError is { } error) throw new InvalidOperationException(error);
-        if (settings.GetLastView(Find(window, "WorkspaceName").Current.HelpText) is not null)
+        if (settings.GetLastView(Find(window, "WorkspaceChrome").Current.HelpText) is not null)
             throw new InvalidOperationException("Automatic Import selection published a remembered destination.");
     }
 
@@ -390,7 +390,11 @@ internal static partial class Program
                 ((ExpandCollapsePattern)ancestor.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState != ExpandCollapseState.Expanded)
                 throw new InvalidOperationException("Automatic selection did not expand its reporting ancestors.");
         }
-        if (openedOverlay) Click(window, "ClosePeople");
+        if (openedOverlay)
+        {
+            Click(window, "OpenPeople");
+            Await(() => !IsVisible(window, "PeopleNavigation"));
+        }
     }
 
     private static void AssertRestoredNote(AutomationElement window, string scope, string id, string title)
@@ -420,11 +424,12 @@ internal static partial class Program
     {
         Await(() =>
         {
-            var state = ControlObservation.Capture(window, "WorkspaceStartupStatus", "WorkspaceName");
+            var state = ControlObservation.Capture(window, "WorkspaceStartupStatus", "WorkspaceChrome", "WorkspacePath");
             return !state["WorkspaceStartupStatus"].Cached.IsOffscreen &&
                 state["WorkspaceStartupStatus"].Cached.Name.Contains(workspace) &&
                 state["WorkspaceStartupStatus"].Cached.Name.Contains("could not be reopened") &&
-                state["WorkspaceName"].Cached.Name == "No Workspace open" &&
+                state["WorkspaceChrome"].Cached.HelpText == "" &&
+                state["WorkspacePath"].Cached.Name == "No Workspace open" &&
                 Activity(window) == "Ready";
         });
         var recovery = ControlObservation.Capture(window, "People", "RetryStartupWorkspace", "ChooseAnotherWorkspace");

@@ -681,7 +681,7 @@ internal static partial class Program
     private static string Activity(AutomationElement window) => window.Current.ItemStatus;
     private static string NoteFeedback(AutomationElement window, string scope) =>
         Find(window, scope + "NotesSurface").Current.ItemStatus;
-    private static string Freshness(AutomationElement window) => Find(window, "WorkspaceName").Current.ItemStatus;
+    private static string Freshness(AutomationElement window) => Find(window, "WorkspaceChrome").Current.ItemStatus;
 
     private static void PickWorkspaceFolder(AutomationElement window, string? folder,
         string action = "OpenWorkspace", Action? observePicker = null)

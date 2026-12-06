@@ -627,9 +627,9 @@ internal static partial class Program
             layout.Arrange(new Rect(0, 0, openingWidth, 728));
             layout.UpdateLayout();
             WorkspaceRestoration.AssertRestored(() => new(
-                System.Windows.Automation.AutomationProperties.GetHelpText(Control<TextBlock>("WorkspaceName")),
+                System.Windows.Automation.AutomationProperties.GetHelpText(Control<FrameworkElement>("WorkspaceChrome")),
                 Control<TextBlock>("WorkflowActivity").Text,
-                System.Windows.Automation.AutomationProperties.GetItemStatus(Control<TextBlock>("WorkspaceName")),
+                System.Windows.Automation.AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceChrome")),
                 System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(
                     Control<FrameworkElement>("Email")).GetName(), null),
                 folder, awaitState: condition => PumpUntil(condition), expectedEmail: "casey@example.com");

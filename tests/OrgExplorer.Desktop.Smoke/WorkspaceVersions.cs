@@ -55,7 +55,9 @@ internal static partial class Program
         choices.SelectedItem = choices.Items.Cast<WorkspaceVersion>().Single(item => item.Revision == incoming);
         Invoke("ChooseWorkspaceVersionButton");
         PumpUntil(() => !workflow.Synchronization.Diverged && Control<Button>("ReviewWorkspaceVersionsButton").IsEnabled);
-        if (AutomationProperties.GetItemStatus(compiledSaveStatus) != "Saved" || compiledSaveStatus.ToolTip is not null)
+        if (AutomationProperties.GetItemStatus(compiledSaveStatus) != "Saved" ||
+            compiledSaveStatus.ToolTip as string != "All local changes saved" ||
+            !string.IsNullOrEmpty(AutomationProperties.GetHelpText(compiledSaveStatus)))
             throw new InvalidOperationException("Resolving compiled Workspace divergence did not return WorkspaceSaveStatus to Saved.");
         select("avery@example.com");
         if (workflow.GetRelationships("avery@example.com")!.Person.PreferredName != "Compiled deliberate incoming" ||

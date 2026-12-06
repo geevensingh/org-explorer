@@ -84,7 +84,6 @@ public partial class MainWindow
             PersonWorkspace.Margin = new Thickness(wide ? 12 : 0, 0, 0, 0);
             OpenPeopleButton.Visibility = wide ? Visibility.Collapsed : Visibility.Visible;
             PeopleDivider.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
-            ClosePeopleButton.Visibility = wide ? Visibility.Collapsed : Visibility.Visible;
             UpdatePeopleNavigation();
             if (transition && wide && workflow.PeopleNavigation.IsBrowsing)
             {
@@ -172,7 +171,9 @@ public partial class MainWindow
             Dispatcher.BeginInvoke(() =>
             {
                 if (!workflow.PeopleNavigation.OverlayOpen) return;
-                var target = workflow.PeopleNavigation.IsBrowsing ? (Control)ClosePeopleButton : SearchResults;
+                Control target = !workflow.PeopleNavigation.IsBrowsing
+                    ? SearchResults
+                    : FavoritesList.HasItems ? FavoritesList : PeopleList;
                 FocusManager.SetFocusedElement(this, target);
                 if (IsVisible) target.Focus();
             }, DispatcherPriority.Input);

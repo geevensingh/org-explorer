@@ -345,6 +345,13 @@ internal static partial class Program
             if (Find(window, "Email").Current.Name != email || Value(window, "SearchQuery") != query)
                 throw new InvalidOperationException("Selection observation changed the displayed Person or exact search query.");
         }
-        finally { if (overlayClosed) Click(window, "ClosePeople"); }
+        finally
+        {
+            if (overlayClosed)
+            {
+                Click(window, "OpenPeople");
+                Await(() => !IsVisible(window, "PeopleNavigation"));
+            }
+        }
     }
 }

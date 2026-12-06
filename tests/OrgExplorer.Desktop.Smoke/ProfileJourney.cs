@@ -72,15 +72,15 @@ internal static partial class Program
                     $"Focused: id='{focused.AutomationId}', name='{focused.Name}', type={focused.ControlType.ProgrammaticName}.", error);
             }
             CaptureVisualEvidence(window, "settings-grouped-first-run");
-            var orientation = (Find(window, "WorkspaceName").Current.Name,
-                Find(window, "WorkspaceName").Current.HelpText, Find(window, "WorkspaceName").Current.ItemStatus,
+            var orientation = (Find(window, "WorkspaceChrome").Current.HelpText,
+                Find(window, "WorkspaceChrome").Current.ItemStatus,
                 Find(window, "WorkspacePath").Current.Name);
             var preferencePath = Path.Combine(root, "app-settings", "workspace-settings.json");
             var preference = File.Exists(preferencePath) ? File.ReadAllBytes(preferencePath) : null;
             PickWorkspaceFolder(window, null, observePicker: () => CaptureVisualEvidence(window, "settings-native-picker-cancel"));
             Await(() => Find(window, "OpenWorkspace").Current.HasKeyboardFocus);
-            if (orientation != (Find(window, "WorkspaceName").Current.Name,
-                    Find(window, "WorkspaceName").Current.HelpText, Find(window, "WorkspaceName").Current.ItemStatus,
+            if (orientation != (Find(window, "WorkspaceChrome").Current.HelpText,
+                    Find(window, "WorkspaceChrome").Current.ItemStatus,
                     Find(window, "WorkspacePath").Current.Name) ||
                 File.Exists(preferencePath) != (preference is not null) ||
                 preference is not null && !File.ReadAllBytes(preferencePath).SequenceEqual(preference) ||
@@ -88,7 +88,7 @@ internal static partial class Program
                 throw new InvalidOperationException("Cancelling the native picker changed orientation, preferences or initialized a Workspace.");
             PickWorkspaceFolder(window, workspace);
             AwaitRestoredWorkspace(window, workspace);
-            AssertEverydayChrome(window, "workspace");
+            AssertEverydayChrome(window);
             AssertImportHidden(window);
             SetSettingsVisible(window, true);
             if (Find(window, "WorkspacePath").Current.ControlType != ControlType.Text ||
@@ -1352,7 +1352,7 @@ internal static partial class Program
         request.Add(ValuePattern.ValueProperty);
         request.Add(InvokePattern.Pattern);
         var controls = ControlObservation.Capture(window, request,
-            ["Email", "WorkspaceName", "ProfileEditingState", "TeamNameEditor", "SaveProfile",
+            ["Email", "WorkspaceChrome", "ProfileEditingState", "TeamNameEditor", "SaveProfile",
                 .. ProfileSubmission.TextFields.Select(field => field.Control)]);
         return new(id =>
         {
@@ -1402,13 +1402,13 @@ internal static partial class Program
         }
     }
 
-    private readonly record struct ToolbarGeometry(Rect WorkspaceName, Rect SaveStatus, Rect SearchQuery, Rect OpenSettings);
+    private readonly record struct ToolbarGeometry(Rect SearchQuery, Rect SaveStatus, Rect OpenSettings);
 
     private static ToolbarGeometry CaptureToolbarGeometry(AutomationElement window)
     {
-        var controls = ControlObservation.Capture(window, "WorkspaceName", "WorkspaceSaveStatus", "SearchQuery", "OpenSettings");
-        return new(controls.Bounds("WorkspaceName"), controls.Bounds("WorkspaceSaveStatus"),
-            controls.Bounds("SearchQuery"), controls.Bounds("OpenSettings"));
+        var controls = ControlObservation.Capture(window, "SearchQuery", "WorkspaceSaveStatus", "OpenSettings");
+        return new(controls.Bounds("SearchQuery"), controls.Bounds("WorkspaceSaveStatus"),
+            controls.Bounds("OpenSettings"));
     }
 
     private static void AssertToolbarGeometryUnchanged(AutomationElement window, ToolbarGeometry before, string context)
@@ -1417,27 +1417,29 @@ internal static partial class Program
         static bool Same(Rect a, Rect b) =>
             Math.Abs(a.Left - b.Left) <= 1.5 && Math.Abs(a.Top - b.Top) <= 1.5 &&
             Math.Abs(a.Width - b.Width) <= 1.5 && Math.Abs(a.Height - b.Height) <= 1.5;
-        if (!Same(before.WorkspaceName, after.WorkspaceName) || !Same(before.SaveStatus, after.SaveStatus) ||
-            !Same(before.SearchQuery, after.SearchQuery) || !Same(before.OpenSettings, after.OpenSettings))
+        if (!Same(before.SearchQuery, after.SearchQuery) || !Same(before.SaveStatus, after.SaveStatus) ||
+            !Same(before.OpenSettings, after.OpenSettings))
             throw new InvalidOperationException($"Toolbar layout shifted during {context}: before={before}, after={after}.");
     }
 
-    private static void AssertEverydayChrome(AutomationElement window, string workspaceName)
+    private static void AssertEverydayChrome(AutomationElement window)
     {
-        Await(() => Find(window, "WorkspaceName").Current.Name == workspaceName &&
-            !Find(window, "SearchQuery").Current.IsOffscreen && !Find(window, "OpenSettings").Current.IsOffscreen &&
+        Await(() => !Find(window, "SearchQuery").Current.IsOffscreen && !Find(window, "OpenSettings").Current.IsOffscreen &&
             !Find(window, "WorkspaceSaveStatus").Current.IsOffscreen &&
             Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Saved");
-        var toolbar = ControlObservation.Capture(window, "WorkspaceName", "WorkspaceSaveStatus", "SearchQuery");
+        if (window.FindFirst(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.AutomationIdProperty, "WorkspaceName")) is not null)
+            throw new InvalidOperationException("Everyday chrome must not display a Workspace folder-name label.");
+        var toolbar = ControlObservation.Capture(window, "SearchQuery", "WorkspaceSaveStatus", "OpenSettings");
         var icon = toolbar["WorkspaceSaveStatus"].Cached;
         var scale = DpiScale(window);
         if (icon.IsKeyboardFocusable || string.IsNullOrWhiteSpace(icon.Name) ||
             icon.BoundingRectangle.IsEmpty || icon.BoundingRectangle.Width <= 0 ||
-            icon.BoundingRectangle.Left < toolbar.Bounds("WorkspaceName").Right - scale ||
-            icon.BoundingRectangle.Right > toolbar.Bounds("SearchQuery").Left + scale)
-            throw new InvalidOperationException("WorkspaceSaveStatus must be a non-interactive, named fixed-footprint icon beside WorkspaceName: " +
+            icon.BoundingRectangle.Left < toolbar.Bounds("SearchQuery").Right - scale ||
+            icon.BoundingRectangle.Right > toolbar.Bounds("OpenSettings").Left + scale)
+            throw new InvalidOperationException("WorkspaceSaveStatus must be a non-interactive, named fixed-footprint icon immediately to the left of Settings: " +
                 $"name='{icon.Name}', focusable={icon.IsKeyboardFocusable}, icon={icon.BoundingRectangle}, " +
-                $"workspace={toolbar.Bounds("WorkspaceName")}, search={toolbar.Bounds("SearchQuery")}.");
+                $"search={toolbar.Bounds("SearchQuery")}, settings={toolbar.Bounds("OpenSettings")}.");
         foreach (var id in new[] { "WorkspacePath", "OpenWorkspace", "ChooseWorkspace", "OpenImport" })
         {
             var control = window.FindFirst(TreeScope.Descendants,

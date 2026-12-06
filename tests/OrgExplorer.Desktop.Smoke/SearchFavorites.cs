@@ -555,8 +555,8 @@ internal static partial class Program
         }
         if (compact)
         {
-            Click(window, "ClosePeople");
-            Await(() => Find(window, "OpenPeople").Current.HasKeyboardFocus);
+            Click(window, "OpenPeople");
+            Await(() => !IsVisible(window, "PeopleNavigation") && Find(window, "OpenPeople").Current.HasKeyboardFocus);
         }
     }
 
