@@ -307,9 +307,9 @@ internal static partial class Program
             Await(() => Find(entry, "PreferredName").Current.HasKeyboardFocus);
             PressCopyKey(0x0D);
             Await(() => Status(window) == "Saved locally.");
-            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
+            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave (Avery Example)");
             AssertPersonCategory(window, null);
-            AssertPreferredNameReading(window, "Ave", "Edit");
+            AssertPreferredNameReading(window, "Ave (Avery Example)", "Edit");
             Click(window, "EditPreferredName");
             entry = PreferredNameEntry(window);
             AssertValue(entry, "PreferredName", "Ave");
@@ -325,7 +325,7 @@ internal static partial class Program
             AssertValue(entry, "PreferredName", "Avery Example");
             Set(entry, "PreferredName", "Ave");
             PrimaryClick(() => Find(entry, "SavePreferredName"));
-            AssertPreferredNameReading(window, "Ave", "Edit");
+            AssertPreferredNameReading(window, "Ave (Avery Example)", "Edit");
             foreach (var dismissal in new[] { "cancel", "escape", "outside" })
             {
                 Click(window, "EditPreferredName");
@@ -347,7 +347,7 @@ internal static partial class Program
                     mouse_event(2, 0, 0, 0, 0);
                     mouse_event(4, 0, 0, 0, 0);
                 }
-                AssertPreferredNameReading(window, "Ave", "Edit");
+                AssertPreferredNameReading(window, "Ave (Avery Example)", "Edit");
                 Await(() => Find(window, dismissal == "outside" ? "SearchQuery" : "EditPreferredName").Current.HasKeyboardFocus);
                 CaptureVisualEvidence(window, "preferred-name-dismissed-" + dismissal);
                 using var saved = ApplicationWorkflow.CreateFileBacked();
@@ -437,8 +437,8 @@ internal static partial class Program
             AssertSelectedPeopleRow(window, "avery@example.com");
             AssertImportHidden(window);
             OpenPerson(window, "rowan@example.com", "morgan@example.com");
-            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
-            AssertPreferredNameReading(window, "Ave", "Edit");
+            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave (Avery Example)");
+            AssertPreferredNameReading(window, "Ave (Avery Example)", "Edit");
             if (Find(window, "DirectoryName").Current.Name != "Avery Example")
                 throw new InvalidOperationException("Preferred name hid the retained Directory name.");
             AssertProfileValue(window, "OfficeNumber", "0009C");
@@ -455,7 +455,7 @@ internal static partial class Program
             entry = PreferredNameEntry(window);
             AssertValue(entry, "PreferredName", "Ave");
             Click(entry, "CancelPreferredName");
-            AssertPreferredNameReading(window, "Ave", "Edit");
+            AssertPreferredNameReading(window, "Ave (Avery Example)", "Edit");
             if (listener.Pending()) throw new InvalidOperationException("Profile presentation fetched a remote link.");
             ClosePublishedWorkspace(process, workspace);
         }
@@ -1489,12 +1489,12 @@ internal static partial class Program
         return decision!;
     }
 
-    private static void AssertPreferredNameReading(AutomationElement window, string value, string action)
+    private static void AssertPreferredNameReading(AutomationElement window, string expectedHeading, string action)
     {
         Await(() =>
         {
-            var expectedHeading = value.Length == 0 ? Find(window, "DirectoryName").Current.Name : value;
-            if (Find(window, "ProfileHeading").Current.Name != expectedHeading ||
+            var heading = expectedHeading.Length == 0 ? Find(window, "DirectoryName").Current.Name : expectedHeading;
+            if (Find(window, "ProfileHeading").Current.Name != heading ||
                 Find(window, "EditPreferredName").Current.Name != (action == "Edit" ? "Edit preferred name" : action)) return false;
             return FindPreferredNameEntry(window) is null;
         });

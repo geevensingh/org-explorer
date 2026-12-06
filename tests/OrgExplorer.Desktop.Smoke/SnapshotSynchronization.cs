@@ -126,7 +126,7 @@ internal static partial class Program
                 !ReferenceEquals(displayedBasis, workflow.ProfileEdit?.Basis))
                 throw new InvalidOperationException("Compiled adoption cleared or silently rebased post-seal owner writing.");
             Invoke("CancelProfileButton");
-            if (Control<TextBlock>("ProfileHeading").Text != "Incoming continuation" ||
+            if (Control<TextBlock>("ProfileHeading").Text != "Incoming continuation (Avery Snapshot)" ||
                 Control<TextBlock>("Email").Text != "avery@example.com" ||
                 workflow.PeopleNavigation.SelectedEmail != "avery@example.com")
                 throw new InvalidOperationException("Compiled incoming adoption lost the selected Person or left stale reading.");
@@ -179,7 +179,7 @@ internal static partial class Program
                 throw new InvalidOperationException(first.Synchronization.Summary);
             Deliver();
             clock.Advance(TimeSpan.FromSeconds(60));
-            PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Automatically refreshed Person" &&
+            PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Automatically refreshed Person (Avery Snapshot)" &&
                 !workflow.IsSynchronizing);
             if (workflow.PeopleNavigation.SelectedEmail != "avery@example.com" ||
                 Note<TextBox>("MarkdownEditor").Text != "Exact writing during automatic export" ||
@@ -397,7 +397,7 @@ internal static partial class Program
                         {
                             var person = Person();
                             var input = Editor();
-                            if (!SnapshotNativeUsability.EditorReady(person, input, "avery@example.com", "Avery reference")) return false;
+                            if (!SnapshotNativeUsability.EditorReady(person, input, "avery@example.com", "Avery reference (Avery Example)")) return false;
                             beforeInputPerson = person;
                             beforeInputEditor = input;
                             return true;
@@ -412,7 +412,7 @@ internal static partial class Program
                         {
                             var person = Person();
                             var input = Editor();
-                            if (!SnapshotNativeUsability.DraftObserved(person, input, "avery@example.com", "Avery reference",
+                            if (!SnapshotNativeUsability.DraftObserved(person, input, "avery@example.com", "Avery reference (Avery Example)",
                                 "Private draft admitted after snapshot seal")) return false;
                             afterInputPerson = person;
                             afterInputEditor = input;

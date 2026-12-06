@@ -473,7 +473,7 @@ public partial class MainWindow : Window
         Email.Text = person.Email;
         ShowFavorite(person);
         ShowPersonArchival(person);
-        Photo.Show(workflow.GetPhoto(person.Email), person.Heading);
+        Photo.Show(workflow.GetPhoto(person.Email), person.Heading, person.PrimaryNameKey);
         Photo.ToolTip = person.PhotoPath is { } path ? $"Local photo: {path}" : "No local photo";
         UpdateProfileMode();
         Manager.Content = (person.Archived ? "Last stored: " : "") +

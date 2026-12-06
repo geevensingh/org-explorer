@@ -22,7 +22,7 @@ public class WorkflowTests
         Assert.True(app.ApplyImport(preview.Id));
         Assert.True(app.EditPreferredName("AVERY@EXAMPLE.COM", "Ave"));
         var person = Assert.Single(app.People);
-        Assert.Equal("Ave", person.Heading);
+        Assert.Equal("Ave (Avery Example)", person.Heading);
         Assert.Equal("Avery Example", person.DirectoryName);
         Assert.Null(person.ManagerEmail);
     }
@@ -36,7 +36,7 @@ public class WorkflowTests
         var notified = new List<string?>();
         viewModel.PropertyChanged += (_, e) => notified.Add(e.PropertyName);
         Assert.True(viewModel.EditPreferredName("avery@example.com", "Ave"));
-        Assert.Equal("Ave", Assert.Single(viewModel.People).Heading);
+        Assert.Equal("Ave (Avery Example)", Assert.Single(viewModel.People).Heading);
         Assert.Contains(nameof(viewModel.People), notified);
         Assert.False(viewModel.EditPreferredName("avery@example.com", " "));
         Assert.Contains("nonblank", viewModel.Status);

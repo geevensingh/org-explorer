@@ -246,6 +246,10 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         var initialized = Open();
         Assert.Equal(["alex@example.com", "avery@example.com", "z-tie@example.com", "a-tie@example.com",
             "cc-fallback@example.com", "morgan@example.com"], initialized.FavoritePeople.Select(person => person.Email));
+        // z-tie has Heading "Beta (Directory Z)" and a-tie has Heading "Beta"; primary name key "Beta" preserves tie order.
+        Assert.Equal(["Beta (Directory Z)", "Beta"],
+            initialized.FavoritePeople.Where(person => person.Email is "z-tie@example.com" or "a-tie@example.com")
+                .Select(person => person.Heading));
         Assert.Equal("Exact private writing", initialized.GetPersonNotes("avery@example.com").Single(item => item.Id == note.Id).Markdown);
         Assert.Equal(JsonSerializer.Serialize(history.Changes),
             JsonSerializer.Serialize(initialized.GetProfileTimeline("avery@example.com")!.Changes));
