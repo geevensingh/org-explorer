@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "recordType": "ci-worker-reference",
+  "contractVersion": "ci-two-tier-v2",
+  "repository": "geevensingh/org-explorer",
+  "worker": "desktop-workspace",
+  "revision": "4496d908c63ebf5088f123ae35ae1a8d6e1c4e6d",
+  "runId": "47694399103",
+  "runAttempt": "2",
+  "controllerRevision": "a0844c1ae80a53bbc9ed2142c3e59edd8d8228df",
+  "writerRevision": "ddec7e50185119042da86392dea6ca1b7de7ea9e",
+  "producerAttempt": "1",
+  "workflowPath": ".github/workflows/ci.yml",
+  "sourceEvent": "pull_request",
+  "sourceBranch": "geevens-fix-exit-sync-race",
+  "sourceRepository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "measurements": null,
+  "observedAt": "2026-12-06T20:21:21.2878449+00:00",
+  "effectiveJobId": 146229559287,
+  "jobOutcome": "success",
+  "selectionArtifactId": "16007308854",
+  "originalObservation": {
+    "runAttempt": "1",
+    "path": "observations/47694399103/1/desktop-workspace.json",
+    "validation": "success",
+    "jobId": 146223956794,
+    "runId": "47694399103",
+    "state": "retained",
+    "artifactName": "desktop-workspace-attempt-1",
+    "hosted": {
+      "scope": "API job wall time including setup and post/upload, not product latency",
+      "seconds": 725.0,
+      "startedAt": "2026-12-06T19:55:36Z",
+      "clockValid": true,
+      "steps": [
+        {
+          "startedAt": "2026-12-06T19:55:37Z",
+          "seconds": 2.0,
+          "name": "Set up job",
+          "finishedAt": "2026-12-06T19:55:39Z",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "startedAt": "2026-12-06T19:55:39Z",
+          "seconds": 0.0,
+          "name": "Start execution budget before setup",
+          "finishedAt": "2026-12-06T19:55:39Z",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "startedAt": "2026-12-06T19:55:39Z",
+          "seconds": 9.0,
+          "name": "Run actions/checkout@v4",
+          "finishedAt": "2026-12-06T19:55:48Z",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "startedAt": "2026-12-06T19:55:48Z",
+          "seconds": 12.0,
+          "name": "Run actions/setup-dotnet@v4",
+          "finishedAt": "2026-12-06T19:56:00Z",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "startedAt": "2026-12-06T19:56:00Z",
+          "seconds": 694.0,
+          "name": "Run .\\eng\\Run-CiLane.ps1 desktop -DesktopPartition workspace",
+          "finishedAt": "2026-12-06T20:07:34Z",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "startedAt": "2026-12-06T20:07:34Z",
+          "seconds": 2.0,
+          "name": "Run actions/upload-artifact@v4",
+          "finishedAt": "2026-12-06T20:07:36Z",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "startedAt": "2026-12-06T20:07:36Z",
+          "seconds": 1.0,
+          "name": "Publish successful execution receipt",
+          "finishedAt": "2026-12-06T20:07:37Z",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "startedAt": "2026-12-06T20:07:37Z",
+          "seconds": 0.0,
+          "name": "Post Run actions/setup-dotnet@v4",
+          "finishedAt": "2026-12-06T20:07:37Z",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "startedAt": "2026-12-06T20:07:37Z",
+          "seconds": 3.0,
+          "name": "Post Run actions/checkout@v4",
+          "finishedAt": "2026-12-06T20:07:40Z",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "startedAt": "2026-12-06T20:07:40Z",
+          "seconds": 0.0,
+          "name": "Complete job",
+          "finishedAt": "2026-12-06T20:07:40Z",
+          "clockValid": true,
+          "outcome": "success"
+        }
+      ],
+      "finishedAt": "2026-12-06T20:07:41Z"
+    },
+    "measuredAt": "2026-12-06T20:07:34.4611746+00:00",
+    "revision": "4496d908c63ebf5088f123ae35ae1a8d6e1c4e6d",
+    "executionSeconds": 714.7415063,
+    "artifactId": "16006574363"
+  },
+  "diagnostics": [
+    "Reused execution: not a new timing sample or a fresh complete same-attempt cohort."
+  ],
+  "tier": "lower-tier-ci",
+  "selection": "desktop-workspace"
+}
