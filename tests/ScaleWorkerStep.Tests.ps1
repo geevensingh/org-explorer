@@ -45,7 +45,7 @@ New-Item -ItemType Directory -Path "$ResultsDirectory\$run" | Out-Null
     diagnosticOnly = $true } | ConvertTo-Json | Set-Content -LiteralPath "$ResultsDirectory\result.json"
 [IO.File]::WriteAllText("$ResultsDirectory\cleanup-proof.json.writing", '{"diagnosticOnly":true}')
 [IO.File]::Move("$ResultsDirectory\cleanup-proof.json.writing", "$ResultsDirectory\cleanup-proof.json")
-Start-Sleep -Seconds 2
+Start-Sleep -Milliseconds 500
 Write-Host 'Nonaccepting diagnostic finished before its Start controller.'
 '@ | Set-Content -LiteralPath "$source\eng\Run-Performance.ps1"
     @'
@@ -60,7 +60,7 @@ Invoke-ScaleSuite -Suite ui-scale -Label 'Supervised observation fixture' `
     -DiagnosticOnly:$ExtendedObservation -PrepareCleanupAuthentication:$PrepareCleanupAuthentication `
     -Selection @{ worker = $Worker; selector = "--ui-scale-$Worker"; runId = '321'; runAttempt = '1' } -Verify {
         param($run, $build)
-        Invoke-ScaleProcess observation pwsh @('-NoProfile', '-Command', 'Start-Sleep -Seconds 6')
+        Invoke-ScaleProcess observation pwsh @('-NoProfile', '-Command', 'Start-Sleep -Seconds 3')
         [IO.File]::WriteAllText((Join-Path $run 'observed-after-acceptance.log'), 'Actual supervised command completed.')
     }
 '@ | Set-Content -LiteralPath "$source\eng\Run-UiScale.ps1"
@@ -86,7 +86,7 @@ Invoke-ScaleSuite -Suite ui-scale -Label 'Supervised observation fixture' `
         throw 'Prepared handoff lacks its actual matching exit receipt.'
     }
     $observationResults = Join-Path $source '.results\extended-tail'
-    $observationStarted = [DateTimeOffset]::UtcNow.AddSeconds(-656)
+    $observationStarted = [DateTimeOffset]::UtcNow.AddSeconds(-658)
     $observationFailure = $null
     try {
         $env:SCALE_STARTED_AT = $observationStarted.ToString('O')

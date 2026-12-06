@@ -1,3 +1,4 @@
+param([string]$NativeLibraryPath)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 & "$PSScriptRoot\CleanupRecord.Tests.ps1"
@@ -6,13 +7,36 @@ New-Item -ItemType Directory -Path $fixture | Out-Null
 $startProcess = Get-Command Start-Process -CommandType Cmdlet
 $holder = $null
 try {
-    $nativeBuild = Join-Path $fixture 'native-build'
-    & dotnet build "$root\tests\OrgExplorer.Storage.ProcessFixture" --artifacts-path $nativeBuild `
-        -c Release -p:RestoreLockedMode=true --nologo --verbosity quiet
-    if ($LASTEXITCODE -ne 0) { throw 'The controlled native fixture could not be built.' }
-    $native = @(Get-ChildItem -LiteralPath $nativeBuild -Filter e_sqlite3.dll -Recurse |
-        Where-Object { $_.FullName.EndsWith('\runtimes\win-x64\native\e_sqlite3.dll') })[0]
-    if (!$native) { throw 'The controlled fixture requires a real compiled x64 SQLite native image.' }
+    if ($NativeLibraryPath -and (Test-Path -LiteralPath $NativeLibraryPath -PathType Leaf)) {
+        $native = Get-Item -LiteralPath $NativeLibraryPath
+    } else {
+        $nativeBuild = Join-Path $fixture 'native-build'
+        & dotnet build "$root\tests\OrgExplorer.Storage.ProcessFixture" --artifacts-path $nativeBuild `
+            -c Release -p:RestoreLockedMode=true --nologo --verbosity quiet
+        if ($LASTEXITCODE -ne 0) { throw 'The controlled native fixture could not be built.' }
+        $native = @(Get-ChildItem -LiteralPath $nativeBuild -Filter e_sqlite3.dll -Recurse |
+            Where-Object { $_.FullName.EndsWith('\runtimes\win-x64\native\e_sqlite3.dll') })[0]
+        if (!$native) { throw 'The controlled fixture requires a real compiled x64 SQLite native image.' }
+    }
+    $stepResults = Join-Path $fixture 'step-lifetime'
+    $stepStartInfo = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    $stepStartInfo.UseShellExecute = $false
+    $stepStartInfo.CreateNoWindow = $true
+    $stepStartInfo.RedirectStandardOutput = $true
+    $stepStartInfo.RedirectStandardError = $true
+    $stepStartInfo.WorkingDirectory = $root
+    foreach ($stepArg in @('-NoProfile', '-File', "$root\tests\ScaleWorkerStep.Tests.ps1", '-Stage', 'Start', '-EvidenceDirectory', $stepResults)) {
+        $stepStartInfo.ArgumentList.Add($stepArg)
+    }
+    $stepStartProc = [Diagnostics.Process]::Start($stepStartInfo)
+    $stepStartOut = $stepStartProc.StandardOutput.ReadToEndAsync()
+    $stepStartErr = $stepStartProc.StandardError.ReadToEndAsync()
+    $signerAssembly = Join-Path $fixture 'CleanupProvenanceFixture.dll'
+    Add-Type -Path "$root\tests\CleanupProvenanceFixture.cs" -OutputAssembly $signerAssembly -ReferencedAssemblies `
+        System.Security.Cryptography.Pkcs,System.Security.Cryptography,System.Formats.Asn1,System.Text.Json,System.Runtime,System.Runtime.Numerics,System.Collections
+    if (!('CleanupProvenanceFixture' -as [type])) {
+        [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($signerAssembly))
+    }
     $source = Join-Path $fixture 'source'
     New-Item -ItemType Directory -Path "$source\eng", "$source\tests" | Out-Null
     Copy-Item -Path "$root\eng\*.ps1" -Destination "$source\eng"
@@ -70,23 +94,63 @@ try {
     . "$source\eng\ScaleRunner.ps1"
     . "$source\eng\NonUiCohort.ps1"
     $results = Join-Path $source '.results\hosted'
-    $release = Join-Path $fixture 'release-native'
-    $ready = Join-Path $fixture 'native-ready'
     $nativeHolder = Join-Path $fixture 'native-holder.ps1'
     @'
-param([string]$Native, [string]$Ready, [string]$Release)
 $ErrorActionPreference = 'Stop'
-if ($Native -match '^[A-Za-z]:\\') { $Native = "\\?\$Native" }
-$handle = [Runtime.InteropServices.NativeLibrary]::Load($Native)
+$handle = [IntPtr]::Zero
 try {
-    [IO.File]::WriteAllText($Ready, $PID.ToString())
-    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(60)
-    while (!(Test-Path -LiteralPath $Release)) {
-        if ([DateTimeOffset]::UtcNow -ge $deadline) { throw 'Controlled native holder expired.' }
-        Start-Sleep -Milliseconds 20
+    while ($null -ne ($line = [Console]::In.ReadLine())) {
+        if ($line.StartsWith('LOAD ')) {
+            if ($handle -ne [IntPtr]::Zero) {
+                [Runtime.InteropServices.NativeLibrary]::Free($handle)
+                $handle = [IntPtr]::Zero
+            }
+            $target = $line.Substring(5)
+            if ($target -match '^[A-Za-z]:\\') { $target = "\\?\$target" }
+            $handle = [Runtime.InteropServices.NativeLibrary]::Load($target)
+            [Console]::Out.WriteLine('LOADED')
+            [Console]::Out.Flush()
+        } elseif ($line -ceq 'FREE') {
+            if ($handle -ne [IntPtr]::Zero) {
+                [Runtime.InteropServices.NativeLibrary]::Free($handle)
+                $handle = [IntPtr]::Zero
+            }
+            [Console]::Out.WriteLine('FREED')
+            [Console]::Out.Flush()
+        } elseif ($line -ceq 'QUIT') { break }
     }
-} finally { [Runtime.InteropServices.NativeLibrary]::Free($handle) }
+} finally {
+    if ($handle -ne [IntPtr]::Zero) { [Runtime.InteropServices.NativeLibrary]::Free($handle) }
+}
 '@ | Set-Content -LiteralPath $nativeHolder
+    $holderStart = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    $holderStart.UseShellExecute = $false
+    $holderStart.CreateNoWindow = $true
+    $holderStart.RedirectStandardInput = $true
+    $holderStart.RedirectStandardOutput = $true
+    foreach ($arg in @('-NoProfile', '-File', $nativeHolder)) { $holderStart.ArgumentList.Add($arg) }
+    $holder = [Diagnostics.Process]::Start($holderStart)
+    $holderLoaded = $false
+    function Lock-ControlledNative([string]$Path) {
+        if ($script:holder.HasExited) { throw 'The controlled external native holder exited prematurely.' }
+        $script:holder.StandardInput.WriteLine("LOAD $Path")
+        $script:holder.StandardInput.Flush()
+        $replyTask = $script:holder.StandardOutput.ReadLineAsync()
+        if (!$replyTask.Wait(10000) -or $replyTask.Result -cne 'LOADED') {
+            throw 'The controlled external native image was not held after completed workload.'
+        }
+        $script:holderLoaded = $true
+    }
+    function Unlock-ControlledNative {
+        if (!$script:holderLoaded -or !$script:holder -or $script:holder.HasExited) { return }
+        $script:holder.StandardInput.WriteLine('FREE')
+        $script:holder.StandardInput.Flush()
+        $replyTask = $script:holder.StandardOutput.ReadLineAsync()
+        if (!$replyTask.Wait(5000) -or $replyTask.Result -cne 'FREED') {
+            throw 'Controlled external native fixture did not release.'
+        }
+        $script:holderLoaded = $false
+    }
     $selection = @{
         schemaVersion = 1; filter = $PerformanceFilter; requiredTests = $PerformanceTests
         invocationId = [guid]::NewGuid().ToString('N'); runId = '321'; runAttempt = '1'
@@ -99,10 +163,10 @@ try {
     }
     $signing = Join-Path $fixture 'external-attestation-action.ps1'
     @'
-param([string]$Proof, [string]$Trust, [string]$Factory, [string]$Revision, [string]$ReplayBundle, [int]$DelaySeconds,
+param([string]$Proof, [string]$Trust, [string]$Assembly, [string]$Revision, [string]$ReplayBundle, [int]$DelaySeconds,
     [string]$Hosting = 'github-hosted')
 $ErrorActionPreference = 'Stop'
-Add-Type -Path $Factory -ReferencedAssemblies System.Security.Cryptography.Pkcs,System.Security.Cryptography,System.Formats.Asn1,System.Text.Json,System.Runtime,System.Runtime.Numerics,System.Collections
+if (!$ReplayBundle) { [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($Assembly)) }
 $directory = Split-Path $Proof -Parent
 $watcher = [IO.FileSystemWatcher]::new($directory, 'cleanup-proof.json')
 try {
@@ -121,7 +185,7 @@ try {
 '@ | Set-Content -LiteralPath $signing
     New-Item -ItemType Directory -Path $results -Force | Out-Null
     $signer = & $startProcess pwsh -ArgumentList @('-NoProfile', '-File', "`"$signing`"",
-        "`"$results\cleanup-proof.json`"", "`"$trust`"", "`"$root\tests\CleanupProvenanceFixture.cs`"", $controllerRevision) -PassThru -NoNewWindow
+        "`"$results\cleanup-proof.json`"", "`"$trust`"", "`"$signerAssembly`"", $controllerRevision) -PassThru -NoNewWindow
     $previousHosting = @($env:GITHUB_ACTIONS, $env:RUNNER_ENVIRONMENT, $env:RUNNER_OS)
     $env:GITHUB_ACTIONS = 'true'; $env:RUNNER_ENVIRONMENT = 'github-hosted'; $env:RUNNER_OS = 'Windows'
     $failure = $null
@@ -133,8 +197,8 @@ try {
                 $nativePath = Join-Path $build "bin\$project\release\runtimes\win-x64\native\e_sqlite3.dll"
                 New-Item -ItemType Directory -Path (Split-Path $nativePath -Parent) -Force | Out-Null
                 Copy-Item -LiteralPath $native.FullName -Destination $nativePath
-                Invoke-ScaleProcess restore pwsh @('-NoProfile', '-Command', 'exit 0')
-                Invoke-ScaleProcess test pwsh @('-NoProfile', '-Command', 'exit 0')
+                Invoke-ScaleProcess restore where.exe @('/Q', 'cmd.exe')
+                Invoke-ScaleProcess test where.exe @('/Q', 'cmd.exe')
                 @"
 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
 <Results><UnitTestResult testName="$($PerformanceTests[0])" outcome="Passed" /></Results>
@@ -149,15 +213,7 @@ try {
                     Set-Content -LiteralPath (Join-Path $run 'scale-measurements.log')
                 # Exercise the ordinary drive paths supplied by hosted runners.
                 $holderPath = $nativePath -replace '^\\\\\?\\([A-Za-z]:\\)', '$1'
-                $script:holder = & $startProcess pwsh -ArgumentList @('-NoProfile', '-File', "`"$nativeHolder`"",
-                    "`"$holderPath`"", "`"$ready`"", "`"$release`"") -PassThru -NoNewWindow
-                $deadline = [DateTimeOffset]::UtcNow.AddSeconds(5)
-                while (!(Test-Path -LiteralPath $ready)) {
-                    if ($script:holder.HasExited -or [DateTimeOffset]::UtcNow -ge $deadline) {
-                        throw 'The controlled external native image was not held after completed workload.'
-                    }
-                    Start-Sleep -Milliseconds 20
-                }
+                Lock-ControlledNative $holderPath
                 if ($case -ceq 'failed-work') { throw 'Intentional required assertion failure.' }
         }
         Invoke-ScaleSuite -Suite non-ui-performance -Label 'Hosted cleanup contract' `
@@ -207,8 +263,6 @@ try {
     }
     $originalTrust = Get-Content -LiteralPath $trust -Raw
     try {
-        Add-Type -Path "$root\tests\CleanupProvenanceFixture.cs" -ReferencedAssemblies `
-            System.Security.Cryptography.Pkcs,System.Security.Cryptography,System.Formats.Asn1,System.Text.Json,System.Runtime,System.Runtime.Numerics,System.Collections
         $historicalBundle = Join-Path $historicalRun 'cleanup-attestation.json'
         [CleanupProvenanceFixture]::Sign((Join-Path $historicalRun 'cleanup-proof.json'),
             $historicalBundle, $trust, $controllerRevision, '321', '1')
@@ -264,19 +318,15 @@ try {
         if (!$rejected) { throw 'Legacy acceptance was retroactively downgraded by an artifact policy or signature.' }
     }
     Write-Host 'PASS: public reader rejects forged scope/context, failed work, missing signatures, inflated/expired limits and legacy downgrade.'
-    [IO.File]::WriteAllText($release, 'release')
-    if (!$holder.WaitForExit(5000)) { throw 'Controlled external native fixture did not exit.' }
-    $holder.Dispose(); $holder = $null
+    Unlock-ControlledNative
     if (!$signer.WaitForExit(5000)) { throw 'Controlled signing fixture did not exit.' }
     $signer.Dispose(); $signer = $null
     $originalHostedReport = $report
     $case = 'hosted'
     $results = Join-Path $source '.results\prepared'
-    $ready = Join-Path $fixture 'prepared-ready'
-    $release = Join-Path $fixture 'prepared-release'
     New-Item -ItemType Directory -Path $results | Out-Null
     $signer = & $startProcess pwsh -ArgumentList @('-NoProfile', '-File', "`"$signing`"",
-        "`"$results\cleanup-proof.json`"", "`"$trust`"", "`"$root\tests\CleanupProvenanceFixture.cs`"", $controllerRevision) -PassThru -NoNewWindow
+        "`"$results\cleanup-proof.json`"", "`"$trust`"", "`"$signerAssembly`"", $controllerRevision) -PassThru -NoNewWindow
     try {
         Invoke-ScaleSuite -Suite non-ui-performance -Label 'Prepared cleanup contract' `
             -ResultsDirectory $results -ExpectedRevision $revision -ExpectedPolicyVersion ci-timing-v4 `
@@ -321,11 +371,7 @@ try {
         }
         Write-Host 'PASS: prepared cleanup is unaccepted until actual signature verification and complete raw validation.'
     } finally {
-        if ($holder) {
-            [IO.File]::WriteAllText($release, 'release')
-            if (!$holder.WaitForExit(5000)) { throw 'Prepared fixture holder did not release.' }
-            $holder.Dispose(); $holder = $null
-        }
+        Unlock-ControlledNative
         if ($signer) {
             if (!$signer.HasExited) { $signer.Kill($true); $signer.WaitForExit() }
             $signer.Dispose(); $signer = $null
@@ -338,19 +384,17 @@ try {
     foreach ($case in @('local', 'self-hosted', 'wrong-target', 'failed-work', 'replay', 'forged-host', 'forged-source', 'expired')) {
         $results = Join-Path $source ".results\$case"
         New-Item -ItemType Directory -Path $results | Out-Null
-        $ready = Join-Path $fixture "$case-ready"
-        $release = Join-Path $fixture "$case-release"
         $env:GITHUB_ACTIONS = if ($case -ceq 'local') { '' } else { 'true' }
         $env:RUNNER_ENVIRONMENT = if ($case -ceq 'self-hosted') { 'self-hosted' } else { 'github-hosted' }
-        if ($case -ceq 'expired') { $env:SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-650).ToString('O') }
+        if ($case -ceq 'expired') { $env:SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-658).ToString('O') }
         $probeFailure = $null
         try {
             if ($case -cin @('replay', 'forged-host', 'forged-source', 'expired')) {
                 $signingRevision = if ($case -ceq 'forged-source') { $revision } else { $controllerRevision }
                 $signerArguments = @('-NoProfile', '-File', "`"$signing`"", '-Proof', "`"$results\cleanup-proof.json`"",
-                    '-Trust', "`"$trust`"", '-Factory', "`"$root\tests\CleanupProvenanceFixture.cs`"", '-Revision', $signingRevision)
+                    '-Trust', "`"$trust`"", '-Assembly', "`"$signerAssembly`"", '-Revision', $signingRevision)
                 if ($case -ceq 'replay') { $signerArguments += @('-ReplayBundle', "`"$replay`"") }
-                elseif ($case -ceq 'expired') { $signerArguments += @('-DelaySeconds', '10') }
+                elseif ($case -ceq 'expired') { $signerArguments += @('-DelaySeconds', '3') }
                 elseif ($case -ceq 'forged-host') { $signerArguments += @('-Hosting', 'self-hosted') }
                 $signer = & $startProcess pwsh -ArgumentList $signerArguments -PassThru -NoNewWindow
             }
@@ -368,13 +412,10 @@ try {
             if ($case -ceq 'expired' -and $actual.outcome -cne 'timed_out') { throw 'Expired signing time escaped the original budget.' }
         } finally {
             $env:SCALE_STARTED_AT = $previousStarted
-            if ($holder) {
-                [IO.File]::WriteAllText($release, 'release')
-                if (!$holder.WaitForExit(5000)) { throw "Controlled holder $($holder.Id) did not release." }
-                $holder.Dispose(); $holder = $null
-            }
+            Unlock-ControlledNative
             if ($signer) {
-                if (!$signer.WaitForExit(5000)) { $signer.Kill($true); $signer.WaitForExit() }
+                if ($case -ceq 'expired' -and !$signer.HasExited) { $signer.Kill($true); $signer.WaitForExit() }
+                elseif (!$signer.WaitForExit(5000)) { $signer.Kill($true); $signer.WaitForExit() }
                 $signer.Dispose(); $signer = $null
             }
         }
@@ -391,8 +432,6 @@ try {
         $selection.cohortId = "$legacyRevision-321-1"
         $case = $legacy
         $results = Join-Path $source ".results\$legacy"
-        $ready = Join-Path $fixture "$legacy-ready"
-        $release = Join-Path $fixture "$legacy-release"
         $legacyFailure = $null
         try {
             try {
@@ -408,11 +447,7 @@ try {
                 throw 'A current signature/policy reclassified original-policy native cleanup failure.'
             }
         } finally {
-            if ($holder) {
-                [IO.File]::WriteAllText($release, 'release')
-                if (!$holder.WaitForExit(5000)) { throw 'Controlled legacy holder did not release.' }
-                $holder.Dispose(); $holder = $null
-            }
+            Unlock-ControlledNative
         }
     }
     Write-Host 'PASS: actual v1/v2/v3 source-bound native refusals retain failed original verdicts.'
@@ -427,8 +462,8 @@ $selection = @{ schemaVersion = 1; filter = $PerformanceFilter; requiredTests = 
 Invoke-ScaleSuite -Suite non-ui-performance -Label 'Supervised public fixture' -ExpectedRevision $ExpectedRevision `
     -ResultsDirectory $ResultsDirectory -Selection $selection -Verify {
         param($run, $build)
-        Invoke-ScaleProcess restore pwsh @('-NoProfile', '-Command', 'exit 0')
-        Invoke-ScaleProcess test pwsh @('-NoProfile', '-Command', 'exit 0')
+        Invoke-ScaleProcess restore where.exe @('/Q', 'cmd.exe')
+        Invoke-ScaleProcess test where.exe @('/Q', 'cmd.exe')
         "<TestRun><Results><UnitTestResult testName=`"$($PerformanceTests[0])`" outcome=`"Passed`" /></Results><ResultSummary outcome=`"Completed`"><Counters total=`"1`" executed=`"1`" passed=`"1`" failed=`"0`" notExecuted=`"0`" /></ResultSummary></TestRun>" |
             Set-Content -LiteralPath (Join-Path $run 'result.trx')
         Assert-PerformanceResults $run
@@ -450,17 +485,34 @@ throw 'Intentional failure after terminal result writing.'
         throw 'Saved success erased the real supervised process failure.'
     }
     Write-Host 'PASS: the public supervisor refuses a real failed process even after terminal success was saved.'
-    $stepResults = Join-Path $fixture 'step-lifetime'
-    & (Get-Process -Id $PID).Path -NoProfile -File "$root\tests\ScaleWorkerStep.Tests.ps1" -Stage Start -EvidenceDirectory $stepResults
-    if ($LASTEXITCODE -ne 0) { throw 'Actual worker exit was not observed before its controller returned.' }
+    if (!$stepStartProc.WaitForExit(60000)) {
+        $stepStartProc.Kill($true); $stepStartProc.WaitForExit()
+        throw 'ScaleWorkerStep Start exceeded its bounded test deadline.'
+    }
+    $stepStdout = $stepStartOut.GetAwaiter().GetResult()
+    $stepStderr = $stepStartErr.GetAwaiter().GetResult()
+    if ($stepStdout) { Write-Host $stepStdout.TrimEnd("`r", "`n") }
+    if ($stepStartProc.ExitCode -ne 0) {
+        throw "Actual worker exit was not observed before its controller returned (exit $($stepStartProc.ExitCode)):`n$stepStderr"
+    }
     & (Get-Process -Id $PID).Path -NoProfile -File "$root\tests\ScaleWorkerStep.Tests.ps1" -Stage Complete -EvidenceDirectory $stepResults
     if ($LASTEXITCODE -ne 0) { throw 'Separate completion accepted missing exit or unsigned evidence.' }
 } finally {
     if ($previousHosting) { $env:GITHUB_ACTIONS, $env:RUNNER_ENVIRONMENT, $env:RUNNER_OS = $previousHosting }
+    if (Get-Variable -Name stepStartProc -ErrorAction SilentlyContinue) {
+        if ($stepStartProc) {
+            if (!$stepStartProc.HasExited) { $stepStartProc.Kill($true); $stepStartProc.WaitForExit() }
+            $stepStartProc.Dispose()
+        }
+    }
     if ($holder) {
-        [IO.File]::WriteAllText((Join-Path $fixture 'release-native'), 'release')
-        if (!$holder.WaitForExit(5000)) { throw "Test-owned native holder $($holder.Id) did not release." }
-        $holder.Dispose()
+        try {
+            if (!$holder.HasExited) {
+                $holder.StandardInput.WriteLine('QUIT')
+                $holder.StandardInput.Close()
+                if (!$holder.WaitForExit(5000)) { $holder.Kill($true); $holder.WaitForExit() }
+            }
+        } finally { $holder.Dispose() }
     }
     if ($signer) {
         if (!$signer.WaitForExit(5000)) { $signer.Kill($true); $signer.WaitForExit() }

@@ -1,3 +1,13 @@
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
+
 function Invoke-ReleaseApi([string]$Endpoint, [string[]]$Arguments = @()) {
     $text = & gh api $Endpoint @Arguments
     if ($LASTEXITCODE -ne 0) { throw 'GitHub release API failed. Publication remains incomplete; do not overwrite existing tags/assets to recover.' }
@@ -211,12 +221,11 @@ function Publish-Release {
     } catch { throw "Cannot resolve source commit subject for $($Plan.sourceSha). Publication stopped before tag or draft creation: $_" }
     $subject = Format-ReleaseSubject $subject $Plan.sourceSha
     try {
-        if ((Invoke-ReleaseGit $Root @('rev-parse', '--is-shallow-repository')) -cne 'false') {
+        if (Test-ReleaseShallowRepository $Root) {
             throw 'Release descriptions require complete history, not a shallow checkout. Fetch full history before publication.'
         }
         $range = $Plan.sourceSha
         if ($Plan.lastSourceSha) {
-            $null = Invoke-ReleaseGit $Root @('merge-base', '--is-ancestor', $Plan.lastSourceSha, $Plan.sourceSha)
             $mainline = @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', $Plan.sourceSha, '--'))
             if ($Plan.lastSourceSha -cnotin $mainline) {
                 throw 'The last successful app source is not on the candidate first-parent mainline. Reconcile the release history; do not guess a range.'

@@ -18,7 +18,9 @@ if ($RepositoryRoot) {
 } else {
     $root = $scriptRepoRoot
 }
-. "$PSScriptRoot\Release.ps1"
+$_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_relPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'Release.ps1'))
+if ($null -eq $_ol -or $_ol.Value['Release.ps1'] -cne $_relPath) { . $_relPath }
 Push-Location $root
 $fixture = Join-Path $root ('.test-workspaces\release-signing-' + [guid]::NewGuid().ToString('N'))
 $key = $null

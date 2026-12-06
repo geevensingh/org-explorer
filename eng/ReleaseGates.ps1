@@ -1,9 +1,16 @@
-if (!(Get-Command Get-LaneHealthRecordTypes -ErrorAction SilentlyContinue) -or
-    !(Get-Variable -Name RichTypingVersions -Scope Script -ErrorAction SilentlyContinue)) {
-    . "$PSScriptRoot\LaneHealth.ps1"
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
 }
-if (!(Get-Command Assert-MainQualificationProof -ErrorAction SilentlyContinue)) {
-    . "$PSScriptRoot\MainValidation.ps1"
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
+
+foreach ($_dep in @('LaneHealth.ps1', 'MainValidation.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
 }
 
 function Test-ReleaseProperty($Object, [string]$Name) {

@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
 . "$root\eng\CiGate.ps1"
+. "$root\eng\LaneHealth.ps1"
 $fixture = Join-Path $root ('.test-workspaces\fh-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $remote = Join-Path $fixture 'history.git'
 $source = Join-Path $fixture 'source'

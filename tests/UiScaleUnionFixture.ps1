@@ -5,17 +5,24 @@ function New-UiScaleUnionFixture([string] $Directory, [string] $Candidate,
     [string] $TimingPolicyVersion = 'rich-scale-original-v1',
     [ValidateSet('rich-note-original-v1', 'rich-note-continuous-v2')]
     [string] $TypingVersion = 'rich-note-original-v1') {
-    . "$PSScriptRoot\..\eng\DesktopResults.ps1"
-    . "$PSScriptRoot\..\eng\UiScaleResults.ps1"
+    $_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+    foreach ($_dep in @('DesktopResults.ps1', 'UiScaleResults.ps1')) {
+        $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\eng\$_dep"))
+        if ($null -eq $_ol -or $_ol.Value[$_dep] -cne $_depPath) {
+            . $_depPath
+            $_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+        }
+    }
     $plan = Get-UiScalePlan
     $runName = $RunName
     $prefix = Join-Path $Directory 'prefix'
     $tail = Join-Path $Directory 'tail'
     $bundle = Join-Path $prefix "$runName\handoff"
-    New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+    [void][IO.Directory]::CreateDirectory($bundle)
+    $utf8NoBom = [Text.UTF8Encoding]::new($false)
     function Write-Json([string] $Path, $Data) {
-        New-Item -ItemType Directory -Path (Split-Path $Path -Parent) -Force | Out-Null
-        $Data | ConvertTo-Json -Depth 12 | Set-Content $Path
+        [void][IO.Directory]::CreateDirectory((Split-Path $Path -Parent))
+        [IO.File]::WriteAllText($Path, ($Data | ConvertTo-Json -Depth 12) + "`n", $utf8NoBom)
     }
     $binding = @{ revision = $Candidate; runId = $RunId; runAttempt = $RunAttempt
         sourceTree = ('b' * 40); testTree = ('c' * 40); engTree = ('d' * 40); workflowBlob = ('e' * 40)
@@ -25,15 +32,18 @@ function New-UiScaleUnionFixture([string] $Directory, [string] $Candidate,
     $head = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     $workspaceId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
     $snapshotFile = "$workspaceId-$head.oesnapshot"
-    'Synthetic runner fixture, not a logical Workspace' | Set-Content (Join-Path $bundle $snapshotFile)
-    '{"schemaVersion":1,"fixture":"synthetic preferences"}' | Set-Content (Join-Path $bundle 'preferences.json')
+    $snapshotPath = Join-Path $bundle $snapshotFile
+    $prefsPath = Join-Path $bundle 'preferences.json'
+    [IO.File]::WriteAllText($snapshotPath, "Synthetic runner fixture, not a logical Workspace`n", $utf8NoBom)
+    [IO.File]::WriteAllText($prefsPath, '{"schemaVersion":1,"fixture":"synthetic preferences"}' + "`n", $utf8NoBom)
     $metadata = @{ schemaVersion = 1; binding = $binding; sourceRunDirectory = $runName; sourceWorkspace = 'C:\synthetic\source'
         workspaceId = $workspaceId; head = $head; snapshotFile = $snapshotFile
-        snapshotSha256 = (Get-FileHash (Join-Path $bundle $snapshotFile)).Hash; payloadSha256 = ('E' * 64)
-        preferencesSha256 = (Get-FileHash (Join-Path $bundle 'preferences.json')).Hash
+        snapshotSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($snapshotPath))); payloadSha256 = ('E' * 64)
+        preferencesSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($prefsPath)))
         selection = @{ personEmail = 'owner@example.com' }; publicStateSha256 = ('F' * 64) }
-    Write-Json (Join-Path $bundle 'handoff.json') $metadata
-    $hash = (Get-FileHash (Join-Path $bundle 'handoff.json')).Hash
+    $handoffJsonPath = Join-Path $bundle 'handoff.json'
+    Write-Json $handoffJsonPath $metadata
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($handoffJsonPath)))
     $receipt = @{} + $metadata
     $receipt.Remove('snapshotFile')
     $receipt.outcome = 'Passed'; $receipt.handoffSha256 = $hash; $receipt.receiverWorkspace = 'C:\synthetic\receiver'

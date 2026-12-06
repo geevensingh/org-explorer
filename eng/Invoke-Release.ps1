@@ -28,7 +28,9 @@ $candidateDir = if ($CandidateRoot) {
 } else {
     $root
 }
-. "$PSScriptRoot\Release.ps1"
+$_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_relPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'Release.ps1'))
+if ($null -eq $_ol -or $_ol.Value['Release.ps1'] -cne $_relPath) { . $_relPath }
 $releasePrivateValue = $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8
 $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 = $null
 
@@ -114,16 +116,18 @@ try {
         }
     }
 
-    $revision = (Invoke-ReleaseGit $root @('rev-parse', 'HEAD')).Trim()
-    if (@(Invoke-ReleaseGit $root @('status', '--porcelain')).Count -ne 0) {
+    $rootState = Get-ReleaseCheckoutState $root
+    $revision = $rootState.revision
+    if ($rootState.dirty) {
         throw 'Release requires a clean checkout.'
     }
     if ($Mode -eq 'Publish' -and $CandidateRoot) {
         if ($env:GITHUB_WORKFLOW_SHA -and $revision -cne $env:GITHUB_WORKFLOW_SHA) {
             throw 'Release publication requires a clean checkout of the trusted main controller.'
         }
-        $candidateRevision = (Invoke-ReleaseGit $candidateDir @('rev-parse', 'HEAD')).Trim()
-        if (@(Invoke-ReleaseGit $candidateDir @('status', '--porcelain')).Count -ne 0) {
+        $candState = Get-ReleaseCheckoutState $candidateDir
+        $candidateRevision = $candState.revision
+        if ($candState.dirty) {
             throw 'Release publication requires a clean candidate checkout.'
         }
     } else {
@@ -497,8 +501,8 @@ try {
     } else {
         New-ReleaseProvenance -Plan $plan -ReleaseDirectory $release -CiRunId $resolvedCiRunId -VerificationRunId $ValidationRunId -Qualification $upstream
     }
-    if ((Invoke-ReleaseGit $candidateDir @('rev-parse', 'HEAD')).Trim() -cne $trimmedCandidate -or
-        @(Invoke-ReleaseGit $candidateDir @('status', '--porcelain')).Count -ne 0) { throw 'Candidate changed while packaging.' }
+    $afterCandState = Get-ReleaseCheckoutState $candidateDir
+    if ($afterCandState.revision -cne $trimmedCandidate -or $afterCandState.dirty) { throw 'Candidate changed while packaging.' }
     if ($isManualCiDispatch) {
         Publish-Release -Plan $plan -ReleaseDirectory $release -CiRunId $resolvedCiRunId -Key $key -KeyId $env:ORG_EXPLORER_UPDATE_KEY_ID `
             -Root $candidateDir -ManualCiDispatch -CiRunAttempt $resolvedCiRunAttempt `

@@ -17,7 +17,9 @@ if ($RepositoryRoot) {
 } else {
     $root = $scriptRepoRoot
 }
-. "$PSScriptRoot\Release.ps1"
+$_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_relPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'Release.ps1'))
+if ($null -eq $_ol -or $_ol.Value['Release.ps1'] -cne $_relPath) { . $_relPath }
 $privateValue = $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8
 $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 = $null
 Push-Location $root

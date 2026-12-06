@@ -38,9 +38,14 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-. "$PSScriptRoot\LaneHealth.ps1"
-. "$PSScriptRoot\MainValidation.ps1"
-. "$PSScriptRoot\MainValidationQueue.ps1"
+$_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+foreach ($_dep in @('LaneHealth.ps1', 'MainValidation.ps1', 'MainValidationQueue.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($null -eq $_ol -or $_ol.Value[$_dep] -cne $_depPath) {
+        . $_depPath
+        $_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+    }
+}
 
 New-Item -ItemType Directory -Path $WorkingDirectory -Force | Out-Null
 $readApi = { param($Endpoint, $Paginate) Invoke-MainValidationApi $Endpoint $Paginate }

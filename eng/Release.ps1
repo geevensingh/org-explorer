@@ -1,11 +1,21 @@
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
+
 $ReleaseRepository = 'geevensingh/org-explorer'
 $ReleaseManifestName = 'org-explorer-update.win-x64.json'
-. "$PSScriptRoot\ReleaseSigning.ps1"
-. "$PSScriptRoot\ReleaseGates.ps1"
-. "$PSScriptRoot\ReleaseGitHub.ps1"
-. "$PSScriptRoot\ReleaseArtifacts.ps1"
-. "$PSScriptRoot\ReleaseRenewal.ps1"
-. "$PSScriptRoot\MetadataRenewalContext.ps1"
+$ReleaseGitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+foreach ($_dep in @('ReleaseSigning.ps1', 'ReleaseGates.ps1', 'ReleaseGitHub.ps1',
+    'ReleaseArtifacts.ps1', 'ReleaseRenewal.ps1', 'MetadataRenewalContext.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
+}
 
 function Assert-ReleaseVersion([string]$Version) {
     if ($Version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\z') {
@@ -37,7 +47,7 @@ function Test-ProductImpact([string[]]$Paths, [string[]]$ShippedResources) {
 }
 
 function Invoke-ReleaseGit([string]$Root, [string[]]$Arguments) {
-    $start = [Diagnostics.ProcessStartInfo]::new((Get-Command git -CommandType Application | Select-Object -First 1).Source)
+    $start = [Diagnostics.ProcessStartInfo]::new($ReleaseGitExe)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
@@ -110,28 +120,50 @@ function Test-ReleaseGitCommit([string]$Root, [string]$Revision) {
     return $LASTEXITCODE -eq 0
 }
 
+function Test-ReleaseShallowRepository([string]$Root) {
+    $dotGit = Join-Path $Root '.git'
+    if (Test-Path -LiteralPath $dotGit -PathType Container) {
+        return (Test-Path -LiteralPath (Join-Path $dotGit 'shallow') -PathType Leaf)
+    }
+    return ((Invoke-ReleaseGit $Root @('rev-parse', '--is-shallow-repository')) -cne 'false')
+}
+
+function Get-ReleaseCheckoutState([string]$Root) {
+    $lines = @(Invoke-ReleaseGit $Root @('status', '--porcelain=v2', '--branch'))
+    $oidLine = @($lines | Where-Object { $_.StartsWith('# branch.oid ', [StringComparison]::Ordinal) })
+    $head = if ($oidLine.Count -eq 1) { $oidLine[0].Substring('# branch.oid '.Length).Trim() } else { '' }
+    if ($head -cnotmatch '^[0-9a-f]{40}\z') {
+        $head = (Invoke-ReleaseGit $Root @('rev-parse', 'HEAD')).Trim()
+    }
+    $dirty = @($lines | Where-Object { ![string]::IsNullOrEmpty($_) -and !$_.StartsWith('# ', [StringComparison]::Ordinal) }).Count -gt 0
+    return @{ revision = $head; dirty = $dirty }
+}
+
 function Get-MainlineRevisionOrder([string]$Root, [string]$MainRevision) {
     if ($MainRevision -cnotmatch '^[0-9a-f]{40}\z') {
         throw 'Mainline ancestry verification requires an exact 40-character trusted main SHA.'
     }
-    if ((Invoke-ReleaseGit $Root @('rev-parse', '--is-shallow-repository')) -cne 'false') {
+    if (Test-ReleaseShallowRepository $Root) {
         throw 'Mainline ancestry verification requires complete history, not a shallow checkout. Fetch full history before planning or publication.'
     }
-    if (!(Test-ReleaseGitCommit $Root $MainRevision)) {
-        $originUrl = (& git -C $Root remote get-url origin 2>$null)
+    $commits = $null
+    try {
+        $commits = @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', '--reverse', "${MainRevision}^{commit}", '--'))
+    } catch {
+        $originUrl = (& $ReleaseGitExe -C $Root remote get-url origin 2>$null)
         if ($LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($originUrl)) {
             $fetchArgs = if ($originUrl.Trim().StartsWith('https://', [StringComparison]::OrdinalIgnoreCase)) {
                 @('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'fetch', '--quiet', 'origin', 'refs/heads/main:refs/remotes/origin/main')
             } else {
                 @('fetch', '--quiet', 'origin', 'refs/heads/main:refs/remotes/origin/main')
             }
-            $null = & git -C $Root @fetchArgs 2>$null
+            $null = & $ReleaseGitExe -C $Root @fetchArgs 2>$null
         }
         if (!(Test-ReleaseGitCommit $Root $MainRevision)) {
             throw "Trusted main tip $MainRevision is unavailable in repository history; cannot establish first-parent mainline ancestry."
         }
+        $commits = @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', '--reverse', $MainRevision, '--'))
     }
-    $commits = @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', '--reverse', $MainRevision, '--'))
     if ($commits.Count -eq 0) {
         throw "Trusted main tip $MainRevision produced an empty first-parent mainline."
     }
