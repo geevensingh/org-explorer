@@ -1609,7 +1609,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
             person.Matches.Select(m => m.Context).Distinct());
         Assert.Contains(person.Matches, m => m.NoteId == secondary.Id && m.NoteOwner!.Email == "avery@example.com");
         Assert.Contains(person.Matches, m => m.NoteId == frozenNote.Id && m.Context == SearchContext.Historical &&
-            m.NoteOwner!.Heading == "Cedar manager" && m.MatchText == "Cedar frozen writing");
+            m.NoteOwner!.Heading == "Cedar manager (Morgan)" && m.MatchText == "Cedar frozen writing");
         Assert.Contains("Archived note", person.EvidenceDescription);
         Assert.Contains("Current — Inherited Team note", person.EvidenceDescription);
         Assert.Contains("Historical — Frozen Team note", person.EvidenceDescription);
@@ -1785,7 +1785,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
         Assert.Contains("Next visit to the Orchid office.", result.Excerpt);
         Assert.DoesNotContain('\n', result.Excerpt);
         Assert.True(result.Excerpt.Length < 200);
-        Assert.Equal("Current — Person note 'Visit plan' — owned by Ave Preferred (avery@example.com)", result.SourceLabel);
+        Assert.Equal("Current — Person note 'Visit plan' — owned by Ave Preferred (Avery Directory) (avery@example.com)", result.SourceLabel);
         Assert.Equal("morgan@example.com", app.PeopleNavigation.SelectedEmail);
         Assert.Null(app.PeopleNavigation.SelectedResult);
         Assert.True(app.PeopleNavigation.OverlayOpen);
@@ -2112,6 +2112,31 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
         var invalid = app.PreviewImport(Batch("""{"email":"avery@example.com","favoriteOrder":1}""", 5));
         Assert.False(invalid.CanApply);
         Assert.Contains("favoriteOrder", string.Join("\n", invalid.Errors));
+    }
+
+    [Fact]
+    public void Import_appends_newly_favorited_people_using_primary_name_key_rather_than_combined_heading()
+    {
+        using var app = Open();
+        Apply(app, """
+            {"email":"z-dir@example.com","displayName":"Zoe Directory","preferredName":"Sam","managerEmail":null},
+            {"email":"a-dir@example.com","displayName":"Alice Directory","preferredName":"Sam","managerEmail":null},
+            {"email":"exact@example.com","displayName":"Sam","managerEmail":null}
+            """, 2);
+        Assert.True(app.EditFavorite("morgan@example.com", true));
+
+        // Under combined Heading order these would sort exact ("Sam") < a-dir ("Sam (Alice Directory)") < z-dir ("Sam (Zoe Directory)").
+        // Under PrimaryNameKey ("Sam" for all three), exact input order must be preserved.
+        Apply(app, """
+            {"email":"z-dir@example.com","isFavorite":true},
+            {"email":"a-dir@example.com","isFavorite":true},
+            {"email":"exact@example.com","isFavorite":true}
+            """, 3);
+
+        Assert.Equal(["morgan@example.com", "z-dir@example.com", "a-dir@example.com", "exact@example.com"],
+            app.FavoritePeople.Select(person => person.Email));
+        Assert.Equal(["Morgan", "Sam (Zoe Directory)", "Sam (Alice Directory)", "Sam"],
+            app.FavoritePeople.Select(person => person.Heading));
     }
 
     [Fact]

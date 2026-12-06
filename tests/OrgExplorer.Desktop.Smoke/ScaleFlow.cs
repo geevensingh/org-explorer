@@ -164,7 +164,7 @@ internal static partial class Program
                 Set(window, "SearchQuery", "handle01000");
                 AwaitScale(() => Find(window, "SearchCount").Current.Name.Contains("People found: 1 "));
                 SelectScaleResult(window);
-                AwaitScale(() => Find(window, "ProfileHeading").Current.Name == "Reference 01000");
+                AwaitScale(() => Find(window, "ProfileHeading").Current.Name == "Reference 01000 (Fictitious Person 01000)");
                 AwaitScale(() => Value(window, "SearchQuery") == "");
             });
             ScaleFixture.Measure("UI-photo-render", () => AssertScalePhotoVisible(window));
@@ -189,14 +189,14 @@ internal static partial class Program
             ScaleFixture.Measure("UI-manager-navigation", () =>
             {
                 NavigateToManager(window, ScaleFixture.Email(11));
-                AwaitScale(() => Find(window, "ProfileHeading").Current.Name == "Reference 00011");
+                AwaitScale(() => Find(window, "ProfileHeading").Current.Name == "Reference 00011 (Fictitious Person 00011)");
             });
             ScaleFixture.Measure("UI-deep-profile", () =>
             {
                 Set(window, "SearchQuery", "handle00150");
                 AwaitScale(() => Find(window, "SearchCount").Current.Name.Contains("People found: 1 "));
                 SelectScaleResult(window);
-                AwaitScale(() => Find(window, "ProfileHeading").Current.Name == "Reference 00150");
+                AwaitScale(() => Find(window, "ProfileHeading").Current.Name == "Reference 00150 (Fictitious Person 00150)");
                 ExpandCurrentTeamContext(window);
                 if (!Find(window, "InheritedTeamSummary").Current.Name.Contains("person00000@example.com"))
                     throw new InvalidOperationException("The deep Reporting chain lost its root Team context.");
@@ -522,7 +522,7 @@ internal static partial class Program
             Set(window, "SearchQuery", "handle01000");
             AwaitScale(() => Find(window, "SearchCount").Current.Name.Contains("People found: 1 "));
             SelectScaleResult(window);
-            AwaitScale(() => Find(window, "ProfileHeading").Current.Name == "Reference 01000");
+            AwaitScale(() => Find(window, "ProfileHeading").Current.Name == "Reference 01000 (Fictitious Person 01000)");
             AwaitScale(() => Value(window, "SearchQuery") == "");
             ScaleFixture.Measure("UI-ordinary-save-latency", () =>
                 RunLocalNoteAutosaveJourney(window, fixture.Workspace, fixture, executable, "normal-executable"));
@@ -673,7 +673,7 @@ internal static partial class Program
                 Set(window, "SearchQuery", "handle01000");
                 AwaitScale(() => Find(window, "SearchCount").Current.Name.Contains("People found: 1 "));
                 SelectScaleResult(window);
-                AwaitScale(() => Find(window, "ProfileHeading").Current.Name == "Reference 01000");
+                AwaitScale(() => Find(window, "ProfileHeading").Current.Name == "Reference 01000 (Fictitious Person 01000)");
                 AssertProfileValue(window, "OfficeNumber", "0009U");
                 AwaitScale(() => Value(window, "SearchQuery") == "");
                 AssertScalePhotoVisible(window);

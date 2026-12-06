@@ -17,11 +17,63 @@ public sealed record PersonProfile(string Email, string? DirectoryName, string? 
     public string? OfficeState { get; init; }
     public string? OfficeCountry { get; init; }
     public string? LinkedInProfileUrl { get; init; }
-    public string Heading => PreferredName ?? DirectoryName ?? Email;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string PrimaryNameKey => PreferredName ?? DirectoryName ?? Email;
+    public string Heading => FormatHeading(Email, DirectoryName, PreferredName);
     public string? PhotoPath { get; init; }
     public bool IsFavorite { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? TeamName { get; init; }
+
+    private static string FormatHeading(string email, string? directoryName, string? preferredName)
+    {
+        if (preferredName is null) return directoryName ?? email;
+        var cleaned = CleanDirectoryName(directoryName);
+        if (cleaned.Length == 0 || string.Equals(cleaned, preferredName.Trim(), StringComparison.OrdinalIgnoreCase))
+            return preferredName;
+        return $"{preferredName} ({cleaned})";
+    }
+
+    private static string CleanDirectoryName(string? directoryName)
+    {
+        if (string.IsNullOrWhiteSpace(directoryName)) return "";
+        var stripped = new StringBuilder(directoryName.Length);
+        var openIndexes = new Stack<int>();
+        foreach (var ch in directoryName)
+        {
+            if (ch == '(')
+            {
+                openIndexes.Push(stripped.Length);
+                stripped.Append(ch);
+            }
+            else if (ch == ')' && openIndexes.TryPop(out var start))
+            {
+                stripped.Length = start;
+            }
+            else
+            {
+                stripped.Append(ch);
+            }
+        }
+        var collapsed = new StringBuilder(stripped.Length);
+        var pendingSpace = false;
+        for (var i = 0; i < stripped.Length; i++)
+        {
+            var ch = stripped[i];
+            if (char.IsWhiteSpace(ch))
+            {
+                if (collapsed.Length > 0) pendingSpace = true;
+                continue;
+            }
+            if (pendingSpace)
+            {
+                collapsed.Append(' ');
+                pendingSpace = false;
+            }
+            collapsed.Append(ch);
+        }
+        return collapsed.ToString();
+    }
 }
 
 public sealed record ImportPreview(Guid Id, bool CanApply, IReadOnlyList<string> Changes, IReadOnlyList<string> Errors)

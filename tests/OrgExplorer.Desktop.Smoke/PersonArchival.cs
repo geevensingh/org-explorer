@@ -134,7 +134,7 @@ internal static partial class Program
             AssertTeamNameReading(window, null);
             AssertReportingStructure(window, null);
             AssertPhotoVisible(window);
-            AssertPreferredNameReading(window, "Ave", "Edit");
+            AssertPreferredNameReading(window, "Ave (Avery)", "Edit");
             AssertProfileValue(window, "OfficeNumber", "007B");
             AssertNoteView(window, "Person", editing: false);
             if (!ReadingText(window).Contains("Retained individual writing"))

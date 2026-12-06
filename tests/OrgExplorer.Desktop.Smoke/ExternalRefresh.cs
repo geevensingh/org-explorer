@@ -211,7 +211,7 @@ internal static partial class Program
                 source.EditTeamNote(inheritedId, "Manager context", "# External inherited Team context") &&
                 source.EditPersonText("casey@example.com", PersonTextField.JobTitle, "Changed manager role"));
             PublishSmokeWorkspace(window, folder);
-            Await(() => Find(window, "ProfileHeading").Current.Name == "External Avery");
+            Await(() => Find(window, "ProfileHeading").Current.Name == "External Avery (Avery Example)");
             AssertSelectedPeopleRow(window, "avery@example.com", "casey@example.com");
             AssertPersonCategory(window, null);
             AssertNoteView(window, "Person", editing: false);
@@ -262,7 +262,7 @@ internal static partial class Program
                 throw new InvalidOperationException("Non-diverged sync failure must show DismissNotice without NoticeRecovery, NoticeRetry or NoticeReviewVersions.");
             Click(window, "DismissNotice");
             Await(() => !IsVisible(window, "OperationalNotice"));
-            if (Find(window, "ProfileHeading").Current.Name != "External Avery" ||
+            if (Find(window, "ProfileHeading").Current.Name != "External Avery (Avery Example)" ||
                 !Find(window, "NavigateManager").Current.Name.Contains("Casey Example") ||
                 !ReadingText(window).Contains("External context") || !Find(window, "EditPreferredName").Current.IsEnabled ||
                 ReadSmokePersonNote(folder, personId).Markdown != "# External context")
@@ -289,20 +289,21 @@ internal static partial class Program
                 Set(window, $"{kind}NoteMarkdown", $"Retained {kind} draft during snapshot delivery");
                 Await(() => Find(window, $"{kind}NoteStatus").Current.Name.Contains("NOT saved"));
                 var marker = "Delivered while retaining " + kind;
+                var expectedHeading = marker + " (Avery Example)";
                 peer.Publish(source => source.EditPreferredName("avery@example.com", marker));
                 SetSettingsVisible(window, true);
                 Click(window, "SyncNow");
                 Await(() => Find(window, "SyncNow").Current.IsEnabled);
                 SetSettingsVisible(window, false);
                 AssertValue(window, $"{kind}NoteMarkdown", $"Retained {kind} draft during snapshot delivery");
-                if (Find(window, "ProfileHeading").Current.Name == marker)
+                if (Find(window, "ProfileHeading").Current.Name == expectedHeading)
                     throw new InvalidOperationException("Incoming snapshot replaced a retained draft's base.");
                 Click(window, $"Discard{kind}NoteDraft");
                 SetSettingsVisible(window, true);
                 Click(window, "SyncNow");
                 Await(() => Find(window, "SyncNow").Current.IsEnabled);
                 SetSettingsVisible(window, false);
-                Await(() => Find(window, "ProfileHeading").Current.Name == marker);
+                Await(() => Find(window, "ProfileHeading").Current.Name == expectedHeading);
             }
             if (ReadSmokePersonNote(folder, personId).Markdown != "# External context" ||
                 ReadSmokeTeamNote(folder, ownedId).Markdown != "# External owned Team context" ||

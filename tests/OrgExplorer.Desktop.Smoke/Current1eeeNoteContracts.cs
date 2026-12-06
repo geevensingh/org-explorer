@@ -192,7 +192,7 @@ internal static partial class Program
             PumpUntil(() =>
             {
                 Arrange();
-                return Control<TextBlock>("ProfileHeading").Text == "Automatically refreshed Manager" &&
+                return Control<TextBlock>("ProfileHeading").Text == "Automatically refreshed Manager (Morgan Example)" &&
                     model.TeamNotesView.IsEditing && model.TeamNotesView.SelectedNote?.Id == note.Id &&
                     Team<TextBox>("MarkdownEditor") is { IsEnabled: true } editor && editor.IsDescendantOf(surface) &&
                     editor.Text == basis.Markdown && Team<TextBox>("NoteTitle").Text == basis.Title;

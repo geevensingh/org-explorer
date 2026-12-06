@@ -35,7 +35,7 @@ internal static partial class Program
             AssertEverydayChrome(window, "current");
             AssertSelectedPeopleRow(window, "casey@example.com");
             OpenPerson(window, "casey@example.com", "alex@example.com");
-            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
+            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave (Avery Example)");
             Await(() => Find(window, "FavoriteCount").Current.Name == "Favorites: 3");
             if (Find(window, "ToggleFavorite").Current.Name != "Unmark favorite")
                 throw new InvalidOperationException("Current Workspace lost favorite state.");
@@ -48,7 +48,7 @@ internal static partial class Program
             Set(entry, "PreferredName", "SQLite UI edit");
             Click(entry, "SavePreferredName");
             Await(() => Status(window) == "Saved locally.");
-            AssertPreferredNameReading(window, "SQLite UI edit", "Edit");
+            AssertPreferredNameReading(window, "SQLite UI edit (Avery Example)", "Edit");
             var unsupported = Path.Combine(root, "future-readable-format");
             WorkspaceFixtures.CopyVersion(99, unsupported);
             var before = WorkspaceFixtures.Bytes(unsupported);
@@ -93,7 +93,7 @@ internal static partial class Program
             PickWorkspaceFolder(window, workspace);
             SetSettingsVisible(window, false);
             OpenPerson(window, "casey@example.com", "alex@example.com");
-            AssertPreferredNameReading(window, "SQLite UI edit", "Edit");
+            AssertPreferredNameReading(window, "SQLite UI edit (Avery Example)", "Edit");
             Click(window, "EditPreferredName");
             entry = PreferredNameEntry(window);
             if (!Find(entry, "PreferredName").Current.IsEnabled || !Find(entry, "SavePreferredName").Current.IsEnabled)
@@ -177,9 +177,9 @@ internal static partial class Program
                 PressCopyKey(0x20);
                 AwaitRestoredWorkspace(window, workspace, "avery@example.com");
                 OpenPerson(window, "casey@example.com", "alex@example.com");
-                Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
+                Await(() => Find(window, "ProfileHeading").Current.Name == "Ave (Avery Example)");
                 AssertProfileValue(window, "OfficeNumber", "0009C");
-                AssertPreferredNameReading(window, "Ave", "Edit");
+                AssertPreferredNameReading(window, "Ave (Avery Example)", "Edit");
                 ClosePublishedWorkspace(retry, workspace);
             }
             finally { StopApplication(retry); }
@@ -248,9 +248,9 @@ internal static partial class Program
             var window = Window(reopened);
             AwaitRestoredWorkspace(window, alternate, "casey@example.com");
             OpenPerson(window, "casey@example.com", "alex@example.com");
-            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
+            Await(() => Find(window, "ProfileHeading").Current.Name == "Ave (Avery Example)");
             AssertProfileValue(window, "OfficeNumber", "0009C");
-            AssertPreferredNameReading(window, "Ave", "Edit");
+            AssertPreferredNameReading(window, "Ave (Avery Example)", "Edit");
             ClosePublishedWorkspace(reopened, alternate);
         }
         finally { StopApplication(reopened); }

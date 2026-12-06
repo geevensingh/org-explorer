@@ -615,7 +615,7 @@ public sealed class ExternalRefreshTests : IDisposable
         Assert.True(source.EditPreferredName("avery@example.com", "Snapshot Avery"), source.Status);
         Assert.True(source.EditPersonNote(note.Id, "Revised", "# Revised café writing"), source.Status);
         WorkspaceFixtures.DeliverSnapshot(source, app);
-        Assert.Equal("Snapshot Avery", app.GetRelationships("avery@example.com")!.Person.Heading);
+        Assert.Equal("Snapshot Avery (Avery Example)", app.GetRelationships("avery@example.com")!.Person.Heading);
         Assert.Equal("# Revised café writing", Assert.Single(app.GetPersonNotes("avery@example.com")).Markdown);
         Assert.NotNull(app.GetPhoto("avery@example.com"));
         Assert.Equal(capture.Id, Assert.Single(app.GetHistoricalTeamContexts("avery@example.com")).Id);
@@ -649,11 +649,11 @@ public sealed class ExternalRefreshTests : IDisposable
         var rejected = File.ReadAllBytes(path);
         Assert.False(app.SyncNow());
         Assert.Equal(photo.Bytes.ToArray(), app.GetPhoto("avery@example.com")!.Bytes.ToArray());
-        Assert.Equal("Ave", app.GetRelationships("avery@example.com")!.Person.Heading);
+        Assert.Equal("Ave (Avery Example)", app.GetRelationships("avery@example.com")!.Person.Heading);
         Assert.Equal(rejected, File.ReadAllBytes(path));
         File.WriteAllBytes(path, complete);
         Assert.True(app.SyncNow(), app.Synchronization.Error);
-        Assert.Equal("Next revision", app.GetRelationships("avery@example.com")!.Person.Heading);
+        Assert.Equal("Next revision (Avery Example)", app.GetRelationships("avery@example.com")!.Person.Heading);
     }
 
     public void Dispose() { if (Directory.Exists(root)) Directory.Delete(root, true); }

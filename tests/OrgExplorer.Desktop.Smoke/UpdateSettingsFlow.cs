@@ -49,7 +49,7 @@ internal static partial class Program
                 Set(entry, "PreferredName", "Editable during update check");
                 Click(entry, "SavePreferredName");
                 Await(() => Status(window) == "Saved locally.");
-                AssertPreferredNameReading(window, "Editable during update check", "Edit");
+                AssertPreferredNameReading(window, "Editable during update check (Avery Example)", "Edit");
                 SetSettingsVisible(window, true);
                 if (!Find(window, "UpdateGuidance").Current.Name.Contains("Checking"))
                     throw new InvalidOperationException("The controlled pending feed did not remain pending during the local save.");
@@ -106,7 +106,7 @@ internal static partial class Program
             PickWorkspaceFolder(window, workspace);
             AwaitRestoredWorkspace(window, workspace, "avery@example.com");
             OpenPerson(window, "casey@example.com", "alex@example.com");
-            AssertPreferredNameReading(window, "Editable during update check", "Edit");
+            AssertPreferredNameReading(window, "Editable during update check (Avery Example)", "Edit");
             Click(window, "EditPreferredName");
             var entry = PreferredNameEntry(window);
             AssertValue(entry, "PreferredName", "Editable during update check");
@@ -114,7 +114,7 @@ internal static partial class Program
             Click(entry, "SavePreferredName");
             Await(() => Activity(window) == "Ready" &&
                 Status(window) == "Saved locally.");
-            AssertPreferredNameReading(window, "Editable after update failure", "Edit");
+            AssertPreferredNameReading(window, "Editable after update failure (Avery Example)", "Edit");
             using (var saved = ApplicationWorkflow.CreateFileBacked())
             {
                 if (!saved.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly) ||

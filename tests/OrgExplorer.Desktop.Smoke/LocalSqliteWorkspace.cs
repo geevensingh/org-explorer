@@ -715,7 +715,7 @@ internal static partial class Program
         Browse("avery@example.com");
         AssertValue(window, "PreferredName", "Avery reference");
         Click(window, "SavePreferredName");
-        Await(() => Find(window, "ProfileHeading").Current.Name == "Avery reference");
+        Await(() => Find(window, "ProfileHeading").Current.Name == "Avery reference (Avery Example)");
         Click(window, "ToggleFavorite");
         try { AwaitLocalWorkIdle(window); }
         catch (TimeoutException error)
@@ -1017,8 +1017,8 @@ internal static partial class Program
         var reportEmail = richFixture is null ? "avery@example.com" : ScaleFixture.Target;
         const int durabilityGoalMs = 1000;
         var durabilityCeilingMs = richFixture is null ? durabilityGoalMs : 1500;
-        var ownerHeading = richFixture is null ? "Morgan Example" : "Reference 00011";
-        var reportHeading = richFixture is null ? "Avery Example" : "Reference 01000";
+        var ownerHeading = richFixture is null ? "Morgan Example" : "Reference 00011 (Fictitious Person 00011)";
+        var reportHeading = richFixture is null ? "Avery Example" : "Reference 01000 (Fictitious Person 01000)";
         var continuedEdits = richFixture is null ? NoteCommitObservation.ContinuedEditCount : NoteCommitObservation.RichContinuedEditCount;
         var editSpacingMs = richFixture is null ? NoteCommitObservation.ContinuedEditSpacingMs : 250;
         PersonNote[] originalPersonNotes;

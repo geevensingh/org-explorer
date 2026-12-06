@@ -619,7 +619,7 @@ public class ReportingImportTests
             {"email":"report@example.com","archived":false},
             {"email":"manager@example.com","archived":false}
             """, 4)).Id));
-        Assert.Equal("Reference", Assert.Single(Assert.Single(app.ReportingRoots).Reports).Person.Heading);
+        Assert.Equal("Reference (Report)", Assert.Single(Assert.Single(app.ReportingRoots).Reports).Person.Heading);
     }
 
     [Fact]
