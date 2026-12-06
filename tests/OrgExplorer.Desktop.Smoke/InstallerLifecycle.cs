@@ -36,7 +36,7 @@ internal static partial class Program
                 Set(nameEntry, "PreferredName", "Ave");
                 Click(nameEntry, "SavePreferredName");
                 AwaitLocalWorkIdle(window);
-                AssertPreferredNameReading(window, "Ave", "Edit");
+                AssertPreferredNameReading(window, "Ave (Avery Example)", "Edit");
                 Click(window, "NewPersonNote");
                 Set(window, "PersonNoteTitle", "Installer lifecycle note");
                 Set(window, "PersonNoteMarkdown", "# Private fixture\nRetain this Person writing.");
@@ -122,10 +122,10 @@ internal static partial class Program
 
     private static void AssertInstallerWorkspace(AutomationElement window)
     {
-        Await(() => Find(window, "ProfileHeading").Current.Name == "Ave");
+        Await(() => Find(window, "ProfileHeading").Current.Name == "Ave (Avery Example)");
         AssertProfileValue(window, "OfficeNumber", "0002B");
         AssertProfileValue(window, "Department", "");
-        AssertPreferredNameReading(window, "Ave", "Edit");
+        AssertPreferredNameReading(window, "Ave (Avery Example)", "Edit");
         AssertProfileValue(window, "Alias", "avery");
         AssertProfileValue(window, "JobTitle", "Engineer");
         AssertPhotoVisible(window);

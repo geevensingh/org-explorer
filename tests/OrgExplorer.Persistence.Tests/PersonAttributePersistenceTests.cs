@@ -69,7 +69,7 @@ public sealed class PersonAttributePersistenceTests : IDisposable
         Assert.True(durable.ApplyImport(durable.PreviewImport(explicitValues).Id), durable.Status);
         using var final = ApplicationWorkflow.CreateFileBacked();
         Assert.True(final.OpenWorkspace(folder), final.Status);
-        Assert.Equal("Imported Avery", final.People.Single(p => p.Email == "avery@example.com").Heading);
+        Assert.Equal("Imported Avery (Avery Directory)", final.People.Single(p => p.Email == "avery@example.com").Heading);
         Assert.Equal("https://www.linkedin.com/in/avery-imported",
             final.People.Single(p => p.Email == "avery@example.com").LinkedInProfileUrl);
     }
@@ -96,7 +96,7 @@ public sealed class PersonAttributePersistenceTests : IDisposable
         Assert.Equal(LocalSaveOutcome.NotCommitted, app.LocalSave.Outcome);
         Assert.True(app.LocalSave.EditsPaused);
         Assert.False(app.CanSafelyClose);
-        Assert.Equal("Ave", Assert.Single(app.People).Heading);
+        Assert.Equal("Ave (Avery Example)", Assert.Single(app.People).Heading);
         Assert.True(app.ReconcileLocalSaves(), app.Status);
         var accepted = Assert.IsType<PersonProfile>(app.SavePersonTextDraft(basis, PersonTextField.PreferredName, submitted));
         Assert.True(app.CanSafelyClose);
@@ -142,7 +142,7 @@ public sealed class PersonAttributePersistenceTests : IDisposable
         using (var reopened = CreateWorkflow())
         {
             Assert.True(reopened.OpenWorkspace(folder), reopened.Status);
-            Assert.Equal("Delivered preferred name", Assert.Single(reopened.People).Heading);
+            Assert.Equal("Delivered preferred name (Avery Example)", Assert.Single(reopened.People).Heading);
             Assert.Equal("Avery Example", Assert.Single(reopened.People).DirectoryName);
         }
         app.DiscardPersonTextDraft(basis, PersonTextField.PreferredName);
@@ -378,6 +378,54 @@ public sealed class PersonAttributePersistenceTests : IDisposable
         Assert.False(reopened.SyncNow());
         Assert.Equal(expected, Assert.Single(reopened.People));
         Assert.Equal(rejected, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void Combined_person_name_heading_persists_raw_values_through_sqlite_reopen_clear_and_snapshot_refresh()
+    {
+        using var source = new WorkspaceViewModel(CreateWorkflow());
+        Assert.True(source.OpenWorkspace(folder), source.Status);
+        const string batch = """
+            {"schemaVersion":1,"batchId":"40000000-0000-4000-8000-000000000099",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"frank@example.com","displayName":"Dave Egbert (of Boston)","preferredName":"Frank","managerEmail":null}]}
+            """;
+        Assert.True(source.ApplyImport(source.PreviewImport(batch).Id), source.Status);
+        var saved = Assert.Single(source.People);
+        Assert.Equal("Frank (Dave Egbert)", saved.Heading);
+        Assert.Equal("Dave Egbert (of Boston)", saved.DirectoryName);
+        Assert.Equal("Frank", saved.PreferredName);
+
+        using (var reopened = new WorkspaceViewModel(CreateWorkflow()))
+        {
+            Assert.True(reopened.OpenWorkspace(folder), reopened.Status);
+            var person = Assert.Single(reopened.People);
+            Assert.Equal("Frank (Dave Egbert)", person.Heading);
+            Assert.Equal("Dave Egbert (of Boston)", person.DirectoryName);
+            Assert.Equal("Frank", person.PreferredName);
+        }
+
+        using var receiver = new WorkspaceViewModel(CreateWorkflow());
+        Assert.True(receiver.OpenWorkspace(Path.Combine(root, "receiver")), receiver.Status);
+        WorkspaceFixtures.JoinSnapshot(source, receiver, Path.Combine(root, "transport"));
+        Assert.Equal("Frank (Dave Egbert)", Assert.Single(receiver.People).Heading);
+        Assert.Equal("Dave Egbert (of Boston)", Assert.Single(receiver.People).DirectoryName);
+
+        // Update DirectoryName with nested/multiple groups and sync via complete snapshot.
+        Assert.True(source.EditPersonText("frank@example.com", PersonTextField.DirectoryName, "Dave ((East) Boston) Egbert (Sales)"), source.Status);
+        WorkspaceFixtures.DeliverSnapshot(source, receiver);
+        var refreshed = Assert.Single(receiver.People);
+        Assert.Equal("Frank (Dave Egbert)", refreshed.Heading);
+        Assert.Equal("Dave ((East) Boston) Egbert (Sales)", refreshed.DirectoryName);
+        Assert.Equal("Frank", refreshed.PreferredName);
+
+        // Clearing PreferredName reverts Heading to the raw DirectoryName including parentheses.
+        Assert.True(source.EditPreferredName("frank@example.com", null), source.Status);
+        WorkspaceFixtures.DeliverSnapshot(source, receiver);
+        var cleared = Assert.Single(receiver.People);
+        Assert.Equal("Dave ((East) Boston) Egbert (Sales)", cleared.Heading);
+        Assert.Equal("Dave ((East) Boston) Egbert (Sales)", cleared.DirectoryName);
+        Assert.Null(cleared.PreferredName);
     }
 
     public void Dispose() { if (Directory.Exists(root)) Directory.Delete(root, true); }

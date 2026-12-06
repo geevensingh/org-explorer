@@ -223,7 +223,7 @@ internal static partial class Program
                         () => browsing.Elapsed.TotalMilliseconds);
                     navigationTimings.Add(reportTiming);
                     reportTiming.Request(reportSelection.Select);
-                    ObserveNoteLatency(() => reportTiming.Observe(() => PersonReady(reportTiming, "avery@example.com", "Avery reference")));
+                    ObserveNoteLatency(() => reportTiming.Observe(() => PersonReady(reportTiming, "avery@example.com", "Avery reference (Avery Example)")));
                     navigation.Add(browsing.Elapsed.TotalMilliseconds);
                     reportTiming.Complete(navigation[^1]);
                     browsing.Restart();

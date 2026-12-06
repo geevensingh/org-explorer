@@ -11,7 +11,8 @@ Related guidance: [Exact note destinations](note-reading-context.md), [browsing 
 Favorites ordering extends `SearchFavoriteTests` through `ReorderFavorite(email,
 beforeEmail)`: a null destination appends; other destinations identify the next
 Favorite after removing the mover. Exact identity sequences prove all destinations,
-append/removal/re-addition, input-order ties in Import, replay, unchanged selection,
+append/removal/re-addition, input-order ties in Import (including primary-name-key
+ordering independent of combined parenthesized headings), replay, unchanged selection,
 People/search/reporting order and absence of order-only Profile evidence.
 
 The existing `search-favorites` and responsive reading journey now

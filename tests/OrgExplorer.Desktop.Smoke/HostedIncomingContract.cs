@@ -39,12 +39,12 @@ internal static partial class Program
         if (Control<TextBlock>("ProfileHeading").Text != "Owner" || model.IsSynchronizing)
             throw new InvalidOperationException("The scheduled check ran before its sixty-second cadence.");
         clock.Advance(TimeSpan.FromSeconds(1));
-        PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Complete incoming continuation" &&
+        PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Complete incoming continuation (Owner)" &&
             !model.IsSynchronizing);
         peer.Publish(source => source.EditPreferredName("owner@example.com", "Manually received continuation"));
         Invoke("OpenSettingsButton");
         Invoke("SyncNowButton");
-        PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Manually received continuation" &&
+        PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Manually received continuation (Owner)" &&
             Control<Button>("SyncNowButton").IsEnabled);
         using (var independent = OpenSmokeWorkspace(workspace))
             if (independent.GetRelationships("owner@example.com")?.Person.PreferredName != "Manually received continuation" ||

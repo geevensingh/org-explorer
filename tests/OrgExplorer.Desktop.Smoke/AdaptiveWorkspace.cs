@@ -1178,8 +1178,7 @@ internal static partial class Program
                 AssertToolbarGeometryUnchanged(window, compactIdentityToolbar, "compact-identity-profile-dirty");
                 var heading = Find(window, "ProfileHeading");
                 if (heading.Current.BoundingRectangle.Height / scale > 33 ||
-                    !heading.Current.Name.Contains((identityState.PreferredName ?? identityState.DirectoryName).Split("\r\n").Last(),
-                        StringComparison.Ordinal) ||
+                    heading.Current.Name != identityState.ExpectedHeading ||
                     IsVisible(window, "PersonArchivalStatus") != identityState.Archived)
                     throw new InvalidOperationException("Compact saved-name or archived identity is not bounded and accessible.");
                 AtSize(PersonCaptureState("profile-inline-minimum-700-500", identityState.Email));

@@ -44,7 +44,7 @@ public sealed class IncrementalProfileStorageTests : IDisposable
         using var reopened = ApplicationWorkflow.CreateFileBacked();
         Assert.True(reopened.OpenWorkspace(folder), reopened.Status);
         var relationships = reopened.GetRelationships("avery@example.com")!;
-        Assert.Equal("Ave", relationships.Person.Heading);
+        Assert.Equal("Ave (Avery)", relationships.Person.Heading);
         Assert.Equal("Principal Engineer", relationships.Person.JobTitle);
         Assert.True(relationships.Person.IsFavorite);
         Assert.Equal("morgan@example.com", relationships.Manager!.Email);

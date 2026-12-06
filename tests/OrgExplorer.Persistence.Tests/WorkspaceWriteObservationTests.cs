@@ -107,7 +107,7 @@ public sealed class WorkspaceWriteObservationTests : IDisposable
         });
         using var reopened = ApplicationWorkflow.CreateFileBacked();
         Assert.True(reopened.OpenWorkspace(folder), reopened.Status);
-        Assert.Equal("Ave", Assert.Single(reopened.People).Heading);
+        Assert.Equal("Ave (Avery)", Assert.Single(reopened.People).Heading);
         Assert.Equal("Ave", Assert.Single(reopened.GetProfileTimeline("avery@example.com")!.Changes).NewValue.GetString());
     }
 
