@@ -1177,11 +1177,8 @@ internal static partial class Program
                     throw new InvalidOperationException("Dirty compact Edit profile must stay quiet without opening OperationalNotice or profile Retry/Discard.");
                 AssertToolbarGeometryUnchanged(window, compactIdentityToolbar, "compact-identity-profile-dirty");
                 var heading = Find(window, "ProfileHeading");
-                var expectedHeading = identityState.PreferredName is null
-                    ? identityState.DirectoryName
-                    : $"{identityState.PreferredName} ({identityState.DirectoryName})";
                 if (heading.Current.BoundingRectangle.Height / scale > 33 ||
-                    heading.Current.Name != expectedHeading ||
+                    heading.Current.Name != identityState.ExpectedHeading ||
                     IsVisible(window, "PersonArchivalStatus") != identityState.Archived)
                     throw new InvalidOperationException("Compact saved-name or archived identity is not bounded and accessible.");
                 AtSize(PersonCaptureState("profile-inline-minimum-700-500", identityState.Email));

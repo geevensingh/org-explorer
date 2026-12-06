@@ -25,14 +25,14 @@ namespace OrgExplorer.Desktop.Smoke;
 internal static partial class Program
 {
     private static readonly Queue<string?> CompiledWorkspaceChoices = new();
-    private static readonly (string Email, string DirectoryName, string? PreferredName, bool Archived, bool ArchivedManager, string? ExpectedBadge)[] CompactIdentityStateCases =
+    private static readonly (string Email, string DirectoryName, string? PreferredName, bool Archived, bool ArchivedManager, string? ExpectedBadge, string ExpectedHeading)[] CompactIdentityStateCases =
     [
-        ("header-directory@example.com", "Avery\r\nExample", null, false, false, null),
-        ("header-preferred@example.com", "Preferred Directory", "Preferred\r\nPerson", false, false, null),
-        ("header-archived@example.com", "Archived Example", null, true, false, null),
-        ("header-archived-name@example.com", "Archived Directory", "Archived\r\nPreferred", true, true, null),
-        ("V-header@example.com", "Vendor\r\nExample", null, false, false, "Vendor"),
-        ("v-header-archived@example.com", "Archived Vendor", null, true, true, "Vendor")
+        ("header-directory@example.com", "Avery\r\nExample", null, false, false, null, "Avery\r\nExample"),
+        ("header-preferred@example.com", "Preferred Directory", "Preferred\r\nPerson", false, false, null, "Preferred\r\nPerson (Preferred Directory)"),
+        ("header-archived@example.com", "Archived Example", null, true, false, null, "Archived Example"),
+        ("header-archived-name@example.com", "Archived Directory", "Archived\r\nPreferred", true, true, null, "Archived\r\nPreferred (Archived Directory)"),
+        ("V-header@example.com", "Vendor\r\nExample", null, false, false, "Vendor", "Vendor\r\nExample"),
+        ("v-header-archived@example.com", "Archived Vendor", null, true, true, "Vendor", "Archived Vendor")
     ];
 
     private static JsonArray CompactIdentityFixturePeople()
@@ -1311,11 +1311,15 @@ internal static partial class Program
         else if (Control<FrameworkElement>("SettingsPanel").Visibility == Visibility.Visible)
             Invoke("OpenSettingsButton");
         var tree = Control<TreeView>("PeopleList");
+        var workflow = (WorkspaceViewModel)tree.DataContext;
         tree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(null!, tree.Items[0], TreeView.SelectedItemChangedEvent));
         if (!noteRefreshOnly)
         {
             VerifyPreferredNameEntry(window, folder, publisher);
-            VerifyPhotoViewportLayout(window);
+            var selectedEmail = Control<TextBlock>("Email").Text;
+            var selectedPerson = workflow.GetRelationships(selectedEmail)?.Person
+                ?? throw new InvalidOperationException("Missing selected Person for photo layout verification: " + selectedEmail);
+            VerifyPhotoViewportLayout(window, selectedPerson);
             VerifyHeaderTextAndReadingOrder(window);
             VerifyCompactIdentityStates(window, folder);
             if (compactIdentityOnly) return;
@@ -1368,7 +1372,6 @@ internal static partial class Program
         var notes = Control<FrameworkElement>("PersonNotes");
         T NoteControl<T>(string name) where T : FrameworkElement => (T)notes.FindName(name);
         NoteControl<ListBox>("NotesList").SelectedIndex = 0;
-        var workflow = (WorkspaceViewModel)tree.DataContext;
         var noteId = workflow.GetPersonNotes("avery@example.com").Single().Id;
         foreach (var dirtyNote in new[] { false, true })
         {
@@ -2602,15 +2605,11 @@ internal static partial class Program
         Console.WriteLine("PASS: admitted Preferred-name SQLite commit survives Cancel without blocking dismissal; newer input waits for explicit Save; pending snapshot adoption waits for deliberate entry cancellation.");
     }
 
-    private static void VerifyPhotoViewportLayout(Window window)
+    private static void VerifyPhotoViewportLayout(Window window, PersonProfile person)
     {
         var photo = (FrameworkElement)window.FindName("Photo");
         var image = (Image)photo.FindName("PhotoImage");
         var show = photo.GetType().GetMethod("Show") ?? throw new MissingMethodException("Photo.Show");
-        var name = ((TextBlock)window.FindName("ProfileHeading")).Text;
-        var email = ((TextBlock)window.FindName("Email")).Text;
-        var initialsName = ((WorkspaceViewModel)((TreeView)window.FindName("PeopleList")).DataContext)
-            .GetRelationships(email)?.Person.PrimaryNameKey;
         var root = (FrameworkElement)window.Content;
         try
         {
@@ -2621,7 +2620,7 @@ internal static partial class Program
                     PixelFormats.Bgr32, null, new byte[width * height * 4], width * 4)));
                 using var bytes = new MemoryStream();
                 encoder.Save(bytes);
-                show.Invoke(photo, [new PersonPhoto("image/png", width, height, bytes.ToArray()), name, initialsName]);
+                show.Invoke(photo, [new PersonPhoto("image/png", width, height, bytes.ToArray()), person]);
                 root.Measure(new Size(700, 900));
                 root.Arrange(new Rect(0, 0, 700, 900));
                 root.UpdateLayout();
@@ -2629,7 +2628,7 @@ internal static partial class Program
                     throw new InvalidOperationException($"Photo image geometry exceeds its accessible viewport for {width}x{height}: {image.RenderSize}.");
             }
         }
-        finally { show.Invoke(photo, [null, name, initialsName]); }
+        finally { show.Invoke(photo, [null, person]); }
         if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
             throw new InvalidOperationException("The photo-layout regression must not show a window or create a native handle.");
         Console.WriteLine("PASS: actual compiled square/non-square photo image geometry stays within its 144-DIP viewport; rendered crop/automation require hosted evidence.");
@@ -2751,9 +2750,6 @@ internal static partial class Program
                 throw;
             }
             Layout();
-            var fullName = state.PreferredName is null
-                ? state.DirectoryName
-                : $"{state.PreferredName} ({state.DirectoryName})";
             var manager = Control<Button>("Manager");
             var managerEmail = state.ArchivedManager ? "header-archived-manager@example.com" : "header-manager@example.com";
             if (manager.Content is not string relation ||
@@ -2761,8 +2757,8 @@ internal static partial class Program
                 state.ArchivedManager && !relation.Contains("\u2014 Archived", StringComparison.Ordinal) ||
                 manager.ToolTip as string != $"{relation} ({managerEmail})")
                 failures.Add($"Manager tooltip lost full relationship qualifiers for {state.Email}.");
-            if (heading.Text != fullName || heading.ToolTip as string != fullName ||
-                !new TextBlockAutomationPeer(heading).GetName().Contains(fullName.Split("\r\n").Last(), StringComparison.Ordinal))
+            if (heading.Text != state.ExpectedHeading || heading.ToolTip as string != state.ExpectedHeading ||
+                !new TextBlockAutomationPeer(heading).GetName().Contains(state.ExpectedHeading.Split("\r\n").Last(), StringComparison.Ordinal))
                 failures.Add($"Compact identity lost the full saved name for {state.Email}.");
             if (heading.ActualHeight > heading.FontSize * heading.FontFamily.LineSpacing + 1)
                 failures.Add($"Compact heading adds extra lines for {state.Email}: {heading.ActualHeight}.");
@@ -2832,7 +2828,7 @@ internal static partial class Program
                 provider.Publish(source => source.EditPersonArchived(state.Email, false) &&
                     source.EditPreferredName(state.Email, null));
                 if (!workflow.SyncNow()) throw new InvalidOperationException(workflow.Synchronization.Error);
-                PumpUntil(() => heading.Text == fullName && marker.Visibility == Visibility.Collapsed);
+                PumpUntil(() => heading.Text == state.ExpectedHeading && marker.Visibility == Visibility.Collapsed);
                 Layout();
                 VerifyCompiledCategoryBadge(window, state.ExpectedBadge, $"external reactivation for {state.Email}", failures, checkGeometry: true);
             }
