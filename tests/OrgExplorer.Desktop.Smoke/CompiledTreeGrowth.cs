@@ -29,9 +29,12 @@ internal static partial class Program
             var import = Path.Combine(folder, "photo-browsing.json");
             File.WriteAllText(import,
                 """{"schemaVersion":1,"batchId":"22300000-0000-4000-8000-000000000002","observedAt":"2026-12-05T00:00:00Z","people":[""" +
-                SearchBrowsingPeople(responsive: true, photo: true, constrainedRows: true) + "]}");
+                SearchBrowsingPeople(responsive: true, photo: true) + "]}");
             if (!seed.ApplyImport(seed.PreviewImportFile(import).Id))
                 throw new InvalidOperationException("Hosted browsing replay fixture failed: " + seed.Status);
+            if (seed.CreatePersonNote("avery@example.com", "Individual context",
+                "# Orchid\nPrivate Person writing\n\n" + SearchBrowsingParagraphs()) is null)
+                throw new InvalidOperationException("Hosted browsing replay note failed: " + seed.Status);
         }
         if (!new WorkspaceSettings(Path.Combine(settings, "workspace-settings.json")).SetPaneProportions(folder, new(27, 35)))
             throw new InvalidOperationException("Hosted browsing replay preference fixture failed.");
@@ -70,7 +73,178 @@ internal static partial class Program
                 Settle();
             }
             Settle();
+            if (((TextBlock)window.FindName("Email")).Text != "alex@example.com")
+                throw new InvalidOperationException("Rearranged responsive roots must preserve the automatic Alex destination.");
             var query = (TextBox)window.FindName("SearchQuery");
+            void Press(UIElement target, Key key) => target.RaiseEvent(new KeyEventArgs(
+                Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, key)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            void VerifyMenuContext(Size size)
+            {
+                void Layout() => Settle(size.Width, size.Height);
+                var panel = (GroupBox)window.FindName("PeoplePanel");
+                ((ScrollViewer)window.FindName("PersonScroll")).ScrollToTop();
+                if (panel.Visibility != Visibility.Visible)
+                {
+                    ((Button)window.FindName("OpenPeopleButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Layout();
+                    var close = (Button)window.FindName("ClosePeopleButton");
+                    FocusManager.SetFocusedElement(window, close);
+                    Press(close, Key.Escape);
+                    Layout();
+                    if (panel.Visibility == Visibility.Visible)
+                        throw new InvalidOperationException("The complete menu replay must close compact People through Escape.");
+                }
+                foreach (var destination in new[] { ("longreading", "v-longread@example.com"), ("007b", "avery@example.com") })
+                {
+                    query.Text = destination.Item1;
+                    var results = (ListBox)window.FindName("SearchResults");
+                    PumpUntil(() => results.SelectedItem is PersonSearchResult result && result.Person.Email == destination.Item2);
+                    FocusManager.SetFocusedElement(window, query);
+                    Press(query, Key.Enter);
+                    PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == destination.Item2 && query.Text == "");
+                    Layout();
+                }
+                var notes = (FrameworkElement)window.FindName("PersonNotes");
+                (string, Guid?, string, string) Reading()
+                {
+                    var document = ((FlowDocumentScrollViewer)notes.FindName("Reading")).Document;
+                    return (((TextBlock)window.FindName("Email")).Text, model.PersonNotesView.SelectedNote?.Id,
+                        ((TextBlock)notes.FindName("NoteHeading")).Text,
+                        new System.Windows.Documents.TextRange(document.ContentStart, document.ContentEnd).Text);
+                }
+                var retained = Reading();
+                if (retained.Item1 != "avery@example.com" || retained.Item3 != "Individual context" ||
+                    !retained.Item4.Contains("Private Person writing paragraph 32."))
+                    throw new InvalidOperationException("The complete menu replay must retain Avery's exact long reading.");
+                var wasOpen = panel.Visibility == Visibility.Visible;
+                if (!wasOpen)
+                    ((Button)window.FindName("OpenPeopleButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var previousHeight = tree.MaxHeight;
+                tree.MaxHeight = 184;
+                try
+                {
+                    Layout();
+                    var scroll = VisualDescendants(tree).OfType<ScrollViewer>().First();
+                    ControlReadiness.ScrollToTopIfScrollable(() => scroll.ScrollableHeight > 0, scroll.ScrollToTop);
+                    Layout();
+                    TreeViewItem? CurrentRow(string email) => VisualDescendants(tree).OfType<TreeViewItem>()
+                        .SingleOrDefault(row => row.DataContext is ReportingNode node && node.Person.Email == email);
+                    TreeViewItem Row(string email) => CurrentRow(email) ??
+                        throw new InvalidOperationException("The complete menu fixture has no current row: " + email);
+                    bool Visible(string email)
+                    {
+                        if (CurrentRow(email) is not { } row) return false;
+                        var viewport = (FrameworkElement)scroll.Template.FindName("PART_ScrollContentPresenter", scroll);
+                        var header = (FrameworkElement)row.Template.FindName("PART_Header", row);
+                        var bounds = header.TransformToAncestor(viewport).TransformBounds(new Rect(header.RenderSize));
+                        return panel.Visibility == Visibility.Visible && header.RenderSize.Height >= 20 &&
+                            bounds.Top >= 0 && bounds.Top + 20 <= viewport.ActualHeight;
+                    }
+                    void AssertRetained(string target = "morgan@example.com") =>
+                        TreeItemRealization.AssertMenuRetention(TreeItemRealization.MenuRetentionBoundary.Command,
+                            Reading, reading =>
+                            {
+                                if (reading != retained || panel.Visibility != Visibility.Visible)
+                                    throw new InvalidOperationException("A menu action changed exact profile/note reading or closed People at " + size);
+                            }, _ =>
+                            {
+                                foreach (var email in new[] { "morgan@example.com", target }.Distinct())
+                                    if (!Visible(email))
+                                        throw new InvalidOperationException($"Tree collapse lost its target row at {size}: {email}.");
+                            });
+                    void Toggle(string email)
+                    {
+                        if (!Visible(email))
+                            throw new InvalidOperationException("The menu disclosure target is outside its prepared viewport: " + email);
+                        var arrow = (ToggleButton)Row(email).Template.FindName("Expander", Row(email));
+                        ((IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(arrow)
+                            .GetPattern(PatternInterface.Toggle)).Toggle();
+                        Layout();
+                    }
+                    void ExpandManager()
+                    {
+                        TreeItemRealization.PrepareMenuBranch(
+                            () => model.PeopleNavigation.ExpandedPeople.Contains("morgan@example.com"),
+                            _ => Toggle("morgan@example.com"), PumpUntil);
+                        Layout();
+                    }
+                    ExpandManager();
+                    AssertRetained();
+                    TreeItemRealization.PrepareMenuBranches(["alex@example.com", "menu-outside@example.com"],
+                        email => model.PeopleNavigation.ExpandedPeople.Contains(email), (email, _) => Toggle(email), PumpUntil);
+                    TreeItemRealization.AwaitVisible(() => Row("avery@example.com"), row =>
+                    {
+                        if (Visible("morgan@example.com") && Visible("avery@example.com")) return;
+                        row.BringIntoView();
+                        Layout();
+                    }, _ => Visible("morgan@example.com") && Visible("avery@example.com"), PumpUntil);
+                    AssertRetained("avery@example.com");
+                    void Act(string email, string action)
+                    {
+                        var row = Row(email);
+                        if (!Visible(email))
+                            throw new InvalidOperationException("The menu input target was not prepared: " + email);
+                        var rightClick = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                            { RoutedEvent = UIElement.PreviewMouseRightButtonDownEvent };
+                        row.RaiseEvent(rightClick);
+                        if (!rightClick.Handled || Reading() != retained)
+                            throw new InvalidOperationException("Right-button preparation navigated away from retained reading.");
+                        var menu = row.ContextMenu;
+                        menu.PlacementTarget = row;
+                        var item = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, action));
+                        System.Windows.Data.BindingOperations.GetBindingExpression(item, MenuItem.CommandParameterProperty)?.UpdateTarget();
+                        System.Windows.Data.BindingOperations.GetBindingExpression(item, MenuItem.CommandTargetProperty)?.UpdateTarget();
+                        if (item.Command is not RoutedCommand command || item.CommandTarget != row ||
+                            !Equals(item.CommandParameter, email) || !command.CanExecute(item.CommandParameter, row))
+                            throw new InvalidOperationException("The actual menu binding lost its identity-bound action: " + action);
+                        command.Execute(item.CommandParameter, row);
+                        PumpUntil(() => model.PeopleTreeExpansion is not { IsRunning: true });
+                        Layout();
+                        AssertRetained(email);
+                    }
+                    Act("avery@example.com", "Collapse other branches");
+                    if (model.PeopleNavigation.ExpandedPeople.Contains("alex@example.com") ||
+                        !model.PeopleNavigation.ExpandedPeople.Contains("morgan@example.com") ||
+                        model.GetPeopleTreeActions("avery@example.com").Count != 0)
+                        throw new InvalidOperationException("Leaf outside collapse lost its protected ancestor or left a no-op menu.");
+                    Act("morgan@example.com", "Collapse subtree");
+                    Act("morgan@example.com", "Expand subtree");
+                    FocusManager.SetFocusedElement(window, Row("avery@example.com"));
+                    Act("alex@example.com", "Collapse other branches");
+                    if (model.PeopleNavigation.ExpandedPeople.Contains("morgan@example.com") ||
+                        model.PeopleNavigation.ExpandedPeople.Contains("alex@example.com"))
+                        throw new InvalidOperationException("Outside-target collapse did not reset the focused report's branch.");
+                    ExpandManager();
+                    AssertRetained("alex@example.com");
+                    for (var pass = 0; pass < 2; pass++)
+                    {
+                        if (pass == 0)
+                        {
+                            Toggle("alex@example.com");
+                            Act("morgan@example.com", "Collapse other branches");
+                        }
+                        Act("morgan@example.com", "Collapse subtree");
+                        Act("morgan@example.com", "Expand subtree");
+                    }
+                    Act("morgan@example.com", "Collapse subtree");
+                    query.Text = "tree action unmatched query";
+                    ((Button)window.FindName("ClearSearchButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Layout();
+                    if (model.PeopleNavigation.ExpandedPeople.Contains("morgan@example.com"))
+                        throw new InvalidOperationException("Search-clear resurrected reset expansion.");
+                    AssertRetained();
+                    Toggle("alex@example.com");
+                    AssertRetained("alex@example.com");
+                    if (model.PeopleNavigation.ExpandedPeople.Contains("menu-outside@example.com"))
+                        throw new InvalidOperationException("Outside reopening resurrected its reset nested branch.");
+                    Toggle("alex@example.com");
+                    ExpandManager();
+                    if (!wasOpen)
+                        ((Button)window.FindName("ClosePeopleButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                finally { tree.MaxHeight = previousHeight; Layout(); }
+            }
             var photoSelections = 0;
             var photoExpansions = 0;
             var managerExposures = 0;
@@ -97,7 +271,7 @@ internal static partial class Program
                     exposeManager: () =>
                     {
                         managerExposures++;
-                        photoScroll.ScrollToBottom();
+                        photoScroll.ScrollToTop();
                         Settle(size.Width, size.Height);
                         PumpUntil(() => CurrentManager() is { } row && HeaderVisible(row));
                     },
@@ -136,6 +310,11 @@ internal static partial class Program
                     throw new InvalidOperationException("Photo tree preparation changed search or lost retained expansion.");
             }
             SelectPhotoThroughTree(new Size(1920, 1040));
+            query.Text = "orchid";
+            PumpUntil(() => ((ListBox)window.FindName("SearchResults")).SelectedItem is
+                PersonSearchResult { Person.Email: "avery@example.com" });
+            Press(query, Key.Enter);
+            PumpUntil(() => model.PersonNotesView.SelectedNote?.Title == "Individual context" && query.Text == "");
             var importedPhoto = (FrameworkElement)window.FindName("Photo");
             var importedImage = (Image)importedPhoto.FindName("PhotoImage");
             if (importedImage.Visibility != Visibility.Visible || importedImage.Source is null)
@@ -157,10 +336,12 @@ internal static partial class Program
                 if (image.Visibility != Visibility.Visible || image.Source is null ||
                     Math.Abs(image.ActualWidth - 144) > 1 || Math.Abs(image.ActualHeight - 144) > 1)
                     throw new InvalidOperationException("The photo selection replay lost Avery's actual imported image at " + size);
+                VerifyMenuContext(size);
             }
             if (photoSelections != 7 || managerExposures != 7 || reportExposures != 7 || photoExpansions != 1)
                 throw new InvalidOperationException($"Photo tree preparation must expand its initially collapsed Manager once, then expose and select once per destination: selections={photoSelections}; managerExposures={managerExposures}; reportExposures={reportExposures}; expansions={photoExpansions}.");
             Console.WriteLine("PASS: current visible tree-report selection after one-time scroll/conditional expansion returns Morgan initials to Avery's real photo at six sizes without search, selection retries or lost expansion.");
+            Console.WriteLine("PASS: complete photo/overlay/long-reading/query/menu-binding journey retains exact note reading, all original Alex/Morgan targets and subtree/outside/search-clear reset boundaries in a capped 184px tree at six sizes.");
             Settle();
             if (tree.ItemContainerGenerator.ContainerFromItem(manager) is TreeViewItem initialManager)
                 ((RoutedUICommand)type.GetProperty("CollapseSubtreeCommand")!.GetValue(null)!)
@@ -193,9 +374,6 @@ internal static partial class Program
             DragPercent(27);
             scroll.ScrollToBottom();
             Settle();
-            var treePeer = UIElementAutomationPeer.CreatePeerForElement(tree);
-            TreeItemRealization.ReportingTarget(AutomationPeerDescendants(treePeer), "morgan@example.com",
-                peer => peer.GetAutomationId(), peer => peer.GetAutomationControlType() == AutomationControlType.TreeItem);
             TreeViewItem VisibleRow(string email)
             {
                 var row = VisualDescendants(tree).OfType<TreeViewItem>().Single(item =>
@@ -208,6 +386,11 @@ internal static partial class Program
                 return row;
             }
             VisibleRow("depth22@example.com");
+            scroll.ScrollToTop();
+            Settle();
+            var treePeer = UIElementAutomationPeer.CreatePeerForElement(tree);
+            TreeItemRealization.ReportingTarget(AutomationPeerDescendants(treePeer), "morgan@example.com",
+                peer => peer.GetAutomationId(), peer => peer.GetAutomationControlType() == AutomationControlType.TreeItem);
             var managerRow = VisibleRow("morgan@example.com");
             var expansion = (IExpandCollapseProvider)UIElementAutomationPeer.CreatePeerForElement(managerRow)
                 .GetPattern(PatternInterface.ExpandCollapse);
@@ -216,9 +399,14 @@ internal static partial class Program
                 expansion.Expand, PumpUntil);
             Settle();
             Settle(700, 900);
+            if (((GroupBox)window.FindName("PeoplePanel")).Visibility != Visibility.Visible)
+                ((Button)window.FindName("OpenPeopleButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle(700, 900);
             scroll.ScrollToBottom();
             Settle(700, 900);
             VisibleRow("depth22@example.com");
+            scroll.ScrollToTop();
+            Settle(700, 900);
             managerRow = VisibleRow("morgan@example.com");
             var compactExpansion = (IExpandCollapseProvider)UIElementAutomationPeer.CreatePeerForElement(managerRow)
                 .GetPattern(PatternInterface.ExpandCollapse);
@@ -230,7 +418,7 @@ internal static partial class Program
                 throw new InvalidOperationException("The captured replay must preserve its actual owner and deep expansion.");
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Captured browsing replay must remain invisible.");
-            Console.WriteLine("PASS: captured responsive growth/manual/end-scroll sequence retains discoverable, visible deep/Morgan headers and already-expanded Morgan at compact width without corrective reveal input.");
+            Console.WriteLine("PASS: captured growth/manual/deep end-scroll then leading-manager preparation retains visible headers, selected owner and deep/compact expansion without corrective reveal input.");
         }
         finally { ClosePublishedCompiledWindow(window); }
     }

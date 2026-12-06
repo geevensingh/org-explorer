@@ -484,8 +484,26 @@ internal static partial class Program
             if (compact) ResizeWindow(window, 700, 900);
             EnsurePeopleBrowsing(window);
             AssertConstrainedReportingNames(window, compact);
-            var manager = Find(Find(window, "People"), "morgan@example.com");
-            var branch = (ExpandCollapsePattern)manager.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+            var people = Find(window, "People");
+            var preparationScroll = (ScrollPattern)people.GetCurrentPattern(ScrollPattern.Pattern);
+            ControlReadiness.ScrollToTopIfScrollable(() => preparationScroll.Current.VerticallyScrollable,
+                () => preparationScroll.SetScrollPercent(ScrollPattern.NoScroll, 0));
+            AutomationElement? manager = null;
+            Await(() =>
+            {
+                manager = people.FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, "morgan@example.com"),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+                if (manager is null) return false;
+                try
+                {
+                    var bounds = manager.Current.BoundingRectangle;
+                    var viewport = people.Current.BoundingRectangle;
+                    return !manager.Current.IsOffscreen && bounds.Top >= viewport.Top && bounds.Top + 20 <= viewport.Bottom;
+                }
+                catch (ElementNotAvailableException) { return false; }
+            });
+            var branch = (ExpandCollapsePattern)manager!.GetCurrentPattern(ExpandCollapsePattern.Pattern);
             TreeItemRealization.AwaitExpanded(initializeBranch: !compact,
                 () => branch.Current.ExpandCollapseState == ExpandCollapseState.Expanded, branch.Expand, Await);
             var scroll = (ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern);
@@ -713,7 +731,7 @@ internal static partial class Program
                 exposeManager: () =>
                 {
                     if (scroll.Current.VerticallyScrollable)
-                        scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
+                        scroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
                     Await(() => (manager = FindRow(managerEmail)) is not null && HeaderVisible(manager));
                 },
                 expandManager: () =>
