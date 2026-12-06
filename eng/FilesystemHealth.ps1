@@ -698,6 +698,10 @@ function Publish-HealthRecords($History, $Records) {
         $commitMsgBytes = $utf8NoBom.GetBytes($commitMessage)
         $stream = [IO.MemoryStream]::new()
         try {
+            if (!$History.tip) {
+                $resetBytes = $utf8NoBom.GetBytes("reset refs/heads/publish-stage`n")
+                $stream.Write($resetBytes, 0, $resetBytes.Length)
+            }
             $headText = "commit refs/heads/publish-stage`nmark :1`nauthor CI observation <ci-observation@users.noreply.github.com> $timestamp +0000`ncommitter CI observation <ci-observation@users.noreply.github.com> $timestamp +0000`ndata $($commitMsgBytes.Length)`n"
             $headBytes = $utf8NoBom.GetBytes($headText)
             $stream.Write($headBytes, 0, $headBytes.Length)
