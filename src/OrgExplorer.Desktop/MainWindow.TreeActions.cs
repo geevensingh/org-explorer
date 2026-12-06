@@ -91,6 +91,7 @@ public partial class MainWindow
         ClearAutoReveal();
         peopleBrowseRequest++;
         treeExpansionTarget = target;
+        CancelTreeSizing();
         ShowTreeExpansion();
         treeExpansionTimer.Start();
     }
@@ -135,7 +136,9 @@ public partial class MainWindow
         if (!progress.IsRunning)
         {
             treeExpansionTimer.Stop();
+            var completedSizing = treeExpansionTarget is not null;
             treeExpansionTarget = null;
+            if (completedSizing) QueueTreeSizing();
         }
         CommandManager.InvalidateRequerySuggested();
     }
@@ -249,6 +252,7 @@ public partial class MainWindow
             if (!wasChanging) reportingMenuReturnFocus = null;
             changingTreePresentation = wasChanging;
         }
+        QueueTreeSizing();
     }
 
     private void CloseReportingMenu(object sender, RoutedEventArgs e)

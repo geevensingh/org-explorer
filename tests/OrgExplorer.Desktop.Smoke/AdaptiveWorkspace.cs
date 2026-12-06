@@ -1,4 +1,5 @@
 using System.IO;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
@@ -582,6 +583,13 @@ internal static partial class Program
             scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
             var branch = ControlReadiness.AwaitControl(() => Find(tree, "depth00@example.com"),
                 row => !row.Current.IsOffscreen && row.Current.BoundingRectangle.IntersectsWith(tree.Current.BoundingRectangle), Await);
+            var host = Find(window, "AdaptiveWorkspace").Current.BoundingRectangle;
+            var originalPercent = RenderedPeoplePercent(window);
+            DragDivider(window, "PeopleDivider", host.Left + (host.Width - 8 * DpiScale(window)) * .45);
+            Await(() => Math.Abs(RenderedPeoplePercent(window) - 45) < 1);
+            var quiet = Stopwatch.StartNew();
+            Await(() => quiet.Elapsed >= TimeSpan.FromSeconds(2.1) &&
+                Math.Abs(RenderedPeoplePercent(window) - 45) < 1);
             RightClickReportingRow(window, branch, "bounded-name-expansion", tree);
             AutomationElement? menu = null;
             Await(() => (menu = ReportingMenu(window)) is not null);
@@ -590,6 +598,31 @@ internal static partial class Program
             Await(() => !IsVisible(window, "CancelTreeExpansion") &&
                 ((ExpandCollapsePattern)Find(tree, "depth00@example.com").GetCurrentPattern(ExpandCollapsePattern.Pattern))
                     .Current.ExpandCollapseState == ExpandCollapseState.Expanded);
+            Await(() => Math.Abs(RenderedPeoplePercent(window) - 50) < 1);
+            var grown = Find(window, "PeopleNavigation").Current.BoundingRectangle.Width;
+            if (Find(window, "ProfileScroll").Current.BoundingRectangle.Width / DpiScale(window) < 408 ||
+                scroll.Current.HorizontallyScrollable || CurrentPersonEmail(window) != owner)
+                throw new InvalidOperationException("Rendered automatic growth violated opposing minimums, browsing identity or no-horizontal-scroll.");
+            CaptureVisualEvidence(window, "reporting-automatic-bulk-growth");
+            scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
+            Await(() => Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width - grown) < 1);
+            DragDivider(window, "PeopleDivider", host.Left + (host.Width - 8 * DpiScale(window)) * .45);
+            Await(() => Math.Abs(RenderedPeoplePercent(window) - 45) < 1);
+            var divider = Find(window, "PeopleDivider");
+            divider.SetFocus();
+            Await(() => divider.Current.HasKeyboardFocus);
+            var beforeKey = Find(window, "PeopleNavigation").Current.BoundingRectangle.Width;
+            PressCopyKey(0x25);
+            Await(() => Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width -
+                beforeKey + 10 * DpiScale(window)) < 1);
+            var manual = Find(window, "PeopleNavigation").Current.BoundingRectangle.Width;
+            quiet.Restart();
+            Await(() => quiet.Elapsed >= TimeSpan.FromSeconds(2.1) &&
+                Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width - manual) < 1);
+            CaptureVisualEvidence(window, "reporting-manual-overflow-pause");
+            DragDivider(window, "PeopleDivider", host.Left + (host.Width - 8 * DpiScale(window)) * originalPercent / 100);
+            Await(() => Math.Abs(RenderedPeoplePercent(window) - originalPercent) < 1);
+            Console.WriteLine("PASS: rendered bulk growth reaches the 50% ceiling, scrolling stays stable, and physical/keyboard manual narrowing survives expanded overflow.");
         }
         scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
         var row = ControlReadiness.AwaitControl(() => Find(tree, "depth22@example.com"),

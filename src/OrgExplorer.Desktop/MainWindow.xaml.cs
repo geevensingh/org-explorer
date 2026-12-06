@@ -43,11 +43,18 @@ public partial class MainWindow : Window
     internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
         Action<string> writeClipboard, TimeProvider synchronizationClock, TimeProvider openingClock,
         TimeProvider copyFeedbackClock)
+        : this(application, chooseWorkspaceFolder, writeClipboard, synchronizationClock, openingClock,
+            copyFeedbackClock, TimeProvider.System) { }
+
+    internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
+        Action<string> writeClipboard, TimeProvider synchronizationClock, TimeProvider openingClock,
+        TimeProvider copyFeedbackClock, TimeProvider treeSizingClock)
     {
         this.chooseWorkspaceFolder = chooseWorkspaceFolder;
         this.writeClipboard = writeClipboard;
         this.openingClock = openingClock;
         this.copyFeedbackClock = copyFeedbackClock;
+        this.treeSizingClock = treeSizingClock;
         workflow = new(application, workspaceSettings, synchronizationTimeProvider: synchronizationClock,
             openingTimeProvider: openingClock);
         InitializeComponent();
@@ -55,6 +62,7 @@ public partial class MainWindow : Window
         InitializeOperationalNotices();
         PeopleList.DataContext = workflow;
         InitializeTreeExpansion();
+        InitializeTreeSizing();
         PreviewKeyDown += EscapePeople;
         InitializeUpdates();
         SettingsGuidance.Text = workflow.Compatibility.Guidance;
@@ -228,6 +236,7 @@ public partial class MainWindow : Window
 
     private void PresentWorkspaceOpen()
     {
+        ResetTreeSizing();
         ResetTransientNoticesForWorkspaceOpen();
         var destination = workflow.PeopleNavigation;
         if (destination.SelectedEmail is null)
@@ -620,6 +629,7 @@ public partial class MainWindow : Window
             CancelOutstandingTreeExpansion();
             expandedPeople.Add(node.Person.Email);
             RememberPeopleBrowsing();
+            QueueTreeSizing();
         }
     }
     private void CollapsePerson(object sender, RoutedEventArgs e)
@@ -631,6 +641,7 @@ public partial class MainWindow : Window
             CancelOutstandingTreeExpansion();
             expandedPeople.Remove(node.Person.Email);
             RememberPeopleBrowsing();
+            QueueTreeSizing();
         }
     }
     private void EditPersonPhoto(string? localPath)

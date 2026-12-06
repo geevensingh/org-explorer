@@ -1,0 +1,325 @@
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Globalization;
+using System.Windows.Threading;
+using OrgExplorer.TestFixtures;
+using OrgExplorer.Workflow;
+
+namespace OrgExplorer.Desktop.Smoke;
+
+internal static partial class Program
+{
+    private static void VerifyAdaptiveTreeGrowth(Type type, string settings, Func<Window, string?> chooseFolder)
+    {
+        var folder = Path.Combine(settings, "adaptive-tree-growth");
+        var people = Enumerable.Range(0, 160).Select(index => new
+        {
+            email = $"report{index:D3}@example.com",
+            displayName = index == 159 ? "ZZZ " + new string('W', 200) : $"Report {index:D3}",
+            managerEmail = (string?)"manager@example.com", preferredName = (string?)null
+        }).Prepend(new { email = "manager@example.com", displayName = "Directory " + new string('W', 200),
+            managerEmail = (string?)null, preferredName = (string?)"Manager" })
+            .Append(new { email = "second@example.com", displayName = "A Second", managerEmail = (string?)null, preferredName = (string?)null })
+            .Append(new { email = "smaller@example.com", displayName = new string('W', 25),
+                managerEmail = (string?)"second@example.com", preferredName = (string?)null })
+            .Concat(Enumerable.Range(0, 24).Select(index => new
+            {
+                email = $"depth{index:D2}@example.com", displayName = index == 0 ? "Z Depth" : "D",
+                managerEmail = index == 0 ? null : $"depth{index - 1:D2}@example.com", preferredName = (string?)null
+            }))
+            .Concat(Enumerable.Range(0, 4).Select(index => new
+            {
+                email = $"indented{index}@example.com", displayName = index == 0 ? "ZZ Wide" : index == 3 ? new string('W', 14) : "D",
+                managerEmail = index == 0 ? null : $"indented{index - 1}@example.com", preferredName = (string?)null
+            }));
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+            if (!seed.OpenWorkspace(folder) || !seed.ApplyImport(seed.PreviewImport(JsonSerializer.Serialize(new
+                { schemaVersion = 1, batchId = Guid.NewGuid(), observedAt = "2026-12-05T00:00:00Z", people })).Id))
+                throw new InvalidOperationException("Adaptive tree fixture failed: " + seed.Status);
+        var preferences = Path.Combine(settings, "workspace-settings.json");
+        if (!new WorkspaceSettings(preferences).SetPaneProportions(folder, new(27, 35)))
+            throw new InvalidOperationException("Adaptive tree preference fixture failed.");
+        var clock = new SnapshotClock();
+        var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), chooseFolder, (Action<string>)(_ => { }),
+                TimeProvider.System, TimeProvider.System, TimeProvider.System, clock], null)!;
+        try
+        {
+            ChooseCompiledWorkspace(window, folder);
+            if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility == Visibility.Visible)
+                ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var root = (FrameworkElement)window.Content;
+            var host = (Grid)window.FindName("ExplorerPanel");
+            var tree = (TreeView)window.FindName("PeopleList");
+            var divider = (GridSplitter)window.FindName("PeopleDivider");
+            void Layout(double width = 1100, double height = 900)
+            {
+                root.Measure(new Size(width, height));
+                root.Arrange(new Rect(0, 0, width, height));
+                root.UpdateLayout();
+            }
+            void Settle()
+            {
+                var done = false;
+                window.Dispatcher.BeginInvoke(() => done = true, DispatcherPriority.ApplicationIdle);
+                PumpUntil(() => done);
+                Layout();
+            }
+            void Advance(int milliseconds) { clock.Advance(TimeSpan.FromMilliseconds(milliseconds)); Settle(); }
+            double Width() => host.ColumnDefinitions[0].ActualWidth;
+            void Equal(double expected, string stage)
+            {
+                if (Math.Abs(Width() - expected) > 1)
+                    throw new InvalidOperationException($"Adaptive tree {stage}: expected {expected}, actual {Width()}.");
+            }
+            Layout();
+            Settle();
+            var preferred = (host.ActualWidth - 8) * .27;
+            Equal(preferred, "saved preference");
+            var manager = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(1);
+            var second = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(0);
+            manager.IsExpanded = false;
+            Settle();
+            Advance(150);
+            manager.IsExpanded = true;
+            Settle();
+            Advance(100);
+            manager.IsExpanded = false;
+            Settle();
+            Advance(100);
+            Equal(preferred, "expansion burst has not settled");
+            manager.IsExpanded = true;
+            Settle();
+            Advance(149);
+            Equal(preferred, "before burst settles");
+            Advance(1);
+            Equal((host.ActualWidth - 8) * .5, "offscreen exposed name reaches automatic ceiling");
+            if (manager.ItemContainerGenerator.ContainerFromIndex(159) is not null ||
+                new WorkspaceSettings(preferences).GetPaneProportions(folder)?.PeoplePercent != 27)
+                throw new InvalidOperationException("Growth realized the offscreen row or persisted an automatic percentage.");
+            var grown = Width();
+            var scroll = VisualDescendants(tree).OfType<ScrollViewer>().First();
+            scroll.ScrollToVerticalOffset(20);
+            Settle();
+            Advance(300);
+            Equal(grown, "scroll does not resize");
+            scroll.ScrollToTop();
+            Settle();
+            manager = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(1);
+            second = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(0);
+            second.IsExpanded = true;
+            Settle();
+            Advance(150);
+            manager.IsExpanded = false;
+            Settle();
+            Advance(150);
+            Advance(5000);
+            Equal(grown, "partial collapse never shrinks to intermediate required width");
+            second.IsExpanded = false;
+            Settle();
+            Advance(150);
+            Advance(1999);
+            Equal(grown, "complete fit holds until two seconds");
+            manager.IsExpanded = true;
+            Settle();
+            Advance(150);
+            Advance(2000);
+            Equal(grown, "renewed overflow cancels quiet return");
+            manager.IsExpanded = false;
+            Settle();
+            Advance(150);
+            Advance(1999);
+            tree.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Down)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Advance(1999);
+            Equal(grown, "tree interaction restarts quiet return");
+            Advance(1);
+            Equal(preferred, "single direct return after two quiet seconds");
+            manager.IsExpanded = true;
+            Settle();
+            Advance(149);
+            clock.Advance(TimeSpan.FromMilliseconds(1)); // Queue growth before the manual transaction.
+            var key = new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Left)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            divider.RaiseEvent(key);
+            Settle();
+            var manual = preferred - 10;
+            Equal(manual, "keyboard wins over queued growth");
+            Advance(86400000);
+            Equal(manual, "overflow pause survives a day");
+            manager.IsExpanded = false;
+            Settle();
+            Advance(150);
+            Advance(1999);
+            Equal(manual, "manual re-arm has no intermediate movement");
+            Advance(1);
+            Equal(manual, "manual re-arm does not move divider");
+            manager.IsExpanded = true;
+            Settle();
+            Advance(150);
+            Equal(grown, "subsequent expansion grows after content-based re-arm");
+            var saved = new WorkspaceSettings(preferences).GetPaneProportions(folder)!;
+            if (Math.Abs(saved.PeoplePercent - 100 * manual / (host.ActualWidth - 8)) > .01)
+                throw new InvalidOperationException("A real reopened preference lost the keyboard-only percentage.");
+            divider.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+            manager.IsExpanded = false;
+            Settle();
+            Advance(5000);
+            Equal(grown, "active mouse drag suspends automatic return");
+            divider.RaiseEvent(new DragDeltaEventArgs(manual - grown, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+            Layout();
+            divider.RaiseEvent(new DragCompletedEventArgs(manual - grown, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+            Settle();
+            Equal(manual, "mouse completion establishes manual preference");
+            manager.IsExpanded = true;
+            Settle();
+            Advance(86400000);
+            Equal(manual, "mouse manual pause also survives overflow");
+            manager.IsExpanded = false;
+            Settle();
+            Advance(150);
+            Advance(2000);
+            var model = (WorkspaceViewModel)tree.DataContext;
+            var expandCommand = (RoutedUICommand)type.GetProperty("ExpandSubtreeCommand")!.GetValue(null)!;
+            expandCommand.Execute("manager@example.com", manager);
+            if (model.PeopleTreeExpansion is not { IsRunning: true })
+                throw new InvalidOperationException("Bulk growth must exercise the real running expansion.");
+            Advance(5000);
+            Equal(manual, "bulk expansion holds allocation while running");
+            PumpUntil(() => model.PeopleTreeExpansion is not { IsRunning: true });
+            Settle();
+            Advance(149);
+            Equal(manual, "bulk completion settles once");
+            Advance(1);
+            Equal(grown, "bulk completion measures resulting exposed rows");
+            manager.IsExpanded = false;
+            Settle();
+            Advance(150);
+            Advance(2000);
+            expandCommand.Execute("manager@example.com", manager);
+            PumpUntil(() => model.PeopleTreeExpansion is { VisitedPeople: >= 64 });
+            if (model.PeopleTreeExpansion is not { IsRunning: true })
+                throw new InvalidOperationException("Bulk cancellation fixture completed before its first partial observation.");
+            Equal(manual, "partial bulk does not move divider");
+            ((Button)window.FindName("CancelTreeExpansionButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            Advance(150);
+            Equal(grown, "bulk cancellation measures reached expansion state");
+
+            var destination = Path.Combine(settings, "adaptive-tree-destination");
+            using (var seed = ApplicationWorkflow.CreateFileBacked())
+                if (!seed.OpenWorkspace(destination) || !seed.ApplyImport(seed.PreviewImport(JsonSerializer.Serialize(new
+                    { schemaVersion = 1, batchId = Guid.NewGuid(), observedAt = "2026-12-05T00:00:00Z", people })).Id))
+                    throw new InvalidOperationException("Destination fixture failed: " + seed.Status);
+            if (!new WorkspaceSettings(preferences).SetPaneProportions(destination, new(58, 35)))
+                throw new InvalidOperationException("Destination preference fixture failed.");
+            manager.IsExpanded = false;
+            Settle();
+            Advance(150);
+            clock.Advance(TimeSpan.FromSeconds(2)); // Leave the old callback queued.
+            ChooseCompiledWorkspace(window, destination);
+            if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility == Visibility.Visible)
+                ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            var aboveCeiling = (host.ActualWidth - 8) * .58;
+            Equal(aboveCeiling, "workspace reset restores destination percentage despite stale return");
+            manager = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(1);
+            manager.IsExpanded = false;
+            Settle();
+            Advance(150);
+            manager.IsExpanded = true;
+            Settle();
+            Advance(150);
+            Equal(aboveCeiling, "manual preference above automatic ceiling is not reduced or grown");
+            Layout(700, 500);
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Layout(1100, 900);
+            Settle();
+            Equal(aboveCeiling, "compact round trip retains wide preference");
+            Layout(1000, 900);
+            if (Math.Abs(Width() - (host.ActualWidth - 8 - 420)) > 1 ||
+                new WorkspaceSettings(preferences).GetPaneProportions(destination)?.PeoplePercent != 58)
+                throw new InvalidOperationException("Current opposing minimums must constrain allocation without saving constrained pixels.");
+            Layout();
+            Settle();
+            Equal(aboveCeiling, "space recovery restores saved percentage");
+            ChooseCompiledWorkspace(window, folder);
+            if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility == Visibility.Visible)
+                ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            Equal(manual, "real workspace reopen discards automatic growth and restores manual-only value");
+            manager = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(1);
+            manager.IsExpanded = false;
+            Settle();
+            Advance(150);
+            second = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(0);
+            second.IsExpanded = true;
+            Settle();
+            Advance(150);
+            if (Width() <= manual || Width() >= grown)
+                throw new InvalidOperationException($"Moderate exposed content must grow only as needed: preference={manual}, actual={Width()}, ceiling={grown}.");
+            var completeName = VisualDescendants(second).OfType<TextBlock>().Single(text => text.Text == new string('W', 25));
+            var untruncated = new FormattedText(completeName.Text, CultureInfo.CurrentCulture, completeName.FlowDirection,
+                new Typeface(completeName.FontFamily, completeName.FontStyle, completeName.FontWeight, completeName.FontStretch),
+                completeName.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(completeName).PixelsPerDip);
+            if (untruncated.WidthIncludingTrailingWhitespace > completeName.ActualWidth + 1)
+                throw new InvalidOperationException("Complete displayed text and row chrome must fit after moderate growth.");
+            second.IsExpanded = false;
+            Settle();
+            Advance(150);
+            Advance(2000);
+            Equal(manual, "tooltip-only Directory name does not prevent complete fit");
+            var deep = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(2);
+            expandCommand.Execute("depth00@example.com", deep);
+            PumpUntil(() => model.PeopleTreeExpansion is not { IsRunning: true });
+            Settle();
+            Advance(150);
+            Equal(manual, "compressed deep indentation with fitting short names does not need growth");
+            deep.IsExpanded = false;
+            Settle();
+            var indented = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(3);
+            expandCommand.Execute("indented0@example.com", indented);
+            PumpUntil(() => model.PeopleTreeExpansion is not { IsRunning: true });
+            Settle();
+            Advance(150);
+            if (Width() <= manual || Width() >= grown)
+                throw new InvalidOperationException("Indentation must contribute even when the displayed name alone fits the preference.");
+            var indentedName = VisualDescendants(indented).OfType<TextBlock>().Single(text => text.Text == new string('W', 14));
+            var natural = new FormattedText(indentedName.Text, CultureInfo.CurrentCulture, indentedName.FlowDirection,
+                new Typeface(indentedName.FontFamily, indentedName.FontStyle, indentedName.FontWeight, indentedName.FontStretch),
+                indentedName.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(indentedName).PixelsPerDip);
+            if (natural.WidthIncludingTrailingWhitespace > indentedName.ActualWidth + 1 ||
+                natural.WidthIncludingTrailingWhitespace >= manual - 64)
+                throw new InvalidOperationException("Indented growth must fit the full row rather than measuring only the name.");
+            indented.IsExpanded = false;
+            Settle();
+            Advance(150);
+            Advance(2000);
+            Equal(manual, "indented growth returns once at complete fit");
+            using (var locked = new FileStream(preferences, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                divider.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Right)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                Settle();
+                Equal(manual, "failed manual write retains durable preference");
+                if (string.IsNullOrWhiteSpace(model.LayoutPreferenceFeedback) ||
+                    ((FrameworkElement)window.FindName("OperationalNotice")).Visibility != Visibility.Visible)
+                    throw new InvalidOperationException("Rejected pane preference write must remain explicit in the real layout and feedback.");
+            }
+            if (Math.Abs(new WorkspaceSettings(preferences).GetPaneProportions(folder)!.PeoplePercent -
+                100 * manual / (host.ActualWidth - 8)) > .01)
+                throw new InvalidOperationException("Rejected preference write replaced the durable manual percentage.");
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Adaptive tree checks must remain invisible.");
+            Console.WriteLine("PASS: compiled offscreen expansion/partial collapse, 150ms burst/bulk completion/cancellation, two-second quiet return/re-arm, mouse/keyboard precedence, persistent overflow, workspace reset, >50% preference, geometry/compact recovery and real manual-only save/reopen/failure behavior.");
+        }
+        finally { ClosePublishedCompiledWindow(window); }
+    }
+}

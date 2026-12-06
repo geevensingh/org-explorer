@@ -304,7 +304,9 @@ internal static partial class Program
             {
                 email = $"depth{depth:00}@example.com",
                 displayName = $"ZZZ Nested Directory {depth:00}",
-                preferredName = "ZZZ Nested Preferred with a deliberately long complete name that must remain discoverable at every reporting depth",
+                preferredName = depth >= 22
+                    ? "ZZZ Nested Preferred with a deliberately long complete name that must remain discoverable at every reporting depth"
+                    : $"ZZZ Nested Person {depth:00}",
                 managerEmail = depth == 0 ? null : $"depth{depth - 1:00}@example.com"
             }))) : "") + "," + string.Join(",", Enumerable.Range(1, 40).Select(i => $$"""
                 {"email":"browse{{i:00}}@example.com","displayName":"Z Browse {{i:00}}","managerEmail":null}

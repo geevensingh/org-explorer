@@ -166,6 +166,27 @@ matrix belongs to its separate required smoke suite, not a substitute for comple
 
 ## Compiled layout and divider assertions
 
+The expansion-driven sizing probe runs in `--verify-tree-presentation` and the
+`layout-tree` profile-refresh shard. It uses the actual compiled tree, routed
+splitter mouse/keyboard events, isolated real Workspace preferences and a
+controlled external `TimeProvider`. It checks the 149/150-ms settling boundary,
+an exposed unrealized long row, moderate content fitting below the automatic
+ceiling, tooltip-only text exclusion, partial-collapse holding, interrupted
+1999/2000-ms return/re-arm, day-long overflow pauses, bulk completion/cancellation,
+queued old-Workspace work, manual percentages above 50%, compact/constraint
+recovery and rejected real preference writes. It never shows a window or creates
+a native handle. The existing browse/identity/expansion and no-horizontal-range
+checks remain required.
+
+The hosted responsive journey additionally observes bulk growth to the 50%
+ceiling, scrolling invariance and physical/keyboard manual narrowing while deep
+content remains expanded, with growth and manual-pause captures. The subsequent
+bounded-name hover/accessibility and original browsing matrices remain intact.
+These hosted checks must run on the exact integration candidate; a local
+compiled pass is not rendered acceptance. Automatic edit/refresh/display-change
+triggers belong to the following #221 slice; expansion allocations already use
+current geometry and reject obsolete sizing work.
+
 It also measures/arranges the actual compiled content and drives its real
 People splitter DragStarted/DragDelta/DragCompleted events through minimum/maximum
 drags, 27% balance recovery and a narrower wide viewport. Facts and notes must

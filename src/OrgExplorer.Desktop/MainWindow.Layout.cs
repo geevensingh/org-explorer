@@ -65,6 +65,7 @@ public partial class MainWindow
         arrangingPanes = true;
         try
         {
+            EnsureTreeSizingWorkspace();
             var wide = ExplorerPanel.ActualWidth >= WideWorkspaceWidth;
             var transition = wide != wideWorkspace;
             if (transition)
@@ -78,9 +79,17 @@ public partial class MainWindow
             ExplorerPanel.ColumnDefinitions[2].MinWidth = wide ? PersonMinimum : 0;
             PeopleDividerColumn.Width = new(wide ? DividerWidth : 0);
             var proportions = workflow.PaneProportions;
+            var peoplePercent = proportions.PeoplePercent;
+            if (wide && temporaryPeopleWidth is { } temporary)
+            {
+                var usable = ExplorerPanel.ActualWidth - DividerWidth;
+                var preferred = PreferredPeopleWidth();
+                var allocation = Math.Max(preferred, Math.Min(temporary, AutomaticPeopleCeiling()));
+                peoplePercent = 100 * allocation / usable;
+            }
             // Mixed pixel/star splitter resizing can grow content beyond the viewport instead of constraining both panes.
-            PeopleColumn.Width = wide ? new(proportions.PeoplePercent, GridUnitType.Star) : new(0);
-            ExplorerPanel.ColumnDefinitions[2].Width = new(wide ? 100 - proportions.PeoplePercent : 100, GridUnitType.Star);
+            PeopleColumn.Width = wide ? new(peoplePercent, GridUnitType.Star) : new(0);
+            ExplorerPanel.ColumnDefinitions[2].Width = new(wide ? 100 - peoplePercent : 100, GridUnitType.Star);
             PersonWorkspace.Margin = new Thickness(wide ? 12 : 0, 0, 0, 0);
             OpenPeopleButton.Visibility = wide ? Visibility.Collapsed : Visibility.Visible;
             PeopleDivider.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
@@ -93,6 +102,7 @@ public partial class MainWindow
             }
         }
         finally { arrangingPanes = false; }
+        CheckTreeSizingGeometry();
         ArrangePersonBody();
     }
 
@@ -112,20 +122,27 @@ public partial class MainWindow
 
     private void BeginPaneResize(object sender, DragStartedEventArgs e)
     {
+        CancelTreeSizing();
         draggingPane = true;
     }
 
     private void SavePaneBalance(object sender, DragCompletedEventArgs e)
     {
         draggingPane = false;
-        if (!e.Canceled) PersistPaneBalance();
+        if (!e.Canceled)
+        {
+            PersistPaneBalance();
+            PauseTreeSizing();
+        }
         ArrangeWorkspace();
+        QueueTreeFit();
     }
 
     private void ResizePaneWithKeyboard(object sender, KeyEventArgs e)
     {
         if (!wideWorkspace || e.Key is not (Key.Left or Key.Right)) return;
         e.Handled = true;
+        CancelTreeSizing();
         var column = PeopleColumn;
         var grid = ExplorerPanel;
         var maximum = grid.ActualWidth - DividerWidth - grid.ColumnDefinitions[2].MinWidth;
@@ -136,9 +153,11 @@ public partial class MainWindow
             column.Width = new(Math.Clamp(column.ActualWidth + (e.Key == Key.Right ? 10 : -10), column.MinWidth, maximum));
             grid.UpdateLayout();
             PersistPaneBalance();
+            PauseTreeSizing();
         }
         finally { arrangingPanes = false; }
         ArrangeWorkspace();
+        QueueTreeFit();
     }
 
     private void PersistPaneBalance()
