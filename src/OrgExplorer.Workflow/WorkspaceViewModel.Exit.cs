@@ -32,8 +32,12 @@ public sealed partial class WorkspaceViewModel
     }
 
     // Inner waits can finish before the exit continuation runs; cancellation must cover that gap.
-    public Task PrepareForExitAsync(CancellationToken cancellationToken) =>
-        PrepareForExitCoreAsync(cancellationToken).WaitAsync(cancellationToken);
+    public async Task PrepareForExitAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var periodicSuppression = SuppressPeriodicSynchronization();
+        await PrepareForExitCoreAsync(cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     private async Task PrepareForExitCoreAsync(CancellationToken cancellationToken)
     {
@@ -54,6 +58,7 @@ public sealed partial class WorkspaceViewModel
             {
                 await publishing.WaitAsync(cancellationToken).ConfigureAwait(false);
                 publishing = null;
+                cancellationToken.ThrowIfCancellationRequested();
             }
             var before = (Compatibility.WorkspacePath, Synchronization.WorkspaceId,
                 Synchronization.Folder, Synchronization.LocalRevision, Synchronization.PublishedRevision);

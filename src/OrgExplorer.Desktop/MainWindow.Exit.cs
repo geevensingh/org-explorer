@@ -49,6 +49,7 @@ public partial class MainWindow
     private async void ContinueExitAsync(CancellationTokenSource intent)
     {
         var token = intent.Token;
+        using var periodicSuppression = workflow.SuppressPeriodicSynchronization();
         try
         {
             // Never recursively call Close inside WPF's Closing event.
