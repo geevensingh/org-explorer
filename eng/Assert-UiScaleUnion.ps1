@@ -12,8 +12,14 @@ param(
     [ValidateSet('rich-note-original-v1', 'rich-note-continuous-v2')][string] $ExpectedTypingVersion
 )
 $ErrorActionPreference = 'Stop'
-. "$PSScriptRoot\DesktopResults.ps1"
-. "$PSScriptRoot\UiScaleResults.ps1"
+$_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+foreach ($_dep in @('DesktopResults.ps1', 'UiScaleResults.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($null -eq $_ol -or $_ol.Value[$_dep] -cne $_depPath) {
+        . $_depPath
+        $_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+    }
+}
 if (!$ExpectedTypingVersion) {
     $ExpectedTypingVersion = Get-SourceTimingPolicyVersion $ExpectedRevision -NoteTyping
 }

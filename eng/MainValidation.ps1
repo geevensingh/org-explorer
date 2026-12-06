@@ -1,8 +1,17 @@
-. "$PSScriptRoot\FilesystemHealth.ps1"
-. "$PSScriptRoot\TimingPolicy.ps1"
-. "$PSScriptRoot\CiGate.ps1"
-. "$PSScriptRoot\HigherTierGraphSuite.ps1"
-. "$PSScriptRoot\MainValidationQueue.ps1"
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
+
+foreach ($_dep in @('FilesystemHealth.ps1', 'TimingPolicy.ps1', 'CiGate.ps1', 'HigherTierGraphSuite.ps1', 'MainValidationQueue.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
+}
 
 $MainValidationWorkflowPath = '.github/workflows/main-validation.yml'
 $MainValidationDiagnosticWorkflowPath = '.github/workflows/main-validation-diagnostic.yml'
@@ -154,9 +163,8 @@ function Get-MainValidationSourcePolicies {
         $orderedPaths = @($blobMap.Keys | Sort-Object -CaseSensitive)
         if ($orderedPaths.Count -gt 0) {
             $blobShas = @($orderedPaths | ForEach-Object { $blobMap[$_] })
-            $joined = (& git @gitArgs --no-pager show @blobShas 2>$null) -join "`n"
-            if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy blobs cannot be read.' }
-            $splitTexts = @(Split-HealthHistoryJson $joined)
+            try { $splitTexts = @(Read-HealthGitBlobs $gitArgs $blobShas) }
+            catch { throw 'Authenticated source policy blobs cannot be read.' }
             if ($splitTexts.Count -ne $orderedPaths.Count) { throw 'Authenticated source policy blob cardinality disagrees.' }
             for ($i = 0; $i -lt $orderedPaths.Count; $i++) {
                 $texts[$orderedPaths[$i]] = $splitTexts[$i]

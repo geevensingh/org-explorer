@@ -232,30 +232,65 @@ if ($current.activeCommand -ne 'heartbeat-probe' -or $current.activePhase -ne 'h
 }
 Write-Progress 'SCALE END heartbeat-probe; outcome=Passed'
 '@ | Set-Content -LiteralPath $heartbeatProbe
-    $previousTiming = $env:SCALE_TIMING_FILE
+    $heartbeatRunner = Join-Path $results 'heartbeat-runner.ps1'
+    @'
+param([string]$Root, [string]$Results, [string]$Probe, [string]$Transport)
+$ErrorActionPreference = 'Stop'
+. "$Root\eng\ScaleRunner.ps1"
+$heartbeatResults = Join-Path $Results "heartbeat-$Transport"
+if ($Transport -eq 'stdout-with-inherited-timing-file') {
+    $env:SCALE_TIMING_FILE = Join-Path $Results 'scale-measurements.log'
+    'SCALE BEGIN unrelated-run' | Set-Content -LiteralPath $env:SCALE_TIMING_FILE
+}
+Invoke-ScaleSuite -Suite contract -Label "Scale heartbeat $Transport" -ResultsDirectory $heartbeatResults -Selection @{} -Verify {
+    param($run, $build)
+    if ($Transport -ne 'stdout-with-inherited-timing-file') {
+        $env:SCALE_TIMING_FILE = Join-Path $run 'scale-measurements.log'
+    }
+    Invoke-ScaleProcess heartbeat-probe pwsh @('-NoProfile', '-File', $Probe,
+        (Join-Path $run 'result.json'), $Transport)
+}
+$status = Get-Content -LiteralPath (Join-Path $heartbeatResults 'result.json') -Raw | ConvertFrom-Json
+if ($status.lastProgress -ne 'SCALE END heartbeat-probe; outcome=Passed' -or
+    $status.lastActivePhase -ne 'heartbeat-probe' -or $status.activePhase) {
+    throw "Final progress did not retain the completed $Transport phase."
+}
+'@ | Set-Content -LiteralPath $heartbeatRunner
+    $heartbeatProcs = [Collections.Generic.List[object]]::new()
     try {
         foreach ($transport in @('stdout', 'timing-file', 'stdout-with-inherited-timing-file')) {
-            $heartbeatResults = Join-Path $results "heartbeat-$transport"
-            if ($transport -eq 'stdout-with-inherited-timing-file') {
-                $env:SCALE_TIMING_FILE = Join-Path $results 'scale-measurements.log'
-                'SCALE BEGIN unrelated-run' | Set-Content -LiteralPath $env:SCALE_TIMING_FILE
+            $hbStart = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+            $hbStart.UseShellExecute = $false
+            $hbStart.CreateNoWindow = $true
+            $hbStart.RedirectStandardOutput = $true
+            $hbStart.RedirectStandardError = $true
+            $hbStart.WorkingDirectory = $root
+            foreach ($hbArg in @('-NoProfile', '-File', $heartbeatRunner, $root, $results, $heartbeatProbe, $transport)) {
+                $hbStart.ArgumentList.Add($hbArg)
             }
-            Invoke-ScaleSuite -Suite contract -Label "Scale heartbeat $transport" -ResultsDirectory $heartbeatResults -Selection @{} -Verify {
-                param($run, $build)
-                if ($transport -ne 'stdout-with-inherited-timing-file') {
-                    $env:SCALE_TIMING_FILE = Join-Path $run 'scale-measurements.log'
-                }
-                Invoke-ScaleProcess heartbeat-probe pwsh @('-NoProfile', '-File', $heartbeatProbe,
-                    (Join-Path $run 'result.json'), $transport)
+            $hbProc = [Diagnostics.Process]::Start($hbStart)
+            $heartbeatProcs.Add(@{
+                transport = $transport; process = $hbProc
+                stdout = $hbProc.StandardOutput.ReadToEndAsync(); stderr = $hbProc.StandardError.ReadToEndAsync()
+            })
+        }
+        foreach ($hb in $heartbeatProcs) {
+            if (!$hb.process.WaitForExit(60000)) {
+                $hb.process.Kill($true); $hb.process.WaitForExit()
+                throw "Heartbeat probe $($hb.transport) exceeded its bounded test deadline."
             }
-            $status = Get-Content -LiteralPath (Join-Path $heartbeatResults 'result.json') -Raw | ConvertFrom-Json
-            if ($status.lastProgress -ne 'SCALE END heartbeat-probe; outcome=Passed' -or
-                $status.lastActivePhase -ne 'heartbeat-probe' -or $status.activePhase) {
-                throw "Final progress did not retain the completed $transport phase."
+            $hbOut = $hb.stdout.GetAwaiter().GetResult()
+            $hbErr = $hb.stderr.GetAwaiter().GetResult()
+            if ($hbOut) { [Console]::Out.Write($hbOut) }
+            if ($hb.process.ExitCode -ne 0) {
+                throw "Heartbeat probe $($hb.transport) failed (exit $($hb.process.ExitCode)):`n$hbErr"
             }
         }
     } finally {
-        $env:SCALE_TIMING_FILE = $previousTiming
+        foreach ($hb in $heartbeatProcs) {
+            if (!$hb.process.HasExited) { $hb.process.Kill($true); $hb.process.WaitForExit() }
+            $hb.process.Dispose()
+        }
     }
     Write-Host 'PASS: stdout and current-run timing files retain live and final phase evidence, ignoring unrelated inherited logs.'
     $diagnostic = Join-Path $results 'diagnostic-only'
@@ -316,7 +351,7 @@ Write-Output 'captured-diagnostic-deadline'
             throw 'Performance setup did not consume the shared execution budget.'
         }
         # Leave setup room to admit the held child; its original 660-second ceiling still expires.
-        $env:SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-650).ToString('O')
+        $env:SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-657).ToString('O')
         $held = Join-Path $results 'held-command'
         Assert-Rejected {
             Invoke-ScaleSuite -Suite contract -Label 'Scale contract' -ResultsDirectory $held -Selection @{} -Verify {

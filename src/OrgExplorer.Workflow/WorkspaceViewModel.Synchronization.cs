@@ -8,6 +8,7 @@ public sealed partial class WorkspaceViewModel
     private string? scheduledWorkspace, scheduledFolder;
     private Task<bool>? synchronizationTask;
     private bool synchronizationRequested, synchronizationStopped;
+    private int periodicSynchronizationSuppressions;
     private long synchronizationSchedule, synchronizationRun;
     private string? synchronizationWorkerError;
     private long synchronizationWorkerErrorGeneration;
@@ -126,11 +127,31 @@ public sealed partial class WorkspaceViewModel
             if (folder is null) return;
             synchronizationTimer = synchronizationClock.CreateTimer(state =>
             {
-                // Periodic ticks share active work; explicit requests retain follow-up demand.
+                // Periodic ticks share active work and stay suppressed during exit preparation;
+                // explicit requests retain follow-up demand.
                 lock (synchronizationLifecycle)
-                    if (!synchronizationStopped && schedule == synchronizationSchedule && synchronizationTask is null)
+                    if (!synchronizationStopped && schedule == synchronizationSchedule &&
+                        periodicSynchronizationSuppressions == 0 && synchronizationTask is null)
                         _ = RequestSynchronization();
             }, null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
+        }
+    }
+
+    public IDisposable SuppressPeriodicSynchronization()
+    {
+        lock (synchronizationLifecycle)
+            periodicSynchronizationSuppressions++;
+        return new PeriodicSynchronizationSuppression(this);
+    }
+
+    private sealed class PeriodicSynchronizationSuppression(WorkspaceViewModel owner) : IDisposable
+    {
+        private WorkspaceViewModel? owner = owner;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref owner, null) is not { } current) return;
+            lock (current.synchronizationLifecycle)
+                current.periodicSynchronizationSuppressions--;
         }
     }
 

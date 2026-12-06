@@ -37,6 +37,7 @@ function Invoke-ControlledCore([string]$FixturePath, [string]$Mode = 'overlap', 
     $start.Environment['CORE_CONTRACT_MODE'] = $Mode
     $start.Environment['DOTNET_PROCESSOR_COUNT'] = [string]$ProcessorCount
     $start.Environment['CORE_CONTRACT_HOLDER_STARTUP_DELAY_MS'] = [string]$HolderStartupDelayMilliseconds
+    if ($script:scopeAssemblyPath) { $start.Environment['ORG_EXPLORER_CORE_CONTRACT_SCOPE_DLL'] = $script:scopeAssemblyPath }
     $start.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
     $start.Environment['GIT_CONFIG_GLOBAL'] = 'NUL'
     if ($BudgetUsed -and $Mode -cne 'timeout') {
@@ -83,6 +84,7 @@ function Invoke-ControlledCore([string]$FixturePath, [string]$Mode = 'overlap', 
     $start.Environment['CORE_CONTRACT_MODE'] = $Mode
     $start.Environment['DOTNET_PROCESSOR_COUNT'] = [string]$ProcessorCount
     $start.Environment['CORE_CONTRACT_HOLDER_STARTUP_DELAY_MS'] = [string]$ctx.holderDelayMs
+    if ($ctx.scopeAssemblyPath) { $start.Environment['ORG_EXPLORER_CORE_CONTRACT_SCOPE_DLL'] = $ctx.scopeAssemblyPath }
     $start.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
     $start.Environment['GIT_CONFIG_GLOBAL'] = 'NUL'
     if ($BudgetUsed -and $Mode -cne 'timeout') {
@@ -104,7 +106,7 @@ function Invoke-ControlledCore([string]$FixturePath, [string]$Mode = 'overlap', 
 '@
 
 function Invoke-ParallelSlots([object[]]$SlotDefinitions, [hashtable]$Context) {
-    # Bound Phase 1 concurrency to 2 slots (serial uses 1 CPU; failures/terminal use 2 CPUs -> <=3 CPUs total)
+    # Bound Phase 1 concurrency to 2 balanced slots (serial uses 1 CPU; failures/terminal use 2 CPUs -> <=3 CPUs total)
     # while Phase 2 (overlap + timeout cancellation) runs solo below so hosted 4-vCPU runners are never oversubscribed.
     $pool = [RunspaceFactory]::CreateRunspacePool(1, [Math]::Min(2, [Math]::Max(1, $SlotDefinitions.Count)))
     $pool.Open()
@@ -279,6 +281,12 @@ if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tes
     git -C $template -c core.autocrlf=false -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Controlled runner workload'
     Assert ($LASTEXITCODE -eq 0) 'Controlled source could not be committed.'
     . "$root\eng\LaneHealth.ps1"
+    $scopeAssemblyPath = Join-Path $fixtureRoot 'CoreContractProcessScope.dll'
+    $coreContractsText = Get-Content -LiteralPath (Join-Path $root 'eng\CoreContracts.ps1') -Raw
+    $scopeSourceMatch = [regex]::Match($coreContractsText, "(?s)Add-Type -TypeDefinition @'\r?\n(?<src>.*?)\r?\n'@")
+    if ($scopeSourceMatch.Success) {
+        Add-Type -TypeDefinition $scopeSourceMatch.Groups['src'].Value -OutputAssembly $scopeAssemblyPath
+    } else { $scopeAssemblyPath = $null }
 
     $f1 = Join-Path $fixtureRoot 'slot 1'
     $f2 = Join-Path $fixtureRoot 'slot 2'
@@ -286,7 +294,7 @@ if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tes
     Copy-Item -LiteralPath $template -Destination $f2 -Recurse
 
     if ($TerminalBudgetOnly) {
-        $ctx = @{ root = $root; pwshExe = $pwshExe; holderDelayMs = $HolderStartupDelayMilliseconds; names = $names; f1 = $f1; f2 = $f2 }
+        $ctx = @{ root = $root; pwshExe = $pwshExe; holderDelayMs = $HolderStartupDelayMilliseconds; names = $names; f1 = $f1; f2 = $f2; scopeAssemblyPath = $scopeAssemblyPath }
         $termSlots = @(
             @{
                 name = 'terminal-budget'
@@ -322,8 +330,8 @@ return 'ok'
     }
 
     # Phase 1: overlap independent non-timing controls across 2 balanced slots (1-CPU serial + compiled-failure +
-    # terminal-budget on slot 1 alongside failure + report-failure + terminal-reporting on slot 2).
-    $phase1Ctx = @{ root = $root; pwshExe = $pwshExe; holderDelayMs = $HolderStartupDelayMilliseconds; names = $names; f1 = $f1; f2 = $f2 }
+    # report-failure on slot 1 alongside failure + terminal-budget + terminal-reporting at 3 CPUs on slot 2 -> <=4 CPUs total).
+    $phase1Ctx = @{ root = $root; pwshExe = $pwshExe; holderDelayMs = $HolderStartupDelayMilliseconds; names = $names; f1 = $f1; f2 = $f2; scopeAssemblyPath = $scopeAssemblyPath }
     $phase1Slots = @(
         @{
             name = 'slot1'
@@ -349,27 +357,30 @@ $projection = Export-LocalCoreHealth (Join-Path $ctx.f1 '.ci-results\core') (Joi
 Assert ($projection.validation -ceq 'success' -and $projection.tests.total -eq 1 -and
     $projection.configuration.coreContracts.maxParallelism -eq 1 -and !$projection.baselineEligible) 'Serial execution lost actual TRX validation or truthful local scheduling configuration.'
 
-$compiledFailure = Invoke-ControlledCore $ctx.f1 'compiled-failure' -ProcessorCount 2
+$compiledFailure = Invoke-ControlledCore $ctx.f1 'compiled-failure' -ProcessorCount 1
 Assert ($compiledFailure.exitCode -ne 0 -and !$compiledFailure.execution.complete -and
     $compiledFailure.execution.steps.Count -eq 2 -and $compiledFailure.execution.steps[1].status -ceq 'Failed' -and
     !$compiledFailure.output.Contains('CONTROLLED-COMPANION ')) 'A failed compiled core selection launched companions or acquired success.'
 $projection = Export-LocalCoreHealth (Join-Path $ctx.f1 '.ci-results\core') (Join-Path $ctx.f1 'compiled failure projection') $compiledFailure.exitCode
 Assert ($projection.validation -ceq 'failure' -and $projection.tests.failed -eq 1) 'Real failed compiled test evidence lost its failure.'
 
-$terminal = Invoke-ControlledCore $ctx.f1 'terminal-budget' -ProcessorCount 2
-Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
-    $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
-Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and
-    @($terminal.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -eq 0) 'Terminal refusal lost earlier complete successful receipts.'
-$projection = Export-LocalCoreHealth (Join-Path $ctx.f1 '.ci-results\core') (Join-Path $ctx.f1 'terminal projection terminal-budget') $terminal.exitCode
-Assert ($projection.validation -cne 'success') 'Terminal expiry acquired successful local acceptance.'
+$blockedLog = Join-Path $ctx.f1 '.ci-results\core\2-CiGate.Tests.ps1.log'
+Remove-Item -LiteralPath $blockedLog
+New-Item -ItemType Directory -Path $blockedLog | Out-Null
+try {
+    $reportFailure = Invoke-ControlledCore $ctx.f1 'report-failure' -ProcessorCount 2
+    Assert ($reportFailure.exitCode -ne 0 -and !$reportFailure.execution.complete -and
+        $reportFailure.execution.outcome -ceq 'failure' -and $reportFailure.execution.error.Contains('WriteAllText')) 'Reporting failure hid its initiating write refusal or became successful execution.'
+    Assert (($reportFailure.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $ctx.names) -join "`n") -and
+        @($reportFailure.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -gt 0) 'Reporting failure lost ordered nonaccepting receipts.'
+} finally { Remove-Item -LiteralPath $blockedLog }
 return 'ok'
 '@
         },
         @{
             name = 'slot2'
             body = @'
-$failure = Invoke-ControlledCore $ctx.f2 'failure' -ProcessorCount 2
+$failure = Invoke-ControlledCore $ctx.f2 'failure' -ProcessorCount 3
 Assert ($failure.exitCode -ne 0 -and !$failure.execution.complete -and $failure.execution.outcome -ceq 'failure') 'A real required assertion failure became successful execution.'
 Assert (($failure.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $ctx.names) -join "`n")) 'Failure lost complete ordered receipts.'
 $failed = $failure.execution.steps[4]
@@ -378,18 +389,15 @@ Assert ($failed.status -ceq 'Failed' -and $failed.exitCode -ne 0 -and
 $projection = Export-LocalCoreHealth (Join-Path $ctx.f2 '.ci-results\core') (Join-Path $ctx.f2 'failure projection') $failure.exitCode
 Assert ($projection.validation -ceq 'failure' -and $projection.observedCommandExitCode -ne 0) 'Local validation hid a real companion failure.'
 
-$blockedLog = Join-Path $ctx.f2 '.ci-results\core\2-CiGate.Tests.ps1.log'
-Remove-Item -LiteralPath $blockedLog
-New-Item -ItemType Directory -Path $blockedLog | Out-Null
-try {
-    $reportFailure = Invoke-ControlledCore $ctx.f2 'report-failure' -ProcessorCount 2
-    Assert ($reportFailure.exitCode -ne 0 -and !$reportFailure.execution.complete -and
-        $reportFailure.execution.outcome -ceq 'failure' -and $reportFailure.execution.error.Contains('WriteAllText')) 'Reporting failure hid its initiating write refusal or became successful execution.'
-    Assert (($reportFailure.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $ctx.names) -join "`n") -and
-        @($reportFailure.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -gt 0) 'Reporting failure lost ordered nonaccepting receipts.'
-} finally { Remove-Item -LiteralPath $blockedLog }
+$terminal = Invoke-ControlledCore $ctx.f2 'terminal-budget' -ProcessorCount 3
+Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
+    $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
+Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and
+    @($terminal.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -eq 0) 'Terminal refusal lost earlier complete successful receipts.'
+$projection = Export-LocalCoreHealth (Join-Path $ctx.f2 '.ci-results\core') (Join-Path $ctx.f2 'terminal projection terminal-budget') $terminal.exitCode
+Assert ($projection.validation -cne 'success') 'Terminal expiry acquired successful local acceptance.'
 
-$terminal = Invoke-ControlledCore $ctx.f2 'terminal-reporting' -ProcessorCount 2
+$terminal = Invoke-ControlledCore $ctx.f2 'terminal-reporting' -ProcessorCount 3
 Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
     $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
 Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and

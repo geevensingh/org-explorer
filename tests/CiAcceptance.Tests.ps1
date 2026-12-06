@@ -122,7 +122,7 @@ if (!$WorkerPartition) {
 
         $revisionsPayload = $revisions | ConvertTo-Json -Compress
         $pwshExe = (Get-Process -Id $PID).Path
-        $partitions = @('p1', 'p2', 'p3', 'p4')
+        $partitions = @('p1,p2', 'p3,p4')
         $launched = [Collections.Generic.List[object]]::new()
         try {
             foreach ($p in $partitions) {
@@ -135,7 +135,7 @@ if (!$WorkerPartition) {
                     '-WorkerPartition', $p, '-SharedRoot', $root, '-RevisionsJson', $revisionsPayload)) {
                     $start.ArgumentList.Add($arg)
                 }
-                $start.Environment['GITHUB_STEP_SUMMARY'] = Join-Path $root "step-summary-$p.md"
+                $start.Environment['GITHUB_STEP_SUMMARY'] = Join-Path $root "step-summary-$($p.Replace(',', '-')).md"
                 $start.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
                 $start.Environment['GIT_CONFIG_GLOBAL'] = 'NUL'
                 $proc = [Diagnostics.Process]::Start($start)
@@ -265,7 +265,7 @@ $downloadArtifact = {
 }
 function Invoke-Selection([string]$RunHeadRevision = $revision) {
     $script:caseNumber++
-    $script:outputDirectory = Join-Path $root "selection-$WorkerPartition-$caseNumber"
+    $script:outputDirectory = Join-Path $root "selection-$($WorkerPartition.Replace(',', '-'))-$caseNumber"
     Invoke-CiGate -Dependencies $dependencies -Repository geevensingh/org-explorer -Revision $revision `
         -RunId '123' -RunAttempt ([string]$script:attempt) -RunHeadRevision $RunHeadRevision -SourceDirectory $source -OutputDirectory $outputDirectory `
         -ReadApi $readApi -DownloadArtifact $downloadArtifact
@@ -284,7 +284,9 @@ function Assert-Refused([string]$Reason, [string]$Worker) {
     return $selection
 }
 
-switch -CaseSensitive ($WorkerPartition) {
+foreach ($_partition in ($WorkerPartition -split ',')) {
+$revision = $revisions.current
+switch -CaseSensitive ($_partition) {
     'p1' {
         Reset-Selection
         $selection = Invoke-Selection
@@ -614,5 +616,6 @@ switch -CaseSensitive ($WorkerPartition) {
         $gateJobs[0].conclusion = 'failure'
         $null = Assert-Refused 'Current worker did not succeed' core
     }
-    default { throw "Unknown CiAcceptance worker partition: $WorkerPartition" }
+    default { throw "Unknown CiAcceptance worker partition: $_partition" }
+}
 }

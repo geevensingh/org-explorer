@@ -1,8 +1,17 @@
-. "$PSScriptRoot\PerformanceSuite.ps1"
-. "$PSScriptRoot\FilesystemHealth.ps1"
-. "$PSScriptRoot\RichScaleCohort.ps1"
-. "$PSScriptRoot\TimingReferences.ps1"
-. "$PSScriptRoot\MainValidation.ps1"
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
+
+foreach ($_dep in @('PerformanceSuite.ps1', 'FilesystemHealth.ps1', 'RichScaleCohort.ps1', 'TimingReferences.ps1', 'MainValidation.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
+}
 
 $NonUiCohortPhases = @('fixture', 'fixture-export', 'load', 'navigation-100', 'profile-100', 'search-current',
     'search-history', 'favorite-save', 'note-save', 'profile-save', 'validated-preview', 'validated-apply',

@@ -6,6 +6,7 @@ if (!(Get-Command New-RichCohortSampleFixture -ErrorAction SilentlyContinue)) {
 }
 
 $script:ReleaseQualTemplateCache = @{}
+$script:FixtureGitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 
 function Format-FixtureFastImportData([string]$Text) {
     $byteCount = [Text.Encoding]::UTF8.GetByteCount($Text)
@@ -13,8 +14,7 @@ function Format-FixtureFastImportData([string]$Text) {
 }
 
 function Invoke-FixtureFastImport([string]$GitDirectory, [string]$Stream) {
-    $gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
-    $start = [Diagnostics.ProcessStartInfo]::new($gitExe)
+    $start = [Diagnostics.ProcessStartInfo]::new($script:FixtureGitExe)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $true
@@ -31,10 +31,12 @@ function Invoke-FixtureFastImport([string]$GitDirectory, [string]$Stream) {
         $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
         $process.StandardInput.Close()
         $process.WaitForExit()
+        $outText = $stdout.GetAwaiter().GetResult()
         $errText = $stderr.GetAwaiter().GetResult()
         if ($process.ExitCode -ne 0) {
             throw "Fixture git fast-import failed (exit $($process.ExitCode)): $errText"
         }
+        if ($outText) { return $outText }
     } finally {
         if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
         $process.Dispose()
@@ -66,6 +68,7 @@ function Write-FixtureRecordsCommitToBareRemote {
     )
     $sb = [Text.StringBuilder]::new()
     $null = $sb.Append("commit refs/heads/$Branch`n")
+    $null = $sb.Append("mark :1`n")
     $null = $sb.Append("author CI observation <ci-observation@users.noreply.github.com> 1796119200 +0000`n")
     $null = $sb.Append("committer CI observation <ci-observation@users.noreply.github.com> 1796119200 +0000`n")
     $null = $sb.Append((Format-FixtureFastImportData $Message))
@@ -76,10 +79,9 @@ function Write-FixtureRecordsCommitToBareRemote {
         $null = $sb.Append("M 100644 inline $path`n")
         $null = $sb.Append((Format-FixtureFastImportData $json))
     }
-    $null = $sb.Append("done`n")
-    Invoke-FixtureFastImport $BareRemote $sb.ToString()
-    $tip = (& git "--git-dir=$BareRemote" rev-parse "refs/heads/$Branch").Trim()
-    if ($LASTEXITCODE -ne 0 -or $tip -cnotmatch '^[0-9a-f]{40}\z') {
+    $null = $sb.Append("get-mark :1`ndone`n")
+    $tip = (Invoke-FixtureFastImport $BareRemote $sb.ToString()).Trim()
+    if ($tip -cnotmatch '^[0-9a-f]{40}\z') {
         throw "Failed to resolve fixture commit tip on $Branch."
     }
     return $tip
@@ -194,8 +196,16 @@ function Add-ReleaseQualificationToHistory {
     $allTypes = Get-LaneHealthRecordTypes
     $existingTip = $null
     $existingRecords = @()
-    $resolvedTip = (& git "--git-dir=$HistoryRemote" rev-parse --verify refs/heads/ci-health-data 2>$null)
-    if ($LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($resolvedTip)) {
+    $looseRefPath = Join-Path $HistoryRemote 'refs\heads\ci-health-data'
+    if (Test-Path -LiteralPath $looseRefPath -PathType Leaf) {
+        $resolvedTip = [IO.File]::ReadAllText($looseRefPath).Trim()
+    } elseif (Test-Path -LiteralPath (Join-Path $HistoryRemote 'packed-refs') -PathType Leaf) {
+        $resolvedTip = (& git "--git-dir=$HistoryRemote" rev-parse --verify refs/heads/ci-health-data 2>$null)
+        if ($LASTEXITCODE -ne 0) { $resolvedTip = $null }
+    } else {
+        $resolvedTip = $null
+    }
+    if (![string]::IsNullOrWhiteSpace($resolvedTip)) {
         $existingTip = $resolvedTip.Trim()
         $existingPaths = @()
         foreach ($entry in @((Invoke-HealthGit $HistoryRemote @('ls-tree', '-r', $existingTip)) -split "`n")) {

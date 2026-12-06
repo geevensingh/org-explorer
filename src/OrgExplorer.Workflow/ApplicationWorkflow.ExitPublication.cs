@@ -12,42 +12,45 @@ public sealed partial class ApplicationWorkflow
 
     public bool VerifyExitPublication()
     {
-        ExitPublicationReceipt? expected;
-        WorkspaceSynchronization previous;
-        WorkspaceCompatibility previousCompatibility;
-        lock (synchronizationGate)
-        lock (workspaceGate)
-        {
-            previous = Synchronization;
-            previousCompatibility = Compatibility;
-            if (!localSqlite) return CanSafelyClose;
-            expected = CaptureExitPublicationReceipt();
-        }
         var ready = false;
-        if (expected is not null)
+        var changed = false;
+        lock (synchronizationGate)
         {
-            string? publicationError = null;
-            try
-            {
-                using var lease = AcquireSnapshotFolder(expected.Folder);
-                var delivered = ObserveStoragePhase("exit.publication-read",
-                    () => ReadDeliveredSnapshot(Path.Combine(expected.Folder, expected.Name)));
-                if (delivered.Data.WorkspaceId != expected.Identity || delivered.Data.Revision != expected.Head ||
-                    delivered.Hash != expected.Hash)
-                    throw new IOException("The latest complete publication no longer matches its known local receipt. Evidence is retained.");
-            }
-            catch (Exception error) when (StorageError(error)) { publicationError = error.Message; }
-            // Release the provider lease before reacquiring local locks, matching synchronization's lock order.
-            lock (synchronizationGate)
+            ExitPublicationReceipt? expected;
+            WorkspaceSynchronization previous;
+            WorkspaceCompatibility previousCompatibility;
             lock (workspaceGate)
             {
-                if (CaptureExitPublicationReceipt() == expected)
-                    ready = publicationError is null
-                        ? CanSafelyClose && !Synchronization.Diverged && localSaveFault is null
-                        : SynchronizationFailed(publicationError);
+                previous = Synchronization;
+                previousCompatibility = Compatibility;
+                if (!localSqlite) return CanSafelyClose;
+                expected = CaptureExitPublicationReceipt();
             }
+            if (expected is not null)
+            {
+                string? publicationError = null;
+                try
+                {
+                    using var lease = AcquireSnapshotFolder(expected.Folder);
+                    var delivered = ObserveStoragePhase("exit.publication-read",
+                        () => ReadDeliveredSnapshot(Path.Combine(expected.Folder, expected.Name)));
+                    if (delivered.Data.WorkspaceId != expected.Identity || delivered.Data.Revision != expected.Head ||
+                        delivered.Hash != expected.Hash)
+                        throw new IOException("The latest complete publication no longer matches its known local receipt. Evidence is retained.");
+                }
+                catch (Exception error) when (StorageError(error)) { publicationError = error.Message; }
+                // Release the provider lease before reacquiring workspaceGate while keeping synchronizationGate held.
+                lock (workspaceGate)
+                {
+                    if (CaptureExitPublicationReceipt() == expected)
+                        ready = publicationError is null
+                            ? CanSafelyClose && !Synchronization.Diverged && localSaveFault is null
+                            : SynchronizationFailed(publicationError);
+                }
+            }
+            changed = previous != Synchronization || previousCompatibility != Compatibility;
         }
-        if (previous != Synchronization || previousCompatibility != Compatibility)
+        if (changed)
             WorkspaceChanged?.Invoke(this, EventArgs.Empty);
         return ready;
     }

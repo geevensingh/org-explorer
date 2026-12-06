@@ -10,6 +10,16 @@ if ($GateName) {
     exit 0
 }
 
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
+
 function Get-CoreContractManifest([string]$ArtifactBuild) {
     foreach ($name in @('CiGate.Tests.ps1', 'CiRunner.Tests.ps1', 'FilesystemHealth.Tests.ps1',
         'LaneHealth.Tests.ps1', 'MixedHealth.Tests.ps1', 'ImplementationBaseline.Tests.ps1',
@@ -20,6 +30,9 @@ function Get-CoreContractManifest([string]$ArtifactBuild) {
         'Update.TrustLifetime.Tests.ps1', 'ApplicationIcon.Tests.ps1')) {
         $parameters = if ($name -cin @('DraftDiscard.Tests.ps1', 'CiRunner.Tests.ps1')) {
             @{ Assembly = Join-Path $ArtifactBuild 'bin\OrgExplorer.Core.Tests\release\OrgExplorer.Core.Tests.dll' }
+        } elseif ($name -ceq 'HostedCleanup.Tests.ps1') {
+            $native = Join-Path $ArtifactBuild 'bin\OrgExplorer.Core.Tests\release\runtimes\win-x64\native\e_sqlite3.dll'
+            if (Test-Path -LiteralPath $native -PathType Leaf) { @{ NativeLibraryPath = $native } } else { @{} }
         } else { @{} }
         @{ name = $name; parameters = $parameters }
     }
@@ -32,6 +45,12 @@ function Get-CoreContractConfiguration {
 }
 
 function New-CoreContractProcessScope {
+    if (!('OrgExplorer.Ci.CoreContractProcessScope' -as [type])) {
+        $precompiledScope = $env:ORG_EXPLORER_CORE_CONTRACT_SCOPE_DLL
+        if ($precompiledScope -and (Test-Path -LiteralPath $precompiledScope -PathType Leaf)) {
+            [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($precompiledScope))
+        }
+    }
     if (!('OrgExplorer.Ci.CoreContractProcessScope' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -110,13 +129,13 @@ function Invoke-CoreContracts([string]$Root, [string]$Results, [string]$Artifact
     $launchOrder = @(0..($manifest.Count - 1))
     if ($limit -gt 1) {
         $priorityNames = @(
-            'CiGate.Tests.ps1', 'CiRunner.Tests.ps1', 'NonUiCohort.Tests.ps1', 'HostedCleanup.Tests.ps1',
-            'LaneHealth.Tests.ps1', 'MixedHealth.Tests.ps1', 'FilesystemHealth.Tests.ps1',
-            'Performance.Tests.ps1', 'ImplementationBaseline.Tests.ps1', 'Release.Publication.Tests.ps1',
-            'Release.Workflow.Tests.ps1', 'UiScale.Tests.ps1', 'Release.Gates.Tests.ps1',
-            'DocumentationHandoff.Tests.ps1', 'Release.Tests.ps1', 'Release.Renewal.Tests.ps1',
+            'CiGate.Tests.ps1', 'CiRunner.Tests.ps1', 'NonUiCohort.Tests.ps1', 'Release.Workflow.Tests.ps1',
+            'Release.Publication.Tests.ps1', 'MixedHealth.Tests.ps1', 'LaneHealth.Tests.ps1',
+            'UiScale.Tests.ps1', 'HostedCleanup.Tests.ps1', 'Performance.Tests.ps1',
+            'ImplementationBaseline.Tests.ps1', 'FilesystemHealth.Tests.ps1', 'Release.Gates.Tests.ps1',
+            'Release.Tests.ps1', 'Release.Renewal.Tests.ps1', 'DocumentationHandoff.Tests.ps1',
             'TestingDocumentation.Tests.ps1', 'DraftDiscard.Tests.ps1', 'DesktopResults.Tests.ps1',
-            'Update.TrustLifetime.Tests.ps1', 'ApplicationIcon.Tests.ps1', 'Release.Payload.Tests.ps1'
+            'Update.TrustLifetime.Tests.ps1', 'Release.Payload.Tests.ps1', 'ApplicationIcon.Tests.ps1'
         )
         $orderedIndices = [Collections.Generic.List[int]]::new()
         $seen = [Collections.Generic.HashSet[int]]::new()
@@ -130,6 +149,7 @@ function Invoke-CoreContracts([string]$Root, [string]$Results, [string]$Artifact
         }
         $launchOrder = @($orderedIndices.ToArray())
     }
+    $pwshExecutable = (Get-Command pwsh -CommandType Application).Source
     $next = 0
     $expired = $false
     $schedulerFailure = $null
@@ -151,7 +171,7 @@ function Invoke-CoreContracts([string]$Root, [string]$Results, [string]$Artifact
                 $timer = [Diagnostics.Stopwatch]::StartNew()
                 $record.stdout = "$($manifestIndex + 2)-$($entry.name).log"
                 $record.stderr = "$($manifestIndex + 2)-$($entry.name)-errors.log"
-                $start = [Diagnostics.ProcessStartInfo]::new((Get-Command pwsh -CommandType Application).Source)
+                $start = [Diagnostics.ProcessStartInfo]::new($pwshExecutable)
                 $start.UseShellExecute = $false
                 $start.CreateNoWindow = $true
                 $start.RedirectStandardOutput = $true

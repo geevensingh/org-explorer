@@ -1,4 +1,22 @@
-. "$PSScriptRoot\ScaleCleanupPolicy.ps1"
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
+
+$_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'ScaleCleanupPolicy.ps1'))
+if ($script:OrgExplorerLoadedScripts['ScaleCleanupPolicy.ps1'] -cne $_depPath) { . $_depPath }
+foreach ($_cohortDep in @('NonUiCohort.ps1', 'RichScaleCohort.ps1')) {
+    $_cohortPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_cohortDep))
+    if ($script:OrgExplorerLoadedScripts[$_cohortDep] -cne $_cohortPath -and
+        (Test-Path -LiteralPath $_cohortPath -PathType Leaf)) {
+        . $_cohortPath
+    }
+}
 
 function Invoke-ScaleSuite(
     [string] $Suite, [string] $Label, [string] $ResultsDirectory, [string] $ExpectedRevision,
@@ -203,12 +221,18 @@ function Invoke-ScaleSuite(
     try {
         if ($env:SCALE_STARTED_AT) { $state.started = [DateTimeOffset]::Parse($env:SCALE_STARTED_AT) }
         if ($state.started -gt [DateTimeOffset]::UtcNow) { throw "The $Label execution start cannot be in the future." }
-        $state.revision = (& git rev-parse HEAD).Trim()
-        if ($LASTEXITCODE -ne 0 -or $state.revision -notmatch '^[0-9a-f]{40}$') { throw 'Cannot identify the tested commit.' }
-        $state.dirty = [bool](& git status --porcelain --untracked-files=no)
+        $statusLines = @(& git status --porcelain=v2 --branch --untracked-files=normal)
         if ($LASTEXITCODE -ne 0) { throw 'Cannot verify checkout state.' }
-        $state.untracked = [bool](& git ls-files --others --exclude-standard)
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot verify untracked checkout state.' }
+        $oidLine = @($statusLines | Where-Object { $_.StartsWith('# branch.oid ', [StringComparison]::Ordinal) })
+        $state.revision = if ($oidLine.Count -eq 1) { $oidLine[0].Substring('# branch.oid '.Length).Trim() } else { '' }
+        if ($state.revision -notmatch '^[0-9a-f]{40}$') { throw 'Cannot identify the tested commit.' }
+        $state.dirty = $false
+        $state.untracked = $false
+        foreach ($line in $statusLines) {
+            if ([string]::IsNullOrEmpty($line) -or $line.StartsWith('# ', [StringComparison]::Ordinal)) { continue }
+            if ($line.StartsWith('? ', [StringComparison]::Ordinal)) { $state.untracked = $true }
+            else { $state.dirty = $true }
+        }
         if ($Suite -cin @('non-ui-performance', 'ui-scale')) {
             $state.sourcePolicy = Get-SourceTimingPolicyVersion $state.revision
         }
@@ -245,10 +269,12 @@ function Invoke-ScaleSuite(
             Write-Host "DIAGNOSTIC ONLY: observation window $ObservationSeconds s; this invocation cannot pass or supply a baseline."
         }
         & $Verify $run $build
-        $currentRevision = (& git rev-parse HEAD).Trim()
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot recheck the tested commit.' }
-        $changed = [bool](& git status --porcelain --untracked-files=all)
+        $afterStatusLines = @(& git status --porcelain=v2 --branch --untracked-files=all)
         if ($LASTEXITCODE -ne 0) { throw 'Cannot recheck candidate checkout state.' }
+        $afterOidLine = @($afterStatusLines | Where-Object { $_.StartsWith('# branch.oid ', [StringComparison]::Ordinal) })
+        $currentRevision = if ($afterOidLine.Count -eq 1) { $afterOidLine[0].Substring('# branch.oid '.Length).Trim() } else { '' }
+        if ($currentRevision -notmatch '^[0-9a-f]{40}$') { throw 'Cannot recheck the tested commit.' }
+        $changed = @($afterStatusLines | Where-Object { ![string]::IsNullOrEmpty($_) -and !$_.StartsWith('# ', [StringComparison]::Ordinal) }).Count -gt 0
         if ($currentRevision -ne $state.revision -or ($ExpectedRevision -and $changed)) {
             throw "The candidate checkout changed during $Label verification."
         }
@@ -320,7 +346,9 @@ function Invoke-ScaleSuite(
                 $proof.nonce = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
                 $proof.cleanup = @{} + $state.cleanup
                 if ($Suite -ceq 'non-ui-performance') {
-                    . "$PSScriptRoot\NonUiCohort.ps1"
+                    if (!(Get-Command Read-NonUiCohortMeasurementLog -ErrorAction SilentlyContinue)) {
+                        throw 'NonUiCohort.ps1 must be present alongside ScaleRunner.ps1 for authenticated non-ui-performance cleanup.'
+                    }
                     Assert-PerformanceResults $run
                     $proof.measurements = Read-NonUiCohortMeasurementLog @(Get-Content -LiteralPath (Join-Path $run 'scale-measurements.log'))
                     if ($proof.measurements.phasesMs.Count -ne $NonUiCohortPhases.Count -or
@@ -331,7 +359,9 @@ function Invoke-ScaleSuite(
                     $proof.tests = Read-FilesystemTests $run
                     $proof.tests.requiredNames = @($PerformanceTests)
                 } else {
-                    . "$PSScriptRoot\RichScaleCohort.ps1"
+                    if (!(Get-Command Read-RichCohortPhases -ErrorAction SilentlyContinue)) {
+                        throw 'RichScaleCohort.ps1 must be present alongside ScaleRunner.ps1 for authenticated ui-scale cleanup.'
+                    }
                     $proof.phasesMs = Read-RichCohortPhases @(Get-Content -LiteralPath (Join-Path $run 'ui-scale.log'))
                     $proof.evidence = @{}
                     $worker = $Selection.worker
