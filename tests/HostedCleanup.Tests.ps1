@@ -89,6 +89,20 @@ try {
         & $startProcess -FilePath $FilePath -ArgumentList $ArgumentList -PassThru:$PassThru `
             -NoNewWindow:$NoNewWindow -RedirectStandardOutput $RedirectStandardOutput -RedirectStandardError $RedirectStandardError
     }
+    $scopeProbe = Join-Path $fixture 'scale-runner-scope.ps1'
+    @'
+param([string]$Source)
+$ErrorActionPreference = 'Stop'
+. "$Source\eng\ScaleRunner.ps1"
+. "$Source\eng\ScaleRunner.ps1"
+foreach ($cmd in @('Read-NonUiCohortMeasurementLog', 'Assert-PerformanceResults', 'Read-FilesystemTests',
+    'Read-RichCohortPhases', 'Read-UiScaleEvidence', 'Assert-UiScaleRichEvidence')) {
+    if (!(Get-Command $cmd -ErrorAction SilentlyContinue)) {
+        throw "ScaleRunner.ps1 did not export $cmd at script scope for repeated cleanup calls."
+    }
+}
+'@ | Set-Content -LiteralPath $scopeProbe
+    & $scopeProbe $source
     . "$source\eng\PerformanceSuite.ps1"
     . "$source\eng\TimingPolicy.ps1"
     . "$source\eng\ScaleRunner.ps1"

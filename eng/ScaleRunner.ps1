@@ -10,6 +10,13 @@ $script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
 $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'ScaleCleanupPolicy.ps1'))
 if ($script:OrgExplorerLoadedScripts['ScaleCleanupPolicy.ps1'] -cne $_depPath) { . $_depPath }
+foreach ($_cohortDep in @('NonUiCohort.ps1', 'RichScaleCohort.ps1')) {
+    $_cohortPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_cohortDep))
+    if ($script:OrgExplorerLoadedScripts[$_cohortDep] -cne $_cohortPath -and
+        (Test-Path -LiteralPath $_cohortPath -PathType Leaf)) {
+        . $_cohortPath
+    }
+}
 
 function Invoke-ScaleSuite(
     [string] $Suite, [string] $Label, [string] $ResultsDirectory, [string] $ExpectedRevision,
@@ -339,7 +346,9 @@ function Invoke-ScaleSuite(
                 $proof.nonce = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
                 $proof.cleanup = @{} + $state.cleanup
                 if ($Suite -ceq 'non-ui-performance') {
-                    . "$PSScriptRoot\NonUiCohort.ps1"
+                    if (!(Get-Command Read-NonUiCohortMeasurementLog -ErrorAction SilentlyContinue)) {
+                        throw 'NonUiCohort.ps1 must be present alongside ScaleRunner.ps1 for authenticated non-ui-performance cleanup.'
+                    }
                     Assert-PerformanceResults $run
                     $proof.measurements = Read-NonUiCohortMeasurementLog @(Get-Content -LiteralPath (Join-Path $run 'scale-measurements.log'))
                     if ($proof.measurements.phasesMs.Count -ne $NonUiCohortPhases.Count -or
@@ -350,7 +359,9 @@ function Invoke-ScaleSuite(
                     $proof.tests = Read-FilesystemTests $run
                     $proof.tests.requiredNames = @($PerformanceTests)
                 } else {
-                    . "$PSScriptRoot\RichScaleCohort.ps1"
+                    if (!(Get-Command Read-RichCohortPhases -ErrorAction SilentlyContinue)) {
+                        throw 'RichScaleCohort.ps1 must be present alongside ScaleRunner.ps1 for authenticated ui-scale cleanup.'
+                    }
                     $proof.phasesMs = Read-RichCohortPhases @(Get-Content -LiteralPath (Join-Path $run 'ui-scale.log'))
                     $proof.evidence = @{}
                     $worker = $Selection.worker

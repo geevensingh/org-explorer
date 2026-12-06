@@ -388,6 +388,26 @@ rm -- "`$PWD/hooks/pre-receive"
         $pubHistory.paths.Count -eq 4 -and $pubHistory.paths.Contains('test-entries/3.json') -and
         $pubHistory.paths.Contains('test-entries/4.json')) `
         'Push-conflict retry re-validated historical records beyond the single Open-HealthHistory reload.'
+
+    # Regression: Read-HealthHistoryJson streams git cat-file --batch chunks directly into JSON parsing
+    # without retaining every raw JSON blob in memory simultaneously.
+    $batchEntries = @(5..74 | ForEach-Object { @{ recordType = 'test-entry'; id = "$($_)"; authority = 'trusted-main-push' } })
+    $null = Publish-HealthRecords $pubHistory $batchEntries
+    $allPaths = @(1..74 | ForEach-Object { "test-entries/$_.json" })
+    $streamed = @{ count = 0 }
+    $streamedReturn = @(Read-HealthGitBlobs @("--git-dir=$($pubHistory.directory)") @($allPaths | ForEach-Object { "$($pubHistory.tip):$_" }) {
+        param([string]$blobText)
+        if ([string]::IsNullOrEmpty($blobText)) { throw 'Streamed blob text was empty.' }
+        $streamed.count++
+    })
+    Assert ($streamed.count -eq 74 -and $streamedReturn.Count -eq 0) `
+        "Read-HealthGitBlobs -OnBlob did not stream blobs without accumulating raw text (count=$($streamed.count), returned=$($streamedReturn.Count))."
+    $rawPair = @(Read-HealthGitBlobs @("--git-dir=$($pubHistory.directory)") @("$($pubHistory.tip):test-entries/1.json", "$($pubHistory.tip):test-entries/74.json"))
+    Assert ($rawPair.Count -eq 2 -and $rawPair[0].Contains('"id": "1"') -and $rawPair[1].Contains('"id": "74"')) `
+        'Read-HealthGitBlobs without -OnBlob did not return raw blob texts.'
+    $parsedBatch = @(Read-HealthHistoryJson $pubHistory.directory $pubHistory.tip $allPaths)
+    Assert ($parsedBatch.Count -eq 74 -and $parsedBatch[0].id -ceq '1' -and $parsedBatch[73].id -ceq '74') `
+        'Streamed Read-HealthHistoryJson did not preserve all 74 records in exact order.'
     # Synthetic $History without a paths HashSet still detects duplicates via path-only lookup without re-validating.
     $syntheticHistory = @{
         directory = $pubHistory.directory; tip = $pubHistory.tip; records = @($pubHistory.records)

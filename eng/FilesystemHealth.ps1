@@ -455,7 +455,7 @@ public static class HealthHistoryJson {
     return @([HealthHistoryJson]::Split($Text))
 }
 
-function Read-HealthGitBlobs([string[]]$GitArgs, [string[]]$ObjectSpecs) {
+function Read-HealthGitBlobs([string[]]$GitArgs, [string[]]$ObjectSpecs, [scriptblock]$OnBlob = $null) {
     if (!$ObjectSpecs.Count) { return @() }
     $psi = [Diagnostics.ProcessStartInfo]::new($HealthGitExe)
     $psi.UseShellExecute = $false
@@ -472,7 +472,8 @@ function Read-HealthGitBlobs([string[]]$GitArgs, [string[]]$ObjectSpecs) {
         $utf8 = [Text.UTF8Encoding]::new($false)
         $inStream = $process.StandardInput.BaseStream
         $outStream = [IO.BufferedStream]::new($process.StandardOutput.BaseStream, 65536)
-        $texts = [Collections.Generic.List[string]]::new($ObjectSpecs.Count)
+        $texts = $null
+        if ($null -eq $OnBlob) { $texts = [Collections.Generic.List[string]]::new($ObjectSpecs.Count) }
         $headerBytes = [Collections.Generic.List[byte]]::new(128)
         for ($offset = 0; $offset -lt $ObjectSpecs.Count; $offset += 16) {
             $last = [Math]::Min($offset + 15, $ObjectSpecs.Count - 1)
@@ -503,13 +504,21 @@ function Read-HealthGitBlobs([string[]]$GitArgs, [string[]]$ObjectSpecs) {
                 $lf = $outStream.ReadByte()
                 if ($lf -eq 13) { $lf = $outStream.ReadByte() }
                 if ($lf -ne 10) { throw "Malformed git cat-file delimiter after $($chunk[$i])." }
-                $texts.Add($utf8.GetString($buf))
+                $text = $utf8.GetString($buf)
+                $buf = $null
+                if ($null -ne $OnBlob) {
+                    & $OnBlob $text
+                } else {
+                    $texts.Add($text)
+                }
+                $text = $null
             }
         }
         $process.StandardInput.Close()
         $process.WaitForExit()
         $errText = $errTask.GetAwaiter().GetResult()
         if ($process.ExitCode -ne 0) { throw "Filesystem history Git operation failed (cat-file): $errText" }
+        if ($null -ne $OnBlob) { return }
         return @($texts.ToArray())
     } finally {
         if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
@@ -520,12 +529,12 @@ function Read-HealthGitBlobs([string[]]$GitArgs, [string[]]$ObjectSpecs) {
 function Read-HealthHistoryJson([string]$Directory, [string]$Tip, [string[]]$Paths) {
     if (!$Paths.Count) { return @() }
     $objects = @($Paths | ForEach-Object { "${Tip}:$_" })
-    $blobs = @(Read-HealthGitBlobs @("--git-dir=$Directory") $objects)
-    if ($blobs.Count -ne $Paths.Count) { throw 'History blob/JSON cardinality disagrees.' }
-    $records = [Collections.Generic.List[object]]::new($blobs.Count)
-    foreach ($value in $blobs) {
-        $records.Add(($value | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30))
+    $records = [Collections.Generic.List[object]]::new($Paths.Count)
+    Read-HealthGitBlobs @("--git-dir=$Directory") $objects {
+        param([string]$value)
+        $records.Add((ConvertFrom-Json -InputObject $value -AsHashtable -DateKind String -Depth 30))
     }
+    if ($records.Count -ne $Paths.Count) { throw 'History blob/JSON cardinality disagrees.' }
     return @($records.ToArray())
 }
 
