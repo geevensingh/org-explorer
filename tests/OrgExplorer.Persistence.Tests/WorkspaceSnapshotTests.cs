@@ -659,6 +659,83 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Concurrent_exit_publication_verification_and_synchronization_serialize_without_lease_sharing_violation(bool verifyFirst)
+    {
+        using var entered = new ManualResetEventSlim();
+        using var concurrentEntered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var hold = 0;
+        var observer = new ExitPublicationObserver
+        {
+            BeforePublicationRead = () =>
+            {
+                if (!verifyFirst || Interlocked.Exchange(ref hold, 0) != 1) return;
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Exit publication read was not released.");
+            },
+            BeforeValidationWrite = () =>
+            {
+                if (verifyFirst || Interlocked.Exchange(ref hold, 0) != 1) return;
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Snapshot validation was not released.");
+            }
+        };
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
+        var boundary = (SnapshotSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked(fileObserver: observer);
+        using var first = new WorkspaceViewModel(proxy, synchronizationTimeProvider: new SnapshotClock());
+        Assert.True(first.OpenWorkspace(Local("first")), first.Status);
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+        Assert.True(first.ConfigureSynchronizationFolder(Local("outgoing")), first.Synchronization.Error);
+        Assert.True(first.SyncNow(), first.Synchronization.Error);
+        var published = first.Synchronization.LocalRevision;
+        if (verifyFirst) boundary.BeforeSync = () => concurrentEntered.Set();
+        else boundary.BeforeExitVerification = () => concurrentEntered.Set();
+        Volatile.Write(ref hold, 1);
+
+        Task<bool>? verifying = null;
+        Task<bool>? syncing = null;
+        bool verified, synchronized;
+        try
+        {
+            if (verifyFirst)
+            {
+                verifying = Task.Run(first.VerifyExitPublication);
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                syncing = first.SynchronizeAsync();
+                Assert.True(concurrentEntered.Wait(TimeSpan.FromSeconds(5)));
+                await Task.WhenAny(syncing, Task.Delay(150));
+                Assert.False(syncing.IsCompleted);
+            }
+            else
+            {
+                syncing = first.SynchronizeAsync();
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                verifying = Task.Run(first.VerifyExitPublication);
+                Assert.True(concurrentEntered.Wait(TimeSpan.FromSeconds(5)));
+                await Task.WhenAny(verifying, Task.Delay(150));
+                Assert.False(verifying.IsCompleted);
+            }
+            Assert.Null(first.Synchronization.Error);
+        }
+        finally
+        {
+            release.Set();
+            synchronized = syncing is not null && await syncing.WaitAsync(TimeSpan.FromSeconds(10));
+            verified = verifying is not null && await verifying.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.True(verified, first.Synchronization.Error ?? first.Status);
+        Assert.True(synchronized, first.Synchronization.Error ?? first.Status);
+        Assert.Null(first.Synchronization.Error);
+        Assert.Equal(published, first.Synchronization.LocalRevision);
+        Assert.Equal(published, first.Synchronization.PublishedRevision);
+        Assert.True(first.ExitStatus.CanClose);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Known_blocked_publication_does_not_repeatedly_probe_local_exit_state(bool configured)
@@ -1053,6 +1130,123 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         await first.PrepareForExitAsync(timeout.Token);
         Assert.True(first.ExitStatus.CanClose);
         Assert.Equal(revision, first.Synchronization.LocalRevision);
+    }
+
+    [Fact]
+    public async Task Periodic_synchronization_tick_during_exit_preparation_does_not_start_sync_or_block_normal_exit()
+    {
+        var clock = new SnapshotClock();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var observer = new ExitPublicationObserver
+        {
+            BeforePublicationRead = () =>
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Exit publication read was not released.");
+            }
+        };
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
+        var boundary = (SnapshotSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked(fileObserver: observer);
+        var syncCalls = 0;
+        boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
+        using var first = new WorkspaceViewModel(proxy, synchronizationTimeProvider: clock);
+        Assert.True(first.OpenWorkspace(Local("first")), first.Status);
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+        Assert.True(first.ConfigureSynchronizationFolder(Local("outgoing")), first.Synchronization.Error);
+        Assert.True(first.SyncNow(), first.Synchronization.Error);
+        var published = first.Synchronization.LocalRevision;
+        Assert.Equal(1, Volatile.Read(ref syncCalls));
+        observer.ValidationWrites = 0;
+        clock.Advance(TimeSpan.FromSeconds(20));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var closing = first.PrepareForExitAsync(timeout.Token);
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            clock.Advance(TimeSpan.FromSeconds(40));
+            Assert.False(first.IsSynchronizing);
+            Assert.Equal(1, Volatile.Read(ref syncCalls));
+            Assert.Null(first.Synchronization.Error);
+            Assert.False(closing.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+            await closing.WaitAsync(TimeSpan.FromSeconds(10));
+            await AwaitSnapshot(() => !first.IsSynchronizing);
+        }
+
+        Assert.True(first.ExitStatus.CanClose);
+        Assert.False(first.IsSynchronizing);
+        Assert.Null(first.Synchronization.Error);
+        Assert.Equal(1, Volatile.Read(ref syncCalls));
+        Assert.Equal(0, observer.ValidationWrites);
+        Assert.True(observer.PublicationReads > 0);
+        Assert.Equal(published, first.Synchronization.PublishedRevision);
+    }
+
+    [Fact]
+    public async Task Canceling_normal_exit_restores_periodic_synchronization_without_resetting_its_cadence()
+    {
+        var clock = new SnapshotClock();
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
+        var boundary = (SnapshotSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked();
+        var syncCalls = 0;
+        boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
+        using var first = new WorkspaceViewModel(proxy, synchronizationTimeProvider: clock);
+        Assert.True(first.OpenWorkspace(Local("first")), first.Status);
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+        Assert.True(first.ConfigureSynchronizationFolder(Local("outgoing")), first.Synchronization.Error);
+        Assert.True(first.SyncNow(), first.Synchronization.Error);
+        Assert.Equal(1, Volatile.Read(ref syncCalls));
+        var person = first.GetRelationships("report@example.com")!.Person;
+        first.RetainPersonTextDraft(person, PersonTextField.PreferredName, "Unsubmitted draft holding exit");
+        clock.Advance(TimeSpan.FromSeconds(20));
+
+        using (var cancel = new CancellationTokenSource())
+        {
+            var closing = first.PrepareForExitAsync(cancel.Token);
+            try
+            {
+                clock.Advance(TimeSpan.FromSeconds(40));
+                Assert.False(first.IsSynchronizing);
+                Assert.Equal(1, Volatile.Read(ref syncCalls));
+                Assert.False(closing.IsCompleted);
+                clock.Advance(TimeSpan.FromSeconds(15));
+            }
+            finally
+            {
+                cancel.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(TimeSpan.FromSeconds(5)));
+                await AwaitSnapshot(() => !first.IsSynchronizing);
+            }
+        }
+
+        first.DiscardPersonTextDraft(person, PersonTextField.PreferredName);
+        Assert.True(first.EditPreferredName("report@example.com", "Published on restored cadence"), first.Status);
+        var latest = first.Synchronization.LocalRevision;
+        Assert.True(first.Synchronization.HasUnpublishedChanges);
+
+        clock.Advance(TimeSpan.FromSeconds(44));
+        Assert.False(first.IsSynchronizing);
+        Assert.Equal(1, Volatile.Read(ref syncCalls));
+        Assert.True(first.Synchronization.HasUnpublishedChanges);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await AwaitSnapshot(() => !first.IsSynchronizing && !first.Synchronization.HasUnpublishedChanges);
+        Assert.Equal(2, Volatile.Read(ref syncCalls));
+        Assert.Equal(latest, first.Synchronization.PublishedRevision);
+        Assert.Null(first.Synchronization.Error);
+        Deliver("outgoing", "incoming");
+        using var receiver = Create("receiver");
+        Assert.True(receiver.ConfigureSynchronizationFolder(Local("incoming"), true), receiver.Synchronization.Error);
+        Assert.True(receiver.SyncNow(), receiver.Synchronization.Error);
+        Assert.Equal(latest, receiver.Synchronization.LocalRevision);
+        Assert.Equal("Published on restored cadence", receiver.GetRelationships("report@example.com")!.Person.PreferredName);
     }
 
     [Fact]
@@ -3414,12 +3608,15 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     private sealed class ExitPublicationObserver : IWorkspaceFileObserver
     {
         public int ValidationWrites, PublicationReads;
-        public Action? BeforePublicationRead;
+        public Action? BeforePublicationRead, BeforeValidationWrite;
         public void Observe(WorkspaceFileEffect effect) { }
         public void ObservePhase(WorkspaceStoragePhase phase)
         {
             if (phase.Name == "snapshot.validate-write" && phase.Kind == WorkspaceStoragePhaseKind.Begin)
+            {
                 Interlocked.Increment(ref ValidationWrites);
+                BeforeValidationWrite?.Invoke();
+            }
             if (phase.Name == "exit.publication-read" && phase.Kind == WorkspaceStoragePhaseKind.Begin)
             {
                 Interlocked.Increment(ref PublicationReads);
