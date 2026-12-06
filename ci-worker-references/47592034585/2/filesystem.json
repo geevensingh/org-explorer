@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "recordType": "ci-worker-reference",
+  "contractVersion": "ci-two-tier-v2",
+  "repository": "geevensingh/org-explorer",
+  "worker": "filesystem",
+  "revision": "6e02b2edb7e3e1c46cd7019f621945978cd3557c",
+  "runId": "47592034585",
+  "runAttempt": "2",
+  "controllerRevision": "6e02b2edb7e3e1c46cd7019f621945978cd3557c",
+  "writerRevision": "206c8cc9f4d1bc97c256456cfc2beccb205c8a9e",
+  "producerAttempt": "1",
+  "workflowPath": ".github/workflows/ci.yml",
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevens-adaptive-tree-width",
+  "sourceRepository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "measurements": null,
+  "observedAt": "2026-12-06T01:38:46.3057974+00:00",
+  "effectiveJobId": 145904988868,
+  "jobOutcome": "success",
+  "selectionArtifactId": "15963499682",
+  "originalObservation": {
+    "runAttempt": "1",
+    "measuredAt": "2026-12-06T01:17:09.8748392+00:00",
+    "artifactId": "15963291891",
+    "validation": "success",
+    "hosted": {
+      "scope": "API job wall time including setup and post/upload, not product latency",
+      "clockValid": true,
+      "steps": [
+        {
+          "seconds": 1.0,
+          "clockValid": true,
+          "name": "Set up job",
+          "finishedAt": "2026-12-06T01:14:32Z",
+          "outcome": "success",
+          "startedAt": "2026-12-06T01:14:31Z"
+        },
+        {
+          "seconds": 1.0,
+          "clockValid": true,
+          "name": "Start execution budget before setup",
+          "finishedAt": "2026-12-06T01:14:33Z",
+          "outcome": "success",
+          "startedAt": "2026-12-06T01:14:32Z"
+        },
+        {
+          "seconds": 5.0,
+          "clockValid": true,
+          "name": "Run actions/checkout@v4",
+          "finishedAt": "2026-12-06T01:14:38Z",
+          "outcome": "success",
+          "startedAt": "2026-12-06T01:14:33Z"
+        },
+        {
+          "seconds": 10.0,
+          "clockValid": true,
+          "name": "Run actions/setup-dotnet@v4",
+          "finishedAt": "2026-12-06T01:14:48Z",
+          "outcome": "success",
+          "startedAt": "2026-12-06T01:14:38Z"
+        },
+        {
+          "seconds": 141.0,
+          "clockValid": true,
+          "name": "Run .\\eng\\Run-CiLane.ps1 filesystem",
+          "finishedAt": "2026-12-06T01:17:09Z",
+          "outcome": "success",
+          "startedAt": "2026-12-06T01:14:48Z"
+        },
+        {
+          "seconds": 2.0,
+          "clockValid": true,
+          "name": "Run actions/upload-artifact@v4",
+          "finishedAt": "2026-12-06T01:17:11Z",
+          "outcome": "success",
+          "startedAt": "2026-12-06T01:17:09Z"
+        },
+        {
+          "seconds": 0.0,
+          "clockValid": true,
+          "name": "Publish successful execution receipt",
+          "finishedAt": "2026-12-06T01:17:11Z",
+          "outcome": "success",
+          "startedAt": "2026-12-06T01:17:11Z"
+        },
+        {
+          "seconds": 1.0,
+          "clockValid": true,
+          "name": "Post Run actions/setup-dotnet@v4",
+          "finishedAt": "2026-12-06T01:17:12Z",
+          "outcome": "success",
+          "startedAt": "2026-12-06T01:17:11Z"
+        },
+        {
+          "seconds": 2.0,
+          "clockValid": true,
+          "name": "Post Run actions/checkout@v4",
+          "finishedAt": "2026-12-06T01:17:14Z",
+          "outcome": "success",
+          "startedAt": "2026-12-06T01:17:12Z"
+        },
+        {
+          "seconds": 0.0,
+          "clockValid": true,
+          "name": "Complete job",
+          "finishedAt": "2026-12-06T01:17:14Z",
+          "outcome": "success",
+          "startedAt": "2026-12-06T01:17:14Z"
+        }
+      ],
+      "seconds": 165.0,
+      "finishedAt": "2026-12-06T01:17:15Z",
+      "startedAt": "2026-12-06T01:14:30Z"
+    },
+    "jobId": 145900407449,
+    "artifactName": "filesystem-attempt-1",
+    "revision": "6e02b2edb7e3e1c46cd7019f621945978cd3557c",
+    "state": "retained",
+    "runId": "47592034585",
+    "executionSeconds": 156.5968304,
+    "path": "observations/47592034585/1/filesystem.json"
+  },
+  "diagnostics": [
+    "Reused execution: not a new timing sample or a fresh complete same-attempt cohort."
+  ],
+  "tier": "lower-tier-ci",
+  "selection": "Category!=Performance"
+}
