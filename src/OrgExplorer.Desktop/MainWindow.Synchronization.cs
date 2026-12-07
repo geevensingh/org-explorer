@@ -52,7 +52,7 @@ public partial class MainWindow
 
         // Priority 2: Actively syncing (immediate for Configure/Join, Publishing, Adopting, manual Sync now;
         // ~1-second grace period on automatic periodic idle Checking).
-        if (synchronizationConfigurationPending)
+        if (synchronizationConfigurationPending || workflow.IsConfiguringSynchronization)
         {
             ResetAutomaticCheckingGrace();
             const string configuring = "Configuring synchronization folder...";

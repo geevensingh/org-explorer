@@ -326,8 +326,7 @@ public partial class MainWindow : Window
         {
             var path = ImportPath.Text;
             var result = await RunWorkflowCoreAsync(() => workflow.PreviewImportFile(path), "Validating Import preview…",
-                isImport: true, ordinarySave: false, browseSafeRecovery: false,
-                showsSaveSpinner: true, validatingWorkspace: false, validatingImportPreview: true,
+                WorkflowSpinnerKind.ValidatingImportPreview, isImport: true,
                 beforeCompletionRefresh: previewResult =>
                 {
                     if (previewResult.IsFileReadError && workflow.OperationError is { } readError)

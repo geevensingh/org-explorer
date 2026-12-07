@@ -31,20 +31,22 @@ public partial class MainWindow
             workflow.Compatibility.State != Workflow.WorkspaceCompatibilityState.NotOpened;
 
         // Priority 1: Warning / error icon (with concise hover ToolTip).
+        var reconciling = activeWorkflowSpinner == WorkflowSpinnerKind.ReconcilingLocalSaves;
+        var validatingWorkspace = activeWorkflowSpinner == WorkflowSpinnerKind.ValidatingWorkspace;
         string? warningCause = null;
         if (phase == Workflow.LocalSavePhase.Stalled)
             warningCause = "Local save stalled after 3 seconds. Edits are paused.";
-        else if (!recoveryWorkPending && localSave.IsReadOnly)
+        else if (!reconciling && localSave.IsReadOnly)
             warningCause = "Validated local Workspace is read-only. Browsing remains available; reconcile local storage before editing.";
-        else if (!recoveryWorkPending && phase == Workflow.LocalSavePhase.Failed)
+        else if (!reconciling && phase == Workflow.LocalSavePhase.Failed)
             warningCause = "Local save failed. Edits are paused until reconciled.";
-        else if (!recoveryWorkPending && phase == Workflow.LocalSavePhase.Indeterminate)
+        else if (!reconciling && phase == Workflow.LocalSavePhase.Indeterminate)
             warningCause = "Local save outcome is unknown. Edits are paused until reconciled.";
-        else if (!validationWorkPending && unavailableOpenWorkspace)
+        else if (!validatingWorkspace && unavailableOpenWorkspace)
             warningCause = workflow.Compatibility.State == Workflow.WorkspaceCompatibilityState.Unsupported
                 ? "Workspace format is unsupported."
                 : "Workspace is unavailable.";
-        else if (!recoveryWorkPending && (HasRetainedLocalFailure || HasRecoveredRetainedDrafts))
+        else if (!reconciling && (HasRetainedLocalFailure || HasRecoveredRetainedDrafts))
             warningCause = phase == Workflow.LocalSavePhase.Recovered
                 ? "Local saving recovered; retained drafts remain unsaved until committed."
                 : "Unsaved local changes failed to save.";
@@ -57,18 +59,17 @@ public partial class MainWindow
         }
 
         // Priority 2: Subtle animated spinner (with concise activity hover ToolTip).
-        if (saveSpinnerWorkPending || phase == Workflow.LocalSavePhase.Pending ||
+        if (activeWorkflowSpinner != WorkflowSpinnerKind.None || phase == Workflow.LocalSavePhase.Pending ||
             localSave.OutstandingRequests > 0 || workflow.HasPendingLocalNoteDrafts)
         {
-            var activity = recoveryWorkPending
-                ? "Reconciling local saves"
-                : validationWorkPending
-                    ? "Validating local Workspace"
-                    : importPreviewPending
-                        ? "Validating Import preview"
-                        : localImportPending
-                            ? "Applying reviewed Import"
-                            : "Saving locally";
+            var activity = activeWorkflowSpinner switch
+            {
+                WorkflowSpinnerKind.ReconcilingLocalSaves => "Reconciling local saves",
+                WorkflowSpinnerKind.ValidatingWorkspace => "Validating local Workspace",
+                WorkflowSpinnerKind.ValidatingImportPreview => "Validating Import preview",
+                WorkflowSpinnerKind.ApplyingImport => "Applying reviewed Import",
+                _ => "Saving locally"
+            };
             WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Saving,
                 $"Workspace save status: {activity}", $"{activity}...");
             return;

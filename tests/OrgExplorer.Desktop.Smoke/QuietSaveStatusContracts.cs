@@ -86,6 +86,102 @@ internal static partial class Program
         finally { Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettings); }
     }
 
+    private readonly record struct ToolbarBounds(Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings);
+
+    private static void LayoutWindowContent(FrameworkElement content, double width, double height)
+    {
+        content.Measure(new Size(width, height));
+        content.Arrange(new Rect(0, 0, width, height));
+        content.UpdateLayout();
+    }
+
+    private static Rect BoundsInContent(FrameworkElement content, FrameworkElement element) =>
+        element.TransformToAncestor(content).TransformBounds(new Rect(new Size(element.ActualWidth, element.ActualHeight)));
+
+    private static T RequiredControl<T>(Window window, string name) where T : FrameworkElement =>
+        (T?)window.FindName(name) ?? throw new InvalidOperationException("Missing control: " + name);
+
+    private static ToolbarBounds MeasureToolbarGeometry(Window window, double width, double height)
+    {
+        var content = (FrameworkElement)window.Content;
+        LayoutWindowContent(content, width, height);
+        var openPeople = RequiredControl<Button>(window, "OpenPeopleButton");
+        return new(openPeople.Visibility == Visibility.Visible ? BoundsInContent(content, openPeople) : null,
+            BoundsInContent(content, RequiredControl<FrameworkElement>(window, "SearchQuery")),
+            BoundsInContent(content, RequiredControl<FrameworkElement>(window, "WorkspaceSaveStatus")),
+            BoundsInContent(content, RequiredControl<FrameworkElement>(window, "WorkspaceSyncStatus")),
+            BoundsInContent(content, RequiredControl<FrameworkElement>(window, "OpenSettingsButton")));
+    }
+
+    private static void AssertSameToolbarGeometry(Window window, ToolbarBounds baseline, ToolbarBounds current, string context)
+    {
+        static bool Close(Rect a, Rect b) =>
+            Math.Abs(a.X - b.X) < 0.5 && Math.Abs(a.Y - b.Y) < 0.5 &&
+            Math.Abs(a.Width - b.Width) < 0.5 && Math.Abs(a.Height - b.Height) < 0.5;
+        if (baseline.OpenPeople.HasValue != current.OpenPeople.HasValue ||
+            baseline.OpenPeople is { } bPeople && current.OpenPeople is { } cPeople && !Close(bPeople, cPeople) ||
+            !Close(baseline.Search, current.Search) || !Close(baseline.SaveIcon, current.SaveIcon) ||
+            !Close(baseline.SyncIcon, current.SyncIcon) || !Close(baseline.Settings, current.Settings))
+            throw new InvalidOperationException($"{context}: toolbar shifted! baseline={baseline}, current={current}.");
+        if (window.FindName("WorkspaceName") is not null)
+            throw new InvalidOperationException($"{context}: WorkspaceName must be removed from the everyday toolbar.");
+        var content = (FrameworkElement)window.Content;
+        var chromeLeft = BoundsInContent(content, RequiredControl<FrameworkElement>(window, "ExplorerChrome")).Left;
+        if (current.OpenPeople is { } compactPeople)
+        {
+            if (Math.Abs(compactPeople.Left - chromeLeft) > 1 || current.Search.Left < compactPeople.Right - 1)
+                throw new InvalidOperationException($"{context}: compact SearchQuery must sit immediately to the right of OpenPeople: {current}, chromeLeft={chromeLeft}.");
+        }
+        else if (Math.Abs(current.Search.Left - chromeLeft) > 1)
+            throw new InvalidOperationException($"{context}: wide SearchQuery must start flush left at toolbar edge: {current}, chromeLeft={chromeLeft}.");
+        if (current.SaveIcon.Left < current.Search.Right - 1 ||
+            current.SyncIcon.Left < current.SaveIcon.Right - 1 ||
+            current.SyncIcon.Right > current.Settings.Left + 1)
+            throw new InvalidOperationException($"{context}: SaveIcon and SyncIcon must sit in order between SearchQuery and OpenSettings: {current}.");
+    }
+
+    private static FrameworkElement AssertStatusControl(Window window, string controlName, string expectedState,
+        string? expectedTooltip, string context, bool requireNonEmptyTooltip = false)
+    {
+        if (expectedTooltip is not null && requireNonEmptyTooltip)
+            throw new ArgumentException("Specify either an exact expectedTooltip or requireNonEmptyTooltip, not both.", nameof(requireNonEmptyTooltip));
+        var icon = RequiredControl<FrameworkElement>(window, controlName);
+        var actualState = AutomationProperties.GetItemStatus(icon);
+        var accessibleName = AutomationProperties.GetName(icon);
+        var tooltip = icon.ToolTip as string;
+        var helpText = AutomationProperties.GetHelpText(icon);
+        if (actualState != expectedState)
+            throw new InvalidOperationException($"{context} ({controlName}): expected icon state '{expectedState}', got '{actualState}' (name='{accessibleName}', tooltip='{tooltip}').");
+        if (string.IsNullOrWhiteSpace(accessibleName))
+            throw new InvalidOperationException($"{context} ({controlName}): screen-reader AutomationProperties.Name must be populated in state '{expectedState}'.");
+        if (requireNonEmptyTooltip)
+        {
+            if (string.IsNullOrWhiteSpace(tooltip))
+                throw new InvalidOperationException($"{context} ({controlName}): state '{expectedState}' must expose a concise explanatory hover ToolTip, got '{icon.ToolTip}'.");
+        }
+        else if (expectedTooltip is not null)
+        {
+            if (!string.Equals(tooltip, expectedTooltip, StringComparison.Ordinal))
+                throw new InvalidOperationException($"{context} ({controlName}): expected hover ToolTip '{expectedTooltip}' for state '{expectedState}', got '{icon.ToolTip}'.");
+        }
+        else if (icon.ToolTip is not null)
+        {
+            throw new InvalidOperationException($"{context} ({controlName}): state '{expectedState}' must not show a visual hover ToolTip, got '{icon.ToolTip}'.");
+        }
+        if (expectedState == "Warning")
+        {
+            if (string.IsNullOrWhiteSpace(helpText))
+                throw new InvalidOperationException($"{context} ({controlName}): Warning state must expose concise explanatory AutomationProperties.HelpText, got '{helpText}'.");
+            if (expectedTooltip is not null && !string.Equals(helpText, expectedTooltip, StringComparison.Ordinal))
+                throw new InvalidOperationException($"{context} ({controlName}): Warning HelpText expected '{expectedTooltip}', got '{helpText}'.");
+        }
+        else if (!string.IsNullOrEmpty(helpText))
+        {
+            throw new InvalidOperationException($"{context} ({controlName}): non-Warning state '{expectedState}' must keep AutomationProperties.HelpText empty, got '{helpText}'.");
+        }
+        return icon;
+    }
+
     private static void VerifyWorkspaceSaveStatusIconMatrixAndFootprint(Type windowType, string root)
     {
         var workspace = Path.Combine(root, "icon-matrix");
@@ -106,101 +202,18 @@ internal static partial class Program
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(fileObserver: observer), (Func<Window, string?>)(_ => nextFolder),
                 (Action<string>)(_ => { }), new SnapshotClock()], null)!;
-        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
-            ?? throw new InvalidOperationException("Missing control: " + name);
+        T Control<T>(string name) where T : FrameworkElement => RequiredControl<T>(window, name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
-        var content = (FrameworkElement)window.Content;
-        void Layout(double width, double height)
-        {
-            content.Measure(new Size(width, height));
-            content.Arrange(new Rect(0, 0, width, height));
-            content.UpdateLayout();
-        }
-        Rect BoundsOf(FrameworkElement element) =>
-            element.TransformToAncestor(content).TransformBounds(new Rect(new Size(element.ActualWidth, element.ActualHeight)));
-        (Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) ToolbarGeometry(double width, double height)
-        {
-            Layout(width, height);
-            var openPeople = Control<Button>("OpenPeopleButton");
-            return (openPeople.Visibility == Visibility.Visible ? BoundsOf(openPeople) : null,
-                BoundsOf(Control<FrameworkElement>("SearchQuery")),
-                BoundsOf(Control<FrameworkElement>("WorkspaceSaveStatus")),
-                BoundsOf(Control<FrameworkElement>("WorkspaceSyncStatus")),
-                BoundsOf(Control<FrameworkElement>("OpenSettingsButton")));
-        }
-        void AssertStatusControl(string controlName, string expectedState, string? expectedTooltip, string context,
-            bool requireNonEmptyTooltip = false)
-        {
-            if (expectedTooltip is not null && requireNonEmptyTooltip)
-                throw new ArgumentException("Specify either an exact expectedTooltip or requireNonEmptyTooltip, not both.", nameof(requireNonEmptyTooltip));
-            var icon = Control<FrameworkElement>(controlName);
-            var actualState = AutomationProperties.GetItemStatus(icon);
-            var accessibleName = AutomationProperties.GetName(icon);
-            var tooltip = icon.ToolTip as string;
-            var helpText = AutomationProperties.GetHelpText(icon);
-            if (actualState != expectedState)
-                throw new InvalidOperationException($"{context} ({controlName}): expected icon state '{expectedState}', got '{actualState}' (name='{accessibleName}', tooltip='{tooltip}').");
-            if (string.IsNullOrWhiteSpace(accessibleName))
-                throw new InvalidOperationException($"{context} ({controlName}): screen-reader AutomationProperties.Name must be populated in state '{expectedState}'.");
-            if (requireNonEmptyTooltip)
-            {
-                if (string.IsNullOrWhiteSpace(tooltip))
-                    throw new InvalidOperationException($"{context} ({controlName}): state '{expectedState}' must expose a concise explanatory hover ToolTip, got '{icon.ToolTip}'.");
-            }
-            else if (expectedTooltip is not null)
-            {
-                if (!string.Equals(tooltip, expectedTooltip, StringComparison.Ordinal))
-                    throw new InvalidOperationException($"{context} ({controlName}): expected hover ToolTip '{expectedTooltip}' for state '{expectedState}', got '{icon.ToolTip}'.");
-            }
-            else if (icon.ToolTip is not null)
-            {
-                throw new InvalidOperationException($"{context} ({controlName}): state '{expectedState}' must not show a visual hover ToolTip, got '{icon.ToolTip}'.");
-            }
-            if (expectedState == "Warning")
-            {
-                if (string.IsNullOrWhiteSpace(helpText))
-                    throw new InvalidOperationException($"{context} ({controlName}): Warning state must expose concise explanatory AutomationProperties.HelpText, got '{helpText}'.");
-                if (expectedTooltip is not null && !string.Equals(helpText, expectedTooltip, StringComparison.Ordinal))
-                    throw new InvalidOperationException($"{context} ({controlName}): Warning HelpText expected '{expectedTooltip}', got '{helpText}'.");
-            }
-            else if (!string.IsNullOrEmpty(helpText))
-            {
-                throw new InvalidOperationException($"{context} ({controlName}): non-Warning state '{expectedState}' must keep AutomationProperties.HelpText empty, got '{helpText}'.");
-            }
-        }
+        ToolbarBounds ToolbarGeometry(double width, double height) => MeasureToolbarGeometry(window, width, height);
         void AssertIconState(string expectedState, string? expectedTooltip, string context, bool requireNonEmptyTooltip = false) =>
-            AssertStatusControl("WorkspaceSaveStatus", expectedState, expectedTooltip, context, requireNonEmptyTooltip);
+            AssertStatusControl(window, "WorkspaceSaveStatus", expectedState, expectedTooltip, context, requireNonEmptyTooltip);
         void AssertSyncState(string expectedState, string? expectedTooltip, string context) =>
-            AssertStatusControl("WorkspaceSyncStatus", expectedState, expectedTooltip, context);
+            AssertStatusControl(window, "WorkspaceSyncStatus", expectedState, expectedTooltip, context);
         void AssertWarningIconState(string context) =>
             AssertIconState("Warning", expectedTooltip: null, context, requireNonEmptyTooltip: true);
-        void AssertSameGeometry((Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) baseline,
-            (Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) current, string context)
-        {
-            static bool Close(Rect a, Rect b) =>
-                Math.Abs(a.X - b.X) < 0.5 && Math.Abs(a.Y - b.Y) < 0.5 &&
-                Math.Abs(a.Width - b.Width) < 0.5 && Math.Abs(a.Height - b.Height) < 0.5;
-            if (baseline.OpenPeople.HasValue != current.OpenPeople.HasValue ||
-                baseline.OpenPeople is { } bPeople && current.OpenPeople is { } cPeople && !Close(bPeople, cPeople) ||
-                !Close(baseline.Search, current.Search) || !Close(baseline.SaveIcon, current.SaveIcon) ||
-                !Close(baseline.SyncIcon, current.SyncIcon) || !Close(baseline.Settings, current.Settings))
-                throw new InvalidOperationException($"{context}: toolbar shifted! baseline={baseline}, current={current}.");
-            if (window.FindName("WorkspaceName") is not null)
-                throw new InvalidOperationException($"{context}: WorkspaceName must be removed from the everyday toolbar.");
-            var chromeLeft = BoundsOf(Control<FrameworkElement>("ExplorerChrome")).Left;
-            if (current.OpenPeople is { } compactPeople)
-            {
-                if (Math.Abs(compactPeople.Left - chromeLeft) > 1 || current.Search.Left < compactPeople.Right - 1)
-                    throw new InvalidOperationException($"{context}: compact SearchQuery must sit immediately to the right of OpenPeople: {current}, chromeLeft={chromeLeft}.");
-            }
-            else if (Math.Abs(current.Search.Left - chromeLeft) > 1)
-                throw new InvalidOperationException($"{context}: wide SearchQuery must start flush left at toolbar edge: {current}, chromeLeft={chromeLeft}.");
-            if (current.SaveIcon.Left < current.Search.Right - 1 ||
-                current.SyncIcon.Left < current.SaveIcon.Right - 1 ||
-                current.SyncIcon.Right > current.Settings.Left + 1)
-                throw new InvalidOperationException($"{context}: SaveIcon and SyncIcon must sit in order between SearchQuery and OpenSettings: {current}.");
-        }
+        void AssertSameGeometry(ToolbarBounds baseline, ToolbarBounds current, string context) =>
+            AssertSameToolbarGeometry(window, baseline, current, context);
 
         try
         {
@@ -414,70 +427,15 @@ internal static partial class Program
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(fileObserver: observer, filePublisher: publisher),
                 (Func<Window, string?>)(_ => nextFolder), (Action<string>)(_ => { }), clock], null)!;
-        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
-            ?? throw new InvalidOperationException("Missing control: " + name);
+        T Control<T>(string name) where T : FrameworkElement => RequiredControl<T>(window, name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
-        var content = (FrameworkElement)window.Content;
-        void Layout(double width, double height)
-        {
-            content.Measure(new Size(width, height));
-            content.Arrange(new Rect(0, 0, width, height));
-            content.UpdateLayout();
-        }
-        Rect BoundsOf(FrameworkElement element) =>
-            element.TransformToAncestor(content).TransformBounds(new Rect(new Size(element.ActualWidth, element.ActualHeight)));
-        (Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) ToolbarGeometry(double width, double height)
-        {
-            Layout(width, height);
-            var openPeople = Control<Button>("OpenPeopleButton");
-            return (openPeople.Visibility == Visibility.Visible ? BoundsOf(openPeople) : null,
-                BoundsOf(Control<FrameworkElement>("SearchQuery")),
-                BoundsOf(Control<FrameworkElement>("WorkspaceSaveStatus")),
-                BoundsOf(Control<FrameworkElement>("WorkspaceSyncStatus")),
-                BoundsOf(Control<FrameworkElement>("OpenSettingsButton")));
-        }
-        void AssertSameGeometry((Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) baseline,
-            (Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) current, string context)
-        {
-            static bool Close(Rect a, Rect b) =>
-                Math.Abs(a.X - b.X) < 0.5 && Math.Abs(a.Y - b.Y) < 0.5 &&
-                Math.Abs(a.Width - b.Width) < 0.5 && Math.Abs(a.Height - b.Height) < 0.5;
-            if (baseline.OpenPeople.HasValue != current.OpenPeople.HasValue ||
-                baseline.OpenPeople is { } bPeople && current.OpenPeople is { } cPeople && !Close(bPeople, cPeople) ||
-                !Close(baseline.Search, current.Search) || !Close(baseline.SaveIcon, current.SaveIcon) ||
-                !Close(baseline.SyncIcon, current.SyncIcon) || !Close(baseline.Settings, current.Settings))
-                throw new InvalidOperationException($"{context}: toolbar shifted! baseline={baseline}, current={current}.");
-        }
+        ToolbarBounds ToolbarGeometry(double width, double height) => MeasureToolbarGeometry(window, width, height);
+        void AssertSameGeometry(ToolbarBounds baseline, ToolbarBounds current, string context) =>
+            AssertSameToolbarGeometry(window, baseline, current, context);
         void AssertSync(string expectedState, string? expectedTooltip, string context)
         {
-            var icon = Control<FrameworkElement>("WorkspaceSyncStatus");
-            var actualState = AutomationProperties.GetItemStatus(icon);
-            var accessibleName = AutomationProperties.GetName(icon);
-            var tooltip = icon.ToolTip as string;
-            var helpText = AutomationProperties.GetHelpText(icon);
-            if (actualState != expectedState)
-                throw new InvalidOperationException($"{context}: expected Sync state '{expectedState}', got '{actualState}' (name='{accessibleName}', tooltip='{tooltip}').");
-            if (string.IsNullOrWhiteSpace(accessibleName))
-                throw new InvalidOperationException($"{context}: Sync accessible Name must be populated in state '{expectedState}'.");
-            if (expectedTooltip is null)
-            {
-                if (icon.ToolTip is not null)
-                    throw new InvalidOperationException($"{context}: Sync state '{expectedState}' must not have a ToolTip, got '{icon.ToolTip}'.");
-            }
-            else if (!string.Equals(tooltip, expectedTooltip, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException($"{context}: expected Sync ToolTip '{expectedTooltip}', got '{icon.ToolTip}'.");
-            }
-            if (expectedState == "Warning")
-            {
-                if (!string.Equals(helpText, expectedTooltip, StringComparison.Ordinal))
-                    throw new InvalidOperationException($"{context}: Sync Warning HelpText expected '{expectedTooltip}', got '{helpText}'.");
-            }
-            else if (!string.IsNullOrEmpty(helpText))
-            {
-                throw new InvalidOperationException($"{context}: non-Warning Sync state '{expectedState}' must keep HelpText empty, got '{helpText}'.");
-            }
+            var icon = AssertStatusControl(window, "WorkspaceSyncStatus", expectedState, expectedTooltip, context);
             var expectedCanvas = expectedState switch
             {
                 "Published" => "PublishedIcon",

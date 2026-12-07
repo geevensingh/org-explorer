@@ -588,16 +588,18 @@ public sealed partial class ApplicationWorkflow
     private void PublishLocalSnapshot(string path, string folder, HashSet<string> validatedContent)
     {
         LogicalSnapshot snapshot;
-        bool needsPublish;
+        bool revisionMismatch;
+        string destination;
         lock (workspaceGate)
         {
             if (workspace != path || joiningWorkspace)
                 throw new IOException("Workspace changed or has not yet joined. No empty or unrelated version was published.");
             snapshot = CaptureLocalSnapshot();
-            var destination = Path.Combine(folder, $"{snapshot.WorkspaceId:D}-{snapshot.Revision:D}.oesnapshot");
-            needsPublish = snapshot.Revision != Synchronization.PublishedRevision || !File.Exists(destination);
+            revisionMismatch = snapshot.Revision != Synchronization.PublishedRevision;
+            destination = Path.Combine(folder, $"{snapshot.WorkspaceId:D}-{snapshot.Revision:D}.oesnapshot");
         }
-        if (needsPublish) SetSynchronizationPhase(WorkspaceSynchronizationPhase.Publishing);
+        if (revisionMismatch || !File.Exists(destination))
+            SetSynchronizationPhase(WorkspaceSynchronizationPhase.Publishing);
         using var validated = ValidateSnapshot(path, snapshot);
         var encoded = EncodeSnapshot(snapshot);
         validatedContent.Add(encoded.Hash);

@@ -258,6 +258,30 @@ commit locally and lose their real return while that same validation remains
 held; explicit buffer discard cannot authorize installation or replace the newly
 committed child. Reconciliation and a fresh review allow deliberate selection;
 the complete local child, note and photo remain recoverable afterwards.
+This is a combined stale-authorization/Unknown refusal proof, not an isolated
+causal proof of the fault lease: the later commit independently invalidates the
+shown review. The admitted timer/manual cases above isolate that lease.
+`snapshot.validate-write` controls preparation and `snapshot.validate-commit`
+holds/releases that real candidate transaction; neither substitutes a pending
+task or a WAL reader lock for the phase. The original owner/generation/error/
+revision and cleanup assertions remain. Their bounded fixture hold is not a
+claim about an engine busy-wait duration, and no transaction timeout changes.
+The invisible compiled snapshot selection additionally observes automatic
+publication/status, writable exact owner notes and Person switches during a real
+export, later publication and selected-Person incoming refresh. It never shows a
+window or creates its native handle.
+It prepares a real selectable whole-version review before held automatic export
+and requires Sync now and all Review/Continue/Delete readiness to be disabled
+during that export. Automatic proof precedes the retained deliberate-choice proof;
+neither proof or native tail substitutes for the other.
+
+Clean incoming-version portions of the migrated external-refresh journey
+request actual Sync now instead of expecting a retired immediate file watcher
+inside a twenty-second observation. The compiled regression separately proves
+no automatic check at synchronization-clock second 59, adoption at 60, and
+immediate manual reception of the next complete version. Save-request and
+three-second clocks remain real; the existing automatic hosted journey remains.
+These are focused causal regressions, not hosted/native or rich-scale acceptance.
 
 ## Toolbar synchronization status indicator and divergence ownership (#236)
 
@@ -284,30 +308,6 @@ while the non-dismissible amber infobar retains `Review versions`). The native
 `profile-journey`, `responsive-workspace`, `external-refresh` and
 `compatibility-settings` journeys carry matching rendered toolbar ordering,
 non-diverged sync warning and divergence-ownership checks for hosted Windows.
-This is a combined stale-authorization/Unknown refusal proof, not an isolated
-causal proof of the fault lease: the later commit independently invalidates the
-shown review. The admitted timer/manual cases above isolate that lease.
-`snapshot.validate-write` controls preparation and `snapshot.validate-commit`
-holds/releases that real candidate transaction; neither substitutes a pending
-task or a WAL reader lock for the phase. The original owner/generation/error/
-revision and cleanup assertions remain. Their bounded fixture hold is not a
-claim about an engine busy-wait duration, and no transaction timeout changes.
-The invisible compiled snapshot selection additionally observes automatic
-publication/status, writable exact owner notes and Person switches during a real
-export, later publication and selected-Person incoming refresh. It never shows a
-window or creates its native handle.
-It prepares a real selectable whole-version review before held automatic export
-and requires Sync now and all Review/Continue/Delete readiness to be disabled
-during that export. Automatic proof precedes the retained deliberate-choice proof;
-neither proof or native tail substitutes for the other.
-
-Clean incoming-version portions of the migrated external-refresh journey
-request actual Sync now instead of expecting a retired immediate file watcher
-inside a twenty-second observation. The compiled regression separately proves
-no automatic check at synchronization-clock second 59, adoption at 60, and
-immediate manual reception of the next complete version. Save-request and
-three-second clocks remain real; the existing automatic hosted journey remains.
-These are focused causal regressions, not hosted/native or rich-scale acceptance.
 
 ## Native automatic-publication usability and historical geometry
 

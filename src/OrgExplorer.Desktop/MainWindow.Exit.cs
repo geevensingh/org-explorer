@@ -114,7 +114,7 @@ public partial class MainWindow
         }
         var state = workflow.ExitStatus;
         ExitRisk.Text = (updateHandoffPending ? "Update handoff is pending. Exit anyway stops without waiting for it.\n" : "") +
-            (synchronizationConfigurationPending ? "Synchronization folder configuration is in progress. Browsing remains available.\n" : "") +
+            (synchronizationConfigurationPending && !state.IsConfiguringSynchronization ? "Synchronization folder configuration is in progress. Browsing remains available.\n" : "") +
             (HasUnsavedWindowChanges && !state.HasUnsavedChanges ? "Local edits or work are not confirmed saved and may be lost if you exit.\n" : "") +
             state.Message;
     }

@@ -993,6 +993,152 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.True(first.ExitStatus.CanClose);
     }
 
+    [Fact]
+    public async Task Active_configure_synchronization_folder_holds_exit_until_configured_and_published()
+    {
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
+        var boundary = (SnapshotSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked();
+        using var configEntered = new ManualResetEventSlim();
+        using var configRelease = new ManualResetEventSlim();
+        var syncCalls = 0;
+        boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
+        boundary.BeforeConfigure = () =>
+        {
+            configEntered.Set();
+            if (!configRelease.Wait(TimeSpan.FromSeconds(10)))
+                throw new IOException("Held ConfigureSynchronizationFolder was not released.");
+        };
+
+        using var first = new WorkspaceViewModel(proxy);
+        Assert.True(first.OpenWorkspace(Local("first")), first.Status);
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+        Assert.True(first.EditPreferredName("report@example.com", "Committed before configure"), first.Status);
+        var localRevision = first.Synchronization.LocalRevision;
+        Assert.Null(first.Synchronization.Folder);
+        Assert.True(first.ExitStatus.CanClose);
+
+        var outgoing = Local("outgoing");
+        var configuring = Task.Run(() => first.ConfigureSynchronizationFolder(outgoing));
+        Task? exiting = null;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var released = false;
+        try
+        {
+            Assert.True(configEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.Null(first.Synchronization.Folder);
+            Assert.True(first.IsConfiguringSynchronization);
+            Assert.True(first.IsSynchronizing);
+            Assert.False(first.ExitStatus.CanClose);
+            Assert.True(first.ExitStatus.IsConfiguringSynchronization);
+            Assert.True(first.ExitStatus.IsSynchronizing);
+            Assert.False(first.ExitStatus.HasUnsavedChanges);
+            Assert.False(first.ExitStatus.HasUnpublishedChanges);
+            Assert.Contains("configuration is in progress", first.ExitStatus.Message);
+            Assert.DoesNotContain("may be lost", first.ExitStatus.Message);
+
+            exiting = first.PrepareForExitAsync(timeout.Token);
+            await Task.WhenAny(exiting, Task.Delay(150));
+            Assert.False(exiting.IsCompleted);
+            Assert.Equal(0, Volatile.Read(ref syncCalls));
+            released = true;
+        }
+        finally
+        {
+            if (!released) timeout.Cancel();
+            configRelease.Set();
+            await configuring.WaitAsync(TimeSpan.FromSeconds(10));
+            if (!released && exiting is not null)
+                try { await exiting.WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+        }
+
+        Assert.True(await configuring, first.Synchronization.Error);
+        await exiting!.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(first.IsConfiguringSynchronization);
+        Assert.False(first.IsSynchronizing);
+        Assert.Equal(outgoing, first.Synchronization.Folder);
+        Assert.Equal(localRevision, first.Synchronization.PublishedRevision);
+        Assert.False(first.Synchronization.HasUnpublishedChanges);
+        Assert.True(first.ExitStatus.CanClose);
+        Assert.Equal(1, Volatile.Read(ref syncCalls));
+
+        using var reopened = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(reopened.OpenWorkspace(Local("first"), WorkspaceOpenMode.ExistingOnly), reopened.Status);
+        Assert.Equal(outgoing, reopened.Synchronization.Folder);
+        Assert.False(reopened.Synchronization.HasUnpublishedChanges);
+        Assert.Equal(localRevision, reopened.Synchronization.PublishedRevision);
+
+        using var joined = Create("joined");
+        Assert.True(joined.ConfigureSynchronizationFolder(outgoing, joinExistingWorkspace: true), joined.Synchronization.Error);
+        Assert.True(joined.SyncNow(), joined.Synchronization.Error);
+        Assert.Equal("Committed before configure", joined.GetRelationships("report@example.com")!.Person.PreferredName);
+    }
+
+    [Fact]
+    public async Task Failed_active_configure_leaving_folder_null_returns_clean_local_only_exit()
+    {
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
+        var boundary = (SnapshotSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked();
+        using var configEntered = new ManualResetEventSlim();
+        using var configRelease = new ManualResetEventSlim();
+        var syncCalls = 0;
+        boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
+        boundary.BeforeConfigure = () =>
+        {
+            configEntered.Set();
+            if (!configRelease.Wait(TimeSpan.FromSeconds(10)))
+                throw new IOException("Held failed ConfigureSynchronizationFolder was not released.");
+        };
+
+        using var first = new WorkspaceViewModel(proxy);
+        Assert.True(first.OpenWorkspace(Local("first")), first.Status);
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+
+        var invalidNested = Path.Combine(Local("first"), "nested-sync");
+        var configuring = Task.Run(() => first.ConfigureSynchronizationFolder(invalidNested));
+        Task? exiting = null;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var released = false;
+        try
+        {
+            Assert.True(configEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(first.IsConfiguringSynchronization);
+            Assert.True(first.IsSynchronizing);
+            Assert.False(first.ExitStatus.CanClose);
+            Assert.True(first.ExitStatus.IsConfiguringSynchronization);
+            Assert.True(first.ExitStatus.IsSynchronizing);
+            Assert.False(first.ExitStatus.HasUnsavedChanges);
+
+            exiting = first.PrepareForExitAsync(timeout.Token);
+            await Task.WhenAny(exiting, Task.Delay(150));
+            Assert.False(exiting.IsCompleted);
+            released = true;
+        }
+        finally
+        {
+            if (!released) timeout.Cancel();
+            configRelease.Set();
+            await configuring.WaitAsync(TimeSpan.FromSeconds(10));
+            if (!released && exiting is not null)
+                try { await exiting.WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+        }
+
+        Assert.False(await configuring);
+        await exiting!.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Null(first.Synchronization.Folder);
+        Assert.NotNull(first.Synchronization.Error);
+        Assert.False(first.IsConfiguringSynchronization);
+        Assert.False(first.IsSynchronizing);
+        Assert.True(first.ExitStatus.CanClose);
+        Assert.Null(first.ExitStatus.Error);
+        Assert.Equal(0, Volatile.Read(ref syncCalls));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -4136,12 +4282,14 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         public Action? AfterFavorite { get; set; }
         public Action? BeforeSync { get; set; }
         public Action? AfterSync { get; set; }
+        public Action? BeforeConfigure { get; set; }
         public Action? BeforeExitVerification { get; set; }
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (targetMethod!.Name == nameof(IApplicationWorkflow.DiscardUnsavedChanges)) BeforeDiscard?.Invoke();
             if (targetMethod.Name == nameof(IApplicationWorkflow.SaveNoteDraft)) BeforeNoteSave?.Invoke();
             if (targetMethod.Name == nameof(IApplicationWorkflow.SyncNow)) BeforeSync?.Invoke();
+            if (targetMethod.Name == nameof(IApplicationWorkflow.ConfigureSynchronizationFolder)) BeforeConfigure?.Invoke();
             if (targetMethod.Name == nameof(IApplicationWorkflow.VerifyExitPublication)) BeforeExitVerification?.Invoke();
             object? result;
             try { result = targetMethod!.Invoke(Inner, args); }

@@ -2,15 +2,21 @@ using System.Windows.Threading;
 
 namespace OrgExplorer.Desktop;
 
+internal enum WorkflowSpinnerKind
+{
+    None,
+    SavingLocally,
+    ReconcilingLocalSaves,
+    ValidatingWorkspace,
+    ValidatingImportPreview,
+    ApplyingImport
+}
+
 public partial class MainWindow
 {
     private bool workPending;
-    private bool ordinaryLocalWorkPending;
-    private bool localImportPending;
-    private bool importPreviewPending;
-    private bool recoveryWorkPending;
-    private bool validationWorkPending;
-    private bool saveSpinnerWorkPending;
+    private bool workAllowsBrowsing;
+    private WorkflowSpinnerKind activeWorkflowSpinner;
     private bool externalRefreshPending;
     private TaskCompletionSource? workCompleted;
 
@@ -21,21 +27,23 @@ public partial class MainWindow
     }
     internal Task<T> RunWorkflowAsync<T>(Func<T> operation, string activity,
         bool isImport = false, bool ordinarySave = false, bool browseSafeRecovery = false) =>
-        RunWorkflowCoreAsync(operation, activity, isImport, ordinarySave, browseSafeRecovery,
-            showsSaveSpinner: true, validatingWorkspace: false);
+        RunWorkflowCoreAsync(operation, activity,
+            browseSafeRecovery
+                ? WorkflowSpinnerKind.ReconcilingLocalSaves
+                : isImport && RetainsPersonDrafts
+                    ? WorkflowSpinnerKind.ApplyingImport
+                    : WorkflowSpinnerKind.SavingLocally,
+            isImport, ordinarySave);
 
     private async Task<T> RunWorkflowCoreAsync<T>(Func<T> operation, string activity,
-        bool isImport, bool ordinarySave, bool browseSafeRecovery,
-        bool showsSaveSpinner, bool validatingWorkspace, bool validatingImportPreview = false,
+        WorkflowSpinnerKind spinnerKind, bool isImport = false, bool ordinarySave = false,
         Action<T>? beforeCompletionRefresh = null)
     {
-        ordinaryLocalWorkPending = ordinarySave && workflow.Compatibility.SupportsNonblockingNoteAutosave;
+        var localSave = ordinarySave && workflow.Compatibility.SupportsNonblockingNoteAutosave;
+        var browseSafeRecovery = spinnerKind == WorkflowSpinnerKind.ReconcilingLocalSaves;
         workPending = true;
-        localImportPending = isImport && RetainsPersonDrafts;
-        importPreviewPending = validatingImportPreview;
-        recoveryWorkPending = browseSafeRecovery;
-        validationWorkPending = validatingWorkspace;
-        saveSpinnerWorkPending = showsSaveSpinner;
+        workAllowsBrowsing = localSave || (isImport && RetainsPersonDrafts) || browseSafeRecovery;
+        activeWorkflowSpinner = spinnerKind;
         var completion = workCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         WorkflowActivity.Text = activity;
         UpdateWorkspaceSaveStatus();
@@ -43,8 +51,7 @@ public partial class MainWindow
         CreateLocalSqliteWorkspaceButton.IsEnabled = false;
         AttributeEditors.IsEnabled = ManagerEditor.IsEnabled = PersonNotes.IsEnabled = TeamNotes.IsEnabled = false;
         UpdateProfileMode();
-        var localSave = ordinarySave && workflow.Compatibility.SupportsNonblockingNoteAutosave;
-        PersonNotes.IsEnabled = TeamNotes.IsEnabled = localImportPending || localSave || recoveryWorkPending;
+        PersonNotes.IsEnabled = TeamNotes.IsEnabled = workAllowsBrowsing;
         FavoriteButton.IsEnabled = PersonMoreMenu.IsEnabled = false;
         Photo.CanEdit = false;
         ApplyButton.IsEnabled = false;
@@ -75,13 +82,9 @@ public partial class MainWindow
                 RefreshExternalWorkspace();
             }
             workPending = false;
-            ordinaryLocalWorkPending = false;
-            localImportPending = false;
-            importPreviewPending = false;
-            recoveryWorkPending = false;
-            validationWorkPending = false;
-            saveSpinnerWorkPending = false;
-            if (validatingImportPreview) ClearImportPreviewStatus();
+            workAllowsBrowsing = false;
+            activeWorkflowSpinner = WorkflowSpinnerKind.None;
+            if (spinnerKind == WorkflowSpinnerKind.ValidatingImportPreview) ClearImportPreviewStatus();
             completion.TrySetResult();
             if (!openingViewPending) WorkflowActivity.Text = "Ready";
             UpdateWorkspaceSaveStatus();

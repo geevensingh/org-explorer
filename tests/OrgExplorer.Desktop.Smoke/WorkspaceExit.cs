@@ -275,6 +275,7 @@ internal static partial class Program
         var configWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [proxy, (Func<Window, string?>)(_ => configFolder)], null)!;
         T ConfigControl<T>(string name) where T : FrameworkElement => (T)configWindow.FindName(name);
+        var configModel = (WorkspaceViewModel)ConfigControl<TreeView>("PeopleList").DataContext;
         var configClosed = false;
         configWindow.Closed += (_, _) => configClosed = true;
         try
@@ -287,13 +288,25 @@ internal static partial class Program
             configWindow.Close();
             var waiting = Stopwatch.StartNew();
             PumpUntil(() => configClosed || waiting.Elapsed >= TimeSpan.FromMilliseconds(200));
+            var exitRiskText = ConfigControl<TextBlock>("ExitRisk").Text;
+            var configNoticeCount = exitRiskText.Split("configuration is in progress", StringSplitOptions.None).Length - 1;
             if (configClosed || ConfigControl<FrameworkElement>("ExitDecision").Visibility != Visibility.Visible ||
-                !ConfigControl<TextBlock>("ExitRisk").Text.Contains("configuration is in progress", StringComparison.Ordinal))
-                throw new InvalidOperationException("Active Configure from local-only did not hold exit with configuration message: " +
-                    ConfigControl<TextBlock>("ExitRisk").Text);
+                configNoticeCount != 1 || exitRiskText.Contains("may be lost", StringComparison.Ordinal))
+                throw new InvalidOperationException("Active Configure from local-only did not hold exit with a single configuration message: " +
+                    exitRiskText);
+            configRelease.Set();
+            PumpUntil(() => configClosed);
         }
-        finally { configRelease.Set(); }
-        PumpUntil(() => configClosed);
+        finally
+        {
+            configRelease.Set();
+            if (!configClosed)
+            {
+                ConfigControl<Button>("CancelExitButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                configModel.Dispose();
+                SpinWait.SpinUntil(() => !configModel.IsSynchronizing, TimeSpan.FromSeconds(5));
+            }
+        }
         using (var reopened = ApplicationWorkflow.CreateFileBacked())
         {
             if (!reopened.OpenWorkspace(configPath, WorkspaceOpenMode.ExistingOnly) ||
