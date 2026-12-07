@@ -286,7 +286,10 @@ the existing operation-scoped local source-policy cache, keyed by source
 repository, exact revision and path. Initial reads still authenticate real Git
 bytes, including absent historical markers; repeated selections retain all
 policy validation and refusals without relaunching Git for the same immutable
-bytes. A forwarding native-Git counter requires each policy read exactly once.
+bytes. The same private read context retains the initially resolved Git directory
+for that source folder. A forwarding native-Git counter requires each policy
+read and source Git-directory resolution exactly once; ordinary gate invocations
+without that explicit context still resolve their real source afresh.
 No cache survives the worker, and the 180-second partition and 420-second
 including-setup lane ceilings are unchanged. It exercises complete and partial
 retry selections, current-outcome dominance, origin invalidation, exact artifact

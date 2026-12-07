@@ -94,8 +94,20 @@ function Invoke-CiGate {
         $isTwoTier = $acceptancePolicy.version -ceq 'ci-two-tier-v2'
         $record.schemaVersion = $acceptancePolicy.selectionSchemaVersion
         $record.contractVersion = $acceptancePolicy.version
-        $gitDirectory = git -C $SourceDirectory rev-parse --absolute-git-dir
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot authenticate candidate timing policy source.' }
+        $sourceContextVar = Get-Variable -Name HealthHistoryReadContext -ErrorAction SilentlyContinue
+        $sourceDirectoryCache = if ($sourceContextVar -and
+            $sourceContextVar.Value -is [Collections.IDictionary] -and
+            $sourceContextVar.Value.Contains('localGitDirectories') -and $sourceContextVar.Value.useLocalGit) {
+            $sourceContextVar.Value.localGitDirectories
+        } else { $null }
+        $gitDirectory = if ($null -ne $sourceDirectoryCache -and $sourceDirectoryCache.Contains($SourceDirectory)) {
+            $sourceDirectoryCache[$SourceDirectory]
+        } else {
+            $resolvedDirectory = git -C $SourceDirectory rev-parse --absolute-git-dir
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot authenticate candidate timing policy source.' }
+            if ($null -ne $sourceDirectoryCache) { $sourceDirectoryCache[$SourceDirectory] = $resolvedDirectory }
+            $resolvedDirectory
+        }
         $desktopPolicy = Get-SourceTimingPolicyVersion $Revision -Desktop -GitDirectory $gitDirectory
         $highPolicy = Get-SourceTimingPolicyVersion $Revision -HighResolution -GitDirectory $gitDirectory
         if ($isTwoTier) {

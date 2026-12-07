@@ -170,7 +170,7 @@ if (!$WorkerPartition) {
         Write-Host 'PASS: current outcomes dominate old passes; ambiguous, absent and cross-boundary evidence fails closed.'
         Write-Host 'PASS: real producer outputs feed the gate; missing uploads publish no usable native receipt.'
         Write-Host 'PASS: two-tier selection receipts, real native completeness/deadline validators, PR merge provenance and source-qualified historical refusals remain effective.'
-        Write-Host 'PASS: immutable source-policy reads are bounded within each isolated fixture worker.'
+        Write-Host 'PASS: immutable source-policy reads and Git-directory resolution are bounded within each isolated fixture worker.'
     } finally {
         Remove-Item -LiteralPath $root -Recurse -Force
     }
@@ -191,13 +191,14 @@ $script:HealthHistoryReadContext = @{
     useLocalGit = $true
     localPolicyText = @{}
     localCommitMissing = @{}
+    localGitDirectories = @{}
     trees = @{}
     blobs = @{}
 }
 $policyReads = @{}
 $nativeGit = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 Set-Item Function:git -Value ({
-    if ($args -contains 'ls-tree' -or $args -contains 'show') {
+    if ($args -contains 'ls-tree' -or $args -contains 'show' -or $args -contains '--absolute-git-dir') {
         $key = $args -join '|'
         if (!$policyReads.ContainsKey($key)) { $policyReads[$key] = 0 }
         $policyReads[$key]++
@@ -641,5 +642,5 @@ switch -CaseSensitive ($_partition) {
 Assert ($policyReads.Count -gt 0 -and $HealthHistoryReadContext.localPolicyText.Count -gt 0) `
     'The acceptance matrix did not authenticate real source policy bytes.'
 foreach ($key in $policyReads.Keys) {
-    Assert ($policyReads[$key] -eq 1) "Immutable source policy was reread $($policyReads[$key]) times: $key"
+    Assert ($policyReads[$key] -eq 1) "Immutable source authentication was repeated $($policyReads[$key]) times: $key"
 }
