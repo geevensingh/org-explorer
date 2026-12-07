@@ -24,9 +24,12 @@ public sealed partial class WorkspaceViewModel
             var state = Synchronization;
             var unavailable = state.Supported && !IsWorkspaceCurrent;
             var unsaved = !CanSafelyClose || unavailable;
-            var error = string.Join("\n", new[] { LocalSaveError, state.Error, unavailable ? Compatibility.Guidance : null }
+            var configured = state.Supported && state.Folder is not null;
+            var unpublished = configured && state.HasUnpublishedChanges;
+            var syncError = configured || state.Diverged ? state.Error : null;
+            var error = string.Join("\n", new[] { LocalSaveError, syncError, unavailable ? Compatibility.Guidance : null }
                 .Where(text => !string.IsNullOrEmpty(text)).Distinct());
-            return new(unsaved, state.HasUnpublishedChanges, IsSynchronizing, state.Diverged,
+            return new(unsaved, unpublished, IsSynchronizing, state.Diverged,
                 error.Length == 0 ? null : error);
         }
     }
@@ -45,7 +48,7 @@ public sealed partial class WorkspaceViewModel
         var state = Synchronization;
         (Guid? WorkspaceId, string? Folder, Guid? LocalRevision)? attempted = null;
         Task<bool>? publishing = null;
-        if (state.Supported && (state.HasUnpublishedChanges || state.Error is not null))
+        if (state.Supported && state.Folder is not null && (state.HasUnpublishedChanges || state.Error is not null))
         {
             attempted = (state.WorkspaceId, state.Folder, state.LocalRevision);
             publishing = SynchronizeAsync();
@@ -77,7 +80,7 @@ public sealed partial class WorkspaceViewModel
             state = Synchronization;
             var current = (state.WorkspaceId, state.Folder, state.LocalRevision);
             // A successful shared task may have exported an older revision.
-            if (!verified && !IsSynchronizing && state.Supported && !state.Diverged && IsWorkspaceCurrent &&
+            if (!verified && !IsSynchronizing && state.Supported && state.Folder is not null && !state.Diverged && IsWorkspaceCurrent &&
                 workflow.CanSafelyClose && !LocalSave.EditsPaused && current != attempted)
             {
                 attempted = current;

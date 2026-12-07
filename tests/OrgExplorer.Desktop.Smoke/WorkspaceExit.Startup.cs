@@ -107,8 +107,9 @@ internal static partial class Program
             if (!process.WaitForExit(20000))
                 throw new TimeoutException("The owned invisible exit host did not complete its Loaded/setup/exit sequence.");
             var error = process.StandardError.ReadToEnd();
-            if (process.ExitCode != 0 || !File.Exists(Path.Combine(root, "ready.json")))
-                throw new InvalidOperationException("The actual compiled exit host failed readiness after product Loaded: " + error);
+            if (process.ExitCode != 0 || !File.Exists(Path.Combine(root, "ready.json")) ||
+                !File.Exists(Path.Combine(root, "closed")) || File.Exists(Path.Combine(root, "decision.json")))
+                throw new InvalidOperationException("The actual compiled exit host failed readiness or clean local-only exit after product Loaded: " + error);
             using var ready = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "ready.json")));
             if (ready.RootElement.GetProperty("peopleCount").GetInt32() != 2 ||
                 ready.RootElement.GetProperty("selectedOwner").GetString() != "morgan@example.com")

@@ -15,15 +15,19 @@ public sealed record WorkspaceSynchronization(bool Supported, string? Folder = n
     private static long nextErrorGeneration;
     internal static long NextErrorGeneration() => Interlocked.Increment(ref nextErrorGeneration);
     public bool HasUnpublishedChanges => Supported && LocalRevision != PublishedRevision;
-    public string Summary => !Supported ? "Synchronization requires a local SQLite Workspace." : (Phase switch
-        {
-            WorkspaceSynchronizationPhase.Checking => "Checking complete incoming versions.\n",
-            WorkspaceSynchronizationPhase.Adopting => "Installing a validated incoming version.\n",
-            WorkspaceSynchronizationPhase.Publishing => "Publishing a complete local version.\n",
-            _ => ""
-        }) +
-        (HasUnpublishedChanges ? "Locally saved; latest version is not confirmed published." : "Locally saved and published.") +
-        " Provider delivery elsewhere is unknown." + (Error is null ? "" : "\n" + Error);
+    public string Summary => !Supported ? "Synchronization requires a local SQLite Workspace."
+        : Folder is null
+            ? "No synchronization folder configured. Changes stay on this computer only." +
+                (Error is null ? "" : "\n" + Error)
+            : (Phase switch
+                {
+                    WorkspaceSynchronizationPhase.Checking => "Checking complete incoming versions.\n",
+                    WorkspaceSynchronizationPhase.Adopting => "Installing a validated incoming version.\n",
+                    WorkspaceSynchronizationPhase.Publishing => "Publishing a complete local version.\n",
+                    _ => ""
+                }) +
+                (HasUnpublishedChanges ? "Locally saved; latest version is not confirmed published." : "Locally saved and published.") +
+                " Provider delivery elsewhere is unknown." + (Error is null ? "" : "\n" + Error);
 }
 
 public partial interface IApplicationWorkflow

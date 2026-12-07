@@ -325,14 +325,26 @@ from local loss; a fresh close retries publication without mutation replay.
 The existing exit-publication read observer also holds that actual provider read
 while the same public Workspace saves and independently reopens newer note
 writing. The old publication cannot acknowledge the new head. The blocked-folder
-cases count calls at the public workflow proxy and require no repeated expensive
-exit verification while publication is already known to be unavailable.
+and pending-Join configured cases count calls at the public workflow proxy and
+require no repeated expensive exit verification while publication is already
+known to be unavailable. Local-only cases (#237) verify
+that when `Folder` is null and no Configure/Join is active, Settings reports
+`"No synchronization folder configured. Changes stay on this computer only."`
+(plus any Configure/Join error) while keeping internal revision lineage for
+later configuration, and normal exit completes cleanly without calling
+`SyncNow`—including after a failed Configure/Join leaving `Folder` null—while
+still blocking for explicit drafts, active note autosaves, unavailable local
+SQLite storage and unresolved sibling transactions.
 The invisible compiled `--verify-exit` check (also in the existing required
 `--verify-profile-refresh` command) drives the real BAML close/Cancel controls,
-repeated/canceled intents, newer writing and late exports. Nine owned non-UI
-child processes invoke the compiled Exit anyway action with unconfigured/failed/
-hung publication, pending/stalled precommit writes, postcommit lost acknowledgment,
-failed local saving, an active explicit profile Save and real divergence.
+repeated/canceled intents, newer writing, late exports, and local-only clean
+exit (including after failed Configure with `Folder` null, local-only explicit
+draft/pending-autosave holds, and active Configure hold/publish). Eight owned
+non-UI child processes invoke the compiled Exit anyway action with failed/hung
+publication, pending/stalled precommit writes, postcommit lost acknowledgment,
+failed local saving, an active explicit profile Save and real divergence, while
+the owned `unconfigured` startup/exit host verifies clean normal close without
+`ExitDecision` alongside the `NotConfigured` indicator and later publication.
 The existing pending-save case also holds a real same-process public SQLite
 reader at its known-held snapshot point; actual Exit anyway must terminate both
 it and the admitted writer without waiting for either disposal.
@@ -348,7 +360,10 @@ Its ordinary safe-drain and unsubmitted-Preferred-name refusal proofs remain.
 The existing hosted `compatibility-settings` journey adds the native counterpart
 using those actual compiled WPF processes and real SQLite/snapshot artifacts.
 It observes visible enabled exit choices, exact Cancel/owner writing and Person
-browsing, then actual Exit anyway process death for the complete matrix.
+browsing, then actual Exit anyway process death for all eight configured and
+local-fault cases, plus a dedicated native `unconfigured` host verifying the
+visible `NotConfigured` toolbar indicator, local-only Settings summary, clean
+normal close without `ExitDecision`, and later folder publication.
 A separate native signed-update case requires the same forced termination
 without changing the updater's preexisting safe-point/edit-disable contract.
 A separate held-export journey cancels normal close, enters newer native note
@@ -356,11 +371,12 @@ writing, independently reopens it before releasing the old export, requires the
 canceled process to remain open/unpublished, then requests normal close once and
 requires latest publication plus normal process death. Its candidate/run/attempt/
 product-hash-bound `*-sqlite-exit-lifecycle.json` and named `sqlite-exit-*` captures
-are hosted-only evidence. The normal creation/reopen fixture explicitly
-chooses the saved-but-unpublished exit risk before folder configuration; it still
-requires all local writing to finish first. Existing rejected-close journeys now
-Cancel the decision before their original retry, preserving drafts/bytes and
-profile navigation Save/Discard/Stay without leaving a latent close intent.
+are hosted-only evidence. The normal creation/reopen fixture verifies the visible
+`NotConfigured` toolbar indicator and closes cleanly without `ExitDecision` once
+local writing settles, before later configuring synchronization on reopen.
+Existing rejected-close journeys now Cancel the decision before their original
+retry, preserving drafts/bytes and profile navigation Save/Discard/Stay without
+leaving a latent close intent.
 No scenario, sample, previous assertion scope, lane budget or latency target is
 removed or extended. Local compiled/process success is not hosted UI acceptance.
 The existing invisible Configure/Sync contract also queues both Configure and

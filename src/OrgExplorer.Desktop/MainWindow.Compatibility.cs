@@ -429,6 +429,7 @@ public partial class MainWindow
 
         UpdateWorkspaceSaveStatus();
         UpdateWorkspaceSyncStatus();
+        RefreshExitDecisionIfActive();
     }
 
     private void DismissOperationalNotice(object sender, RoutedEventArgs e)

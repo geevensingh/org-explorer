@@ -514,6 +514,10 @@ internal static partial class Program
                 Control<TextBlock>("WorkflowActivity").Text == "Ready");
             AssertSync("NotConfigured", "No synchronization folder configured — changes stay on this computer only", "unconfigured-open");
             RequireNoticeCollapsed("unconfigured-open");
+            if (Control<TextBlock>("SynchronizationStatus").Text !=
+                "No synchronization folder configured. Changes stay on this computer only.")
+                throw new InvalidOperationException("Unconfigured Settings SynchronizationStatus mismatch: " +
+                    Control<TextBlock>("SynchronizationStatus").Text);
             AssertSameGeometry(wideBase, ToolbarGeometry(1100, 900), "wide-not-configured");
             AssertSameGeometry(compactBase, ToolbarGeometry(700, 500), "compact-not-configured");
 
@@ -525,6 +529,10 @@ internal static partial class Program
             PumpUntil(() => model.Synchronization.Error is not null && Control<Button>("ConfigureSynchronizationFolderButton").IsEnabled);
             if (model.Synchronization.Folder is not null)
                 throw new InvalidOperationException("Failed nested Configure should leave Folder null.");
+            if (Control<TextBlock>("SynchronizationStatus").Text !=
+                "No synchronization folder configured. Changes stay on this computer only.\n" + model.Synchronization.Error)
+                throw new InvalidOperationException("Failed Configure Settings SynchronizationStatus mismatch: " +
+                    Control<TextBlock>("SynchronizationStatus").Text);
             AssertSync("NotConfigured", "No synchronization folder configured — changes stay on this computer only", "failed-configure-folder-null");
             if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
                 Control<Button>("DismissNoticeButton").Visibility != Visibility.Visible)

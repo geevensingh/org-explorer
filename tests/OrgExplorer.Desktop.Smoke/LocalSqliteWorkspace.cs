@@ -478,7 +478,7 @@ internal static partial class Program
                     SelectTreePerson(window, "avery@example.com");
                     Await(() => CurrentPersonEmail(window) == "avery@example.com");
                     AssertWorkspaceBytes(oldWorkspace, originals);
-                    CloseUnpublishedWorkspace(process);
+                    CloseLocalOnlyWorkspace(process);
                 }
                 finally { StopApplication(process); }
             }

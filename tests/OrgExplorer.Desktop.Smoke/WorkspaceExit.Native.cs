@@ -68,23 +68,25 @@ internal static partial class Program
         if (process.ExitCode != 0) throw new InvalidOperationException("Confirmed Exit anyway failed: " + ReadProcessStandardError(process));
     }
 
-    private static void CloseUnpublishedWorkspace(Process process)
+    private static void CloseLocalOnlyWorkspace(Process process)
     {
         var window = FindWindow(process);
         AwaitLocalWorkIdle(window);
-        RequestNativeExit(process, window);
-        Await(() =>
-        {
-            var risk = Find(window, "ExitRisk").Current.Name;
-            return risk.Contains("remains on this computer", StringComparison.Ordinal) &&
-                !risk.Contains("may be lost", StringComparison.Ordinal);
-        });
-        ConfirmNativeExitAnyway(process, window);
+        Await(() => Find(window, "WorkspaceSyncStatus").Current.ItemStatus == "NotConfigured");
+        if (!process.CloseMainWindow())
+            throw new InvalidOperationException("The owned local-only app did not accept its native close request.");
+        if (!process.WaitForExit(10000))
+            throw new TimeoutException(ExitDecisionVisible(window)
+                ? "Local-only Workspace unexpectedly showed ExitDecision instead of closing cleanly."
+                : "Local-only Workspace did not close normally.");
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException("Local-only normal close failed: " + ReadProcessStandardError(process));
     }
 
     private static void RunHostedWorkspaceExit(string executable, string root)
     {
         var observations = new List<object>();
+        VerifyHostedUnconfiguredNormalExit(executable, root, observations);
         VerifyHostedLatestNormalExit(executable, root, observations);
         VerifyHostedUpdateExit(executable, root, observations);
         foreach (var mode in ExitProcessCases)
@@ -164,6 +166,52 @@ internal static partial class Program
             observations
         }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine("PASS: hosted native exit choices, exact Cancel/browsing, actual forced process termination and transactional reopen/publication matrix.");
+    }
+
+    private static void VerifyHostedUnconfiguredNormalExit(string executable, string root, List<object> observations)
+    {
+        var fixture = Path.Combine(root, "exit-unconfigured");
+        using var process = StartWorkspaceExitFixture(executable, fixture, "unconfigured", native: true);
+        Applications.Add(process);
+        try
+        {
+            var window = ExitHostWindow(process, fixture, "unconfigured");
+            EnsurePeopleBrowsing(window);
+            Await(() => Find(window, "WorkspaceSyncStatus").Current.ItemStatus == "NotConfigured");
+            var syncIndicator = Find(window, "WorkspaceSyncStatus").Current;
+            if (!syncIndicator.Name.Contains("No synchronization folder configured — changes stay on this computer only",
+                    StringComparison.Ordinal))
+                throw new InvalidOperationException("Native unconfigured Workspace did not show NotConfigured accessible name: " +
+                    syncIndicator.Name);
+            SetSettingsVisible(window, true);
+            Await(() => Find(window, "SynchronizationStatus").Current.Name ==
+                "No synchronization folder configured. Changes stay on this computer only.");
+            SetSettingsVisible(window, false);
+            CaptureVisualEvidence(window, "sqlite-exit-unconfigured");
+            var host = process.MainModule!.FileName;
+            var requested = Stopwatch.GetTimestamp();
+            if (!process.CloseMainWindow())
+                throw new InvalidOperationException("The owned unconfigured app did not accept its native close request.");
+            if (!process.WaitForExit(10000))
+                throw new TimeoutException(ExitDecisionVisible(window)
+                    ? "Native unconfigured local-only Workspace unexpectedly showed ExitDecision instead of closing cleanly."
+                    : "Native unconfigured local-only Workspace did not close normally.");
+            var exited = Stopwatch.GetTimestamp();
+            if (process.ExitCode != 0 || !File.Exists(Path.Combine(fixture, "closed")))
+                throw new InvalidOperationException("Native unconfigured normal close failed: " + ReadProcessStandardError(process));
+            VerifyExitedWorkspace(fixture, "unconfigured");
+            observations.Add(new
+            {
+                mode = "unconfigured", processId = process.Id, hostExecutable = host,
+                hostSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(host))),
+                syncToolbarStatus = syncIndicator.ItemStatus,
+                normalCloseWithoutExitDecision = true,
+                requested, exited, frequency = Stopwatch.Frequency,
+                actualProcessExited = process.HasExited, process.ExitCode,
+                laterFolderPublicationVerified = true, capture = "sqlite-exit-unconfigured"
+            });
+        }
+        finally { StopApplication(process); }
     }
 
     private static void VerifyHostedUpdateExit(string executable, string root, List<object> observations)
