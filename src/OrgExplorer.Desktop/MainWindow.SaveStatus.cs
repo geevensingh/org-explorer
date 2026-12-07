@@ -44,8 +44,6 @@ public partial class MainWindow
             warningCause = workflow.Compatibility.State == Workflow.WorkspaceCompatibilityState.Unsupported
                 ? "Workspace format is unsupported."
                 : "Workspace is unavailable.";
-        else if (workflow.Synchronization.Diverged)
-            warningCause = "Workspace versions diverged. Edits are paused.";
         else if (!recoveryWorkPending && (HasRetainedLocalFailure || HasRecoveredRetainedDrafts))
             warningCause = phase == Workflow.LocalSavePhase.Recovered
                 ? "Local saving recovered; retained drafts remain unsaved until committed."

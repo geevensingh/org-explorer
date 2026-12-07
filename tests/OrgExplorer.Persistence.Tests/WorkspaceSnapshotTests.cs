@@ -3634,6 +3634,156 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Periodic_and_explicit_synchronization_expose_distinct_observable_trigger_state_under_controlled_clock()
+    {
+        var clock = new SnapshotClock();
+        using var localReadEntered = new ManualResetEventSlim();
+        using var localReadRelease = new ManualResetEventSlim(true);
+        var holdLocalRead = false;
+        var observer = new PhaseHoldObserver("snapshot.local-read", () => Volatile.Read(ref holdLocalRead),
+            localReadEntered, localReadRelease);
+        var publisher = new SnapshotPublisher();
+        using var viewModel = new WorkspaceViewModel(
+            ApplicationWorkflow.CreateFileBacked(fileObserver: observer, filePublisher: publisher),
+            synchronizationTimeProvider: clock);
+        Assert.Equal(WorkspaceSynchronizationTrigger.None, viewModel.SynchronizationTrigger);
+        Assert.True(viewModel.OpenWorkspace(Local("first"), WorkspaceOpenMode.OpenOrCreate), viewModel.Status);
+        Assert.True(viewModel.ApplyImport(viewModel.PreviewImport(Initial).Id), viewModel.Status);
+        Assert.True(viewModel.ConfigureSynchronizationFolder(Local("sync")), viewModel.Synchronization.Error);
+        Assert.Equal(WorkspaceSynchronizationTrigger.None, viewModel.SynchronizationTrigger);
+
+        // 1. Explicit SynchronizeAsync on unpublished workspace exposes Explicit trigger and Publishing phase.
+        publisher.Hold = true;
+        var explicitSync = viewModel.SynchronizeAsync();
+        try
+        {
+            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(5)), "Explicit sync did not reach publication.");
+            Assert.True(viewModel.IsSynchronizing);
+            Assert.Equal(WorkspaceSynchronizationTrigger.Explicit, viewModel.SynchronizationTrigger);
+            Assert.Equal(WorkspaceSynchronizationPhase.Publishing, viewModel.Synchronization.Phase);
+        }
+        finally
+        {
+            publisher.Hold = false;
+            publisher.Release.Set();
+        }
+        Assert.True(await explicitSync.WaitAsync(TimeSpan.FromSeconds(10)), viewModel.Synchronization.Error);
+        Assert.False(viewModel.IsSynchronizing);
+        Assert.Equal(WorkspaceSynchronizationTrigger.None, viewModel.SynchronizationTrigger);
+        Assert.False(viewModel.Synchronization.HasUnpublishedChanges);
+
+        // 2. Automatic periodic idle check exposes Automatic trigger and Checking phase without spuriously entering Publishing.
+        var observedIdlePhases = new List<WorkspaceSynchronizationPhase>();
+        var observedTriggers = new List<WorkspaceSynchronizationTrigger>();
+        var triggerGate = new object();
+        void RecordSyncChange(object? _, EventArgs __)
+        {
+            lock (triggerGate)
+            {
+                observedIdlePhases.Add(viewModel.Synchronization.Phase);
+                observedTriggers.Add(viewModel.SynchronizationTrigger);
+            }
+        }
+        viewModel.WorkspaceChanged += RecordSyncChange;
+        localReadEntered.Reset();
+        localReadRelease.Reset();
+        Volatile.Write(ref holdLocalRead, true);
+        try
+        {
+            clock.Advance(TimeSpan.FromSeconds(60));
+            Assert.True(localReadEntered.Wait(TimeSpan.FromSeconds(5)), "Periodic check did not reach snapshot.local-read.");
+            Assert.True(viewModel.IsSynchronizing);
+            Assert.Equal(WorkspaceSynchronizationTrigger.Automatic, viewModel.SynchronizationTrigger);
+            Assert.Equal(WorkspaceSynchronizationPhase.Checking, viewModel.Synchronization.Phase);
+        }
+        finally
+        {
+            Volatile.Write(ref holdLocalRead, false);
+            localReadRelease.Set();
+        }
+        await AwaitSnapshot(() => !viewModel.IsSynchronizing);
+        viewModel.WorkspaceChanged -= RecordSyncChange;
+        Assert.Equal(WorkspaceSynchronizationTrigger.None, viewModel.SynchronizationTrigger);
+        lock (triggerGate)
+        {
+            Assert.Contains(WorkspaceSynchronizationPhase.Checking, observedIdlePhases);
+            Assert.DoesNotContain(WorkspaceSynchronizationPhase.Publishing, observedIdlePhases);
+            Assert.Contains(WorkspaceSynchronizationTrigger.Automatic, observedTriggers);
+        }
+
+        // 3. Explicit SynchronizeAsync joining an in-flight automatic periodic check promotes trigger to Explicit immediately.
+        var promotedEvents = 0;
+        void WatchPromotion(object? _, EventArgs e)
+        {
+            if (e is WorkspaceChangedEventArgs { StatusOnly: true } &&
+                viewModel.SynchronizationTrigger == WorkspaceSynchronizationTrigger.Explicit)
+                Interlocked.Increment(ref promotedEvents);
+        }
+        viewModel.WorkspaceChanged += WatchPromotion;
+        localReadEntered.Reset();
+        localReadRelease.Reset();
+        Volatile.Write(ref holdLocalRead, true);
+        Task<bool>? joined = null;
+        try
+        {
+            clock.Advance(TimeSpan.FromSeconds(60));
+            Assert.True(localReadEntered.Wait(TimeSpan.FromSeconds(5)), "Second periodic check did not reach snapshot.local-read.");
+            Assert.Equal(WorkspaceSynchronizationTrigger.Automatic, viewModel.SynchronizationTrigger);
+            joined = viewModel.SynchronizeAsync();
+            Assert.Equal(WorkspaceSynchronizationTrigger.Explicit, viewModel.SynchronizationTrigger);
+            Assert.True(Volatile.Read(ref promotedEvents) > 0, "Promoting automatic sync to Explicit must notify subscribers.");
+        }
+        finally
+        {
+            Volatile.Write(ref holdLocalRead, false);
+            localReadRelease.Set();
+        }
+        Assert.True(await joined!.WaitAsync(TimeSpan.FromSeconds(10)), viewModel.Synchronization.Error);
+        viewModel.WorkspaceChanged -= WatchPromotion;
+        Assert.False(viewModel.IsSynchronizing);
+        Assert.Equal(WorkspaceSynchronizationTrigger.None, viewModel.SynchronizationTrigger);
+    }
+
+    [Fact]
+    public void Choosing_workspace_version_resets_synchronization_phase_to_idle()
+    {
+        using var first = Create("first");
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+        Assert.True(first.ConfigureSynchronizationFolder(Local("sync")), first.Synchronization.Error);
+        Assert.True(first.SyncNow(), first.Synchronization.Error);
+        using var second = Create("second");
+        Assert.True(second.ConfigureSynchronizationFolder(Local("sync"), joinExistingWorkspace: true), second.Synchronization.Error);
+        Assert.True(second.SyncNow(), second.Synchronization.Error);
+        Assert.True(first.EditPreferredName("report@example.com", "First divergent"), first.Status);
+        Assert.True(second.EditPreferredName("report@example.com", "Second divergent"), second.Status);
+        Assert.True(second.SyncNow(), second.Synchronization.Error);
+        Assert.False(first.SyncNow());
+        Assert.True(first.Synchronization.Diverged);
+        var review = first.GetWorkspaceVersionReview();
+        Assert.NotNull(review);
+
+        Assert.True(first.ChooseWorkspaceVersion(review!.Id, review.Versions.First(v => v.IsLocal).Revision), first.Status);
+
+        Assert.False(first.Synchronization.Diverged);
+        Assert.Equal(WorkspaceSynchronizationPhase.Idle, first.Synchronization.Phase);
+        Assert.Null(first.Synchronization.Error);
+        Assert.True(first.Synchronization.HasUnpublishedChanges);
+    }
+
+    private sealed class PhaseHoldObserver(string phaseName, Func<bool> shouldHold,
+        ManualResetEventSlim entered, ManualResetEventSlim release) : IWorkspaceFileObserver
+    {
+        public void Observe(WorkspaceFileEffect effect) { }
+        public void ObservePhase(WorkspaceStoragePhase phase)
+        {
+            if (phase.Kind != WorkspaceStoragePhaseKind.Begin || phase.Name != phaseName || !shouldHold()) return;
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(10)))
+                throw new IOException("Controlled storage phase hold expired: " + phaseName);
+        }
+    }
+
     private sealed class CompletedRetirementObserver(string folder, ManualResetEventSlim entered,
         ManualResetEventSlim release) : IWorkspaceFileObserver
     {

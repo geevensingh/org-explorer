@@ -457,9 +457,12 @@
           <AccessText Text="_Settings"/>
         </StackPanel>
       </Button>
+      <local:WorkspaceSynchronizationStatusIndicator x:Name="WorkspaceSyncStatus" DockPanel.Dock="Right"
+                 AutomationProperties.AutomationId="WorkspaceSyncStatus"
+                 VerticalAlignment="Center" Margin="0,0,6,0"/>
       <local:WorkspaceSaveStatusIndicator x:Name="WorkspaceSaveStatus" DockPanel.Dock="Right"
                  AutomationProperties.AutomationId="WorkspaceSaveStatus"
-                 VerticalAlignment="Center" Margin="0,0,6,0"/>
+                 VerticalAlignment="Center" Margin="0,0,4,0"/>
       <Button x:Name="OpenPeopleButton" DockPanel.Dock="Left" Content="_People" Visibility="Collapsed"
               AutomationProperties.AutomationId="OpenPeople" AutomationProperties.Name="People"
               Click="TogglePeople" Margin="0,0,12,0"/>

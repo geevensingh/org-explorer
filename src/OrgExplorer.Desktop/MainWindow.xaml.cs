@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     private bool CanEditCurrentWorkspace => workflow.CanEditLocalWorkspace && workflow.Compatibility.SupportsOrdinaryEdits;
     private readonly Func<Window, string?> chooseWorkspaceFolder;
     private readonly Action<string> writeClipboard;
+    private readonly TimeProvider synchronizationClock;
     private Guid? preview;
     private string? selectedEmail;
     private bool loading;
@@ -46,6 +47,7 @@ public partial class MainWindow : Window
     {
         this.chooseWorkspaceFolder = chooseWorkspaceFolder;
         this.writeClipboard = writeClipboard;
+        this.synchronizationClock = synchronizationClock;
         this.openingClock = openingClock;
         this.copyFeedbackClock = copyFeedbackClock;
         workflow = new(application, workspaceSettings, synchronizationTimeProvider: synchronizationClock,

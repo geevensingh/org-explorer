@@ -263,7 +263,8 @@ click, rather than sampling early.
 
 The compiled chrome contract keeps folder management and Import inside Settings,
 omits the Workspace folder-name label from the everyday toolbar while placing the
-fixed-footprint save-status indicator immediately left of Settings, omits the
+adjacent fixed-footprint Local save and Synchronization status indicators
+immediately left of Settings, omits the
 visible `People` pane heading and compact `Close People` button, and keeps search
 outside the People-only view.
 Settings occupies the bounded main work area rather than growing above it;

@@ -415,12 +415,25 @@ internal static partial class Program
             failures.Add("Everyday chrome needs a non-visual, non-focusable WorkspaceChrome automation carrier for Workspace path and freshness.");
         if (window.FindName("WorkspaceSaveStatus") is not FrameworkElement saveStatus || saveStatus.Focusable ||
             KeyboardNavigation.GetIsTabStop(saveStatus) ||
-            saveStatus.Width <= 0 || saveStatus.Height <= 0 || double.IsNaN(saveStatus.Width) || double.IsNaN(saveStatus.Height) ||
+            saveStatus.Width != 20 || saveStatus.Height != 20 ||
             UIElementAutomationPeer.CreatePeerForElement(saveStatus) is not { } saveStatusPeer ||
+            saveStatusPeer.GetAutomationControlType() != AutomationControlType.Text ||
+            saveStatusPeer.GetLocalizedControlType() != "status indicator" ||
             saveStatusPeer.IsKeyboardFocusable() || saveStatusPeer.GetPattern(PatternInterface.Invoke) is not null ||
             saveStatus.ToolTip is not null ||
             string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(saveStatus)))
-            failures.Add("Everyday chrome needs a fixed-footprint, non-interactive, screen-reader-named Workspace save-status icon immediately to the left of Settings.");
+            failures.Add("Everyday chrome needs a fixed-footprint 20x20, non-interactive, screen-reader-named Workspace save-status icon immediately to the left of Synchronization status.");
+        if (window.FindName("WorkspaceSyncStatus") is not FrameworkElement syncStatus || syncStatus.Focusable ||
+            KeyboardNavigation.GetIsTabStop(syncStatus) ||
+            syncStatus.Width != 20 || syncStatus.Height != 20 ||
+            UIElementAutomationPeer.CreatePeerForElement(syncStatus) is not { } syncStatusPeer ||
+            syncStatusPeer.GetAutomationControlType() != AutomationControlType.Text ||
+            syncStatusPeer.GetLocalizedControlType() != "status indicator" ||
+            syncStatusPeer.IsKeyboardFocusable() || syncStatusPeer.GetPattern(PatternInterface.Invoke) is not null ||
+            syncStatus.ToolTip is not null ||
+            System.Windows.Automation.AutomationProperties.GetItemStatus(syncStatus) != "Blank" ||
+            string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(syncStatus)))
+            failures.Add("Everyday chrome needs a fixed-footprint 20x20, non-interactive, screen-reader-named Synchronization status icon immediately to the left of Settings.");
         var search = (FrameworkElement)window.FindName("SearchQuery");
         if (Contains((FrameworkElement)window.FindName("ExplorerPanel"), search))
             failures.Add("Search must remain directly accessible outside the People view.");

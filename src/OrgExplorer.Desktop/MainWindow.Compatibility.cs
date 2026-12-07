@@ -104,6 +104,7 @@ public partial class MainWindow
         Closed += (_, _) =>
         {
             WorkspaceSaveStatus.StopSpinner();
+            StopSynchronizationIndicator();
             foreach (var control in new[] { StatusText, WorkflowActivity, WorkspaceFreshness })
                 text.RemoveValueChanged(control, changed);
         };
@@ -427,6 +428,7 @@ public partial class MainWindow
         if (!hasAdditionalDetails) OperationalDetails.IsExpanded = false;
 
         UpdateWorkspaceSaveStatus();
+        UpdateWorkspaceSyncStatus();
     }
 
     private void DismissOperationalNotice(object sender, RoutedEventArgs e)

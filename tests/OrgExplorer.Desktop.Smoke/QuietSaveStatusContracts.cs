@@ -69,6 +69,8 @@ internal static partial class Program
             }
             UseIsolatedSettings("icon-matrix");
             VerifyWorkspaceSaveStatusIconMatrixAndFootprint(windowType, root);
+            UseIsolatedSettings("sync-matrix");
+            VerifyWorkspaceSyncStatusContracts(windowType, root);
             UseIsolatedSettings("notice-admission");
             VerifyProblemOnlyNoticeAdmission(windowType, root);
             UseIsolatedSettings("quiet-notes");
@@ -79,7 +81,7 @@ internal static partial class Program
             VerifyReadOnlyValidatedWorkspaceNoticeAndTooltip(windowType, root);
             UseIsolatedSettings("reveal-vertical-shrink");
             VerifyStartupRevealSurvivesVerticalViewportShrink(windowType, root);
-            Console.WriteLine("PASS: fixed-footprint Workspace save-status icon states, tooltips, accessible names, problem-only infobar admission, quiet zero-shift note editors and failure deduplication verified without a native window.");
+            Console.WriteLine("PASS: fixed-footprint Workspace save-status and Synchronization status icon states, 1-second grace period, tooltips, accessible names, divergence ownership, problem-only infobar admission, quiet zero-shift note editors and failure deduplication verified without a native window.");
         }
         finally { Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettings); }
     }
@@ -117,64 +119,72 @@ internal static partial class Program
         }
         Rect BoundsOf(FrameworkElement element) =>
             element.TransformToAncestor(content).TransformBounds(new Rect(new Size(element.ActualWidth, element.ActualHeight)));
-        (Rect? OpenPeople, Rect Search, Rect Icon, Rect Settings) ToolbarGeometry(double width, double height)
+        (Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) ToolbarGeometry(double width, double height)
         {
             Layout(width, height);
             var openPeople = Control<Button>("OpenPeopleButton");
             return (openPeople.Visibility == Visibility.Visible ? BoundsOf(openPeople) : null,
                 BoundsOf(Control<FrameworkElement>("SearchQuery")),
                 BoundsOf(Control<FrameworkElement>("WorkspaceSaveStatus")),
+                BoundsOf(Control<FrameworkElement>("WorkspaceSyncStatus")),
                 BoundsOf(Control<FrameworkElement>("OpenSettingsButton")));
         }
-        void AssertIconState(string expectedState, string? expectedTooltip, string context, bool requireNonEmptyTooltip = false)
+        void AssertStatusControl(string controlName, string expectedState, string? expectedTooltip, string context,
+            bool requireNonEmptyTooltip = false)
         {
             if (expectedTooltip is not null && requireNonEmptyTooltip)
                 throw new ArgumentException("Specify either an exact expectedTooltip or requireNonEmptyTooltip, not both.", nameof(requireNonEmptyTooltip));
-            var icon = Control<FrameworkElement>("WorkspaceSaveStatus");
+            var icon = Control<FrameworkElement>(controlName);
             var actualState = AutomationProperties.GetItemStatus(icon);
             var accessibleName = AutomationProperties.GetName(icon);
             var tooltip = icon.ToolTip as string;
             var helpText = AutomationProperties.GetHelpText(icon);
             if (actualState != expectedState)
-                throw new InvalidOperationException($"{context}: expected icon state '{expectedState}', got '{actualState}' (name='{accessibleName}', tooltip='{tooltip}').");
+                throw new InvalidOperationException($"{context} ({controlName}): expected icon state '{expectedState}', got '{actualState}' (name='{accessibleName}', tooltip='{tooltip}').");
             if (string.IsNullOrWhiteSpace(accessibleName))
-                throw new InvalidOperationException($"{context}: screen-reader AutomationProperties.Name must be populated in state '{expectedState}'.");
+                throw new InvalidOperationException($"{context} ({controlName}): screen-reader AutomationProperties.Name must be populated in state '{expectedState}'.");
             if (requireNonEmptyTooltip)
             {
                 if (string.IsNullOrWhiteSpace(tooltip))
-                    throw new InvalidOperationException($"{context}: state '{expectedState}' must expose a concise explanatory hover ToolTip, got '{icon.ToolTip}'.");
+                    throw new InvalidOperationException($"{context} ({controlName}): state '{expectedState}' must expose a concise explanatory hover ToolTip, got '{icon.ToolTip}'.");
             }
             else if (expectedTooltip is not null)
             {
                 if (!string.Equals(tooltip, expectedTooltip, StringComparison.Ordinal))
-                    throw new InvalidOperationException($"{context}: expected hover ToolTip '{expectedTooltip}' for state '{expectedState}', got '{icon.ToolTip}'.");
+                    throw new InvalidOperationException($"{context} ({controlName}): expected hover ToolTip '{expectedTooltip}' for state '{expectedState}', got '{icon.ToolTip}'.");
             }
             else if (icon.ToolTip is not null)
             {
-                throw new InvalidOperationException($"{context}: state '{expectedState}' must not show a visual hover ToolTip, got '{icon.ToolTip}'.");
+                throw new InvalidOperationException($"{context} ({controlName}): state '{expectedState}' must not show a visual hover ToolTip, got '{icon.ToolTip}'.");
             }
             if (expectedState == "Warning")
             {
                 if (string.IsNullOrWhiteSpace(helpText))
-                    throw new InvalidOperationException($"{context}: Warning state must expose concise explanatory AutomationProperties.HelpText, got '{helpText}'.");
+                    throw new InvalidOperationException($"{context} ({controlName}): Warning state must expose concise explanatory AutomationProperties.HelpText, got '{helpText}'.");
+                if (expectedTooltip is not null && !string.Equals(helpText, expectedTooltip, StringComparison.Ordinal))
+                    throw new InvalidOperationException($"{context} ({controlName}): Warning HelpText expected '{expectedTooltip}', got '{helpText}'.");
             }
             else if (!string.IsNullOrEmpty(helpText))
             {
-                throw new InvalidOperationException($"{context}: non-Warning state '{expectedState}' must keep AutomationProperties.HelpText empty, got '{helpText}'.");
+                throw new InvalidOperationException($"{context} ({controlName}): non-Warning state '{expectedState}' must keep AutomationProperties.HelpText empty, got '{helpText}'.");
             }
         }
+        void AssertIconState(string expectedState, string? expectedTooltip, string context, bool requireNonEmptyTooltip = false) =>
+            AssertStatusControl("WorkspaceSaveStatus", expectedState, expectedTooltip, context, requireNonEmptyTooltip);
+        void AssertSyncState(string expectedState, string? expectedTooltip, string context) =>
+            AssertStatusControl("WorkspaceSyncStatus", expectedState, expectedTooltip, context);
         void AssertWarningIconState(string context) =>
             AssertIconState("Warning", expectedTooltip: null, context, requireNonEmptyTooltip: true);
-        void AssertSameGeometry((Rect? OpenPeople, Rect Search, Rect Icon, Rect Settings) baseline,
-            (Rect? OpenPeople, Rect Search, Rect Icon, Rect Settings) current, string context)
+        void AssertSameGeometry((Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) baseline,
+            (Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) current, string context)
         {
             static bool Close(Rect a, Rect b) =>
                 Math.Abs(a.X - b.X) < 0.5 && Math.Abs(a.Y - b.Y) < 0.5 &&
                 Math.Abs(a.Width - b.Width) < 0.5 && Math.Abs(a.Height - b.Height) < 0.5;
             if (baseline.OpenPeople.HasValue != current.OpenPeople.HasValue ||
                 baseline.OpenPeople is { } bPeople && current.OpenPeople is { } cPeople && !Close(bPeople, cPeople) ||
-                !Close(baseline.Search, current.Search) || !Close(baseline.Icon, current.Icon) ||
-                !Close(baseline.Settings, current.Settings))
+                !Close(baseline.Search, current.Search) || !Close(baseline.SaveIcon, current.SaveIcon) ||
+                !Close(baseline.SyncIcon, current.SyncIcon) || !Close(baseline.Settings, current.Settings))
                 throw new InvalidOperationException($"{context}: toolbar shifted! baseline={baseline}, current={current}.");
             if (window.FindName("WorkspaceName") is not null)
                 throw new InvalidOperationException($"{context}: WorkspaceName must be removed from the everyday toolbar.");
@@ -186,28 +196,34 @@ internal static partial class Program
             }
             else if (Math.Abs(current.Search.Left - chromeLeft) > 1)
                 throw new InvalidOperationException($"{context}: wide SearchQuery must start flush left at toolbar edge: {current}, chromeLeft={chromeLeft}.");
-            if (current.Icon.Left < current.Search.Right - 1 || current.Icon.Right > current.Settings.Left + 1)
-                throw new InvalidOperationException($"{context}: save-status icon must sit directly between SearchQuery and OpenSettings: {current}.");
+            if (current.SaveIcon.Left < current.Search.Right - 1 ||
+                current.SyncIcon.Left < current.SaveIcon.Right - 1 ||
+                current.SyncIcon.Right > current.Settings.Left + 1)
+                throw new InvalidOperationException($"{context}: SaveIcon and SyncIcon must sit in order between SearchQuery and OpenSettings: {current}.");
         }
 
         try
         {
-            // 1. No Workspace open -> Blank reserved slot, null ToolTip, accessible Name.
+            // 1. No Workspace open -> Blank reserved slots, null ToolTip, accessible Name.
             AssertIconState("Blank", expectedTooltip: null, "no-workspace");
+            AssertSyncState("Blank", expectedTooltip: null, "no-workspace");
             Invoke("OpenSettingsButton");
             var wideNoWorkspace = ToolbarGeometry(1100, 900);
             var compactNoWorkspace = ToolbarGeometry(700, 500);
-            if (wideNoWorkspace.Icon.Width != compactNoWorkspace.Icon.Width ||
-                wideNoWorkspace.Icon.Height != compactNoWorkspace.Icon.Height ||
-                wideNoWorkspace.Icon.Width < 14 || wideNoWorkspace.Icon.Height < 14)
-                throw new InvalidOperationException($"Save-status icon footprint changed between wide and compact: wide={wideNoWorkspace.Icon}, compact={compactNoWorkspace.Icon}.");
+            if (wideNoWorkspace.SaveIcon.Width != 20 || wideNoWorkspace.SaveIcon.Height != 20 ||
+                compactNoWorkspace.SaveIcon.Width != 20 || compactNoWorkspace.SaveIcon.Height != 20 ||
+                wideNoWorkspace.SyncIcon.Width != 20 || wideNoWorkspace.SyncIcon.Height != 20 ||
+                compactNoWorkspace.SyncIcon.Width != 20 || compactNoWorkspace.SyncIcon.Height != 20)
+                throw new InvalidOperationException($"Status icon 20x20 footprints invalid: wide={wideNoWorkspace}, compact={compactNoWorkspace}.");
             Invoke("OpenSettingsButton");
 
-            // 2. Open healthy Workspace -> Saved muted checkmark with confirmation ToolTip.
+            // 2. Open healthy Workspace (unconfigured) -> Save=Saved, Sync=NotConfigured.
             Invoke("OpenWorkspaceButton");
             PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
                 Control<TextBlock>("WorkflowActivity").Text == "Ready");
             AssertIconState("Saved", expectedTooltip: "All local changes saved", "healthy-open");
+            AssertSyncState("NotConfigured",
+                expectedTooltip: "No synchronization folder configured — changes stay on this computer only", "healthy-open-unconfigured");
             var wideSaved = ToolbarGeometry(1100, 900);
             var compactSaved = ToolbarGeometry(700, 500);
             AssertSameGeometry(wideNoWorkspace, wideSaved, "wide-open-to-saved");
@@ -218,11 +234,15 @@ internal static partial class Program
             Control<TreeView>("PeopleList").RaiseEvent(
                 new RoutedPropertyChangedEventArgs<object>(null!, avery, TreeView.SelectedItemChangedEvent));
 
-            // 3. Healthy explicit Edit profile: clean stays Saved; dirty transitions to Blank (even when browsing another Person).
+            // 3. Healthy explicit Edit profile: clean stays Saved; dirty blanks ONLY Local save while Sync stays NotConfigured.
             Invoke("EditProfileButton");
             AssertIconState("Saved", expectedTooltip: "All local changes saved", "profile-edit-clean");
+            AssertSyncState("NotConfigured",
+                expectedTooltip: "No synchronization folder configured — changes stay on this computer only", "profile-edit-clean");
             Control<TextBox>("Department").Text = "Unsubmitted department";
             AssertIconState("Blank", expectedTooltip: null, "profile-edit-dirty");
+            AssertSyncState("NotConfigured",
+                expectedTooltip: "No synchronization folder configured — changes stay on this computer only", "profile-edit-dirty-sync-independent");
             AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-profile-dirty");
             AssertSameGeometry(compactSaved, ToolbarGeometry(700, 500), "compact-profile-dirty");
             var casey = model.ReportingRoots.Single();
@@ -234,11 +254,13 @@ internal static partial class Program
             Invoke("CancelProfileButton");
             AssertIconState("Saved", expectedTooltip: "All local changes saved", "profile-edit-cancelled");
 
-            // 4. Healthy explicit Preferred name: open clean stays Saved; dirty transitions to Blank; Cancel returns Saved.
+            // 4. Healthy explicit Preferred name: open clean stays Saved; dirty blanks ONLY Local save; Cancel returns Saved.
             Invoke("EditPreferredNameButton");
             AssertIconState("Saved", expectedTooltip: "All local changes saved", "preferred-name-clean");
             Control<TextBox>("PreferredName").Text = "Ave";
             AssertIconState("Blank", expectedTooltip: null, "preferred-name-dirty");
+            AssertSyncState("NotConfigured",
+                expectedTooltip: "No synchronization folder configured — changes stay on this computer only", "preferred-name-dirty-sync-independent");
             AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-preferred-dirty");
             Invoke("CancelPreferredNameButton");
             AssertIconState("Saved", expectedTooltip: "All local changes saved", "preferred-name-cancelled");
@@ -261,29 +283,37 @@ internal static partial class Program
             AssertIconState("Saved", expectedTooltip: "All local changes saved", "note-autosave-committed");
             AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-after-note-save");
 
-            // 6. Non-diverged sync failure keeps local save icon healthy (Saved with confirmation ToolTip).
-            var syncFolder = Path.Combine(root, "sync-folder");
+            // 6. Non-diverged sync failure keeps local save icon healthy (Saved) while Sync icon shows Warning.
+            var syncFolder = Path.Combine(root, "sf");
             Directory.CreateDirectory(syncFolder);
             if (!model.ConfigureSynchronizationFolder(syncFolder))
                 throw new InvalidOperationException("Failed to configure sync folder: " + model.Status);
-            var blockedSyncFile = Path.Combine(syncFolder, "sync-blocker");
             Directory.Delete(syncFolder, recursive: true);
             File.WriteAllText(syncFolder, "file blocking sync directory");
             try
             {
                 if (model.SyncNow())
                     throw new InvalidOperationException("Sync should fail when sync folder is replaced by a file.");
-                PumpUntil(() => model.Synchronization.Error is not null);
+                PumpUntil(() => model.Synchronization.Error is not null &&
+                    AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSyncStatus")) == "Warning");
                 AssertIconState("Saved", expectedTooltip: "All local changes saved", "non-diverged-sync-failure");
+                AssertSyncState("Warning",
+                    expectedTooltip: "Synchronization failed — local edits still save. Open Settings for details.",
+                    "non-diverged-sync-failure");
             }
             finally
             {
                 File.Delete(syncFolder);
                 Directory.CreateDirectory(syncFolder);
                 model.SyncNow();
+                PumpUntil(() => model.Synchronization.Error is null && !model.Synchronization.HasUnpublishedChanges &&
+                    AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSyncStatus")) == "Published");
             }
+            AssertSyncState("Published",
+                expectedTooltip: "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                "sync-recovered-published");
 
-            // 7. Actual note save failure (blank title) -> Warning icon with explanatory hover ToolTip, invariant toolbar geometry.
+            // 7. Actual note save failure (blank title) -> Local save Warning icon, invariant toolbar geometry.
             ((TextBox)personNotes.FindName("NoteTitle")).Text = "";
             PumpUntil(() => model.HasFailedLocalNoteDrafts);
             AssertWarningIconState("note-save-failed-blank-title");
@@ -293,8 +323,8 @@ internal static partial class Program
             PumpUntil(() => model.CanSafelyClose);
             AssertIconState("Saved", expectedTooltip: "All local changes saved", "note-discarded-healthy");
 
-            // 8. Diverged synchronization (edits paused) -> Warning icon with explanatory hover ToolTip.
-            var secondWorkspace = Path.Combine(root, "diverged-peer");
+            // 8. Diverged synchronization (edits paused) -> Sync shows Warning while Local save stays Saved (no twin warning icons).
+            var secondWorkspace = Path.Combine(root, "dp");
             using (var peer = ApplicationWorkflow.CreateFileBacked())
             {
                 if (!peer.OpenWorkspace(secondWorkspace) ||
@@ -307,13 +337,33 @@ internal static partial class Program
                     throw new InvalidOperationException("Peer sync failed: " + peer.Status);
             }
             model.SyncNow();
-            PumpUntil(() => model.Synchronization.Diverged);
-            AssertWarningIconState("sync-diverged");
+            PumpUntil(() => model.Synchronization.Diverged &&
+                AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSyncStatus")) == "Warning");
+            AssertIconState("Saved", expectedTooltip: "All local changes saved", "sync-diverged-local-save-healthy");
+            AssertSyncState("Warning",
+                expectedTooltip: "Workspace versions diverged — edits paused. Review versions in Settings.",
+                "sync-diverged");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
+                Control<Button>("NoticeReviewVersionsButton").Visibility != Visibility.Visible ||
+                Control<Button>("DismissNoticeButton").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Diverged Workspace must still display non-dismissible amber infobar with Review versions.");
+            AssertSameGeometry(wideSaved, ToolbarGeometry(1100, 900), "wide-sync-diverged");
+            AssertSameGeometry(compactSaved, ToolbarGeometry(700, 500), "compact-sync-diverged");
             var review = model.GetWorkspaceVersionReview()!;
             if (!model.ChooseWorkspaceVersion(review.Id, review.Versions.First(v => v.IsLocal).Revision))
                 throw new InvalidOperationException("Failed to resolve divergence: " + model.Status);
-            PumpUntil(() => !model.Synchronization.Diverged);
+            PumpUntil(() => !model.Synchronization.Diverged &&
+                AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSyncStatus")) == "WaitingToPublish");
             AssertIconState("Saved", expectedTooltip: "All local changes saved", "sync-divergence-resolved");
+            AssertSyncState("WaitingToPublish",
+                expectedTooltip: "Saved locally — waiting to publish to synchronization folder",
+                "sync-divergence-resolved-waiting-to-publish");
+            model.SyncNow();
+            PumpUntil(() => !model.Synchronization.HasUnpublishedChanges &&
+                AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSyncStatus")) == "Published");
+            AssertSyncState("Published",
+                expectedTooltip: "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                "sync-divergence-resolved-published");
 
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Quiet save-status verification created a native window.");
@@ -321,6 +371,466 @@ internal static partial class Program
         finally
         {
             observer.ClearHold();
+            ClosePublishedCompiledWindow(window);
+        }
+    }
+
+    private sealed class SyncPublisherHold : IWorkspaceFilePublisher
+    {
+        public bool Hold;
+        public ManualResetEventSlim Entered { get; } = new();
+        public ManualResetEventSlim Release { get; } = new(true);
+        public void Publish(string staged, string destination, string? backup,
+            WorkspaceFilePublicationMode mode = WorkspaceFilePublicationMode.Automatic)
+        {
+            if (destination.EndsWith(".oesnapshot", StringComparison.Ordinal) && Volatile.Read(ref Hold))
+            {
+                Entered.Set();
+                if (!Release.Wait(TimeSpan.FromSeconds(15)))
+                    throw new TimeoutException("Sync status test did not release held snapshot publication.");
+            }
+            new WorkspaceFilePublisher().Publish(staged, destination, backup, mode);
+        }
+    }
+
+    private static void VerifyWorkspaceSyncStatusContracts(Type windowType, string root)
+    {
+        var workspace = Path.Combine(root, "sm");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(workspace) || !seed.ApplyImport(seed.PreviewImport("""
+                {"schemaVersion":1,"batchId":"97000000-0000-4000-8000-000000000021",
+                 "observedAt":"2026-11-01T17:00:00Z","people":[
+                 {"email":"casey@example.com","displayName":"Casey Example","managerEmail":null},
+                 {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"casey@example.com"}]}
+                """).Id))
+                throw new InvalidOperationException("Could not seed sync-matrix workspace: " + seed.Status);
+        }
+
+        using var observer = new SaveStatusObserver();
+        var publisher = new SyncPublisherHold();
+        var clock = new SnapshotClock();
+        var nextFolder = (string?)workspace;
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(fileObserver: observer, filePublisher: publisher),
+                (Func<Window, string?>)(_ => nextFolder), (Action<string>)(_ => { }), clock], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
+            ?? throw new InvalidOperationException("Missing control: " + name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        var content = (FrameworkElement)window.Content;
+        void Layout(double width, double height)
+        {
+            content.Measure(new Size(width, height));
+            content.Arrange(new Rect(0, 0, width, height));
+            content.UpdateLayout();
+        }
+        Rect BoundsOf(FrameworkElement element) =>
+            element.TransformToAncestor(content).TransformBounds(new Rect(new Size(element.ActualWidth, element.ActualHeight)));
+        (Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) ToolbarGeometry(double width, double height)
+        {
+            Layout(width, height);
+            var openPeople = Control<Button>("OpenPeopleButton");
+            return (openPeople.Visibility == Visibility.Visible ? BoundsOf(openPeople) : null,
+                BoundsOf(Control<FrameworkElement>("SearchQuery")),
+                BoundsOf(Control<FrameworkElement>("WorkspaceSaveStatus")),
+                BoundsOf(Control<FrameworkElement>("WorkspaceSyncStatus")),
+                BoundsOf(Control<FrameworkElement>("OpenSettingsButton")));
+        }
+        void AssertSameGeometry((Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) baseline,
+            (Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings) current, string context)
+        {
+            static bool Close(Rect a, Rect b) =>
+                Math.Abs(a.X - b.X) < 0.5 && Math.Abs(a.Y - b.Y) < 0.5 &&
+                Math.Abs(a.Width - b.Width) < 0.5 && Math.Abs(a.Height - b.Height) < 0.5;
+            if (baseline.OpenPeople.HasValue != current.OpenPeople.HasValue ||
+                baseline.OpenPeople is { } bPeople && current.OpenPeople is { } cPeople && !Close(bPeople, cPeople) ||
+                !Close(baseline.Search, current.Search) || !Close(baseline.SaveIcon, current.SaveIcon) ||
+                !Close(baseline.SyncIcon, current.SyncIcon) || !Close(baseline.Settings, current.Settings))
+                throw new InvalidOperationException($"{context}: toolbar shifted! baseline={baseline}, current={current}.");
+        }
+        void AssertSync(string expectedState, string? expectedTooltip, string context)
+        {
+            var icon = Control<FrameworkElement>("WorkspaceSyncStatus");
+            var actualState = AutomationProperties.GetItemStatus(icon);
+            var accessibleName = AutomationProperties.GetName(icon);
+            var tooltip = icon.ToolTip as string;
+            var helpText = AutomationProperties.GetHelpText(icon);
+            if (actualState != expectedState)
+                throw new InvalidOperationException($"{context}: expected Sync state '{expectedState}', got '{actualState}' (name='{accessibleName}', tooltip='{tooltip}').");
+            if (string.IsNullOrWhiteSpace(accessibleName))
+                throw new InvalidOperationException($"{context}: Sync accessible Name must be populated in state '{expectedState}'.");
+            if (expectedTooltip is null)
+            {
+                if (icon.ToolTip is not null)
+                    throw new InvalidOperationException($"{context}: Sync state '{expectedState}' must not have a ToolTip, got '{icon.ToolTip}'.");
+            }
+            else if (!string.Equals(tooltip, expectedTooltip, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"{context}: expected Sync ToolTip '{expectedTooltip}', got '{icon.ToolTip}'.");
+            }
+            if (expectedState == "Warning")
+            {
+                if (!string.Equals(helpText, expectedTooltip, StringComparison.Ordinal))
+                    throw new InvalidOperationException($"{context}: Sync Warning HelpText expected '{expectedTooltip}', got '{helpText}'.");
+            }
+            else if (!string.IsNullOrEmpty(helpText))
+            {
+                throw new InvalidOperationException($"{context}: non-Warning Sync state '{expectedState}' must keep HelpText empty, got '{helpText}'.");
+            }
+            var expectedCanvas = expectedState switch
+            {
+                "Published" => "PublishedIcon",
+                "WaitingToPublish" => "WaitingIcon",
+                "Syncing" => "SyncingIcon",
+                "NotConfigured" => "NotConfiguredIcon",
+                "Warning" => "WarningIcon",
+                _ => null
+            };
+            foreach (var canvasName in new[] { "PublishedIcon", "WaitingIcon", "SyncingIcon", "NotConfiguredIcon", "WarningIcon" })
+            {
+                var canvas = (FrameworkElement?)icon.FindName(canvasName)
+                    ?? throw new InvalidOperationException($"{context}: missing Sync glyph canvas '{canvasName}'.");
+                var shouldShow = canvasName == expectedCanvas;
+                if ((canvas.Visibility == Visibility.Visible) != shouldShow)
+                    throw new InvalidOperationException($"{context}: expected '{canvasName}' visible={shouldShow} in state '{expectedState}', got {canvas.Visibility}.");
+            }
+        }
+        void RequireNoticeCollapsed(string context)
+        {
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException($"{context}: OperationalNotice must stay Collapsed, got '{Control<TextBlock>("NoticeSummary").Text}'.");
+        }
+
+        try
+        {
+            // 1. Open unconfigured Workspace -> NotConfigured, infobar collapsed, zero shift.
+            Invoke("OpenSettingsButton");
+            var wideBase = ToolbarGeometry(1100, 900);
+            var compactBase = ToolbarGeometry(700, 500);
+            Invoke("OpenSettingsButton");
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            AssertSync("NotConfigured", "No synchronization folder configured — changes stay on this computer only", "unconfigured-open");
+            RequireNoticeCollapsed("unconfigured-open");
+            AssertSameGeometry(wideBase, ToolbarGeometry(1100, 900), "wide-not-configured");
+            AssertSameGeometry(compactBase, ToolbarGeometry(700, 500), "compact-not-configured");
+
+            // 2. Failed Configure folder leaving Folder null -> stays NotConfigured (NOT Warning), dismissible amber infobar shown.
+            var nestedInvalidSync = Path.Combine(workspace, "nested-sync");
+            nextFolder = nestedInvalidSync;
+            Invoke("OpenSettingsButton");
+            Invoke("ConfigureSynchronizationFolderButton");
+            PumpUntil(() => model.Synchronization.Error is not null && Control<Button>("ConfigureSynchronizationFolderButton").IsEnabled);
+            if (model.Synchronization.Folder is not null)
+                throw new InvalidOperationException("Failed nested Configure should leave Folder null.");
+            AssertSync("NotConfigured", "No synchronization folder configured — changes stay on this computer only", "failed-configure-folder-null");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
+                Control<Button>("DismissNoticeButton").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Failed Configure with Folder null must still open the dismissible amber infobar.");
+            Invoke("DismissNoticeButton");
+            RequireNoticeCollapsed("dismissed-failed-configure");
+
+            // Failed Join on a non-empty Workspace leaving Folder null -> stays NotConfigured, dismissible amber infobar shown.
+            var badJoinTarget = Path.Combine(root, "bj");
+            Directory.CreateDirectory(badJoinTarget);
+            if (model.ConfigureSynchronizationFolder(badJoinTarget, joinExistingWorkspace: true))
+                throw new InvalidOperationException("Join on a non-empty Workspace must fail.");
+            Invoke("OpenSettingsButton"); // refresh Explorer + close Settings so operational notice evaluates cleanly
+            if (model.Synchronization.Folder is not null)
+                throw new InvalidOperationException("Failed Join should leave Folder null.");
+            AssertSync("NotConfigured", "No synchronization folder configured — changes stay on this computer only", "failed-join-folder-null");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Visible ||
+                Control<Button>("DismissNoticeButton").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Failed Join with Folder null must open the dismissible amber infobar.");
+            Invoke("DismissNoticeButton");
+            RequireNoticeCollapsed("dismissed-failed-join");
+
+            // 3. Active Configure folder -> immediately Syncing ("Configuring synchronization folder..."), visible even after returning to Explorer.
+            var syncFolder = Path.Combine(root, "sf2");
+            Directory.CreateDirectory(syncFolder);
+            nextFolder = syncFolder;
+            Invoke("OpenSettingsButton");
+            observer.Hold("local-sqlite-read-snapshot");
+            try
+            {
+                Invoke("ConfigureSynchronizationFolderButton");
+                PumpUntil(() => observer.Entered.IsSet);
+                AssertSync("Syncing", "Configuring synchronization folder...", "active-configure-folder");
+                RequireNoticeCollapsed("active-configure-folder");
+                Invoke("OpenSettingsButton");
+                AssertSameGeometry(wideBase, ToolbarGeometry(1100, 900), "wide-syncing-configure");
+                AssertSameGeometry(compactBase, ToolbarGeometry(700, 500), "compact-syncing-configure");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => model.Synchronization.Folder == syncFolder && Control<Button>("SyncNowButton").IsEnabled);
+            AssertSync("WaitingToPublish", "Saved locally — waiting to publish to synchronization folder", "configured-waiting-to-publish");
+            RequireNoticeCollapsed("configured-waiting-to-publish");
+
+            // 4. Explicit draft independence on configured folder (WaitingToPublish): dirty Edit profile & Preferred name blank ONLY Local save.
+            var avery = model.ReportingRoots.Single().Reports.Single();
+            Control<TreeView>("PeopleList").RaiseEvent(
+                new RoutedPropertyChangedEventArgs<object>(null!, avery, TreeView.SelectedItemChangedEvent));
+            Invoke("EditProfileButton");
+            Control<TextBox>("Department").Text = "Draft department";
+            if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Blank")
+                throw new InvalidOperationException("Dirty Edit profile must blank Local save.");
+            AssertSync("WaitingToPublish", "Saved locally — waiting to publish to synchronization folder", "dirty-profile-sync-waiting");
+            Invoke("CancelProfileButton");
+
+            // 5. Automatic periodic Publishing spins IMMEDIATELY (0ms elapsed on clock) with Publishing tooltip; infobar stays collapsed.
+            publisher.Entered.Reset();
+            publisher.Release.Reset();
+            Volatile.Write(ref publisher.Hold, true);
+            try
+            {
+                clock.Advance(TimeSpan.FromSeconds(60));
+                PumpUntil(() => publisher.Entered.IsSet && model.Synchronization.Phase == WorkspaceSynchronizationPhase.Publishing);
+                AssertSync("Syncing", "Publishing to synchronization folder...", "automatic-publishing-immediate");
+                RequireNoticeCollapsed("automatic-publishing-immediate");
+                AssertSameGeometry(wideBase, ToolbarGeometry(1100, 900), "wide-syncing-publishing");
+            }
+            finally
+            {
+                Volatile.Write(ref publisher.Hold, false);
+                publisher.Release.Set();
+            }
+            PumpUntil(() => !model.IsSynchronizing && !model.Synchronization.HasUnpublishedChanges &&
+                AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSyncStatus")) == "Published");
+            AssertSync("Published",
+                "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                "after-automatic-publish");
+            RequireNoticeCollapsed("after-automatic-publish");
+
+            // Explicit draft independence while Published: dirty Preferred name blanks ONLY Local save.
+            Invoke("EditPreferredNameButton");
+            Control<TextBox>("PreferredName").Text = "Ave Draft";
+            if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Blank")
+                throw new InvalidOperationException("Dirty Preferred name must blank Local save.");
+            AssertSync("Published",
+                "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                "dirty-preferred-name-sync-published");
+            Invoke("CancelPreferredNameButton");
+
+            // 6. Fast idle automatic Checking (< 1s) NEVER flashes Syncing.
+            var syncControl = Control<FrameworkElement>("WorkspaceSyncStatus");
+            var itemStatusDescriptor = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+                AutomationProperties.ItemStatusProperty, typeof(FrameworkElement));
+            var flashedSyncing = false;
+            EventHandler watchSyncFlash = (_, _) =>
+            {
+                if (AutomationProperties.GetItemStatus(syncControl) == "Syncing")
+                    flashedSyncing = true;
+            };
+            itemStatusDescriptor.AddValueChanged(syncControl, watchSyncFlash);
+            try
+            {
+                clock.Advance(TimeSpan.FromSeconds(60));
+                PumpUntil(() => model.IsSynchronizing);
+                PumpUntil(() => !model.IsSynchronizing);
+                // Settle dispatcher callbacks.
+                var settled = false;
+                _ = window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.ContextIdle);
+                PumpUntil(() => settled);
+            }
+            finally { itemStatusDescriptor.RemoveValueChanged(syncControl, watchSyncFlash); }
+            if (flashedSyncing)
+                throw new InvalidOperationException("Fast automatic idle Checking (< 1s) must not flash Syncing.");
+            AssertSync("Published",
+                "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                "after-fast-idle-check");
+
+            // 7. Automatic idle Checking grace threshold (1s): stays Published before 1s, spins at 1s, returns Published on release.
+            observer.Hold("snapshot.local-read");
+            try
+            {
+                clock.Advance(TimeSpan.FromSeconds(60));
+                PumpUntil(() => observer.Entered.IsSet && model.IsSynchronizing &&
+                    model.Synchronization.Phase == WorkspaceSynchronizationPhase.Checking);
+                var settledChecking = false;
+                _ = window.Dispatcher.BeginInvoke(() => settledChecking = true, DispatcherPriority.ContextIdle);
+                PumpUntil(() => settledChecking);
+                AssertSync("Published",
+                    "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                    "auto-checking-0ms");
+                clock.Advance(TimeSpan.FromMilliseconds(900));
+                var settled900 = false;
+                _ = window.Dispatcher.BeginInvoke(() => settled900 = true, DispatcherPriority.ContextIdle);
+                PumpUntil(() => settled900);
+                AssertSync("Published",
+                    "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                    "auto-checking-900ms");
+                clock.Advance(TimeSpan.FromMilliseconds(100));
+                PumpUntil(() => AutomationProperties.GetItemStatus(syncControl) == "Syncing");
+                AssertSync("Syncing", "Checking synchronization folder...", "auto-checking-1000ms");
+                RequireNoticeCollapsed("auto-checking-1000ms");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => !model.IsSynchronizing && AutomationProperties.GetItemStatus(syncControl) == "Published");
+            AssertSync("Published",
+                "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                "auto-checking-released");
+
+            // 8. Cancelled grace timer on fast completion (< 1s): advancing clock past 1s after completion must NOT flash Syncing.
+            observer.Hold("snapshot.local-read");
+            try
+            {
+                clock.Advance(TimeSpan.FromSeconds(60));
+                PumpUntil(() => observer.Entered.IsSet && model.IsSynchronizing &&
+                    model.Synchronization.Phase == WorkspaceSynchronizationPhase.Checking);
+                clock.Advance(TimeSpan.FromMilliseconds(500));
+                AssertSync("Published",
+                    "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                    "auto-checking-500ms-before-release");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => !model.IsSynchronizing);
+            clock.Advance(TimeSpan.FromSeconds(2));
+            var settledAfterCancel = false;
+            _ = window.Dispatcher.BeginInvoke(() => settledAfterCancel = true, DispatcherPriority.ContextIdle);
+            PumpUntil(() => settledAfterCancel);
+            AssertSync("Published",
+                "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                "auto-checking-cancelled-timer-no-late-flash");
+
+            // 9. Manual Sync now spins IMMEDIATELY (0ms elapsed) on already-published Workspace.
+            observer.Hold("snapshot.local-read");
+            try
+            {
+                Invoke("OpenSettingsButton");
+                Invoke("SyncNowButton");
+                PumpUntil(() => observer.Entered.IsSet && model.IsSynchronizing);
+                AssertSync("Syncing", "Checking synchronization folder...", "manual-sync-now-immediate");
+                RequireNoticeCollapsed("manual-sync-now-immediate");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => !model.IsSynchronizing && Control<Button>("SyncNowButton").IsEnabled);
+            AssertSync("Published",
+                "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                "manual-sync-now-finished");
+            Invoke("OpenSettingsButton");
+
+            // 10. Manual SynchronizeAsync joining an in-flight automatic Checking promotes immediately (before 1s).
+            observer.Hold("snapshot.local-read");
+            Task<bool>? promotedSync = null;
+            try
+            {
+                clock.Advance(TimeSpan.FromSeconds(60));
+                PumpUntil(() => observer.Entered.IsSet && model.IsSynchronizing &&
+                    model.Synchronization.Phase == WorkspaceSynchronizationPhase.Checking);
+                clock.Advance(TimeSpan.FromMilliseconds(300));
+                AssertSync("Published",
+                    "Published to synchronization folder (delivery to other computers depends on your sync provider)",
+                    "before-manual-promotion");
+                promotedSync = model.SynchronizeAsync();
+                PumpUntil(() => AutomationProperties.GetItemStatus(syncControl) == "Syncing");
+                AssertSync("Syncing", "Checking synchronization folder...", "after-manual-promotion-immediate");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => promotedSync!.IsCompleted && !model.IsSynchronizing &&
+                AutomationProperties.GetItemStatus(syncControl) == "Published");
+
+            // 11. Adopting incoming snapshot spins IMMEDIATELY (0ms elapsed) with Adopting tooltip.
+            var peerDir = Path.Combine(root, "pr");
+            using (var peer = ApplicationWorkflow.CreateFileBacked())
+            {
+                if (!peer.OpenWorkspace(peerDir) ||
+                    !peer.ConfigureSynchronizationFolder(syncFolder, joinExistingWorkspace: true) ||
+                    !peer.SyncNow() ||
+                    !peer.EditPreferredName("avery@example.com", "Adopted Avery") ||
+                    !peer.SyncNow())
+                    throw new InvalidOperationException("Peer incoming publish failed: " + peer.Status);
+            }
+            observer.Hold("snapshot.adopt-commit");
+            try
+            {
+                clock.Advance(TimeSpan.FromSeconds(60));
+                PumpUntil(() => observer.Entered.IsSet && model.Synchronization.Phase == WorkspaceSynchronizationPhase.Adopting);
+                AssertSync("Syncing", "Adopting incoming Workspace version...", "adopting-immediate");
+                RequireNoticeCollapsed("adopting-immediate");
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => !model.IsSynchronizing &&
+                model.GetRelationships("avery@example.com")!.Person.PreferredName == "Adopted Avery" &&
+                AutomationProperties.GetItemStatus(syncControl) == "Published");
+
+            // 12. Local committed edit transitions Published -> WaitingToPublish without opening infobar.
+            Invoke("FavoriteButton");
+            PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
+                model.Synchronization.HasUnpublishedChanges);
+            AssertSync("WaitingToPublish", "Saved locally — waiting to publish to synchronization folder", "local-edit-waiting-to-publish");
+            RequireNoticeCollapsed("local-edit-waiting-to-publish");
+
+            // 13. Active Join and pending Join on a fresh empty SQLite Workspace: spins immediately during Join, settles to WaitingToPublish.
+            var emptyWorkspace = Path.Combine(root, "em");
+            Directory.CreateDirectory(emptyWorkspace);
+            nextFolder = emptyWorkspace;
+            Invoke("OpenSettingsButton");
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready" && model.People.Count == 0);
+            AssertSync("NotConfigured", "No synchronization folder configured — changes stay on this computer only", "empty-sqlite-not-configured");
+            nextFolder = syncFolder;
+            Invoke("OpenSettingsButton");
+            observer.Hold("local-sqlite-read-snapshot");
+            try
+            {
+                Invoke("JoinSynchronizationFolderButton");
+                PumpUntil(() => observer.Entered.IsSet);
+                AssertSync("Syncing", "Configuring synchronization folder...", "active-join-folder");
+                RequireNoticeCollapsed("active-join-folder");
+                // Hiding the indicator leaves the spinner transform stopped/unanimated.
+                syncControl.Visibility = Visibility.Collapsed;
+                var spinnerRotation = (RotateTransform?)syncControl.FindName("SpinnerRotation")
+                    ?? throw new InvalidOperationException("Missing SpinnerRotation transform on WorkspaceSyncStatus.");
+                if (spinnerRotation.HasAnimatedProperties || Math.Abs(spinnerRotation.Angle) > 0.001)
+                    throw new InvalidOperationException("Hiding WorkspaceSyncStatus must stop and reset spinner animation.");
+                syncControl.Visibility = Visibility.Visible;
+            }
+            finally { observer.ClearHold(); }
+            PumpUntil(() => model.Synchronization.Folder == syncFolder && Control<Button>("SyncNowButton").IsEnabled);
+            AssertSync("WaitingToPublish", "Saved locally — waiting to publish to synchronization folder", "pending-join-waiting-to-publish");
+            RequireNoticeCollapsed("pending-join-waiting-to-publish");
+
+            // 14. Unavailable/incompatible open Workspace blanks Sync indicator (while Local save shows Warning).
+            var invalid = Path.Combine(root, "bad");
+            Directory.CreateDirectory(invalid);
+            File.WriteAllText(Path.Combine(invalid, "workspace.json"), "{invalid");
+            nextFolder = invalid;
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            AssertSync("Blank", expectedTooltip: null, "unavailable-workspace-sync-blank");
+            if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Warning")
+                throw new InvalidOperationException("Unavailable Workspace must still show Warning on Local save.");
+
+            // Unsupported future-version Workspace blanks Sync indicator (while Local save shows Warning).
+            var future = Path.Combine(root, "fut");
+            Directory.CreateDirectory(future);
+            File.WriteAllText(Path.Combine(future, "workspace.json"), """{"formatVersion":99,"schemaVersion":99}""");
+            nextFolder = future;
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            AssertSync("Blank", expectedTooltip: null, "unsupported-workspace-sync-blank");
+            if (AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSaveStatus")) != "Warning")
+                throw new InvalidOperationException("Unsupported Workspace must still show Warning on Local save.");
+
+            // Reopen valid workspace so teardown closes cleanly.
+            nextFolder = workspace;
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<FrameworkElement>("OpeningPanel").Visibility == Visibility.Collapsed &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
+
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Sync status verification created a native window.");
+        }
+        finally
+        {
+            observer.ClearHold();
+            Volatile.Write(ref publisher.Hold, false);
+            publisher.Release.Set();
             ClosePublishedCompiledWindow(window);
         }
     }

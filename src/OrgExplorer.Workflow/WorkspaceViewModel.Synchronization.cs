@@ -1,5 +1,7 @@
 namespace OrgExplorer.Workflow;
 
+public enum WorkspaceSynchronizationTrigger { None, Automatic, Explicit }
+
 public sealed partial class WorkspaceViewModel
 {
     private readonly object synchronizationLifecycle = new();
@@ -7,6 +9,7 @@ public sealed partial class WorkspaceViewModel
     private ITimer? synchronizationTimer;
     private string? scheduledWorkspace, scheduledFolder;
     private Task<bool>? synchronizationTask;
+    private WorkspaceSynchronizationTrigger synchronizationTrigger;
     private bool synchronizationRequested, synchronizationStopped;
     private int periodicSynchronizationSuppressions;
     private long synchronizationSchedule, synchronizationRun;
@@ -17,6 +20,7 @@ public sealed partial class WorkspaceViewModel
         ? workflow.Synchronization with { Error = error, ErrorGeneration = Volatile.Read(ref synchronizationWorkerErrorGeneration) }
         : workflow.Synchronization;
     public bool IsSynchronizing { get { lock (synchronizationLifecycle) return synchronizationTask is not null; } }
+    public WorkspaceSynchronizationTrigger SynchronizationTrigger { get { lock (synchronizationLifecycle) return synchronizationTrigger; } }
     public bool ConfigureSynchronizationFolder(string folder, bool joinExistingWorkspace = false,
         string? expectedWorkspacePath = null, Guid? expectedWorkspaceId = null) =>
         Observe(() => workflow.ConfigureSynchronizationFolder(folder, joinExistingWorkspace,
@@ -26,21 +30,33 @@ public sealed partial class WorkspaceViewModel
 
     public Task<bool> SynchronizeAsync()
     {
+        Task<bool> task;
+        bool promoted;
         lock (synchronizationLifecycle)
         {
             ObjectDisposedException.ThrowIf(synchronizationStopped, this);
-            return RequestSynchronization();
+            task = RequestSynchronization(WorkspaceSynchronizationTrigger.Explicit, out promoted);
         }
+        if (promoted) NotifySynchronization(statusOnly: true);
+        return task;
     }
 
-    private Task<bool> RequestSynchronization()
+    private Task<bool> RequestSynchronization(WorkspaceSynchronizationTrigger trigger, out bool promoted)
     {
+        promoted = false;
         if (synchronizationTask is not null)
         {
             synchronizationRequested = true;
+            if (trigger == WorkspaceSynchronizationTrigger.Explicit &&
+                synchronizationTrigger != WorkspaceSynchronizationTrigger.Explicit)
+            {
+                synchronizationTrigger = WorkspaceSynchronizationTrigger.Explicit;
+                promoted = true;
+            }
             return synchronizationTask;
         }
         synchronizationRequested = false;
+        synchronizationTrigger = trigger;
         var run = ++synchronizationRun;
         var task = synchronizationTask = Task.Run(RunSynchronization);
         _ = task.ContinueWith(failed =>
@@ -97,6 +113,7 @@ public sealed partial class WorkspaceViewModel
                         continue;
                     }
                     synchronizationTask = null;
+                    synchronizationTrigger = WorkspaceSynchronizationTrigger.None;
                     ended = true;
                     return result;
                 }
@@ -104,7 +121,12 @@ public sealed partial class WorkspaceViewModel
         }
         finally
         {
-            if (!ended) lock (synchronizationLifecycle) synchronizationTask = null;
+            if (!ended)
+                lock (synchronizationLifecycle)
+                {
+                    synchronizationTask = null;
+                    synchronizationTrigger = WorkspaceSynchronizationTrigger.None;
+                }
             NotifySynchronization(statusOnly: !selectionChanged);
         }
     }
@@ -132,7 +154,7 @@ public sealed partial class WorkspaceViewModel
                 lock (synchronizationLifecycle)
                     if (!synchronizationStopped && schedule == synchronizationSchedule &&
                         periodicSynchronizationSuppressions == 0 && synchronizationTask is null)
-                        _ = RequestSynchronization();
+                        _ = RequestSynchronization(WorkspaceSynchronizationTrigger.Automatic, out _);
             }, null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
         }
     }

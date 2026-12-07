@@ -258,6 +258,32 @@ commit locally and lose their real return while that same validation remains
 held; explicit buffer discard cannot authorize installation or replace the newly
 committed child. Reconciliation and a fresh review allow deliberate selection;
 the complete local child, note and photo remain recoverable afterwards.
+
+## Toolbar synchronization status indicator and divergence ownership (#236)
+
+`WorkspaceSnapshotTests` verifies observable `WorkspaceViewModel.SynchronizationTrigger`
+(`None`, `Automatic`, `Explicit`) under `SnapshotClock`, including immediate
+promotion when an explicit `SynchronizeAsync()` joins an in-flight automatic check,
+idle already-published automatic checks remaining in `Checking` rather than
+spuriously entering `Publishing`, and `ChooseWorkspaceVersion` resetting
+`Synchronization.Phase` to `Idle`.
+
+`--verify-xaml`, `--verify-quiet-save-status` and `--verify-profile-refresh`
+verify the adjacent 20×20 non-interactive `WorkspaceSaveStatus` and
+`WorkspaceSyncStatus` controls at wide (1100×900) and compact (700×500) layouts
+without a native window: all six Synchronization states (`Published`,
+`WaitingToPublish` including pending Join, `Syncing`, `NotConfigured` including
+failed Configure/Join with `Folder` null, `Warning`, and `Blank` for no,
+unavailable or unsupported Workspace), exact hover tooltips and accessible
+`Name`/`ItemStatus`/`HelpText`, controlled-clock 1-second grace suppression on
+automatic idle `Checking` versus immediate spinning for `Publishing`, `Adopting`,
+manual `Sync now` and `Configure`/`Join`, explicit draft independence (Local save
+blanks only), problem-only infobar admission, and divergence warning ownership on
+`WorkspaceSyncStatus` (keeping `WorkspaceSaveStatus` healthy when locally healthy
+while the non-dismissible amber infobar retains `Review versions`). The native
+`profile-journey`, `responsive-workspace`, `external-refresh` and
+`compatibility-settings` journeys carry matching rendered toolbar ordering,
+non-diverged sync warning and divergence-ownership checks for hosted Windows.
 This is a combined stale-authorization/Unknown refusal proof, not an isolated
 causal proof of the fault lease: the later commit independently invalidates the
 shown review. The admitted timer/manual cases above isolate that lease.

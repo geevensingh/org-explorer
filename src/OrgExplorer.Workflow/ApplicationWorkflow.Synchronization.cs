@@ -404,7 +404,6 @@ public sealed partial class ApplicationWorkflow
                 }
                 else if (joining)
                     throw new IOException("No complete Workspace snapshot is available to join. Incomplete delivery is not an empty Workspace.");
-                SetSynchronizationPhase(WorkspaceSynchronizationPhase.Publishing);
                 PublishLocalSnapshot(path, folder, validatedContent);
                 synchronization = Synchronization with { Error = null, Phase = WorkspaceSynchronizationPhase.Idle, ErrorGeneration = 0 };
                 Status = Synchronization.Summary;
@@ -585,12 +584,16 @@ public sealed partial class ApplicationWorkflow
     private void PublishLocalSnapshot(string path, string folder, HashSet<string> validatedContent)
     {
         LogicalSnapshot snapshot;
+        bool needsPublish;
         lock (workspaceGate)
         {
             if (workspace != path || joiningWorkspace)
                 throw new IOException("Workspace changed or has not yet joined. No empty or unrelated version was published.");
             snapshot = CaptureLocalSnapshot();
+            var destination = Path.Combine(folder, $"{snapshot.WorkspaceId:D}-{snapshot.Revision:D}.oesnapshot");
+            needsPublish = snapshot.Revision != Synchronization.PublishedRevision || !File.Exists(destination);
         }
+        if (needsPublish) SetSynchronizationPhase(WorkspaceSynchronizationPhase.Publishing);
         using var validated = ValidateSnapshot(path, snapshot);
         var encoded = EncodeSnapshot(snapshot);
         validatedContent.Add(encoded.Hash);
