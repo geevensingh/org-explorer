@@ -4047,16 +4047,43 @@ internal static partial class Program
         RaiseCompiledHistoryMouse(Control<TextBlock>("WorkspacePath"), forward: false, consumed: false);
         if (Control<TextBlock>("Email").Text != "avery@example.com")
             throw new InvalidOperationException("Mouse history changed the Person behind Settings.");
+        if (Control<Grid>("ExplorerPanel").Visibility != Visibility.Collapsed ||
+            Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible)
+            throw new InvalidOperationException("The excluded mouse replay must retain Settings with the Person presentation hidden.");
+        ControlReadiness.AwaitMousePersonHistory(browsing: false, "avery@example.com",
+            () => Control<Grid>("ExplorerPanel").Visibility == Visibility.Visible
+                ? new(Control<TextBlock>("Email").Text, null) : new(null, null),
+            () => queryField.Text, () => Control<FrameworkElement>("SettingsPanel").Visibility == Visibility.Visible,
+            condition =>
+            {
+                if (!condition())
+                    throw new TimeoutException("Mouse exclusion observation waited for a Person provider hidden by actual compiled Settings.");
+            });
         Invoke("OpenSettingsButton");
         if (!Control<Button>("PersonBackButton").IsEnabled)
             throw new InvalidOperationException("Returning from Settings must preserve Person history.");
+        if (Control<TextBlock>("Email").Text != "avery@example.com" ||
+            ((WorkspaceViewModel)tree.DataContext).PeopleNavigation.SelectedEmail != "avery@example.com")
+            throw new InvalidOperationException("Excluded mouse input changed the retained Person before returning from Settings.");
         Invoke("OpenImportButton");
         RaiseCompiledHistoryMouse(Control<TextBox>("ImportPath"), forward: false, consumed: false);
+        ControlReadiness.AwaitMousePersonHistory(browsing: false, "avery@example.com",
+            () => Control<Grid>("ExplorerPanel").Visibility == Visibility.Visible
+                ? new(Control<TextBlock>("Email").Text, null) : new(null, null),
+            () => queryField.Text, () => Control<FrameworkElement>("ImportPanel").Visibility == Visibility.Visible,
+            condition =>
+            {
+                if (!condition())
+                    throw new TimeoutException("Mouse exclusion observation waited for a Person provider hidden by actual compiled Import.");
+            });
         if (Control<TextBlock>("Email").Text != "avery@example.com")
             throw new InvalidOperationException("Mouse history changed the Person behind Import.");
         VisualDescendants(root).OfType<Button>().Single(button =>
             System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "BackToPeople")
             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (Control<TextBlock>("Email").Text != "avery@example.com" ||
+            ((WorkspaceViewModel)tree.DataContext).PeopleNavigation.SelectedEmail != "avery@example.com")
+            throw new InvalidOperationException("Excluded mouse input changed the retained Person before returning from Import.");
         RaiseCompiledHistoryMouse(editor, forward: false);
         PumpUntil(() => Control<TextBlock>("Email").Text == "alex@example.com");
         RaiseCompiledHistoryMouse(editor, forward: true);

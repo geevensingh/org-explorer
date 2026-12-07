@@ -158,6 +158,12 @@ internal static class ControlReadiness
     internal static bool HasObservedPersonIdentity(Func<PersonIdentity> observe, Action<Func<bool>> awaitState) =>
         !string.IsNullOrEmpty(AwaitControl(observe, _ => true, awaitState).Email);
 
+    internal static void AwaitMousePersonHistory(bool browsing, string email, Func<PersonIdentity> observePerson,
+        Func<string> readQuery, Func<bool> excludedSurfaceVisible, Action<Func<bool>> awaitState) =>
+        awaitState(() => browsing
+            ? observePerson().Email == email && readQuery() == ""
+            : excludedSurfaceVisible());
+
     internal static TPattern AwaitExpandedPattern<TPattern>(Action expand, Func<TPattern> find,
         Action<Func<bool>> awaitState) where TPattern : class
     {
