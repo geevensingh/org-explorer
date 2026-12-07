@@ -44,6 +44,37 @@ $checks++
 $receipt = New-UiScaleUnionFixture (Join-Path $ResultsDirectory 'receipt-v5') $candidate -TimingPolicyVersion ci-timing-v5
 Assert-UiScaleUnion $receipt.prefix $receipt.tail $candidate '123' '2' -ExpectedPolicyVersion ci-timing-v5
 $checks++
+# Regression: real ci-health-data cohort records are parsed as case-sensitive OrderedHashtables
+# and carry PascalCase C# receipt properties (AcceptedWritingFingerprint, AcknowledgmentObservedAt, PendingObservedAt).
+& {
+    Set-StrictMode -Version Latest
+    $htReport = Get-Content (Join-Path $receipt.prefix 'result.json') -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+    $null = Assert-UiScaleWorkerReport $htReport 'prefix' $candidate '123' '2' '' 0 'ci-timing-v5'
+    $htHandoff = Get-Content (Join-Path $receipt.prefix "$($receipt.runName)\handoff\handoff.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+    $htEvidence = @{
+        'note-normal-executable' = Get-Content (Join-Path $receipt.prefix "$($receipt.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-normal-executable.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+        'note-background-export' = Get-Content (Join-Path $receipt.prefix "$($receipt.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-background-export.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+        'profile-background-export' = Get-Content (Join-Path $receipt.prefix "$($receipt.runName)\scale-mutation-save-prefix-ui-sqlite-rich-profile-latency-background-export.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+        'profile-normal-executable' = Get-Content (Join-Path $receipt.tail "$($receipt.runName)\scale-mutation-delivery-tail-ui-sqlite-rich-profile-latency-normal-executable.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+        lifecycle = Get-Content (Join-Path $receipt.prefix "$($receipt.runName)\scale-mutation-save-prefix-ui-sqlite-rich-export-lifecycle.json") -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+    }
+    foreach ($phase in @('normal-executable', 'background-export')) {
+        $samples = @($htEvidence["note-$phase"].localDurability.acknowledgment.samples)
+        foreach ($sample in $samples) {
+            $fp = $sample['acceptedWritingFingerprint']; $sample.Remove('acceptedWritingFingerprint'); $sample['AcceptedWritingFingerprint'] = $fp
+            $obs = $sample['acknowledgmentObservedAt']; $sample.Remove('acknowledgmentObservedAt'); $sample['AcknowledgmentObservedAt'] = $obs
+            $sample['PendingObservedAt'] = 100
+        }
+    }
+    Assert-UiScaleRichEvidence $htEvidence $htHandoff $candidate '123' '2' 'ci-timing-v5'
+    # Duplicate case-colliding keys in an OrderedHashtable receipt must fail closed.
+    $htEvidence['note-normal-executable'].localDurability.acknowledgment.samples[0]['acceptedWritingFingerprint'] = 'note-writing-v1:' + ('C' * 64)
+    $dupRejected = $false
+    try { Assert-UiScaleRichEvidence $htEvidence $htHandoff $candidate '123' '2' 'ci-timing-v5' }
+    catch { $dupRejected = $true }
+    if (!$dupRejected) { throw 'Case-colliding OrderedHashtable receipt properties were not rejected.' }
+}
+$checks++
 foreach ($defect in @('missing-contract', 'missing-receipt', 'missing-sample', 'wrong-scope', 'artifact-upgrade')) {
     $case = New-UiScaleUnionFixture (Join-Path $ResultsDirectory "receipt-$defect") $candidate -TimingPolicyVersion ci-timing-v5
     $path = Join-Path $case.prefix "$($case.runName)\scale-mutation-save-prefix-ui-sqlite-note-latency-rich-normal-executable.json"
