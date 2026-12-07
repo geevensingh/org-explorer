@@ -164,6 +164,13 @@ tooltip content, cursor, clipboard and rendered-feedback predicates are unchange
 Copy readiness failures retain the target's enabled/offscreen/focus state and bounds.
 Named physical-click targets are located inside that same readiness wait, so queued
 input cannot race an unguarded control lookup before preparation begins.
+Person-history mouse checks explicitly focus the same Office-number editor once
+before each physical-input readiness wait, as the note-editor checks already do.
+At 700 x 500, UIA can report that editor onscreen while its bounds are below the
+window after a retained-profile return. Focus requests reveal of that editor; the
+existing clickable-point check, physical Back/Forward pair, exact retained writing
+and 20-second deadline remain unchanged. Invisible editor geometry checks prove
+the reveal can fit, not external UIA focus or physical mouse routing.
 The ordinary copy fixture scrolls its reading surface to the top once after profile
 Save, before acquiring any fact target, as the responsive copy fixture already does.
 UIA's offscreen flag alone can be false even when retained edit scrolling clips the

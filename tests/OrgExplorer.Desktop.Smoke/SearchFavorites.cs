@@ -95,6 +95,7 @@ internal static partial class Program
         Await(() => CurrentPersonEmail(window) == "alex@example.com");
         BeginProfileEditing(window);
         Set(window, "OfficeNumber", "Mouse-retained profile writing");
+        Find(window, "OfficeNumber").SetFocus();
         MousePersonHistory(window, () => Find(window, "OfficeNumber"), forward: false, "avery@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "alex@example.com");
         AssertValue(window, "OfficeNumber", "Mouse-retained profile writing");
@@ -108,6 +109,7 @@ internal static partial class Program
         AssertImportHidden(window);
         Await(() => CurrentPersonEmail(window) == "alex@example.com");
         AssertValue(window, "OfficeNumber", "Mouse-retained profile writing");
+        Find(window, "OfficeNumber").SetFocus();
         MousePersonHistory(window, () => Find(window, "OfficeNumber"), forward: false, "avery@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "alex@example.com");
         AssertValue(window, "OfficeNumber", "Mouse-retained profile writing");
