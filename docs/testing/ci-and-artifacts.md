@@ -281,7 +281,14 @@ dotnet run --project tests\OrgExplorer.Desktop.Smoke -c Release --no-build -- `
 
 `CiGate.Tests.ps1` includes `CiAcceptance.Tests.ps1`, crossing the actual final
 gate with real native validators and isolated source Git history. Only GitHub
-metadata/download effects are controlled. It exercises complete and partial
+metadata/download effects are controlled. Each isolated acceptance worker uses
+the existing operation-scoped local source-policy cache, keyed by source
+repository, exact revision and path. Initial reads still authenticate real Git
+bytes, including absent historical markers; repeated selections retain all
+policy validation and refusals without relaunching Git for the same immutable
+bytes. A forwarding native-Git counter requires each policy read exactly once.
+No cache survives the worker, and the 180-second partition and 420-second
+including-setup lane ceilings are unchanged. It exercises complete and partial
 retry selections, current-outcome dominance, origin invalidation, exact artifact
 identity, malformed/expired/cross-boundary evidence, source policies and retained
 worker-specific refusals. It does not prove GitHub's live matrix-output retention;

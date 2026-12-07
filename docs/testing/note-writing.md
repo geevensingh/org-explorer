@@ -423,3 +423,12 @@ real Commit plus the external completion-post effect; the unchanged one-second
 cancellation, three-second stall, retained draft/fault/browsing and original
 compatible exception assertions remain. The shared test host/desktop is never
 reconfigured by that child.
+
+An additional owned child holds a real snapshot export on its only available
+managed worker and issues Cancel from a UI-style synchronization context.
+The public exit task must become canceled within the same one second without
+requiring a queued async-wrapper continuation. Periodic suppression is released
+by cancellation itself; the held export, truthful unpublished/local-save state
+and browsing remain intact until actual publication settles. This reproduces
+the scheduling mechanism behind the post-merge hung-export failure, not the
+historical runner's exact thread schedule; normal-exit publication gates remain.
