@@ -67,6 +67,10 @@ retains failed Favorite writing. Hidden Person providers are not a readiness
 prerequisite on another screen. The shared runner regression detects simulated
 hidden Person/history changes before an opposite input can conceal a round trip;
 actual compiled Settings/Import/modal replay checks each input independently.
+The compiled exit replay also requires a local-only explicit draft to show the
+exit decision with both arrows disabled, reject each mouse input, then Cancel
+and retain exact Person, availability, query and profile/note writing before
+testing the opposite input. Clean local-only exit still closes without a decision.
 No input is repeated to repair routing or observation, and existing readiness
 deadlines remain unchanged.
 These authored extensions need exact-candidate hosted execution; compiled delivery

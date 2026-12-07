@@ -126,6 +126,16 @@ Three different facts must remain visible:
 - **Delivered elsewhere:** the external provider has transferred that version.
   Local publication alone does not establish this fact.
 
+In the everyday toolbar, **Locally saved** and **Published / Synchronization**
+are shown by two adjacent fixed-footprint, non-interactive icons so users can
+see before acting whether committed local edits are still waiting for periodic
+publication, actively syncing, or local-only without a configured folder (see
+[visual-refresh-design.md](visual-refresh-design.md#everyday-toolbar)). Settings
+reports `"No synchronization folder configured. Changes stay on this computer
+only."` (plus any Configure/Join error) when no folder is configured, while
+retaining internal revision tracking so configuring a folder later still
+publishes the local Workspace.
+
 Exchange complete, consistent logical workspace snapshots, not a stream of
 individual edit operations. A snapshot includes all necessary data and resources
 for its workspace version. Its packaging and resource-reuse mechanism remain
@@ -186,19 +196,33 @@ Selecting a version is not permission to delete the other one.
 
 ## Exit behavior
 
-Normal exit requires all current edits to be locally committed and the latest
-local workspace version published to the synchronization folder. It does not
-wait for confirmed delivery to another computer.
+Normal exit requires all current edits to be locally committed and, when a
+synchronization folder is configured (or folder configuration/join is in
+progress), the latest local workspace version to be published to that folder.
+It does not wait for confirmed delivery to another computer.
 
-If either local saving or publication remains incomplete, present a responsive
-exit decision that explains the actual condition and offers **Exit anyway** and
-**Cancel**. Normal save/publication may continue while the user waits. An export
-of an older revision does not satisfy the latest-version requirement.
+*December 7, 2026 amendment (approved design; implementation and hosted
+verification pending):* When no synchronization folder is configured (`Folder`
+is null) and no folder configuration/join is actively running, the everyday
+toolbar persistently shows the muted **"Not configured"** synchronization
+indicator. Normal exit therefore waits only for local commits, retained drafts,
+local work, and safe update handoff, then closes cleanly without an
+unpublished-changes prompt—even if an earlier failed Configure/Join attempt
+left a synchronization error while `Folder` remained null. When a
+synchronization folder is configured (including pending Join) or Configure/Join
+is active, normal exit keeps the strict latest-publication requirement below.
+
+If local saving or (when configured/configuring) publication remains
+incomplete, present a responsive exit decision that explains the actual
+condition and offers **Exit anyway** and **Cancel**. Normal save/publication
+may continue while the user waits. An export of an older revision does not
+satisfy the latest-version requirement.
 
 Distinguish locally unsaved edits, which may be lost, from locally saved but
 unpublished edits, which remain on this computer but may be absent elsewhere.
-This publication requirement deliberately replaces the earlier interview choice
-to let synchronization-pending exits proceed without confirmation.
+For configured Workspaces, this publication requirement deliberately replaces
+the earlier interview choice to let synchronization-pending exits proceed
+without confirmation.
 
 Exit anyway must actually exit, including when a write is stalled, publication
 fails, or a conflict is unresolved. No secondary draft, pending-work, or

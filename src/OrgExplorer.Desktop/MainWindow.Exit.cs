@@ -18,7 +18,7 @@ public partial class MainWindow
 
     private void InitializeExit()
     {
-        exitFeedbackTimer.Tick += (_, _) => ShowExitDecision();
+        exitFeedbackTimer.Tick += (_, _) => RefreshExitDecisionIfActive();
         Closing += RequestWindowExit;
         Closed += (_, _) =>
         {
@@ -37,11 +37,11 @@ public partial class MainWindow
         if (!workflow.Synchronization.Supported && CanFinishNormalExit) return;
         e.Cancel = true;
         normalExitReady = false;
-        SettingsPanel.Visibility = Visibility.Collapsed;
-        UpdateMainViews();
+        var quietLocalExit = workflow.Synchronization.Folder is null && CanFinishNormalExit;
         if (exitIntent is not null) { ShowExitDecision(); return; }
         var intent = exitIntent = new();
-        ShowExitDecision();
+        if (!quietLocalExit)
+            ShowExitDecision();
         exitFeedbackTimer.Start();
         ContinueExitAsync(intent);
     }
@@ -80,6 +80,7 @@ public partial class MainWindow
         {
             if (ReferenceEquals(exitIntent, intent))
             {
+                ShowExitDecision();
                 ExitRisk.Text = "Normal exit could not finish: " + error.Message + "\n" + workflow.ExitStatus.Message;
                 exitFeedbackTimer.Stop();
             }
@@ -95,13 +96,26 @@ public partial class MainWindow
         }
     }
 
+    private void RefreshExitDecisionIfActive()
+    {
+        if (exitIntent is not null && (!CanFinishNormalExit || workflow.Synchronization.Folder is not null ||
+            ExitDecision.Visibility == Visibility.Visible))
+            ShowExitDecision();
+    }
+
     private void ShowExitDecision()
     {
         if (exitIntent is null) return;
-        ExitDecision.Visibility = Visibility.Visible;
-        UpdatePeopleNavigation();
+        if (ExitDecision.Visibility != Visibility.Visible)
+        {
+            SettingsPanel.Visibility = Visibility.Collapsed;
+            UpdateMainViews();
+            ExitDecision.Visibility = Visibility.Visible;
+            UpdatePeopleNavigation();
+        }
         var state = workflow.ExitStatus;
         ExitRisk.Text = (updateHandoffPending ? "Update handoff is pending. Exit anyway stops without waiting for it.\n" : "") +
+            (synchronizationConfigurationPending && !state.IsConfiguringSynchronization ? "Synchronization folder configuration is in progress. Browsing remains available.\n" : "") +
             (HasUnsavedWindowChanges && !state.HasUnsavedChanges ? "Local edits or work are not confirmed saved and may be lost if you exit.\n" : "") +
             state.Message;
     }

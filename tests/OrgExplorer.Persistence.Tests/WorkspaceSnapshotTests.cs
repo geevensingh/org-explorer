@@ -735,19 +735,428 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.True(first.ExitStatus.CanClose);
     }
 
+    [Fact]
+    public void Unconfigured_workspace_summary_explains_local_only_storage_and_retains_lineage_for_later_configuration()
+    {
+        using var first = Create("first");
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+        Assert.True(first.EditPreferredName("report@example.com", "Local-only preferred name"), first.Status);
+        var note = first.CreatePersonNote("report@example.com", "Local-only note", "# Committed locally")!;
+        var localRevision = first.Synchronization.LocalRevision;
+
+        Assert.True(first.Synchronization.Supported);
+        Assert.Null(first.Synchronization.Folder);
+        Assert.Null(first.Synchronization.PublishedRevision);
+        Assert.True(first.Synchronization.HasUnpublishedChanges);
+        Assert.Equal("No synchronization folder configured. Changes stay on this computer only.",
+            first.Synchronization.Summary);
+
+        Assert.False(first.ConfigureSynchronizationFolder(Path.Combine(Local("first"), "nested-sync")));
+        Assert.Null(first.Synchronization.Folder);
+        Assert.NotNull(first.Synchronization.Error);
+        Assert.Equal("No synchronization folder configured. Changes stay on this computer only.\n" +
+            first.Synchronization.Error, first.Synchronization.Summary);
+
+        Directory.CreateDirectory(Local("join-empty"));
+        Assert.False(first.ConfigureSynchronizationFolder(Local("join-empty"), joinExistingWorkspace: true));
+        Assert.Null(first.Synchronization.Folder);
+        Assert.NotNull(first.Synchronization.Error);
+        Assert.Equal("No synchronization folder configured. Changes stay on this computer only.\n" +
+            first.Synchronization.Error, first.Synchronization.Summary);
+
+        Assert.True(first.ConfigureSynchronizationFolder(Local("outgoing")), first.Synchronization.Error);
+        Assert.NotNull(first.Synchronization.Folder);
+        Assert.True(first.Synchronization.HasUnpublishedChanges);
+        Assert.Equal(localRevision, first.Synchronization.LocalRevision);
+        Assert.Contains("Locally saved; latest version is not confirmed published.", first.Synchronization.Summary);
+        Assert.Contains("Provider delivery elsewhere is unknown.", first.Synchronization.Summary);
+
+        Assert.True(first.SyncNow(), first.Synchronization.Error);
+        Assert.False(first.Synchronization.HasUnpublishedChanges);
+        Assert.Equal(localRevision, first.Synchronization.PublishedRevision);
+        Assert.Equal("Locally saved and published. Provider delivery elsewhere is unknown.",
+            first.Synchronization.Summary);
+
+        Deliver("outgoing", "incoming");
+        using var second = Create("second");
+        Assert.True(second.ConfigureSynchronizationFolder(Local("incoming"), joinExistingWorkspace: true),
+            second.Synchronization.Error);
+        Assert.True(second.SyncNow(), second.Synchronization.Error);
+        Assert.Equal(localRevision, second.Synchronization.LocalRevision);
+        Assert.Equal("Local-only preferred name", second.GetRelationships("report@example.com")!.Person.PreferredName);
+        Assert.Equal("# Committed locally", second.BeginNoteDraft(NoteScope.Person, "report@example.com", note.Id)!.Markdown);
+    }
+
+    [Fact]
+    public async Task Unconfigured_local_only_workspace_closes_cleanly_including_after_failed_configure_or_join()
+    {
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
+        var boundary = (SnapshotSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked();
+        var syncCalls = 0;
+        boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
+        using var first = new WorkspaceViewModel(proxy);
+        Assert.True(first.OpenWorkspace(Local("first")), first.Status);
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+        Assert.True(first.EditPreferredName("report@example.com", "Committed local-only edit"), first.Status);
+        var revision = first.Synchronization.LocalRevision;
+
+        Assert.Null(first.Synchronization.Folder);
+        Assert.True(first.Synchronization.HasUnpublishedChanges);
+        Assert.True(first.ExitStatus.CanClose);
+        Assert.False(first.ExitStatus.HasUnsavedChanges);
+        Assert.False(first.ExitStatus.HasUnpublishedChanges);
+        Assert.Null(first.ExitStatus.Error);
+
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            await first.PrepareForExitAsync(timeout.Token);
+        Assert.Equal(0, Volatile.Read(ref syncCalls));
+        Assert.True(first.ExitStatus.CanClose);
+        Assert.Null(first.Synchronization.Error);
+
+        // Failed Configure leaving Folder null must not block normal exit.
+        Assert.False(first.ConfigureSynchronizationFolder(Path.Combine(Local("first"), "nested-sync")));
+        Assert.Null(first.Synchronization.Folder);
+        Assert.NotNull(first.Synchronization.Error);
+        Assert.True(first.ExitStatus.CanClose);
+        Assert.False(first.ExitStatus.HasUnpublishedChanges);
+        Assert.Null(first.ExitStatus.Error);
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            await first.PrepareForExitAsync(timeout.Token);
+        Assert.Equal(0, Volatile.Read(ref syncCalls));
+
+        // Failed Join on a non-empty Workspace leaving Folder null must not block normal exit.
+        Directory.CreateDirectory(Local("bad-join"));
+        Assert.False(first.ConfigureSynchronizationFolder(Local("bad-join"), joinExistingWorkspace: true));
+        Assert.Null(first.Synchronization.Folder);
+        Assert.NotNull(first.Synchronization.Error);
+        Assert.True(first.ExitStatus.CanClose);
+        Assert.Null(first.ExitStatus.Error);
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            await first.PrepareForExitAsync(timeout.Token);
+        Assert.Equal(0, Volatile.Read(ref syncCalls));
+
+        // Configuring a folder later restores strict publication requirement and publishes prior committed local edits.
+        Assert.True(first.ConfigureSynchronizationFolder(Local("outgoing")), first.Synchronization.Error);
+        Assert.False(first.ExitStatus.CanClose);
+        Assert.True(first.ExitStatus.HasUnpublishedChanges);
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            await first.PrepareForExitAsync(timeout.Token);
+        Assert.Equal(1, Volatile.Read(ref syncCalls));
+        Assert.Equal(revision, first.Synchronization.PublishedRevision);
+        Assert.True(first.ExitStatus.CanClose);
+
+        // Pending Join (Folder is non-null) still enforces publication/join before normal exit.
+        using var joining = Create("joining");
+        Assert.True(joining.ConfigureSynchronizationFolder(Local("outgoing"), joinExistingWorkspace: true),
+            joining.Synchronization.Error);
+        Assert.NotNull(joining.Synchronization.Folder);
+        Assert.False(joining.ExitStatus.CanClose);
+        Assert.True(joining.ExitStatus.HasUnpublishedChanges);
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            await joining.PrepareForExitAsync(timeout.Token);
+        Assert.True(joining.ExitStatus.CanClose);
+        Assert.Equal(revision, joining.Synchronization.LocalRevision);
+        Assert.Equal("Committed local-only edit", joining.GetRelationships("report@example.com")!.Person.PreferredName);
+    }
+
+    [Fact]
+    public async Task Unconfigured_local_only_workspace_still_blocks_exit_for_unsaved_drafts_local_faults_and_unavailable_storage()
+    {
+        using var commitEntered = new ManualResetEventSlim();
+        using var commitRelease = new ManualResetEventSlim(true);
+        var holdCommit = false;
+        var observer = new PhaseHoldObserver("local-sqlite-commit", () => Volatile.Read(ref holdCommit),
+            commitEntered, commitRelease);
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
+        var boundary = (SnapshotSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked(fileObserver: observer);
+        var syncCalls = 0;
+        boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
+        using var first = new WorkspaceViewModel(proxy);
+        Assert.True(first.OpenWorkspace(Local("first")), first.Status);
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+
+        // 1. Explicit Preferred-name and Profile drafts block exit on a local-only Workspace.
+        var report = first.GetRelationships("report@example.com")!.Person;
+        first.RetainPersonTextDraft(report, PersonTextField.PreferredName, "Unsubmitted local name");
+        Assert.True(first.BeginProfileEdit("manager@example.com"));
+        Assert.True(first.StageProfileText(PersonTextField.Department, "Unsubmitted local department"));
+        Assert.False(first.ExitStatus.CanClose);
+        Assert.True(first.ExitStatus.HasUnsavedChanges);
+        Assert.False(first.ExitStatus.HasUnpublishedChanges);
+        Assert.Contains("may be lost", first.ExitStatus.Message);
+        Assert.DoesNotContain("remains on this computer", first.ExitStatus.Message);
+        using (var cancel = new CancellationTokenSource())
+        {
+            var closing = first.PrepareForExitAsync(cancel.Token);
+            await Task.Delay(100);
+            Assert.False(closing.IsCompleted);
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        first.DiscardPersonTextDraft(report, PersonTextField.PreferredName);
+        first.CancelProfileEdit();
+        Assert.True(first.ExitStatus.CanClose);
+
+        // 2. Active local note autosave holds exit until locally committed, then exits without SyncNow.
+        commitEntered.Reset();
+        commitRelease.Reset();
+        Volatile.Write(ref holdCommit, true);
+        var note = first.CreateOwnedNoteDraft(NoteScope.Person, "report@example.com")!;
+        first.UpdateNoteDraft(NoteScope.Person, note.Id, "Pending local-only note", "Committed before local-only close");
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        {
+            var closing = first.PrepareForExitAsync(timeout.Token);
+            try
+            {
+                Assert.True(commitEntered.Wait(TimeSpan.FromSeconds(5)));
+                Assert.False(closing.IsCompleted);
+                Assert.False(first.ExitStatus.CanClose);
+                Assert.True(first.ExitStatus.HasUnsavedChanges);
+                Assert.False(first.ExitStatus.HasUnpublishedChanges);
+            }
+            finally
+            {
+                Volatile.Write(ref holdCommit, false);
+                commitRelease.Set();
+            }
+            await closing.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        Assert.Equal(0, Volatile.Read(ref syncCalls));
+        Assert.True(first.ExitStatus.CanClose);
+        using (var reopened = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(reopened.OpenWorkspace(Local("first"), WorkspaceOpenMode.ExistingOnly), reopened.Status);
+            Assert.Equal("Committed before local-only close",
+                reopened.BeginNoteDraft(NoteScope.Person, "report@example.com", note.Id)!.Markdown);
+        }
+
+        // 3. Unavailable local SQLite storage still blocks local-only exit.
+        var database = Path.Combine(Local("first"), "workspace.sqlite");
+        var retained = database + ".unavailable";
+        File.Move(database, retained);
+        try
+        {
+            using var cancel = new CancellationTokenSource();
+            var closing = first.PrepareForExitAsync(cancel.Token);
+            try
+            {
+                await AwaitSnapshot(() => closing.IsCompleted || first.LocalSave.EditsPaused);
+                Assert.False(closing.IsCompleted);
+                Assert.False(first.ExitStatus.CanClose);
+                Assert.True(first.ExitStatus.HasUnsavedChanges);
+                Assert.False(first.IsWorkspaceCurrent);
+            }
+            finally
+            {
+                cancel.Cancel();
+                try { await closing.WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            }
+        }
+        finally { File.Move(retained, database); }
+        Assert.True(first.ReconcileLocalSaves(), first.Status);
+
+        // 4. Unresolved sibling local transaction still blocks local-only exit.
+        using var siblingEntered = new ManualResetEventSlim();
+        using var siblingRelease = new ManualResetEventSlim();
+        using var sibling = ApplicationWorkflow.CreateFileBacked(fileObserver: new ExitLocalCommitObserver(siblingEntered, siblingRelease));
+        Assert.True(sibling.OpenWorkspace(Local("first"), WorkspaceOpenMode.ExistingOnly), sibling.Status);
+        var siblingSave = Task.Run(() => sibling.EditPreferredName("report@example.com", "Sibling local-only edit"));
+        using (var cancel = new CancellationTokenSource())
+        {
+            Task? closing = null;
+            try
+            {
+                Assert.True(siblingEntered.Wait(TimeSpan.FromSeconds(5)));
+                closing = first.PrepareForExitAsync(cancel.Token);
+                await AwaitSnapshot(() => closing.IsCompleted || first.LocalSave.HasUnresolvedOutcome);
+                Assert.False(closing.IsCompleted);
+                Assert.False(first.ExitStatus.CanClose);
+                Assert.Equal(LocalSavePhase.Indeterminate, first.LocalSave.Phase);
+            }
+            finally
+            {
+                cancel.Cancel();
+                siblingRelease.Set();
+                await siblingSave.WaitAsync(TimeSpan.FromSeconds(10));
+                if (closing is not null)
+                    try { await closing.WaitAsync(TimeSpan.FromSeconds(5)); }
+                    catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            }
+        }
+        Assert.True(first.ReconcileLocalSaves(), first.Status);
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            await first.PrepareForExitAsync(timeout.Token);
+        Assert.Equal(0, Volatile.Read(ref syncCalls));
+        Assert.True(first.ExitStatus.CanClose);
+    }
+
+    [Fact]
+    public async Task Active_configure_synchronization_folder_holds_exit_until_configured_and_published()
+    {
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
+        var boundary = (SnapshotSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked();
+        using var configEntered = new ManualResetEventSlim();
+        using var configRelease = new ManualResetEventSlim();
+        var syncCalls = 0;
+        boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
+        boundary.BeforeConfigure = () =>
+        {
+            configEntered.Set();
+            if (!configRelease.Wait(TimeSpan.FromSeconds(10)))
+                throw new IOException("Held ConfigureSynchronizationFolder was not released.");
+        };
+
+        using var first = new WorkspaceViewModel(proxy);
+        Assert.True(first.OpenWorkspace(Local("first")), first.Status);
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+        Assert.True(first.EditPreferredName("report@example.com", "Committed before configure"), first.Status);
+        var localRevision = first.Synchronization.LocalRevision;
+        Assert.Null(first.Synchronization.Folder);
+        Assert.True(first.ExitStatus.CanClose);
+
+        var outgoing = Local("outgoing");
+        var configuring = Task.Run(() => first.ConfigureSynchronizationFolder(outgoing));
+        Task? exiting = null;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var released = false;
+        try
+        {
+            Assert.True(configEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.Null(first.Synchronization.Folder);
+            Assert.True(first.IsConfiguringSynchronization);
+            Assert.True(first.IsSynchronizing);
+            Assert.False(first.ExitStatus.CanClose);
+            Assert.True(first.ExitStatus.IsConfiguringSynchronization);
+            Assert.True(first.ExitStatus.IsSynchronizing);
+            Assert.False(first.ExitStatus.HasUnsavedChanges);
+            Assert.False(first.ExitStatus.HasUnpublishedChanges);
+            Assert.Contains("configuration is in progress", first.ExitStatus.Message);
+            Assert.DoesNotContain("may be lost", first.ExitStatus.Message);
+
+            exiting = first.PrepareForExitAsync(timeout.Token);
+            await Task.WhenAny(exiting, Task.Delay(150));
+            Assert.False(exiting.IsCompleted);
+            Assert.Equal(0, Volatile.Read(ref syncCalls));
+            released = true;
+        }
+        finally
+        {
+            if (!released) timeout.Cancel();
+            configRelease.Set();
+            await configuring.WaitAsync(TimeSpan.FromSeconds(10));
+            if (!released && exiting is not null)
+                try { await exiting.WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+        }
+
+        Assert.True(await configuring, first.Synchronization.Error);
+        await exiting!.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(first.IsConfiguringSynchronization);
+        Assert.False(first.IsSynchronizing);
+        Assert.Equal(outgoing, first.Synchronization.Folder);
+        Assert.Equal(localRevision, first.Synchronization.PublishedRevision);
+        Assert.False(first.Synchronization.HasUnpublishedChanges);
+        Assert.True(first.ExitStatus.CanClose);
+        Assert.Equal(1, Volatile.Read(ref syncCalls));
+
+        using var reopened = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(reopened.OpenWorkspace(Local("first"), WorkspaceOpenMode.ExistingOnly), reopened.Status);
+        Assert.Equal(outgoing, reopened.Synchronization.Folder);
+        Assert.False(reopened.Synchronization.HasUnpublishedChanges);
+        Assert.Equal(localRevision, reopened.Synchronization.PublishedRevision);
+
+        using var joined = Create("joined");
+        Assert.True(joined.ConfigureSynchronizationFolder(outgoing, joinExistingWorkspace: true), joined.Synchronization.Error);
+        Assert.True(joined.SyncNow(), joined.Synchronization.Error);
+        Assert.Equal("Committed before configure", joined.GetRelationships("report@example.com")!.Person.PreferredName);
+    }
+
+    [Fact]
+    public async Task Failed_active_configure_leaving_folder_null_returns_clean_local_only_exit()
+    {
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
+        var boundary = (SnapshotSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked();
+        using var configEntered = new ManualResetEventSlim();
+        using var configRelease = new ManualResetEventSlim();
+        var syncCalls = 0;
+        boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
+        boundary.BeforeConfigure = () =>
+        {
+            configEntered.Set();
+            if (!configRelease.Wait(TimeSpan.FromSeconds(10)))
+                throw new IOException("Held failed ConfigureSynchronizationFolder was not released.");
+        };
+
+        using var first = new WorkspaceViewModel(proxy);
+        Assert.True(first.OpenWorkspace(Local("first")), first.Status);
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+
+        var invalidNested = Path.Combine(Local("first"), "nested-sync");
+        var configuring = Task.Run(() => first.ConfigureSynchronizationFolder(invalidNested));
+        Task? exiting = null;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var released = false;
+        try
+        {
+            Assert.True(configEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(first.IsConfiguringSynchronization);
+            Assert.True(first.IsSynchronizing);
+            Assert.False(first.ExitStatus.CanClose);
+            Assert.True(first.ExitStatus.IsConfiguringSynchronization);
+            Assert.True(first.ExitStatus.IsSynchronizing);
+            Assert.False(first.ExitStatus.HasUnsavedChanges);
+
+            exiting = first.PrepareForExitAsync(timeout.Token);
+            await Task.WhenAny(exiting, Task.Delay(150));
+            Assert.False(exiting.IsCompleted);
+            released = true;
+        }
+        finally
+        {
+            if (!released) timeout.Cancel();
+            configRelease.Set();
+            await configuring.WaitAsync(TimeSpan.FromSeconds(10));
+            if (!released && exiting is not null)
+                try { await exiting.WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+        }
+
+        Assert.False(await configuring);
+        await exiting!.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Null(first.Synchronization.Folder);
+        Assert.NotNull(first.Synchronization.Error);
+        Assert.False(first.IsConfiguringSynchronization);
+        Assert.False(first.IsSynchronizing);
+        Assert.True(first.ExitStatus.CanClose);
+        Assert.Null(first.ExitStatus.Error);
+        Assert.Equal(0, Volatile.Read(ref syncCalls));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Known_blocked_publication_does_not_repeatedly_probe_local_exit_state(bool configured)
+    public async Task Known_blocked_publication_does_not_repeatedly_probe_local_exit_state(bool pendingJoin)
     {
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
         using var first = new WorkspaceViewModel(proxy);
         Assert.True(first.OpenWorkspace(Local("first")), first.Status);
-        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
-        if (configured)
+        if (pendingJoin)
         {
+            Directory.CreateDirectory(Local("empty-join"));
+            Assert.True(first.ConfigureSynchronizationFolder(Local("empty-join"), joinExistingWorkspace: true), first.Status);
+        }
+        else
+        {
+            Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
             Assert.True(first.ConfigureSynchronizationFolder(Local("outgoing")), first.Status);
             Directory.Move(Local("outgoing"), Local("offline"));
         }
@@ -3634,6 +4043,156 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Periodic_and_explicit_synchronization_expose_distinct_observable_trigger_state_under_controlled_clock()
+    {
+        var clock = new SnapshotClock();
+        using var localReadEntered = new ManualResetEventSlim();
+        using var localReadRelease = new ManualResetEventSlim(true);
+        var holdLocalRead = false;
+        var observer = new PhaseHoldObserver("snapshot.local-read", () => Volatile.Read(ref holdLocalRead),
+            localReadEntered, localReadRelease);
+        var publisher = new SnapshotPublisher();
+        using var viewModel = new WorkspaceViewModel(
+            ApplicationWorkflow.CreateFileBacked(fileObserver: observer, filePublisher: publisher),
+            synchronizationTimeProvider: clock);
+        Assert.Equal(WorkspaceSynchronizationTrigger.None, viewModel.SynchronizationTrigger);
+        Assert.True(viewModel.OpenWorkspace(Local("first"), WorkspaceOpenMode.OpenOrCreate), viewModel.Status);
+        Assert.True(viewModel.ApplyImport(viewModel.PreviewImport(Initial).Id), viewModel.Status);
+        Assert.True(viewModel.ConfigureSynchronizationFolder(Local("sync")), viewModel.Synchronization.Error);
+        Assert.Equal(WorkspaceSynchronizationTrigger.None, viewModel.SynchronizationTrigger);
+
+        // 1. Explicit SynchronizeAsync on unpublished workspace exposes Explicit trigger and Publishing phase.
+        publisher.Hold = true;
+        var explicitSync = viewModel.SynchronizeAsync();
+        try
+        {
+            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(5)), "Explicit sync did not reach publication.");
+            Assert.True(viewModel.IsSynchronizing);
+            Assert.Equal(WorkspaceSynchronizationTrigger.Explicit, viewModel.SynchronizationTrigger);
+            Assert.Equal(WorkspaceSynchronizationPhase.Publishing, viewModel.Synchronization.Phase);
+        }
+        finally
+        {
+            publisher.Hold = false;
+            publisher.Release.Set();
+        }
+        Assert.True(await explicitSync.WaitAsync(TimeSpan.FromSeconds(10)), viewModel.Synchronization.Error);
+        Assert.False(viewModel.IsSynchronizing);
+        Assert.Equal(WorkspaceSynchronizationTrigger.None, viewModel.SynchronizationTrigger);
+        Assert.False(viewModel.Synchronization.HasUnpublishedChanges);
+
+        // 2. Automatic periodic idle check exposes Automatic trigger and Checking phase without spuriously entering Publishing.
+        var observedIdlePhases = new List<WorkspaceSynchronizationPhase>();
+        var observedTriggers = new List<WorkspaceSynchronizationTrigger>();
+        var triggerGate = new object();
+        void RecordSyncChange(object? _, EventArgs __)
+        {
+            lock (triggerGate)
+            {
+                observedIdlePhases.Add(viewModel.Synchronization.Phase);
+                observedTriggers.Add(viewModel.SynchronizationTrigger);
+            }
+        }
+        viewModel.WorkspaceChanged += RecordSyncChange;
+        localReadEntered.Reset();
+        localReadRelease.Reset();
+        Volatile.Write(ref holdLocalRead, true);
+        try
+        {
+            clock.Advance(TimeSpan.FromSeconds(60));
+            Assert.True(localReadEntered.Wait(TimeSpan.FromSeconds(5)), "Periodic check did not reach snapshot.local-read.");
+            Assert.True(viewModel.IsSynchronizing);
+            Assert.Equal(WorkspaceSynchronizationTrigger.Automatic, viewModel.SynchronizationTrigger);
+            Assert.Equal(WorkspaceSynchronizationPhase.Checking, viewModel.Synchronization.Phase);
+        }
+        finally
+        {
+            Volatile.Write(ref holdLocalRead, false);
+            localReadRelease.Set();
+        }
+        await AwaitSnapshot(() => !viewModel.IsSynchronizing);
+        viewModel.WorkspaceChanged -= RecordSyncChange;
+        Assert.Equal(WorkspaceSynchronizationTrigger.None, viewModel.SynchronizationTrigger);
+        lock (triggerGate)
+        {
+            Assert.Contains(WorkspaceSynchronizationPhase.Checking, observedIdlePhases);
+            Assert.DoesNotContain(WorkspaceSynchronizationPhase.Publishing, observedIdlePhases);
+            Assert.Contains(WorkspaceSynchronizationTrigger.Automatic, observedTriggers);
+        }
+
+        // 3. Explicit SynchronizeAsync joining an in-flight automatic periodic check promotes trigger to Explicit immediately.
+        var promotedEvents = 0;
+        void WatchPromotion(object? _, EventArgs e)
+        {
+            if (e is WorkspaceChangedEventArgs { StatusOnly: true } &&
+                viewModel.SynchronizationTrigger == WorkspaceSynchronizationTrigger.Explicit)
+                Interlocked.Increment(ref promotedEvents);
+        }
+        viewModel.WorkspaceChanged += WatchPromotion;
+        localReadEntered.Reset();
+        localReadRelease.Reset();
+        Volatile.Write(ref holdLocalRead, true);
+        Task<bool>? joined = null;
+        try
+        {
+            clock.Advance(TimeSpan.FromSeconds(60));
+            Assert.True(localReadEntered.Wait(TimeSpan.FromSeconds(5)), "Second periodic check did not reach snapshot.local-read.");
+            Assert.Equal(WorkspaceSynchronizationTrigger.Automatic, viewModel.SynchronizationTrigger);
+            joined = viewModel.SynchronizeAsync();
+            Assert.Equal(WorkspaceSynchronizationTrigger.Explicit, viewModel.SynchronizationTrigger);
+            Assert.True(Volatile.Read(ref promotedEvents) > 0, "Promoting automatic sync to Explicit must notify subscribers.");
+        }
+        finally
+        {
+            Volatile.Write(ref holdLocalRead, false);
+            localReadRelease.Set();
+        }
+        Assert.True(await joined!.WaitAsync(TimeSpan.FromSeconds(10)), viewModel.Synchronization.Error);
+        viewModel.WorkspaceChanged -= WatchPromotion;
+        Assert.False(viewModel.IsSynchronizing);
+        Assert.Equal(WorkspaceSynchronizationTrigger.None, viewModel.SynchronizationTrigger);
+    }
+
+    [Fact]
+    public void Choosing_workspace_version_resets_synchronization_phase_to_idle()
+    {
+        using var first = Create("first");
+        Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
+        Assert.True(first.ConfigureSynchronizationFolder(Local("sync")), first.Synchronization.Error);
+        Assert.True(first.SyncNow(), first.Synchronization.Error);
+        using var second = Create("second");
+        Assert.True(second.ConfigureSynchronizationFolder(Local("sync"), joinExistingWorkspace: true), second.Synchronization.Error);
+        Assert.True(second.SyncNow(), second.Synchronization.Error);
+        Assert.True(first.EditPreferredName("report@example.com", "First divergent"), first.Status);
+        Assert.True(second.EditPreferredName("report@example.com", "Second divergent"), second.Status);
+        Assert.True(second.SyncNow(), second.Synchronization.Error);
+        Assert.False(first.SyncNow());
+        Assert.True(first.Synchronization.Diverged);
+        var review = first.GetWorkspaceVersionReview();
+        Assert.NotNull(review);
+
+        Assert.True(first.ChooseWorkspaceVersion(review!.Id, review.Versions.First(v => v.IsLocal).Revision), first.Status);
+
+        Assert.False(first.Synchronization.Diverged);
+        Assert.Equal(WorkspaceSynchronizationPhase.Idle, first.Synchronization.Phase);
+        Assert.Null(first.Synchronization.Error);
+        Assert.True(first.Synchronization.HasUnpublishedChanges);
+    }
+
+    private sealed class PhaseHoldObserver(string phaseName, Func<bool> shouldHold,
+        ManualResetEventSlim entered, ManualResetEventSlim release) : IWorkspaceFileObserver
+    {
+        public void Observe(WorkspaceFileEffect effect) { }
+        public void ObservePhase(WorkspaceStoragePhase phase)
+        {
+            if (phase.Kind != WorkspaceStoragePhaseKind.Begin || phase.Name != phaseName || !shouldHold()) return;
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(10)))
+                throw new IOException("Controlled storage phase hold expired: " + phaseName);
+        }
+    }
+
     private sealed class CompletedRetirementObserver(string folder, ManualResetEventSlim entered,
         ManualResetEventSlim release) : IWorkspaceFileObserver
     {
@@ -3723,12 +4282,14 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         public Action? AfterFavorite { get; set; }
         public Action? BeforeSync { get; set; }
         public Action? AfterSync { get; set; }
+        public Action? BeforeConfigure { get; set; }
         public Action? BeforeExitVerification { get; set; }
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (targetMethod!.Name == nameof(IApplicationWorkflow.DiscardUnsavedChanges)) BeforeDiscard?.Invoke();
             if (targetMethod.Name == nameof(IApplicationWorkflow.SaveNoteDraft)) BeforeNoteSave?.Invoke();
             if (targetMethod.Name == nameof(IApplicationWorkflow.SyncNow)) BeforeSync?.Invoke();
+            if (targetMethod.Name == nameof(IApplicationWorkflow.ConfigureSynchronizationFolder)) BeforeConfigure?.Invoke();
             if (targetMethod.Name == nameof(IApplicationWorkflow.VerifyExitPublication)) BeforeExitVerification?.Invoke();
             object? result;
             try { result = targetMethod!.Invoke(Inner, args); }

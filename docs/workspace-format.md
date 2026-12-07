@@ -298,7 +298,11 @@ a newer local revision. Local commits remain independent during export.
 
 Three facts remain distinct: **locally saved**, **published to this computer's
 configured folder**, and **provider delivery elsewhere unknown**. Publication
-is not proof of transfer to another computer.
+is not proof of transfer to another computer. When no synchronization folder is
+configured (`Folder` is null), Settings reports `"No synchronization folder
+configured. Changes stay on this computer only."` (followed by any active
+Configure/Join error), while local revision lineage stays tracked so configuring
+a folder later still publishes the Workspace.
 
 The observable view-model lifecycle runs publication and incoming checks
 approximately every 60 seconds, starting at open/configuration rather than the
@@ -356,23 +360,35 @@ accepted recovery or a second local authority.
 
 ## Close and determined exit
 
-Normal close drains autosaved notes and immediately requests publication of the
-latest committed version. It requires actual latest local/published revision
-equality, not success of an older sync task or provider delivery elsewhere.
-Unsubmitted profile/Preferred-name drafts are not autosaved by close.
+Normal close drains autosaved notes and, when a synchronization folder is
+configured (or folder configuration/join is actively running), immediately
+requests publication of the latest committed version. Configured Workspaces
+require actual latest local/published revision equality, not success of an older
+sync task or provider delivery elsewhere. Unsubmitted profile/Preferred-name
+drafts are not autosaved by close.
+
+*December 7, 2026 amendment (approved design; implementation and hosted
+verification pending):* When no synchronization folder is configured (`Folder`
+is null) and no Configure/Join operation is in progress, the everyday toolbar
+persistently shows the muted **"Not configured"** synchronization indicator.
+Normal close waits for local commits, retained drafts, local work, and safe
+update handoff, then exits cleanly without an unpublished-changes prompt—even
+if an earlier failed Configure/Join attempt left a synchronization error while
+`Folder` remained null. Configuring a synchronization folder later still
+publishes the local Workspace normally.
 
 A nonmodal live decision distinguishes locally unsaved writing that may be lost
 from saved-but-unpublished work remaining on this computer. **Cancel** invalidates
 that exact close intent while retaining drafts/status; late work cannot close the
-canceled window. New writing needs its own commit and publication.
+canceled window. New writing needs its own commit and (when configured)
+publication.
 
 **Exit anyway** directly terminates the process without secondary window/editor/
 updater vetoes or worker/Dispose waits. It does not manufacture storage success:
 incomplete SQLite transactions roll back; committed state/evidence must still
 validate on reopening. Unpublished work and unresolved divergence remain
-discoverable without replay. With no synchronization folder, normal publication
-cannot complete; configure one or make the informed Exit anyway choice.
-The signed updater keeps its existing safe local-drain/restart/refusal contract.
+discoverable without replay. The signed updater keeps its existing safe
+local-drain/restart/refusal contract.
 
 ## Observation dates, notes and Historical reading
 

@@ -208,16 +208,23 @@ internal static partial class Program
         {
             Await(() => Visible("OpenPeople") != wide);
             string[] toolbarIds = wide
-                ? ["WorkspaceName", "SearchQuery", "WorkspaceSaveStatus", "OpenSettings", "AdaptiveWorkspace"]
-                : ["WorkspaceName", "SearchQuery", "WorkspaceSaveStatus", "OpenSettings", "AdaptiveWorkspace", "OpenPeople"];
+                ? ["WorkspaceName", "SearchQuery", "WorkspaceSaveStatus", "WorkspaceSyncStatus", "OpenSettings", "AdaptiveWorkspace"]
+                : ["WorkspaceName", "SearchQuery", "WorkspaceSaveStatus", "WorkspaceSyncStatus", "OpenSettings", "AdaptiveWorkspace", "OpenPeople"];
             var toolbar = ControlObservation.Capture(window, toolbarIds);
             if (toolbar.Contains("WorkspaceName"))
                 throw new InvalidOperationException($"Everyday toolbar must omit WorkspaceName ({stateName}).");
             var saveBounds = toolbar.Bounds("WorkspaceSaveStatus");
+            var syncIcon = toolbar["WorkspaceSyncStatus"].Cached;
+            var syncBounds = toolbar.Bounds("WorkspaceSyncStatus");
             var searchBounds = toolbar.Bounds("SearchQuery");
             var settingsBounds = toolbar.Bounds("OpenSettings");
-            if (saveBounds.Left < searchBounds.Right - scale || saveBounds.Right > settingsBounds.Left + scale)
-                throw new InvalidOperationException($"WorkspaceSaveStatus must sit immediately left of Settings ({stateName}): search={searchBounds}, icon={saveBounds}, settings={settingsBounds}.");
+            if (syncIcon.IsKeyboardFocusable || string.IsNullOrWhiteSpace(syncIcon.Name) ||
+                syncBounds.IsEmpty || syncBounds.Width <= 0 || syncBounds.Height <= 0)
+                throw new InvalidOperationException($"WorkspaceSyncStatus must be a non-interactive, named fixed-footprint icon ({stateName}): name='{syncIcon.Name}', focusable={syncIcon.IsKeyboardFocusable}, bounds={syncBounds}.");
+            if (saveBounds.Left < searchBounds.Right - scale ||
+                syncBounds.Left < saveBounds.Right - scale ||
+                syncBounds.Right > settingsBounds.Left + scale)
+                throw new InvalidOperationException($"WorkspaceSaveStatus and WorkspaceSyncStatus must sit in order immediately left of Settings ({stateName}): search={searchBounds}, save={saveBounds}, sync={syncBounds}, settings={settingsBounds}.");
             AssertPersonHistoryChrome(window);
             var backBounds = Find(window, "PersonBack").Current.BoundingRectangle;
             if (wide && Math.Abs(backBounds.Left - toolbar.Bounds("AdaptiveWorkspace").Left) > 2 * scale)

@@ -15,9 +15,24 @@ rationale only; there is no hidden legacy authority or direct-file writer.
 Local durability must not depend on synchronization, and navigation must not
 depend on either. Local failures or unresolved divergence pause edits, not
 browsing; synchronization outages alone do not pause edits. Normal exit waits
-for local commit and publication, but an informed Exit anyway always exits.
+for local commit and—when a synchronization folder is configured or being
+configured—latest publication, while an informed Exit anyway always exits.
 Preserve both divergent versions for explicit selection instead of merging or
 using last-writer-wins.
+
+*December 7, 2026 amendment (approved design; implementation and hosted
+verification pending):* Because the everyday toolbar now persistently displays
+a muted **"Not configured"** synchronization indicator whenever an open local
+SQLite Workspace has no synchronization folder configured (`Folder` is null and
+no folder configuration/join is in progress), normal exit for such local-only
+Workspaces waits for local commits, retained drafts, local work, and safe update
+handoff, then closes cleanly without an unpublished-changes confirmation prompt
+(even if an earlier failed Configure/Join attempt left a synchronization error
+while `Folder` remained null). Workspaces with a configured synchronization
+folder (including pending Join) or an active Configure/Join operation retain the
+strict latest-publication normal-exit requirement and informed **Exit anyway**
+choice. Internal revision lineage remains tracked so configuring a folder later
+still publishes the committed local Workspace.
 
 The trade-off is giving up directly editable canonical files in favor of a
 transactional local commit boundary and a separate, eventually consistent

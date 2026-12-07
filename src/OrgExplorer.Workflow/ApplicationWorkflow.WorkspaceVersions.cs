@@ -162,7 +162,10 @@ public sealed partial class ApplicationWorkflow
                         if (command.ExecuteNonQuery() != 1)
                             throw new IOException("The local revision changed before selection could be finalized. Editing remains paused.");
                         transaction.Commit();
-                        synchronization = Synchronization with { Diverged = false, Error = null, ErrorGeneration = 0 };
+                        synchronization = Synchronization with
+                        {
+                            Diverged = false, Error = null, Phase = WorkspaceSynchronizationPhase.Idle, ErrorGeneration = 0
+                        };
                         compatibility = Compatibility with { SupportsOrdinaryEdits = true, SupportsNoteEdits = true };
                         Status = "Complete Workspace version selected. Other versions remain retained for recovery; publish the new continuation with Sync now.";
                         result = true;

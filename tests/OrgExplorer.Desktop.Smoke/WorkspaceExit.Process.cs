@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -6,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -17,7 +19,7 @@ namespace OrgExplorer.Desktop.Smoke;
 internal static partial class Program
 {
     private static readonly string[] ExitProcessCases =
-        ["unconfigured", "failed-export", "active-export", "pending-save", "stalled-save", "committed-unknown", "failed-save", "profile-saving", "divergence"];
+        ["failed-export", "active-export", "pending-save", "stalled-save", "committed-unknown", "failed-save", "profile-saving", "divergence"];
 
     private sealed class ExitHeldReader(string root) : IWorkspaceFileObserver
     {
@@ -64,7 +66,7 @@ internal static partial class Program
 
     private static int RunWorkspaceExitFixture(string[] args)
     {
-        if (args.Length != 5 || !ExitProcessCases.Contains(args[3]) && args[3] is not ("normal-latest" or "update-handoff") ||
+        if (args.Length != 5 || !ExitProcessCases.Contains(args[3]) && args[3] is not ("normal-latest" or "unconfigured" or "update-handoff") ||
             args[4] is not ("invisible" or "native" or "startup-invisible") || !Path.IsPathFullyQualified(args[2]) ||
             !args[2].Contains(Path.DirectorySeparatorChar + ".test-workspaces" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             throw new ArgumentException("Exit host requires its owned isolated Workspace and an explicit display mode.");
@@ -213,6 +215,9 @@ internal static partial class Program
                 if (File.Exists(Path.Combine(fixture, "handoff.json")))
                     throw new InvalidOperationException("The updater handed off before the held local transaction.");
             }
+            if (mode == "unconfigured" &&
+                AutomationProperties.GetItemStatus(Control<FrameworkElement>("WorkspaceSyncStatus")) != "NotConfigured")
+                throw new InvalidOperationException("Unconfigured exit host did not expose NotConfigured toolbar indicator.");
             observation.Record("ready", people: model.People.Count, requests: 1);
             File.WriteAllText(Path.Combine(root, "ready.json"), JsonSerializer.Serialize(new
             {
@@ -240,32 +245,56 @@ internal static partial class Program
                 PumpUntil(() => File.Exists(Path.Combine(root, "ready.json")));
             }
             else Prepare();
-            observation.Record("close-requested");
-            window.Close();
-            PumpUntil(() => Control<FrameworkElement>("ExitDecision").Visibility == Visibility.Visible &&
-                (mode != "active-export" || File.Exists(Path.Combine(root, "held"))) &&
-                (mode != "divergence" || model.Synchronization.Diverged) &&
-                (mode != "failed-export" || model.Synchronization.Error is not null));
-            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
-                throw new InvalidOperationException("The non-UI exit fixture created a native window.");
-            File.WriteAllText(Path.Combine(root, "decision.json"), JsonSerializer.Serialize(new
+            if (mode == "unconfigured")
             {
-                risk = Control<TextBlock>("ExitRisk").Text, model.ExitStatus, model.LocalSave,
-                model.Synchronization, noteId, processId = Environment.ProcessId
-            }));
-            observation.Record("force-requested");
-            Control<Button>("ExitAnywayButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            File.WriteAllText(Path.Combine(root, "force-returned"), "Exit anyway returned without terminating.");
+                var decision = Control<FrameworkElement>("ExitDecision");
+                var decisionShown = false;
+                var visibilityDescriptor = DependencyPropertyDescriptor.FromProperty(
+                    UIElement.VisibilityProperty, typeof(FrameworkElement));
+                EventHandler watch = (_, _) => { if (decision.Visibility == Visibility.Visible) decisionShown = true; };
+                visibilityDescriptor.AddValueChanged(decision, watch);
+                try
+                {
+                    observation.Record("close-requested");
+                    window.Close();
+                    PumpUntil(() => File.Exists(Path.Combine(root, "closed")));
+                }
+                finally { visibilityDescriptor.RemoveValueChanged(decision, watch); }
+                if (decisionShown || decision.Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("Unconfigured local-only normal close showed ExitDecision.");
+                if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                    throw new InvalidOperationException("The non-UI exit fixture created a native window.");
+                observation.Record("normal-closed");
+            }
+            else
+            {
+                observation.Record("close-requested");
+                window.Close();
+                PumpUntil(() => Control<FrameworkElement>("ExitDecision").Visibility == Visibility.Visible &&
+                    (mode != "active-export" || File.Exists(Path.Combine(root, "held"))) &&
+                    (mode != "divergence" || model.Synchronization.Diverged) &&
+                    (mode != "failed-export" || model.Synchronization.Error is not null));
+                if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                    throw new InvalidOperationException("The non-UI exit fixture created a native window.");
+                File.WriteAllText(Path.Combine(root, "decision.json"), JsonSerializer.Serialize(new
+                {
+                    risk = Control<TextBlock>("ExitRisk").Text, model.ExitStatus, model.LocalSave,
+                    model.Synchronization, noteId, processId = Environment.ProcessId
+                }));
+                observation.Record("force-requested");
+                Control<Button>("ExitAnywayButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                File.WriteAllText(Path.Combine(root, "force-returned"), "Exit anyway returned without terminating.");
+            }
         }
         GC.KeepAlive(storageLock);
         GC.KeepAlive(release);
         GC.KeepAlive(server);
         GC.KeepAlive(heldReader);
-        return mode == "normal-latest" ? 0 : 31;
+        return mode is "normal-latest" or "unconfigured" ? 0 : 31;
     }
 
     private static readonly string[] ExitProcessLaunchOrder =
-        ["stalled-save", "committed-unknown", "failed-save", "pending-save", "divergence", "active-export", "failed-export", "profile-saving", "unconfigured"];
+        ["stalled-save", "committed-unknown", "failed-save", "pending-save", "divergence", "active-export", "failed-export", "profile-saving"];
 
     private static ProcessStartInfo CreateWorkspaceExitFixtureStartInfo(string executable, string root, string mode,
         bool native, bool replayStartup = false)

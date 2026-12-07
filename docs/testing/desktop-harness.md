@@ -230,7 +230,7 @@ readiness (`ReadyForUserInteraction`, `CanMaximize`, non-modal), requests
 both `WindowVisualState.Maximized` and native `IsZoomed` before returning;
 timeout reports the last UIA visual/interaction state and native window/monitor
 bounds rather than silently returning an unmaximized window. Close helpers
-(`Close`, `ClosePublishedWorkspace`, `CloseUnpublishedWorkspace`) use
+(`Close`, `ClosePublishedWorkspace`, `CloseLocalOnlyWorkspace`) use
 `FindWindow` instead of issuing an extra maximize request before shutdown.
 Controlled Runner regressions cover multi-window discovery, fallback and
 readiness gating, single-request verification, refusal propagation, bounded

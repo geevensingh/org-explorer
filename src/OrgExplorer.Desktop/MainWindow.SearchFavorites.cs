@@ -188,8 +188,7 @@ public partial class MainWindow
     private int queryRequest;
     private int queryIntent;
     private Task searchRefresh = Task.CompletedTask;
-    private bool PeopleSearchWorkBlocked => workPending && !ordinaryLocalWorkPending &&
-        !localImportPending && !recoveryWorkPending;
+    private bool PeopleSearchWorkBlocked => workPending && !workAllowsBrowsing;
     private bool activatingSearch;
     private FrameworkElement? matchedProfileValue;
     private string? matchedProfileHelp;

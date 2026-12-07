@@ -104,6 +104,7 @@ public partial class MainWindow
         Closed += (_, _) =>
         {
             WorkspaceSaveStatus.StopSpinner();
+            StopSynchronizationIndicator();
             foreach (var control in new[] { StatusText, WorkflowActivity, WorkspaceFreshness })
                 text.RemoveValueChanged(control, changed);
         };
@@ -427,6 +428,8 @@ public partial class MainWindow
         if (!hasAdditionalDetails) OperationalDetails.IsExpanded = false;
 
         UpdateWorkspaceSaveStatus();
+        UpdateWorkspaceSyncStatus();
+        RefreshExitDecisionIfActive();
     }
 
     private void DismissOperationalNotice(object sender, RoutedEventArgs e)
@@ -497,8 +500,7 @@ public partial class MainWindow
             return;
         }
         await RunWorkflowCoreAsync(workflow.RefreshWorkspace, "Validating Workspace…",
-            isImport: false, ordinarySave: false, browseSafeRecovery: false,
-            showsSaveSpinner: true, validatingWorkspace: true,
+            WorkflowSpinnerKind.ValidatingWorkspace,
             beforeCompletionRefresh: _ =>
             {
                 externalRefreshPending = false;
