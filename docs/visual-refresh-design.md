@@ -98,51 +98,119 @@ or a separate visual language for every control.
 
 ## Everyday toolbar
 
-*December 5, 2026 amendment (approved design; implementation and hosted
-verification pending): supersedes the earlier toolbar Workspace-name label,
-left-side save-status placement, and tooltip-free healthy/saving states.*
+*December 5, 2026 amendment (implemented): supersedes the earlier toolbar
+Workspace-name label, left-side save-status placement, and tooltip-free
+healthy/saving states.*
+
+*December 7, 2026 amendment (approved design; implementation and hosted
+verification pending): adds a second fixed-footprint, non-interactive
+Synchronization status icon beside Local save so waiting-to-publish, active
+synchronization, and local-only (unconfigured) states are visible before user
+actions or exit; moves divergence warning ownership to the Synchronization
+icon; and surfaces Import preview validation via the toolbar activity spinner
+plus an inline status line inside the Import view.*
 
 Use one compact row containing local search filling the available horizontal
-space, a fixed-footprint local save-status icon immediately to the left of
-Settings, and a small gear-labelled Settings action:
+space, two adjacent fixed-footprint status icons immediately to the left of
+Settings (**Local save** on the left, **Synchronization** on the right), and a
+small gear-labelled Settings action:
 
-- Wide: `[Search local information] [Save-status icon] [Settings]`
-- Compact: `[People] [Search local information] [Save-status icon] [Settings]`
+- Wide: `[Search local information] [Local save icon] [Sync icon] [Settings]`
+- Compact: `[People] [Search local information] [Local save icon] [Sync icon] [Settings]`
 
 Omit the Workspace folder-name label from the everyday toolbar; the Workspace's
 full copyable path (and `No Workspace open` state) remains in Settings for
-orientation. The save-status icon is non-interactive, not a switcher, button,
-or dropdown. Back/Forward Person navigation is not part of this amendment and
-remains a separate future feature.
+orientation. Both status icons are non-interactive—neither is a switcher,
+button, dropdown, or keyboard tab stop. Back/Forward Person navigation is not
+part of this amendment and remains a separate future feature.
 
 Search has a magnifier, an empty-state hint such as "Search here...", and a
 clear action when populated. Keep one search field, not a second one inside
 People. Compact mode adds the People trigger on the left.
 
-### Fixed-footprint Workspace save-status icon (December 2, 2026; amended December 5, 2026)
+### Fixed-footprint Workspace save-status icon (December 2, 2026; amended December 5 & 7, 2026)
 
-*Status: approved design; implementation and hosted verification pending.*
+*Status: December 5 baseline implemented; December 7 amendment approved design
+(implementation and hosted verification pending).*
 
-Reserve a fixed-width slot immediately to the left of `Settings` so state
-changes never shift the search bar, `Settings`, or workspace content at wide or
-compact (700 px) sizes. Scope the icon to **local save and Workspace health**
-(not non-diverged external-folder synchronization errors):
+Reserve a fixed 20×20 slot immediately to the left of the Synchronization
+status icon so state changes never shift the search bar, status icons,
+`Settings`, or workspace content at wide or compact (700 px) sizes. Scope this
+icon strictly to **local save, local workflow activity, and local Workspace
+availability** (not external-folder synchronization errors or divergence):
 
 | State | Visual | Hover tooltip |
 |---|---|---|
 | Healthy & saved locally | Quiet muted checkmark | Concise confirmation (e.g., `"All local changes saved"`) |
-| Local save pending/committing (including note autosave from first keystroke through durable SQLite commit, favorites, archival, profile/Preferred-name saves) or already-open Workspace validation / reconciliation / Import apply in progress | Subtle animated spinner | Concise activity description matching the active operation (e.g., `"Saving locally..."`, `"Reconciling local saves..."`, `"Validating local Workspace..."`, `"Applying reviewed Import..."`) |
+| Local save pending/committing (including note autosave from first keystroke through durable SQLite commit, favorites, archival, profile/Preferred-name saves) or already-open Workspace validation / reconciliation / Import preview validation / Import apply in progress | Subtle animated spinner | Concise activity description matching the active operation (e.g., `"Saving locally..."`, `"Reconciling local saves..."`, `"Validating local Workspace..."`, `"Validating Import preview..."`, `"Applying reviewed Import..."`) |
 | No Workspace open, or explicit edit (`Edit profile` / `Preferred name`) has unsubmitted changes waiting for `Save` | Blank reserved slot (never claims unsubmitted edits are saved) | None |
-| Local saving stalled (>3 s), failed, indeterminate, or recovered with retained unsaved drafts; open Workspace unavailable/incompatible; or synchronization diverged (edits paused) | Warning / error icon | Concise explanation of meaning/cause |
+| Local saving stalled (>3 s), failed, indeterminate, or recovered with retained unsaved drafts; or open Workspace unavailable/incompatible | Warning / error icon | Concise explanation of meaning/cause |
+
+While `Preview import` validates an Import file (which holds the local workflow
+gate), show **both** this toolbar activity spinner (`"Validating Import
+preview..."`) and a concise inline status line inside the Import view until
+validation completes.
 
 Dedicated Workspace opening and creation replace Explorer chrome with the
 centered opening view ([workspace-opening-design.md](workspace-opening-design.md)),
 so this toolbar icon covers already-open Workspace work rather than opening
-progress. Non-diverged synchronization failures keep this local icon healthy
-(`✓` or spinner) because local editing continues normally; those failures
-surface in the unified infobar and Settings. Retain a meaningful screen-reader
-accessible name on the indicator in every state, including when the reserved
-slot is blank and tooltip-free.
+progress. External-folder synchronization failures and divergence belong on the
+adjacent Synchronization status icon (and the unified infobar / Settings), so
+this local icon reflects local SQLite/draft health without displaying twin
+warning triangles side-by-side during divergence. Retain a meaningful
+screen-reader accessible name on the indicator in every state, including when
+the reserved slot is blank and tooltip-free.
+
+### Fixed-footprint Synchronization status icon (December 7, 2026)
+
+*Status: approved design; implementation and hosted verification pending.*
+
+Reserve a second fixed 20×20 slot immediately to the right of the Local save
+icon (immediately left of `Settings`), non-interactive and excluded from
+keyboard tab stops, so background synchronization and publication status are
+visible before the user switches Workspaces or closes the app without adding
+toolbar text or shifting layout.
+
+Use a **folder / sync-arrows motif** (never a cloud glyph), keeping **published
+to this computer's synchronization folder** visually and verbally distinct from
+external provider delivery to other computers ([ADR 0008](adr/0008-local-transactions-independent-sync.md)):
+
+| State | Visual | Hover tooltip |
+|---|---|---|
+| **Published** (folder configured, latest local revision published, idle, healthy) | Quiet muted sync-folder checkmark | `"Published to synchronization folder (delivery to other computers depends on your sync provider)"` |
+| **Waiting to publish** (folder configured, committed local changes or pending Join waiting for next 60 s cycle, idle, healthy) | Muted sync-folder with ellipsis (`…`) | `"Saved locally — waiting to publish to synchronization folder"` |
+| **Actively syncing** (`Publishing`, `Adopting`, manual `Sync now`, or folder `Configure`/`Join` immediately; automatic periodic idle `Checking` only after lasting > ~1 second) | Blue animated circular sync arrows (`#0969DA`) | Phase-specific (e.g., `"Publishing to synchronization folder..."`, `"Adopting incoming Workspace version..."`, `"Checking synchronization folder..."`, `"Configuring synchronization folder..."`) |
+| **Not configured** (open local SQLite Workspace, `Folder` is null, not actively configuring—including after a failed Configure/Join attempt that left `Folder` null) | Muted/dimmed slashed sync-folder glyph | `"No synchronization folder configured — changes stay on this computer only"` |
+| **Sync warning / error** (configured folder with non-diverged synchronization error, or diverged Workspace versions) | Amber warning triangle/badge (`#8A3B12` on `#FFF4DC`) | Concise cause (e.g., `"Synchronization failed — local edits still save. Open Settings for details."` or `"Workspace versions diverged — edits paused. Review versions in Settings."`) |
+| **No Workspace open** (or open Workspace unavailable / unsupported) | Blank reserved 20×20 slot | None |
+
+Key behavioral boundaries for the Synchronization icon and related background work:
+
+- **1-second grace period for automatic idle `Checking`:** Periodic 60-second
+  checks that complete quickly while idle do not flash the spinner. Spin
+  immediately for `Publishing`, `Adopting`, manual `Sync now`, and folder
+  `Configure`/`Join`, and spin for automatic `Checking` only if it continues
+  past ~1 second.
+- **Independent of unsubmitted explicit drafts:** While `Edit profile` or
+  `Preferred name` has unsubmitted changes, Local save blanks as before while
+  the Synchronization icon continues reporting the committed local state's
+  actual publication status.
+- **Failed Configure/Join with `Folder` still null:** Keep the toolbar icon in
+  **Not configured** (not amber Warning); the failed attempt surfaces in the
+  dismissible amber infobar and Settings.
+- **Unconfigured Settings summary and clean local exit:** When `Folder` is null,
+  Settings → Synchronization reports `"No synchronization folder configured.
+  Changes stay on this computer only."` (with any Configure/Join error beneath
+  it), and normal exit closes cleanly once local work is committed without an
+  unpublished-changes confirmation prompt (see [ADR 0008](adr/0008-local-transactions-independent-sync.md)
+  and [workspace-format.md](workspace-format.md#close-and-determined-exit)).
+- **Accessibility:** Retain a meaningful screen-reader accessible name on the
+  indicator in every state, including when the reserved slot is blank.
+- **Existing specialized surfaces unchanged:** Update downloads/verification/safe
+  handoff remain in the soft-blue top infobar, Workspace opening remains in its
+  dedicated centered Opening view, Reporting-subtree expansion remains in its
+  inline People progress/cancel bar, and non-blocking startup update checks and
+  background People search refresh remain quiet in Explorer.
 
 Remove permanent Ready/validated/saved rows, inactive Retry/Discard controls,
 and healthy-work notices from ordinary reading and editing. Stalled (>3 s) or
@@ -461,11 +529,14 @@ conceal an unresolved failure or independent retained writing.
 
 ### Infobar admission, tones, and dismissal
 
-The top infobar never opens for healthy background saves, routine Workspace or
-Import loading/validation, or healthy explicit editing (`Edit profile`,
-`Preferred name`, Import path changes)—existing inline controls own normal
-editing state without adding new dirty-state indicators, and healthy saves are
-reflected only by the fixed-footprint Workspace icon. Unreadable Import files
+The top infobar never opens for healthy background saves, healthy background
+synchronization/publication states, routine Workspace or Import
+loading/validation, or healthy explicit editing (`Edit profile`, `Preferred
+name`, Import path changes)—existing inline controls own normal editing state
+without adding new dirty-state indicators, and healthy saves, Import-preview
+validation, and synchronization states are reflected by the two fixed-footprint
+toolbar icons (plus concise inline Import-preview validation status inside the
+Import view). Unreadable Import files
 report inline in the Import view's diagnostics area rather than the global
 infobar. Routine update checks (`Checking…`, `UpToDate`) and automatic-startup
 `Offline` / `RateLimited` check results remain explicit inside Settings →
