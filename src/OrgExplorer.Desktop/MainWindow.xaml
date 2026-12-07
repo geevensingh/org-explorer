@@ -8,6 +8,7 @@
         AutomationProperties.ItemStatus="{Binding Text, ElementName=WorkflowActivity}"
         AutomationProperties.HelpText="{Binding Text, ElementName=StatusText}"
         Icon="/OrgExplorer.Desktop;component/Assets/OrgExplorer.ico"
+        PreviewMouseDown="NavigatePersonMouse" PreviewMouseUp="NavigatePersonMouse"
         FontFamily="Segoe UI" FontSize="14" Background="#FAFBFC" Foreground="#24292F">
   <Window.CommandBindings>
     <CommandBinding Command="{x:Static local:MainWindow.ExpandSubtreeCommand}"

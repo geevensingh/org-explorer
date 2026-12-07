@@ -45,8 +45,18 @@ clicks, exact resulting identities, enabled/accessibility states and adjacent
 toolbar geometry; the responsive retained-writing journey returns to its exact
 failed owner/editor through those arrows. All existing native selections, size
 matrices and deadlines remain required. Authored assertions and invisible checks
-are not hosted arrow/focus/layout evidence. Mouse-button routing is the separate
-dependent slice; no new scale suite or shared-desktop permission is implied.
+are not hosted arrow/focus/layout evidence. The dependent mouse slice uses the same
+shell commands through window-level preview routing. Existing compiled search and
+held-SQLite-save checks exercise both buttons over Person/Team editors, single
+press/release traversal, consumed endpoints, retained profile/note bases and errors,
+and Settings/Import/modal exclusion. The ordinary/responsive search journeys add
+physical mouse inputs over both editors and other children, endpoint and bidirectional
+equivalence, retained profile writing, canceled dialog and Settings/Import/exit
+exclusion, and archived access after startup recovery. The responsive failed-writing
+journey additionally returns to its exact owner/editor through mouse history.
+These authored extensions need exact-candidate hosted execution; compiled delivery
+does not prove physical mouse routing or focus. No new scenario, scale suite,
+deadline, lane selection or shared-desktop permission is implied.
 
 Adaptive People navigation is observed through `WorkspaceViewModel.PeopleNavigation`
 and its navigation/query/browsing operations. Focused cases preserve an exact

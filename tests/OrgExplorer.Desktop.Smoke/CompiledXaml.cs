@@ -4015,15 +4015,57 @@ internal static partial class Program
             throw new InvalidOperationException("Back to the seeded Person must disable Back and retain Forward.");
         Invoke("PersonForwardButton");
         PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com");
+        var editor = (UIElement)Control<FrameworkElement>("PersonNotes").FindName("MarkdownEditor");
+        RaiseCompiledHistoryMouse(editor, forward: false);
+        if (Control<TextBlock>("Email").Text != "alex@example.com" ||
+            Control<Button>("PersonBackButton").IsEnabled || !Control<Button>("PersonForwardButton").IsEnabled)
+            throw new InvalidOperationException("Mouse Back over the compiled note editor must consume one action and use the arrow history position.");
+        queryField.Text = "unmatched-query";
+        RaiseCompiledHistoryMouse(queryField, forward: false);
+        if (Control<TextBlock>("Email").Text != "alex@example.com" || queryField.Text != "unmatched-query")
+            throw new InvalidOperationException("An unavailable mouse Back must consume the action without changing the Person or active query.");
+        RaiseCompiledHistoryMouse((UIElement)Control<FrameworkElement>("TeamNotes").FindName("MarkdownEditor"), forward: true);
+        PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com");
+        RaiseCompiledHistoryMouse(editor, forward: true);
+        if (Control<TextBlock>("Email").Text != "avery@example.com" ||
+            !Control<Button>("PersonBackButton").IsEnabled || Control<Button>("PersonForwardButton").IsEnabled)
+            throw new InvalidOperationException("Mouse Forward must not append a duplicate visit or traverse twice on release.");
+        ComponentDispatcher.PushModal();
+        try
+        {
+            RaiseCompiledHistoryMouse(editor, forward: false, consumed: false);
+            if (Control<TextBlock>("Email").Text != "avery@example.com")
+                throw new InvalidOperationException("Mouse history navigated behind a modal interaction.");
+        }
+        finally { ComponentDispatcher.PopModal(); }
         Invoke("OpenSettingsButton");
         if (Control<Button>("PersonBackButton").IsEnabled || Control<Button>("PersonForwardButton").IsEnabled)
             throw new InvalidOperationException("Settings must suspend both Person history arrows.");
         Invoke("PersonBackButton");
         if (Control<TextBlock>("Email").Text != "avery@example.com")
             throw new InvalidOperationException("A suspended history command changed the Person behind Settings.");
+        RaiseCompiledHistoryMouse(Control<TextBlock>("WorkspacePath"), forward: false, consumed: false);
+        if (Control<TextBlock>("Email").Text != "avery@example.com")
+            throw new InvalidOperationException("Mouse history changed the Person behind Settings.");
         Invoke("OpenSettingsButton");
         if (!Control<Button>("PersonBackButton").IsEnabled)
             throw new InvalidOperationException("Returning from Settings must preserve Person history.");
+        Invoke("OpenImportButton");
+        RaiseCompiledHistoryMouse(Control<TextBox>("ImportPath"), forward: false, consumed: false);
+        if (Control<TextBlock>("Email").Text != "avery@example.com")
+            throw new InvalidOperationException("Mouse history changed the Person behind Import.");
+        VisualDescendants(root).OfType<Button>().Single(button =>
+            System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "BackToPeople")
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        RaiseCompiledHistoryMouse(editor, forward: false);
+        PumpUntil(() => Control<TextBlock>("Email").Text == "alex@example.com");
+        RaiseCompiledHistoryMouse(editor, forward: true);
+        PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com");
+        var left = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            { RoutedEvent = Mouse.PreviewMouseDownEvent };
+        queryField.RaiseEvent(left);
+        if (left.Handled || Control<TextBlock>("Email").Text != "avery@example.com")
+            throw new InvalidOperationException("Person history intercepted an ordinary mouse button.");
         queryField.Text = "alex@example.com";
         Enter(queryField);
         PumpUntil(() => Control<TextBlock>("Email").Text == "alex@example.com" && queryField.Text == "");
@@ -4197,6 +4239,18 @@ internal static partial class Program
                 throw new InvalidOperationException("Search/clear lost the expanded Manager branch after returning to the top.");
         }
         Console.WriteLine("PASS: compiled grouped Person search, ordinary profile activation and manual-clear browsing restoration without a window/native handle.");
+    }
+
+    private static void RaiseCompiledHistoryMouse(UIElement target, bool forward, bool consumed = true)
+    {
+        foreach (var routedEvent in new[] { Mouse.PreviewMouseDownEvent, Mouse.PreviewMouseUpEvent })
+        {
+            var input = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0,
+                forward ? MouseButton.XButton2 : MouseButton.XButton1) { RoutedEvent = routedEvent };
+            target.RaiseEvent(input);
+            if (input.Handled != consumed)
+                throw new InvalidOperationException($"Compiled mouse history consumption mismatch: {routedEvent.Name}; forward={forward}; handled={input.Handled}; expected={consumed}.");
+        }
     }
 
     private static IEnumerable<DependencyObject> VisualDescendants(DependencyObject parent)

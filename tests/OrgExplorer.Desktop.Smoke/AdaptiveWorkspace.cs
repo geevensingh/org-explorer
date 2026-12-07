@@ -1436,6 +1436,11 @@ internal static partial class Program
         ClickPersonHistory(window, forward: true, "avery@example.com");
         AssertRestored("history-owner-restored");
         CaptureVisualEvidence(window, "reading-history-exact-draft-retained");
+        Find(window, "PersonNoteMarkdown").SetFocus();
+        MousePersonHistory(window, () => Find(window, "PersonNoteMarkdown"), forward: false, "casey@example.com");
+        MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "avery@example.com");
+        AssertRestored("mouse-history-owner-restored");
+        CaptureVisualEvidence(window, "reading-mouse-history-exact-draft-retained");
         Click(window, "OpenPeople");
         TypeSearchQuery(window, "avery@example");
         Await(() => IsVisible(window, "PeopleNavigation") && IsVisible(window, "SearchResults"));

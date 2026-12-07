@@ -402,9 +402,11 @@ restart do not inherit this browse-only allowance.
 
 ### Person navigation history
 
-This approved design awaits implementation. Deliver these design and glossary
-changes together with the corresponding behavior, not as an independent
-documentation-only merge.
+Arrow and browser-style mouse navigation now share the existing guarded Person
+browsing commands. Mouse press/release is consumed before child controls in People,
+including note editors and unavailable endpoints, but not during modal interactions
+or on non-People screens. Deliver these design and glossary changes together with
+the full behavior; exact-candidate hosted mouse/focus evidence remains required.
 
 Person navigation history provides browser-style Back and Forward through
 successfully opened Person profiles. It is distinct from recorded Profile changes

@@ -127,6 +127,12 @@ internal static partial class Program
             }
             EnterPending("manager@example.com", "manager@example.com");
             EnterPending("owner@example.com", "owner@example.com");
+            RaiseCompiledHistoryMouse(Control<TextBox>("OfficeNumber"), forward: false);
+            PumpUntil(() => Control<TextBlock>("Email").Text == "manager@example.com");
+            RaiseCompiledHistoryMouse(Control<TextBox>("OfficeNumber"), forward: true);
+            PumpUntil(() => Control<TextBlock>("Email").Text == "owner@example.com");
+            if (barrier.Release.IsSet || model.LocalSave.OutstandingRequests == 0)
+                throw new InvalidOperationException("Mouse history only became usable after the held ordinary Save completed.");
             if (!ReferenceEquals(model.ProfileEdit?.Basis, basis) ||
                 Control<TextBox>("OfficeNumber").Text != "Newer retained owner writing")
                 throw new InvalidOperationException("Current grouped search rebased or lost the exact in-flight owner's newer profile writing.");
@@ -164,6 +170,10 @@ internal static partial class Program
                 PumpUntil(() => Control<TextBlock>("Email").Text == destination &&
                     Control<TextBox>("SearchQuery").Text == "");
             }
+            RaiseCompiledHistoryMouse(Note<TextBox>("MarkdownEditor"), forward: false);
+            PumpUntil(() => Control<TextBlock>("Email").Text == "manager@example.com");
+            RaiseCompiledHistoryMouse(Note<TextBox>("MarkdownEditor"), forward: true);
+            PumpUntil(() => Control<TextBlock>("Email").Text == "owner@example.com");
             if (model.GetOwnedNotesView(scope).SelectedNote?.Id != notes[scope].Secondary ||
                 Note<TabControl>("Views").SelectedItem != Note<TabItem>("EditTab") ||
                 Note<TextBox>("NoteTitle").Text != "" || Note<TextBox>("MarkdownEditor").Text != retained.Markdown ||
