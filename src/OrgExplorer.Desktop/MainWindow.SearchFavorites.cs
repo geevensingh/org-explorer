@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using OrgExplorer.Workflow;
@@ -350,6 +351,58 @@ public partial class MainWindow
     private static bool SameSearchPerson(PersonSearchResult left, PersonSearchResult right) =>
         string.Equals(left.Person.Email, right.Person.Email, StringComparison.OrdinalIgnoreCase);
 
+    private bool PersonHistoryViewActive =>
+        ExplorerPanel.Visibility == Visibility.Visible && SettingsPanel.Visibility != Visibility.Visible &&
+        !workflow.IsImportOpen && ExitDecision.Visibility != Visibility.Visible &&
+        !ComponentDispatcher.IsThreadModal &&
+        !OwnedWindows.Cast<Window>().Any(window => window.IsVisible);
+
+    private bool CanUsePersonHistory => !openingViewPending && !PeopleSearchWorkBlocked && PersonHistoryViewActive;
+
+    private void NavigatePersonMouse(object sender, MouseButtonEventArgs e)
+    {
+        if (e.Handled || e.ChangedButton is not (MouseButton.XButton1 or MouseButton.XButton2) ||
+            !PersonHistoryViewActive) return;
+        e.Handled = true;
+        if (e.RoutedEvent == Mouse.PreviewMouseDownEvent)
+            NavigatePersonHistory(forward: e.ChangedButton == MouseButton.XButton2);
+    }
+
+    private void NavigatePersonBack(object sender, RoutedEventArgs e) => NavigatePersonHistory(forward: false);
+    private void NavigatePersonForward(object sender, RoutedEventArgs e) => NavigatePersonHistory(forward: true);
+
+    private bool NavigatePersonHistory(bool forward)
+    {
+        if (!CanUsePersonHistory || !(forward ? workflow.CanNavigateForward : workflow.CanNavigateBack)) return false;
+        if (!TryLeaveLocalEdits(browsing: true)) return false;
+        if (!(forward ? workflow.NavigateForward() : workflow.NavigateBack()))
+        {
+            ShowNavigationBlocked(workflow.Status);
+            return false;
+        }
+        var email = workflow.PeopleNavigation.SelectedEmail!;
+        return PresentAcceptedPersonNavigation(email);
+    }
+
+    private bool PresentAcceptedPersonNavigation(string email)
+    {
+        if (!NavigateTo(email, searchNavigation: true)) return false;
+        PersonNotes.RefreshExternalWorkspace();
+        TeamNotes.RefreshExternalWorkspace();
+        ClearSearchContext();
+        SearchQuery.Clear();
+        ShowArchivedPeople.IsChecked = workflow.PeopleNavigation.ArchivedPeopleVisible;
+        expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
+        pendingPeopleRevealEmail = email;
+        pendingPeopleRevealFocus = true;
+        peopleBrowseRequest++;
+        UpdatePeopleNavigation();
+        if (wideWorkspace) RevealSelectedPerson();
+        else FocusPeopleEntry();
+        ShowStatus();
+        return true;
+    }
+
     private async Task ActivateSearchResult(PersonSearchResult result)
     {
         if (refreshingQueries || activatingSearch) return;
@@ -386,23 +439,7 @@ public partial class MainWindow
                 ShowNavigationBlocked(workflow.Status);
                 return;
             }
-            if (!NavigateTo(result.Person.Email, searchNavigation: true))
-            {
-                return;
-            }
-            PersonNotes.RefreshExternalWorkspace();
-            TeamNotes.RefreshExternalWorkspace();
-            ClearSearchContext();
-            SearchQuery.Clear();
-            ShowArchivedPeople.IsChecked = workflow.PeopleNavigation.ArchivedPeopleVisible;
-            expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
-            pendingPeopleRevealEmail = result.Person.Email;
-            pendingPeopleRevealFocus = true;
-            peopleBrowseRequest++;
-            UpdatePeopleNavigation();
-            if (wideWorkspace) RevealSelectedPerson();
-            else FocusPeopleEntry();
-            ShowStatus();
+            PresentAcceptedPersonNavigation(result.Person.Email);
         }
         finally { activatingSearch = false; }
     }

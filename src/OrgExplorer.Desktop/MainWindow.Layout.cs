@@ -215,6 +215,8 @@ public partial class MainWindow
     private void UpdatePeopleNavigation()
     {
         if (PeoplePanel is null || ReportsSection is null || ReportsList is null) return;
+        PersonBackButton.IsEnabled = CanUsePersonHistory && workflow.CanNavigateBack;
+        PersonForwardButton.IsEnabled = CanUsePersonHistory && workflow.CanNavigateForward;
         var overlay = !wideWorkspace && workflow.PeopleNavigation.OverlayOpen;
         PeoplePanel.Visibility = wideWorkspace || overlay ? Visibility.Visible : Visibility.Collapsed;
         PeoplePanel.Width = wideWorkspace ? double.NaN : Math.Min(360, ExplorerPanel.ActualWidth);

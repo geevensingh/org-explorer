@@ -26,6 +26,57 @@ For portable order and whole-version choice, read [Favorites snapshots](workspac
 
 ## Browsing bookmarks and destinations
 
+Person navigation history extends the same real-workflow `WorkspaceViewModel`
+seam through `NavigateBack`, `NavigateForward`, `CanNavigateBack` and
+`CanNavigateForward`. `SearchFavoriteTests` observes selected email sequences,
+the exact 100/101-visit boundary, branching, duplicate suppression, highlighting,
+rejected destinations, archived/current information, Import suspension and exact
+owner-scoped Person/Team writing and profile drafts. Ordinary browsing retains
+those drafts; history does not add a new Save/Discard decision or bypass existing
+navigation protection.
+`WorkspaceStartupTests` verifies visible-Person seeding, restart and same/different
+Workspace reset without Workspace-byte changes. `ExternalRefreshTests` delivers
+an isolated valid complete snapshot to prove genuinely unavailable visit skipping
+in both directions, rather than treating archived People as unavailable.
+It also adopts a valid snapshot between the two owned-note presentations during
+Back, requiring rejection to retain the current Person, both exact note views
+and newer Team writing with its unchanged draft base. Subsequent Back/Forward
+must still skip the unavailable visit and restore that writing. Rejection rolls
+back presentation, not drafts or synchronization, and retains actionable feedback.
+
+The existing compiled search integration checks actual arrow connectors and
+Settings exclusion. The ordinary/responsive search journeys add physical arrow
+clicks, exact resulting identities, enabled/accessibility states and adjacent
+toolbar geometry; the responsive retained-writing journey returns to its exact
+failed owner/editor through those arrows. All existing native selections, size
+matrices and deadlines remain required. Authored assertions and invisible checks
+are not hosted arrow/focus/layout evidence. The dependent mouse slice uses the same
+shell commands through window-level preview routing. Existing compiled search and
+held-SQLite-save checks exercise both buttons over Person/Team editors, single
+press/release traversal, consumed endpoints, retained profile/note bases and errors,
+and Settings/Import/modal exclusion. The ordinary/responsive search journeys add
+physical mouse inputs over both editors and other children, endpoint and bidirectional
+equivalence, retained profile writing, canceled dialog and Settings/Import/exit
+exclusion, and archived access after startup recovery. The responsive failed-writing
+journey additionally returns to its exact owner/editor through mouse history.
+Each excluded mouse input observes the still-visible Settings/Import/dialog/exit
+target, returns to People, then verifies the exact retained Person and both
+history-arrow availability states before opening that surface for the opposite
+input. Dialog cancellation also retains exact profile writing; canceled exit
+retains failed Favorite writing. Hidden Person providers are not a readiness
+prerequisite on another screen. The shared runner regression detects simulated
+hidden Person/history changes before an opposite input can conceal a round trip;
+actual compiled Settings/Import/modal replay checks each input independently.
+The compiled exit replay also requires a local-only explicit draft to show the
+exit decision with both arrows disabled, reject each mouse input, then Cancel
+and retain exact Person, availability, query and profile/note writing before
+testing the opposite input. Clean local-only exit still closes without a decision.
+No input is repeated to repair routing or observation, and existing readiness
+deadlines remain unchanged.
+These authored extensions need exact-candidate hosted execution; compiled delivery
+does not prove physical mouse routing or focus. No new scenario, scale suite,
+deadline, lane selection or shared-desktop permission is implied.
+
 Adaptive People navigation is observed through `WorkspaceViewModel.PeopleNavigation`
 and its navigation/query/browsing operations. Focused cases preserve an exact
 secondary note and frozen search destination, and retain owner/editor, expansion,
@@ -247,6 +298,11 @@ independently literal; the full populations, actions and deadlines are unchanged
 
 Normal/responsive search journeys observe archived-target startup recovery,
 unchanged Workspace bytes and deliberate archived access with reopened ratios.
+Their archived-history arrow check runs after startup recovery: visiting a current
+Person deliberately replaces the saved startup destination, while Back to an
+archived Person does not restore the old designation. The real-file startup
+replay verifies recovery before that browsing sequence and ordinary current-Person
+restoration afterward; no startup policy or native assertion is weakened.
 No additional whole journeys, manifest changes or deadline increases are needed.
 Startup helpers require the exact Workspace, completed activity, current
 validated data, expected Person and absence of visible Workspace/view recovery

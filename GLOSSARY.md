@@ -108,6 +108,13 @@ _Avoid_: Shared CRM
 **Favorite**:
 A Person the workspace owner has marked for quick access to their profile.
 
+### Browsing
+
+**Person navigation history**:
+The ordered visits to Person profiles in the current Workspace browsing session,
+including the current visit and the visits available before and after it.
+_Avoid_: Activity log, Profile change history
+
 ### Observations and changes
 
 **Observation**:

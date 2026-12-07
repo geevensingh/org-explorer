@@ -86,7 +86,7 @@ internal static partial class Program
         finally { Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettings); }
     }
 
-    private readonly record struct ToolbarBounds(Rect? OpenPeople, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings);
+    private readonly record struct ToolbarBounds(Rect? OpenPeople, Rect Back, Rect Forward, Rect Search, Rect SaveIcon, Rect SyncIcon, Rect Settings);
 
     private static void LayoutWindowContent(FrameworkElement content, double width, double height)
     {
@@ -107,6 +107,8 @@ internal static partial class Program
         LayoutWindowContent(content, width, height);
         var openPeople = RequiredControl<Button>(window, "OpenPeopleButton");
         return new(openPeople.Visibility == Visibility.Visible ? BoundsInContent(content, openPeople) : null,
+            BoundsInContent(content, RequiredControl<FrameworkElement>(window, "PersonBackButton")),
+            BoundsInContent(content, RequiredControl<FrameworkElement>(window, "PersonForwardButton")),
             BoundsInContent(content, RequiredControl<FrameworkElement>(window, "SearchQuery")),
             BoundsInContent(content, RequiredControl<FrameworkElement>(window, "WorkspaceSaveStatus")),
             BoundsInContent(content, RequiredControl<FrameworkElement>(window, "WorkspaceSyncStatus")),
@@ -120,6 +122,7 @@ internal static partial class Program
             Math.Abs(a.Width - b.Width) < 0.5 && Math.Abs(a.Height - b.Height) < 0.5;
         if (baseline.OpenPeople.HasValue != current.OpenPeople.HasValue ||
             baseline.OpenPeople is { } bPeople && current.OpenPeople is { } cPeople && !Close(bPeople, cPeople) ||
+            !Close(baseline.Back, current.Back) || !Close(baseline.Forward, current.Forward) ||
             !Close(baseline.Search, current.Search) || !Close(baseline.SaveIcon, current.SaveIcon) ||
             !Close(baseline.SyncIcon, current.SyncIcon) || !Close(baseline.Settings, current.Settings))
             throw new InvalidOperationException($"{context}: toolbar shifted! baseline={baseline}, current={current}.");
@@ -127,13 +130,18 @@ internal static partial class Program
             throw new InvalidOperationException($"{context}: WorkspaceName must be removed from the everyday toolbar.");
         var content = (FrameworkElement)window.Content;
         var chromeLeft = BoundsInContent(content, RequiredControl<FrameworkElement>(window, "ExplorerChrome")).Left;
+        var back = current.Back;
+        var forward = current.Forward;
+        if (back.Width <= 0 || forward.Width <= 0 || back.Right > forward.Left ||
+            forward.Right > current.Search.Left || current.Search.Left - forward.Right > 9)
+            throw new InvalidOperationException($"{context}: Person history arrows must sit immediately beside SearchQuery.");
         if (current.OpenPeople is { } compactPeople)
         {
-            if (Math.Abs(compactPeople.Left - chromeLeft) > 1 || current.Search.Left < compactPeople.Right - 1)
-                throw new InvalidOperationException($"{context}: compact SearchQuery must sit immediately to the right of OpenPeople: {current}, chromeLeft={chromeLeft}.");
+            if (Math.Abs(compactPeople.Left - chromeLeft) > 1 || back.Left < compactPeople.Right - 1)
+                throw new InvalidOperationException($"{context}: compact Person history/search must sit immediately to the right of OpenPeople: {current}, chromeLeft={chromeLeft}.");
         }
-        else if (Math.Abs(current.Search.Left - chromeLeft) > 1)
-            throw new InvalidOperationException($"{context}: wide SearchQuery must start flush left at toolbar edge: {current}, chromeLeft={chromeLeft}.");
+        else if (Math.Abs(back.Left - chromeLeft) > 1)
+            throw new InvalidOperationException($"{context}: wide Person history/search must start flush left at toolbar edge: {current}, chromeLeft={chromeLeft}.");
         if (current.SaveIcon.Left < current.Search.Right - 1 ||
             current.SyncIcon.Left < current.SaveIcon.Right - 1 ||
             current.SyncIcon.Right > current.Settings.Left + 1)

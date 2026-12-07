@@ -145,16 +145,46 @@ internal static partial class Program
                 new RoutedPropertyChangedEventArgs<object>(null!, manager, TreeView.SelectedItemChangedEvent));
 
             // Local-only explicit draft must still open ExitDecision ("may be lost", not "remains on this computer").
+            Control<TreeView>("PeopleList").RaiseEvent(
+                new RoutedPropertyChangedEventArgs<object>(manager, manager.Reports.Single(), TreeView.SelectedItemChangedEvent));
+            Control<TreeView>("PeopleList").RaiseEvent(
+                new RoutedPropertyChangedEventArgs<object>(manager.Reports.Single(), manager, TreeView.SelectedItemChangedEvent));
             Control<Button>("EditProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Control<TextBox>("Department").Text = "Unsubmitted local-only department";
-            window.Close();
-            if (closed || decision.Visibility != Visibility.Visible ||
-                !Control<TextBlock>("ExitRisk").Text.Contains("may be lost", StringComparison.Ordinal) ||
-                Control<TextBlock>("ExitRisk").Text.Contains("remains on this computer", StringComparison.Ordinal))
-                throw new InvalidOperationException("Local-only explicit draft did not show local-loss ExitDecision: " +
-                    Control<TextBlock>("ExitRisk").Text);
-            Control<Button>("CancelExitButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            PumpUntil(() => decision.Visibility == Visibility.Collapsed);
+            Control<TextBox>("SearchQuery").Text = "unmatched-exit-query";
+            var draft = model.ProfileEdit;
+            var personNotes = Control<UserControl>("PersonNotes");
+            var personWriting = ((TextBox)personNotes.FindName("MarkdownEditor")).Text;
+            void AssertRetainedHistory()
+            {
+                if (closed || Control<TextBlock>("Email").Text != "morgan@example.com" ||
+                    model.PeopleNavigation.SelectedEmail != "morgan@example.com" ||
+                    !Control<Button>("PersonBackButton").IsEnabled || Control<Button>("PersonForwardButton").IsEnabled ||
+                    Control<TextBox>("SearchQuery").Text != "unmatched-exit-query" ||
+                    model.ProfileEdit != draft || Control<TextBox>("Department").Text != "Unsubmitted local-only department" ||
+                    ((TextBox)personNotes.FindName("MarkdownEditor")).Text != personWriting)
+                    throw new InvalidOperationException("Canceled local-only exit changed the exact Person, history, query or retained writing before the opposite mouse input.");
+            }
+            AssertRetainedHistory();
+            ControlReadiness.AssertExcludedMousePersonHistory(
+                forward =>
+                {
+                    window.Close();
+                    if (closed || decision.Visibility != Visibility.Visible ||
+                        Control<Button>("PersonBackButton").IsEnabled || Control<Button>("PersonForwardButton").IsEnabled ||
+                        !Control<TextBlock>("ExitRisk").Text.Contains("may be lost", StringComparison.Ordinal) ||
+                        Control<TextBlock>("ExitRisk").Text.Contains("remains on this computer", StringComparison.Ordinal))
+                        throw new InvalidOperationException("Local-only explicit draft did not suspend history and show local-loss ExitDecision: " +
+                            Control<TextBlock>("ExitRisk").Text);
+                    RaiseCompiledHistoryMouse(Control<Button>("CancelExitButton"), forward, consumed: false);
+                    if (decision.Visibility != Visibility.Visible)
+                        throw new InvalidOperationException("Excluded mouse history dismissed the local-only exit decision.");
+                },
+                () =>
+                {
+                    Control<Button>("CancelExitButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    PumpUntil(() => decision.Visibility == Visibility.Collapsed);
+                }, AssertRetainedHistory);
             Control<Button>("CancelProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
             // Failed Configure leaving Folder null keeps NotConfigured and shows error under local-only Settings summary.

@@ -11,6 +11,135 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static partial class Program
 {
+    private static void AssertPersonHistoryChrome(AutomationElement window)
+    {
+        var controls = ControlObservation.Capture(window, "PersonBack", "PersonForward", "SearchQuery");
+        var back = controls.Bounds("PersonBack");
+        var forward = controls.Bounds("PersonForward");
+        var query = controls.Bounds("SearchQuery");
+        if (back.Width <= 0 || forward.Width <= 0 || back.Right > forward.Left ||
+            forward.Right > query.Left || query.Left - forward.Right > 16 ||
+            Math.Abs(back.Top - query.Top) > 2 || Math.Abs(forward.Top - query.Top) > 2 ||
+            controls["PersonBack"].Cached.Name != "Back" || controls["PersonForward"].Cached.Name != "Forward")
+            throw new InvalidOperationException($"Person history arrows must remain labelled, visible and immediately beside search: back={back}, forward={forward}, query={query}.");
+    }
+
+    private static void ClickPersonHistory(AutomationElement window, bool forward, string email)
+    {
+        var id = forward ? "PersonForward" : "PersonBack";
+        var arrow = Find(window, id);
+        if (!arrow.Current.IsEnabled || !arrow.Current.IsKeyboardFocusable)
+            throw new InvalidOperationException($"{id} is not an enabled keyboard-accessible history command.");
+        PrimaryClick(() => Find(window, id));
+        Await(() => CurrentPersonEmail(window) == email && Value(window, "SearchQuery") == "");
+        AssertSelectionMatchesProfile(window);
+    }
+
+    private static void MousePersonHistory(AutomationElement window, Func<AutomationElement> target,
+        bool forward, string email, bool browsing = true)
+    {
+        var point = AwaitClickablePoint(target);
+        using (HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke))
+        {
+            if (!SetCursorPos((int)point.X, (int)point.Y))
+                throw new InvalidOperationException("The hosted desktop could not position the Person history pointer.");
+            var button = forward ? 2u : 1u;
+            mouse_event(0x80, 0, 0, button, 0);
+            mouse_event(0x100, 0, 0, button, 0);
+        }
+        ControlReadiness.AwaitMousePersonHistory(browsing, email, () => ObservePersonIdentity(window),
+            () => Value(window, "SearchQuery"), () => !target().Current.IsOffscreen, Await);
+        if (browsing) AssertSelectionMatchesProfile(window);
+    }
+
+    private static void AssertRetainedPersonHistory(AutomationElement window, string email)
+    {
+        Await(() =>
+        {
+            var controls = ControlObservation.Capture(window, "Email", "PersonBack", "PersonForward");
+            return controls.Contains("Email") && controls.Contains("PersonBack") && controls.Contains("PersonForward") &&
+                controls["Email"].Cached.Name == email &&
+                controls["PersonBack"].Cached.IsEnabled && !controls["PersonForward"].Cached.IsEnabled &&
+                Value(window, "SearchQuery") == "";
+        });
+        AssertSelectionMatchesProfile(window);
+    }
+
+    private static void AssertPersonHistoryArrows(AutomationElement window)
+    {
+        AssertPersonHistoryChrome(window);
+        if (Find(window, "PersonBack").Current.IsEnabled || Find(window, "PersonForward").Current.IsEnabled)
+            throw new InvalidOperationException("The initial visible Person must seed history with both arrows disabled.");
+        QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
+        NavigateToManager(window, "morgan@example.com");
+        ClickPersonHistory(window, forward: false, "avery@example.com");
+        ClickPersonHistory(window, forward: false, "alex@example.com");
+        if (Find(window, "PersonBack").Current.IsEnabled)
+            throw new InvalidOperationException("Back remained enabled at the seeded history endpoint.");
+        MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "alex@example.com");
+        ClickPersonHistory(window, forward: true, "avery@example.com");
+        ClickPersonHistory(window, forward: true, "morgan@example.com");
+        if (Find(window, "PersonForward").Current.IsEnabled)
+            throw new InvalidOperationException("Forward remained enabled after resuming the final visit.");
+        MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
+        MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "avery@example.com");
+        MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "alex@example.com");
+        if (Find(window, "PersonBack").Current.IsEnabled)
+            throw new InvalidOperationException("Mouse Back did not traverse exactly one visit per press/release.");
+        MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "avery@example.com");
+        MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
+        ClickPersonHistory(window, forward: false, "avery@example.com");
+        SelectTreePerson(window, "alex@example.com");
+        if (Find(window, "PersonForward").Current.IsEnabled)
+            throw new InvalidOperationException("Opening a new Person after Back retained the obsolete Forward branch.");
+        ControlReadiness.AssertExcludedMousePersonHistory(
+            forward =>
+            {
+                SetSettingsVisible(window, true);
+                if (Find(window, "PersonBack").Current.IsEnabled || Find(window, "PersonForward").Current.IsEnabled)
+                    throw new InvalidOperationException("Settings did not suspend Person history.");
+                MousePersonHistory(window, () => Find(window, "WorkspacePath"), forward, "alex@example.com", browsing: false);
+            },
+            () => SetSettingsVisible(window, false),
+            () => AssertRetainedPersonHistory(window, "alex@example.com"));
+        ControlReadiness.AssertExcludedMousePersonHistory(
+            forward =>
+            {
+                OpenImportView(window);
+                MousePersonHistory(window, () => Find(window, "ImportPath"), forward, "alex@example.com", browsing: false);
+            },
+            () => ReturnToPeople(window),
+            () => AssertRetainedPersonHistory(window, "alex@example.com"));
+        BeginProfileEditing(window);
+        Set(window, "OfficeNumber", "Mouse-retained profile writing");
+        Find(window, "OfficeNumber").SetFocus();
+        MousePersonHistory(window, () => Find(window, "OfficeNumber"), forward: false, "avery@example.com");
+        MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "alex@example.com");
+        AssertValue(window, "OfficeNumber", "Mouse-retained profile writing");
+        ControlReadiness.AssertExcludedMousePersonHistory(
+            forward =>
+            {
+                SetSettingsVisible(window, true);
+                Click(window, "OpenImport");
+                var dialog = ProfileLeaveWindow(window);
+                MousePersonHistory(window, () => Find(dialog, "StayOnProfile"), forward, "alex@example.com", browsing: false);
+            },
+            () => Click(ProfileLeaveWindow(window), "StayOnProfile"),
+            () =>
+            {
+                Await(() => Status(window).StartsWith("Navigation blocked:"));
+                AssertImportHidden(window);
+                AssertRetainedPersonHistory(window, "alex@example.com");
+                AssertValue(window, "OfficeNumber", "Mouse-retained profile writing");
+            });
+        Find(window, "OfficeNumber").SetFocus();
+        MousePersonHistory(window, () => Find(window, "OfficeNumber"), forward: false, "avery@example.com");
+        MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "alex@example.com");
+        AssertValue(window, "OfficeNumber", "Mouse-retained profile writing");
+        CancelProfileEditing(window);
+        CaptureVisualEvidence(window, "search-person-history-arrows");
+    }
+
     private static void RunSearchFavoriteFlow(string executable, string root, bool responsive = false)
     {
         Process? process = null;
@@ -49,11 +178,14 @@ internal static partial class Program
                 throw new InvalidOperationException("Automatic selection activated a search highlight.");
             Set(window, "SearchQuery", "");
             AssertSelectedPeopleRow(window, "alex@example.com");
+            AssertPersonHistoryArrows(window);
             if (responsive)
             {
                 ResizeWindow(window, 1100, 900);
                 AssertSelectedPeopleRow(window, "alex@example.com");
+                AssertPersonHistoryChrome(window);
             }
+
             QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
             Await(() => Find(window, "ProfileHeading").Current.Name == "Ave Preferred (Avery Directory)");
             AssertGroupedSearchResults(window);
@@ -72,6 +204,12 @@ internal static partial class Program
             Set(window, "PersonNoteTitle", "Individual context");
             Set(window, "PersonNoteMarkdown", $"# Orchid\nPrivate Person writing\n![remote]({remote}/image.png)\n<script>fetch('{remote}')</script>" +
                 (responsive ? "\n\n" + SearchBrowsingParagraphs() : ""));
+            AwaitLocalWorkIdle(window);
+            Find(window, "PersonNoteMarkdown").SetFocus();
+            MousePersonHistory(window, () => Find(window, "PersonNoteMarkdown"), forward: false,
+                responsive ? "alex@example.com" : "morgan@example.com");
+            MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "avery@example.com");
+            AssertNoteView(window, "Person", editing: false);
             QueryAndSelect(window, "orchid", "avery@example.com", "Current", "Person note");
             AssertSearchReading(window, "Private Person writing");
             AssertSearchReading(window, "Image not loaded");
@@ -100,6 +238,12 @@ internal static partial class Program
             Click(window, "NewTeamNote");
             Set(window, "TeamNoteTitle", "Former team");
             Set(window, "TeamNoteMarkdown", $"# Cedar\nFormer Team writing\n![remote]({remote}/team.png)");
+            AwaitLocalWorkIdle(window);
+            Find(window, "TeamNoteMarkdown").SetFocus();
+            MousePersonHistory(window, () => Find(window, "TeamNoteMarkdown"), forward: false, "avery@example.com");
+            MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
+            AssertNoteView(window, "Team", editing: false);
+            AssertSearchReading(window, "Former Team writing", readingId: "TeamNoteReading");
             QueryAndSelect(window, "cedar", "avery@example.com", "Current", "Inherited Team note", "morgan@example.com");
             ExpandCurrentTeamContext(window);
             AssertSearchReading(window, "Former Team writing", readingId: "InheritedTeamReading");
@@ -121,10 +265,23 @@ internal static partial class Program
                 if (Find(window, "FavoriteStatus").Current.Name.StartsWith("Marked"))
                     throw new InvalidOperationException("Browsing fabricated a committed favorite action.");
                 CaptureVisualEvidence(window, "search-rejected-favorite-writing-retained");
-                process.CloseMainWindow();
-                Await(() => ExitDecisionVisible(window) && Find(window, "ExitRisk").Current.Name.Contains("may be lost"));
-                Click(window, "CancelExit");
-                Await(() => !ExitDecisionVisible(window));
+                ControlReadiness.AssertExcludedMousePersonHistory(
+                    forward =>
+                    {
+                        process.CloseMainWindow();
+                        Await(() => ExitDecisionVisible(window) && Find(window, "ExitRisk").Current.Name.Contains("may be lost"));
+                        MousePersonHistory(window, () => Find(window, "CancelExit"), forward, "avery@example.com", browsing: false);
+                        if (!ExitDecisionVisible(window) || Find(window, "FavoriteStatus").Current.Name.StartsWith("Marked"))
+                            throw new InvalidOperationException("Mouse history bypassed the exit decision or submitted failed Favorite writing.");
+                    },
+                    () => Click(window, "CancelExit"),
+                    () =>
+                    {
+                        Await(() => !ExitDecisionVisible(window));
+                        AssertRetainedPersonHistory(window, "avery@example.com");
+                        if (Find(window, "FavoriteStatus").Current.Name.StartsWith("Marked"))
+                            throw new InvalidOperationException("Excluded mouse history submitted failed Favorite writing.");
+                    });
             }
             ReconcileSmokeLocalSaves(window);
             Click(window, "RetryProfileSave");
@@ -198,6 +355,14 @@ internal static partial class Program
                 Await(() => Math.Abs(RenderedPeoplePercent(window) - peopleBalance!.Value) < .5);
             if (!Find(window, "PersonArchivalStatus").Current.Name.StartsWith("Archived"))
                 throw new InvalidOperationException("Persisted favorite did not reopen the Archived profile.");
+            // A current-Person visit designates a new startup target, so exercise history after archived-startup recovery.
+            QueryAndSelect(window, "alex@example", "alex@example.com", "Current", "Profile:");
+            ClickPersonHistory(window, forward: false, "avery@example.com");
+            if (!Find(window, "PersonArchivalStatus").Current.Name.StartsWith("Archived"))
+                throw new InvalidOperationException("Person history did not reopen the Archived profile.");
+            MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "alex@example.com");
+            MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "avery@example.com");
+            AssertAcceptedSearchBrowsing(window, "avery@example.com", archived: true);
             QueryAndSelect(window, "cedar", "avery@example.com", "Historical", "Frozen Team note");
             ExpandHistory(window);
             AssertSearchReading(window, "Former Team writing", readingId: "HistoricalTeamReading");

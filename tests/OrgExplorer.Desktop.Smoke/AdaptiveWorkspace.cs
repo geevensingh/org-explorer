@@ -225,13 +225,15 @@ internal static partial class Program
                 syncBounds.Left < saveBounds.Right - scale ||
                 syncBounds.Right > settingsBounds.Left + scale)
                 throw new InvalidOperationException($"WorkspaceSaveStatus and WorkspaceSyncStatus must sit in order immediately left of Settings ({stateName}): search={searchBounds}, save={saveBounds}, sync={syncBounds}, settings={settingsBounds}.");
-            if (wide && Math.Abs(searchBounds.Left - toolbar.Bounds("AdaptiveWorkspace").Left) > 2 * scale)
-                throw new InvalidOperationException($"Wide SearchQuery must start flush left ({stateName}): search={searchBounds}, host={toolbar.Bounds("AdaptiveWorkspace")}.");
+            AssertPersonHistoryChrome(window);
+            var backBounds = Find(window, "PersonBack").Current.BoundingRectangle;
+            if (wide && Math.Abs(backBounds.Left - toolbar.Bounds("AdaptiveWorkspace").Left) > 2 * scale)
+                throw new InvalidOperationException($"Wide Person history must start flush left ({stateName}): back={backBounds}, host={toolbar.Bounds("AdaptiveWorkspace")}.");
             if (!wide)
             {
                 var openPeopleBounds = toolbar.Bounds("OpenPeople");
-                if (searchBounds.Left < openPeopleBounds.Right - scale)
-                    throw new InvalidOperationException($"Compact SearchQuery must sit to the right of OpenPeople ({stateName}): openPeople={openPeopleBounds}, search={searchBounds}.");
+                if (backBounds.Left < openPeopleBounds.Right - scale)
+                    throw new InvalidOperationException($"Compact Person history/search must sit to the right of OpenPeople ({stateName}): openPeople={openPeopleBounds}, back={backBounds}.");
             }
             PhotoAndInitials();
             var scroll = (ScrollPattern)Find(window, "ProfileScroll").GetCurrentPattern(ScrollPattern.Pattern);
@@ -1437,6 +1439,15 @@ internal static partial class Program
         QueryAndSelect(window, "avery@example", "avery@example.com", "Current", "Profile:", allowPendingLocalWork: true,
             retainedScope: OrgExplorer.Workflow.NoteScope.Person);
         AssertRestored("search-owner-restored");
+        ClickPersonHistory(window, forward: false, "casey@example.com");
+        ClickPersonHistory(window, forward: true, "avery@example.com");
+        AssertRestored("history-owner-restored");
+        CaptureVisualEvidence(window, "reading-history-exact-draft-retained");
+        Find(window, "PersonNoteMarkdown").SetFocus();
+        MousePersonHistory(window, () => Find(window, "PersonNoteMarkdown"), forward: false, "casey@example.com");
+        MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "avery@example.com");
+        AssertRestored("mouse-history-owner-restored");
+        CaptureVisualEvidence(window, "reading-mouse-history-exact-draft-retained");
         Click(window, "OpenPeople");
         TypeSearchQuery(window, "avery@example");
         Await(() => IsVisible(window, "PeopleNavigation") && IsVisible(window, "SearchResults"));

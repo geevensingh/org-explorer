@@ -111,6 +111,7 @@ public partial class MainWindow
             SettingsPanel.Visibility = Visibility.Collapsed;
             UpdateMainViews();
             ExitDecision.Visibility = Visibility.Visible;
+            UpdatePeopleNavigation();
         }
         var state = workflow.ExitStatus;
         ExitRisk.Text = (updateHandoffPending ? "Update handoff is pending. Exit anyway stops without waiting for it.\n" : "") +
@@ -128,6 +129,7 @@ public partial class MainWindow
         normalExitReady = false;
         exitFeedbackTimer.Stop();
         ExitDecision.Visibility = Visibility.Collapsed;
+        UpdatePeopleNavigation();
         previous?.Cancel();
     }
 
