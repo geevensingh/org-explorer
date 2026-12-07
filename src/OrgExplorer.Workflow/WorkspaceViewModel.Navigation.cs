@@ -771,30 +771,46 @@ public sealed partial class WorkspaceViewModel
                 (workflow.LocalSaveError ?? workflow.Status);
             return false;
         }
-        if (recoverRememberedNote)
+        var previousPersonNotes = NoteViewFor(NoteScope.Person);
+        var previousTeamNotes = NoteViewFor(NoteScope.Team);
+        var accepted = false;
+        try
         {
-            foreach (var scope in Enum.GetValues<NoteScope>())
-                noteViews[scope] = new(person.Email, Exact: true, RememberedRecovery: true);
-        }
-        else if (!OpenOwnedNotes(NoteScope.Person, person.Email) || generation != destinationGeneration ||
-            !OpenOwnedNotes(NoteScope.Team, person.Email) || generation != destinationGeneration) return false;
-        if (requireNavigation)
-        {
-            foreach (var scope in Enum.GetValues<NoteScope>())
+            if (recoverRememberedNote)
             {
-                if (!GetOwnedNotesView(scope).HasUnsavedChanges) OpenOngoingNote(scope);
-                if (generation != destinationGeneration) return false;
+                foreach (var scope in Enum.GetValues<NoteScope>())
+                    noteViews[scope] = new(person.Email, Exact: true, RememberedRecovery: true);
+            }
+            else if (!OpenOwnedNotes(NoteScope.Person, person.Email) || generation != destinationGeneration ||
+                !OpenOwnedNotes(NoteScope.Team, person.Email) || generation != destinationGeneration) return false;
+            if (requireNavigation)
+            {
+                foreach (var scope in Enum.GetValues<NoteScope>())
+                {
+                    if (!GetOwnedNotesView(scope).HasUnsavedChanges) OpenOngoingNote(scope);
+                    if (generation != destinationGeneration) return false;
+                }
+            }
+            if (generation != destinationGeneration) return false;
+            if (result?.Source == SearchSource.PersonNote && result.NoteId is { } personNote &&
+                !OpenOwnedNote(NoteScope.Person, personNote)) return false;
+            if (result?.Source == SearchSource.OwnedTeamNote && result.NoteId is { } teamNote &&
+                !OpenOwnedNote(NoteScope.Team, teamNote)) return false;
+            if (generation != destinationGeneration) return false;
+            workflow.SelectProfilePerson(person.Email);
+            PeopleNavigation = PeopleNavigation with { SelectedEmail = person.Email, SelectedResult = result, OverlayOpen = false };
+            return accepted = true;
+        }
+        finally
+        {
+            // Roll back presentation only, never newer writing or a superseding accepted destination.
+            if (!accepted && generation == destinationGeneration)
+            {
+                navigationError ??= NoteViewFor(NoteScope.Person).Error ?? NoteViewFor(NoteScope.Team).Error;
+                noteViews[NoteScope.Person] = previousPersonNotes;
+                noteViews[NoteScope.Team] = previousTeamNotes;
             }
         }
-        if (generation != destinationGeneration) return false;
-        if (result?.Source == SearchSource.PersonNote && result.NoteId is { } personNote &&
-            !OpenOwnedNote(NoteScope.Person, personNote)) return false;
-        if (result?.Source == SearchSource.OwnedTeamNote && result.NoteId is { } teamNote &&
-            !OpenOwnedNote(NoteScope.Team, teamNote)) return false;
-        if (generation != destinationGeneration) return false;
-        workflow.SelectProfilePerson(person.Email);
-        PeopleNavigation = PeopleNavigation with { SelectedEmail = person.Email, SelectedResult = result, OverlayOpen = false };
-        return true;
     }
 
     public static bool SameSearchDestination(SearchResult left, SearchResult right) =>

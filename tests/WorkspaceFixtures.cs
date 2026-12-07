@@ -142,12 +142,12 @@ internal static class WorkspaceFixtures
         if (!receiver.SyncNow()) throw new InvalidOperationException(receiver.Synchronization.Error);
     }
 
-    internal static void RewriteSnapshot(string path, Action<JsonObject> change)
+    internal static void RewriteSnapshot(string path, Action<JsonObject> change, bool writeIndented = false)
     {
         var envelope = JsonNode.Parse(File.ReadAllBytes(path))!.AsObject();
         var content = JsonNode.Parse(Convert.FromBase64String(envelope["content"]!.GetValue<string>()))!.AsObject();
         change(content);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(content);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(content, new JsonSerializerOptions { WriteIndented = writeIndented });
         envelope["content"] = Convert.ToBase64String(bytes);
         envelope["sha256"] = Convert.ToHexString(SHA256.HashData(bytes));
         File.WriteAllText(path, envelope.ToJsonString());

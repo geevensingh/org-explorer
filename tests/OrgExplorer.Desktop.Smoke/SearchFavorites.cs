@@ -20,7 +20,7 @@ internal static partial class Program
         if (back.Width <= 0 || forward.Width <= 0 || back.Right > forward.Left ||
             forward.Right > query.Left || query.Left - forward.Right > 16 ||
             Math.Abs(back.Top - query.Top) > 2 || Math.Abs(forward.Top - query.Top) > 2 ||
-            Find(window, "PersonBack").Current.Name != "Back" || Find(window, "PersonForward").Current.Name != "Forward")
+            controls["PersonBack"].Cached.Name != "Back" || controls["PersonForward"].Cached.Name != "Forward")
             throw new InvalidOperationException($"Person history arrows must remain labelled, visible and immediately beside search: back={back}, forward={forward}, query={query}.");
     }
 

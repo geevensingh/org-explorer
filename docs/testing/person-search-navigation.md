@@ -38,6 +38,11 @@ navigation protection.
 Workspace reset without Workspace-byte changes. `ExternalRefreshTests` delivers
 an isolated valid complete snapshot to prove genuinely unavailable visit skipping
 in both directions, rather than treating archived People as unavailable.
+It also adopts a valid snapshot between the two owned-note presentations during
+Back, requiring rejection to retain the current Person, both exact note views
+and newer Team writing with its unchanged draft base. Subsequent Back/Forward
+must still skip the unavailable visit and restore that writing. Rejection rolls
+back presentation, not drafts or synchronization, and retains actionable feedback.
 
 The existing compiled search integration checks actual arrow connectors and
 Settings exclusion. The ordinary/responsive search journeys add physical arrow

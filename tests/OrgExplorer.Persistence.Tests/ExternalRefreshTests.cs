@@ -43,14 +43,7 @@ public sealed class ExternalRefreshTests : IDisposable
                 var removed = rows.Single(row => row!["key"]!.GetValue<string>() == "b@example.com");
                 rows.Remove(removed);
             }
-        });
-        var envelope = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(staged))!;
-        var logical = System.Text.Json.Nodes.JsonNode.Parse(Convert.FromBase64String(envelope["content"]!.GetValue<string>()))!;
-        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(logical,
-            new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
-        envelope["content"] = Convert.ToBase64String(bytes);
-        envelope["sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
-        File.WriteAllText(staged, envelope.ToJsonString());
+        }, writeIndented: true);
         File.Move(staged, incoming);
         Assert.True(app.SyncNow(), app.Synchronization.Error);
         Assert.Null(app.GetRelationships("b@example.com"));
@@ -61,6 +54,92 @@ public sealed class ExternalRefreshTests : IDisposable
         Assert.False(app.CanNavigateBack);
         Assert.True(app.NavigateForward(), app.Status);
         Assert.Equal("c@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.CanNavigateForward);
+    }
+
+    [Fact]
+    public void Failed_history_navigation_during_snapshot_adoption_preserves_both_note_views_and_newer_writing()
+    {
+        using var source = ApplicationWorkflow.CreateFileBacked();
+        var receiver = ApplicationWorkflow.CreateFileBacked();
+        using var app = new WorkspaceViewModel(receiver, timeProvider: new SnapshotClock());
+        Assert.True(source.OpenWorkspace(Path.Combine(root, "source")), source.Status);
+        Assert.True(source.ApplyImport(source.PreviewImport(Batch("""
+            {"email":"a@example.com","displayName":"A","managerEmail":null},
+            {"email":"b@example.com","displayName":"B","managerEmail":null},
+            {"email":"c@example.com","displayName":"C","managerEmail":null}
+            """)).Id), source.Status);
+        var personNote = source.CreatePersonNote("c@example.com", "Person context", "Exact Person writing")!;
+        var teamNote = source.CreateTeamNote("c@example.com", "Team context", "Exact Team writing")!;
+        Assert.True(app.OpenWorkspace(Path.Combine(root, "receiver")), app.Status);
+        WorkspaceFixtures.JoinSnapshot(source, app, Path.Combine(root, "transport"));
+        Assert.True(app.NavigatePerson("b@example.com"), app.Status);
+        Assert.True(app.NavigatePerson("c@example.com"), app.Status);
+        Assert.True(app.OpenOwnedNote(NoteScope.Person, personNote.Id, editing: true));
+        Assert.True(app.OpenOwnedNote(NoteScope.Team, teamNote.Id, editing: true));
+        app.ShowOtherNotes(NoteScope.Person, true);
+        app.ShowOtherNotes(NoteScope.Team, true);
+        var before = app.PeopleNavigation;
+
+        var revision = Guid.NewGuid();
+        var incoming = Path.Combine(source.Synchronization.Folder!,
+            $"{source.Synchronization.WorkspaceId:D}-{revision:D}.oesnapshot");
+        var staged = Path.Combine(root, "unavailable-during-navigation.oesnapshot");
+        File.Copy(WorkspaceFixtures.LatestSnapshot(source), staged);
+        WorkspaceFixtures.RewriteSnapshot(staged, content =>
+        {
+            content["ancestry"]!.AsArray().Add(revision);
+            content["revision"] = revision;
+            foreach (var family in new[] { "people", "history" })
+            {
+                var rows = content[family]!.AsArray();
+                rows.Remove(rows.Single(row => row!["key"]!.GetValue<string>() == "b@example.com"));
+            }
+        }, writeIndented: true);
+        File.Move(staged, incoming);
+        var adopted = false;
+        NoteDraft? writingBasis = null;
+        app.PropertyChanged += (_, _) =>
+        {
+            if (adopted || app.PersonNotesView.OwnerEmail != "b@example.com") return;
+            adopted = true;
+            Assert.True(receiver.SyncNow(), receiver.Synchronization.Error);
+            Assert.Equal(revision, receiver.Synchronization.LocalRevision);
+            Assert.Null(receiver.GetRelationships("b@example.com"));
+            app.UpdateNoteDraft(NoteScope.Team, teamNote.Id, "Newer Team title", "Newer exact Team writing");
+            writingBasis = app.GetRetainedNoteDraft(NoteScope.Team, teamNote.Id)!.Basis;
+            Assert.Equal("Team context", writingBasis.Title);
+            Assert.Equal("Exact Team writing", writingBasis.Markdown);
+        };
+
+        Assert.False(app.NavigateBack());
+
+        Assert.True(adopted);
+        Assert.Equal(before, app.PeopleNavigation);
+        Assert.Equal("c@example.com", app.PersonNotesView.OwnerEmail);
+        Assert.Equal(personNote.Id, app.PersonNotesView.SelectedNote!.Id);
+        Assert.Equal("Exact Person writing", app.PersonNotesView.SelectedNote.Markdown);
+        Assert.True(app.PersonNotesView.IsEditing);
+        Assert.True(app.PersonNotesView.OtherNotesOpen);
+        Assert.Equal("c@example.com", app.TeamNotesView.OwnerEmail);
+        Assert.Equal(teamNote.Id, app.TeamNotesView.SelectedNote!.Id);
+        Assert.Equal("Newer Team title", app.TeamNotesView.SelectedNote.Title);
+        Assert.Equal("Newer exact Team writing", app.TeamNotesView.SelectedNote.Markdown);
+        Assert.True(app.TeamNotesView.IsEditing);
+        Assert.True(app.TeamNotesView.OtherNotesOpen);
+        Assert.Contains("unavailable", app.Status);
+        Assert.Same(writingBasis, app.GetRetainedNoteDraft(NoteScope.Team, teamNote.Id)!.Basis);
+        Assert.True(app.CanNavigateBack);
+        Assert.False(app.CanNavigateForward);
+        Assert.True(app.NavigateBack(), app.Status);
+        Assert.Equal("a@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.CanNavigateBack);
+        Assert.True(app.NavigateForward(), app.Status);
+        Assert.Equal("c@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.Equal(teamNote.Id, app.TeamNotesView.SelectedNote!.Id);
+        Assert.Equal("Newer exact Team writing", app.TeamNotesView.SelectedNote.Markdown);
+        Assert.Same(writingBasis, app.GetRetainedNoteDraft(NoteScope.Team, teamNote.Id)!.Basis);
+        Assert.True(app.TeamNotesView.IsEditing);
         Assert.False(app.CanNavigateForward);
     }
 
