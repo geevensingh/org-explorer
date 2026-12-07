@@ -422,6 +422,14 @@ internal static partial class Program
             string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(saveStatus)))
             failures.Add("Everyday chrome needs a fixed-footprint, non-interactive, screen-reader-named Workspace save-status icon immediately to the left of Settings.");
         var search = (FrameworkElement)window.FindName("SearchQuery");
+        foreach (var (controlName, accessibleName) in new[]
+            { ("PersonBackButton", "Back"), ("PersonForwardButton", "Forward") })
+            if (window.FindName(controlName) is not Button { Focusable: true, IsEnabled: false, Visibility: Visibility.Visible } arrow ||
+                !KeyboardNavigation.GetIsTabStop(arrow) ||
+                System.Windows.Automation.AutomationProperties.GetName(arrow) != accessibleName ||
+                UIElementAutomationPeer.CreatePeerForElement(arrow)?.GetPattern(PatternInterface.Invoke) is null ||
+                Contains((FrameworkElement)window.FindName("ExplorerPanel"), arrow))
+                failures.Add($"{controlName}: Person history needs an always-visible, labelled, keyboard-focusable arrow disabled before Workspace opening.");
         if (Contains((FrameworkElement)window.FindName("ExplorerPanel"), search))
             failures.Add("Search must remain directly accessible outside the People view.");
         if (window.FindName("DiscardImportButton") is not Button)
@@ -3249,6 +3257,12 @@ internal static partial class Program
             tree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(casey, avery, TreeView.SelectedItemChangedEvent));
             Layout();
             Measure("returned-search");
+            Control<Button>("PersonBackButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => Control<TextBlock>("Email").Text == "casey@example.com");
+            Control<Button>("PersonForwardButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com");
+            Layout();
+            Measure("returned-history");
             if (before != Bounds(Control<ScrollViewer>("PersonScroll")) ||
                 Control<TextBlock>("Email").Text != "avery@example.com" || Note<TextBox>("NoteTitle").Text != "" ||
                 Note<TextBox>("MarkdownEditor").Text != draft ||
@@ -3993,6 +4007,23 @@ internal static partial class Program
         Enter(Control<TextBox>("SearchQuery"));
         PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com" &&
             Control<TextBox>("SearchQuery").Text == "");
+        if (!Control<Button>("PersonBackButton").IsEnabled || Control<Button>("PersonForwardButton").IsEnabled)
+            throw new InvalidOperationException("Accepted Person search must enable only Back from the second visit.");
+        Invoke("PersonBackButton");
+        PumpUntil(() => Control<TextBlock>("Email").Text == "alex@example.com");
+        if (Control<Button>("PersonBackButton").IsEnabled || !Control<Button>("PersonForwardButton").IsEnabled)
+            throw new InvalidOperationException("Back to the seeded Person must disable Back and retain Forward.");
+        Invoke("PersonForwardButton");
+        PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com");
+        Invoke("OpenSettingsButton");
+        if (Control<Button>("PersonBackButton").IsEnabled || Control<Button>("PersonForwardButton").IsEnabled)
+            throw new InvalidOperationException("Settings must suspend both Person history arrows.");
+        Invoke("PersonBackButton");
+        if (Control<TextBlock>("Email").Text != "avery@example.com")
+            throw new InvalidOperationException("A suspended history command changed the Person behind Settings.");
+        Invoke("OpenSettingsButton");
+        if (!Control<Button>("PersonBackButton").IsEnabled)
+            throw new InvalidOperationException("Returning from Settings must preserve Person history.");
         queryField.Text = "alex@example.com";
         Enter(queryField);
         PumpUntil(() => Control<TextBlock>("Email").Text == "alex@example.com" && queryField.Text == "");

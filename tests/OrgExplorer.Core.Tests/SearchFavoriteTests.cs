@@ -1885,6 +1885,201 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
         Assert.False(app.PeopleNavigation.OverlayOpen);
     }
 
+    [Fact]
+    public void Person_history_traverses_accepted_visits_without_appending_and_branches_after_Back()
+    {
+        using var app = (WorkspaceViewModel)Open();
+        Assert.Equal("alex@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.CanNavigateBack);
+        Assert.False(app.CanNavigateForward);
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        Assert.True(app.NavigatePerson("morgan@example.com"));
+
+        Assert.True(app.NavigateBack());
+        Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.NavigateBack());
+        Assert.Equal("alex@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.NavigateBack());
+        Assert.True(app.NavigateForward());
+        Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.NavigateForward());
+        Assert.Equal("morgan@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.CanNavigateForward);
+
+        Assert.True(app.NavigateBack());
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        Assert.False(app.CanNavigateForward);
+        Assert.True(app.NavigateBack());
+        Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.NavigateBack());
+        Assert.Equal("alex@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.CanNavigateBack);
+    }
+
+    [Theory]
+    [InlineData(100, 0)]
+    [InlineData(101, 1)]
+    public void Person_history_retains_the_exact_most_recent_100_visits(int visits, int oldest)
+    {
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateInMemory());
+        Assert.True(app.OpenWorkspace("fictitious-history"));
+        Assert.Null(app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.CanNavigateBack);
+        Assert.False(app.CanNavigateForward);
+        Apply(app, string.Join(",", Enumerable.Range(0, visits).Select(index =>
+            $$"""{"email":"visit{{index:000}}@example.com","displayName":"Visit {{index:000}}","managerEmail":null}""")), 1);
+        Assert.Equal("visit000@example.com", app.PeopleNavigation.SelectedEmail);
+        for (var index = 1; index < visits; index++)
+            Assert.True(app.NavigatePerson($"visit{index:000}@example.com"));
+
+        for (var index = visits - 2; index >= oldest; index--)
+        {
+            Assert.True(app.NavigateBack());
+            Assert.Equal($"visit{index:000}@example.com", app.PeopleNavigation.SelectedEmail);
+        }
+        Assert.False(app.CanNavigateBack);
+        Assert.False(app.NavigateBack());
+        for (var index = oldest + 1; index < visits; index++)
+        {
+            Assert.True(app.NavigateForward());
+            Assert.Equal($"visit{index:000}@example.com", app.PeopleNavigation.SelectedEmail);
+        }
+        Assert.False(app.CanNavigateForward);
+    }
+
+    [Fact]
+    public void Person_history_ignores_highlights_duplicates_and_rejected_openings_without_losing_Forward()
+    {
+        using var app = (WorkspaceViewModel)Open();
+        Apply(app, """
+            {"email":"same1@example.com","displayName":"Same Person","managerEmail":null},
+            {"email":"same2@example.com","displayName":"Same Person","managerEmail":null}
+            """, 2);
+        app.ChangePeopleQuery("Same Person");
+        app.MoveSearchHighlight(1);
+        Assert.False(app.CanNavigateBack);
+        Assert.True(app.NavigateSearchResult(app.SearchPeople("Same Person").Single(result => result.Person.Email == "same1@example.com")));
+        Assert.True(app.NavigatePerson("SAME1@example.com"));
+        Assert.True(app.NavigatePerson("same2@example.com"));
+        Assert.True(app.NavigateBack());
+        Assert.Equal("same1@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.NavigatePerson("SAME1@example.com"));
+        Assert.True(app.CanNavigateForward);
+
+        Assert.False(app.NavigatePerson("missing@example.com"));
+        Assert.Contains("unavailable", app.Status);
+        Assert.Equal("same1@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.CanNavigateForward);
+        Assert.True(app.NavigateForward());
+        Assert.Equal("same2@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.NavigateBack());
+        Assert.True(app.NavigateBack());
+        Assert.Equal("alex@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.CanNavigateBack);
+    }
+
+    [Fact]
+    public void Person_history_reopens_current_archived_information_without_visits_for_refresh_or_reactivation()
+    {
+        using var app = (WorkspaceViewModel)Open();
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        Assert.True(app.NavigatePerson("morgan@example.com"));
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Apply(app, """{"email":"avery@example.com","displayName":"Changed accepted name"}""", 2);
+        Assert.True(app.RefreshWorkspace());
+
+        Assert.True(app.NavigateBack());
+        Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.GetRelationships("avery@example.com")!.Person.Archived);
+        Assert.Equal("Changed accepted name", app.GetRelationships("avery@example.com")!.Person.DirectoryName);
+        Assert.Empty(app.GetRelationships("morgan@example.com")!.ImportedReports);
+        Assert.True(app.EditPersonArchived("avery@example.com", false));
+        Assert.Single(app.GetRelationships("morgan@example.com")!.ImportedReports);
+        Assert.True(app.CanNavigateForward);
+        Assert.True(app.NavigateForward());
+        Assert.Equal("morgan@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.NavigateBack());
+        Assert.True(app.NavigateBack());
+        Assert.Equal("alex@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.CanNavigateBack);
+    }
+
+    [Theory]
+    [InlineData(NoteScope.Person)]
+    [InlineData(NoteScope.Team)]
+    public void Person_history_retains_exact_failed_secondary_writing_and_profile_edits_on_the_owner(NoteScope scope)
+    {
+        using var app = (WorkspaceViewModel)Open();
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        var ongoing = scope == NoteScope.Person
+            ? app.CreatePersonNote("avery@example.com", "Ongoing", "Saved ongoing")!.Id
+            : app.CreateTeamNote("avery@example.com", "Ongoing", "Saved ongoing")!.Id;
+        var secondary = scope == NoteScope.Person
+            ? app.CreatePersonNote("avery@example.com", "Secondary", "Saved secondary")!.Id
+            : app.CreateTeamNote("avery@example.com", "Secondary", "Saved secondary")!.Id;
+        Assert.True(app.DesignateOngoingNote(scope, ongoing));
+        Assert.True(app.OpenOwnedNote(scope, secondary, editing: true));
+        app.UpdateNoteDraft(scope, secondary, "", "  Exact retained writing\r\n");
+        var draft = app.GetRetainedNoteDraft(scope, secondary)!;
+        Assert.True(app.BeginProfileEdit("avery@example.com"));
+        Assert.True(app.StageProfileText(PersonTextField.JobTitle, "Unsubmitted profile"));
+        var profile = app.ProfileEdit!;
+        Assert.True(app.NavigatePerson("morgan@example.com"));
+
+        Assert.True(app.NavigateBack(), app.Status);
+
+        Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.Equal(secondary, app.GetOwnedNotesView(scope).SelectedNote!.Id);
+        Assert.True(app.GetOwnedNotesView(scope).IsEditing);
+        Assert.Equal("", app.GetOwnedNotesView(scope).SelectedNote!.Title);
+        Assert.Equal("  Exact retained writing\r\n", app.GetOwnedNotesView(scope).SelectedNote!.Markdown);
+        Assert.Same(draft.Basis, app.GetRetainedNoteDraft(scope, secondary)!.Basis);
+        Assert.Equal(profile, app.ProfileEdit);
+        Assert.Equal("Unsubmitted profile", app.ProfileEdit!.Draft.JobTitle);
+        Assert.Equal("Saved secondary", app.BeginNoteDraft(scope, "avery@example.com", secondary)!.Markdown);
+        Assert.True(app.CanNavigateForward);
+        Assert.False(app.CanSafelyClose);
+    }
+
+    [Fact]
+    public void Person_history_survives_Import_outcomes_and_suspends_until_returning_to_People()
+    {
+        using var app = (WorkspaceViewModel)Open();
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        Assert.True(app.NavigatePerson("morgan@example.com"));
+        Assert.True(app.NavigateBack());
+        Assert.True(app.TryOpenImport());
+        Assert.False(app.CanNavigateBack);
+        Assert.False(app.CanNavigateForward);
+        Assert.False(app.NavigateBack());
+        Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
+        var cancelled = app.PreviewImport(Batch("""{"email":"avery@example.com","jobTitle":"Not accepted"}""", 2));
+        Assert.True(cancelled.CanApply);
+        app.DiscardImportChanges();
+        Assert.False(app.ApplyImport(cancelled.Id));
+        Assert.Contains("preview", app.Status, StringComparison.OrdinalIgnoreCase);
+        app.ShowPeople();
+        Assert.True(app.CanNavigateBack);
+        Assert.True(app.CanNavigateForward);
+        Assert.True(app.TryOpenImport());
+        Assert.False(app.PreviewImport("invalid json").CanApply);
+        app.ShowPeople();
+        Assert.True(app.CanNavigateForward);
+        Assert.True(app.TryOpenImport());
+        Apply(app, """{"email":"avery@example.com","jobTitle":"Accepted current title","archived":true}""", 3);
+        app.ShowPeople();
+        Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.CanNavigateForward);
+        Assert.True(app.NavigateForward());
+        Assert.Equal("morgan@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.NavigateBack());
+        Assert.True(app.GetRelationships("avery@example.com")!.Person.Archived);
+        Assert.True(app.NavigateBack());
+        Assert.Equal("alex@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.CanNavigateBack);
+    }
+
     private static string Batch(string records, int id) => $$"""
         {"schemaVersion":1,"batchId":"10000000-0013-4000-8000-{{id:000000000000}}",
          "observedAt":"2026-11-06T17:00:00Z","people":[{{records}}]}

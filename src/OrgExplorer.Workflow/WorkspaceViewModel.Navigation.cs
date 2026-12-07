@@ -68,6 +68,61 @@ public sealed partial class WorkspaceViewModel
     private readonly object destinationGate = new();
     private long destinationGeneration;
     private bool changingDestination;
+    private readonly List<string> personVisits = [];
+    private int personVisitPosition = -1;
+
+    public bool CanNavigateBack { get { lock (destinationGate) return HistoryDestination(-1) is not null; } }
+    public bool CanNavigateForward { get { lock (destinationGate) return HistoryDestination(1) is not null; } }
+
+    private int? HistoryDestination(int direction)
+    {
+        if (!IsWorkspaceCurrent || IsImportOpen) return null;
+        for (var position = personVisitPosition + direction;
+            position >= 0 && position < personVisits.Count; position += direction)
+            if (workflow.GetRelationships(personVisits[position]) is not null) return position;
+        return null;
+    }
+
+    private void RecordPersonVisit()
+    {
+        if (PeopleNavigation.SelectedEmail is not { } email ||
+            personVisitPosition >= 0 && email.Equals(personVisits[personVisitPosition], StringComparison.OrdinalIgnoreCase))
+            return;
+        personVisits.RemoveRange(personVisitPosition + 1, personVisits.Count - personVisitPosition - 1);
+        personVisits.Add(email);
+        if (personVisits.Count > 100) personVisits.RemoveAt(0);
+        personVisitPosition = personVisits.Count - 1;
+    }
+
+    public bool NavigateBack() => NavigatePersonHistory(-1);
+    public bool NavigateForward() => NavigatePersonHistory(1);
+
+    private bool NavigatePersonHistory(int direction) => ObserveDestination(() =>
+    {
+        if (HistoryDestination(direction) is not { } position)
+        {
+            navigationError = "No Person history destination is available in that direction.";
+            return false;
+        }
+        var email = personVisits[position];
+        if (!NavigatePeopleCore(email, null, requireNavigation: true)) return false;
+        personVisitPosition = position;
+        CompletePersonBrowsing(email);
+        return true;
+    }, recordVisit: false);
+
+    private void CompletePersonBrowsing(string email)
+    {
+        ResetPeopleSearch();
+        ExpandPeoplePath(email);
+        PeopleNavigation = PeopleNavigation with
+        {
+            Query = "", HighlightedResult = null,
+            ArchivedPeopleVisible = workflow.GetRelationships(email)?.Person.Archived == true ||
+                PeopleNavigation.ArchivedPeopleVisible
+        };
+        RememberCurrentView();
+    }
 
     private bool HasValidPeopleSelection => PeopleNavigation.SelectedEmail is { } selected &&
         workflow.GetRelationships(selected) is not null;
@@ -122,6 +177,7 @@ public sealed partial class WorkspaceViewModel
         try
         {
             if (!NavigatePeopleCore(email, destination, recoverRememberedNote: recoverRememberedNote)) return false;
+            RecordPersonVisit();
             ExpandPeoplePath(email);
             PeopleNavigation = PeopleNavigation with { OverlayOpen = overlay };
             return true;
@@ -624,7 +680,7 @@ public sealed partial class WorkspaceViewModel
         return outside;
     }
 
-    private bool ObserveDestination(Func<bool> operation) => Observe(() =>
+    private bool ObserveDestination(Func<bool> operation, bool recordVisit = true) => Observe(() =>
     {
         lock (destinationGate)
         {
@@ -633,7 +689,11 @@ public sealed partial class WorkspaceViewModel
             try
             {
                 var accepted = operation();
-                if (accepted) destinationGeneration++;
+                if (accepted)
+                {
+                    if (recordVisit) RecordPersonVisit();
+                    destinationGeneration++;
+                }
                 return accepted;
             }
             finally { changingDestination = previous; }
@@ -689,14 +749,7 @@ public sealed partial class WorkspaceViewModel
         finally { changingDestination = false; }
         if (accepted)
         {
-            ResetPeopleSearch();
-            ExpandPeoplePath(current.Person.Email);
-            PeopleNavigation = PeopleNavigation with
-            {
-                Query = "", HighlightedResult = null,
-                ArchivedPeopleVisible = current.Person.Archived || PeopleNavigation.ArchivedPeopleVisible
-            };
-            RememberCurrentView();
+            CompletePersonBrowsing(current.Person.Email);
         }
         return accepted;
     });

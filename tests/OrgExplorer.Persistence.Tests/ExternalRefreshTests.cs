@@ -11,6 +11,59 @@ public sealed class ExternalRefreshTests : IDisposable
     private readonly string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..",
         ".test-workspaces", Guid.NewGuid().ToString("N")));
 
+    [Fact]
+    public void Person_history_skips_genuinely_unavailable_snapshot_entries_in_both_directions()
+    {
+        using var source = ApplicationWorkflow.CreateFileBacked();
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
+        Assert.True(source.OpenWorkspace(Path.Combine(root, "source")));
+        Assert.True(source.ApplyImport(source.PreviewImport(Batch("""
+            {"email":"a@example.com","displayName":"A","managerEmail":null},
+            {"email":"b@example.com","displayName":"Same name","managerEmail":null},
+            {"email":"c@example.com","displayName":"Same name","managerEmail":null}
+            """)).Id), source.Status);
+        Assert.True(app.OpenWorkspace(Path.Combine(root, "receiver")));
+        WorkspaceFixtures.JoinSnapshot(source, app, Path.Combine(root, "transport"));
+        Assert.Equal("a@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.NavigatePerson("b@example.com"));
+        Assert.True(app.NavigatePerson("c@example.com"));
+        Assert.True(source.EditPersonText("a@example.com", PersonTextField.JobTitle, "Current accepted data"));
+        Assert.True(source.SyncNow());
+        var revision = Guid.NewGuid();
+        var incoming = Path.Combine(source.Synchronization.Folder!, $"{source.Synchronization.WorkspaceId:D}-{revision:D}.oesnapshot");
+        var staged = Path.Combine(root, "unavailable-person.oesnapshot");
+        File.Copy(WorkspaceFixtures.LatestSnapshot(source), staged);
+        WorkspaceFixtures.RewriteSnapshot(staged, content =>
+        {
+            content["ancestry"]!.AsArray().Add(revision);
+            content["revision"] = revision;
+            foreach (var family in new[] { "people", "history" })
+            {
+                var rows = content[family]!.AsArray();
+                var removed = rows.Single(row => row!["key"]!.GetValue<string>() == "b@example.com");
+                rows.Remove(removed);
+            }
+        });
+        var envelope = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(staged))!;
+        var logical = System.Text.Json.Nodes.JsonNode.Parse(Convert.FromBase64String(envelope["content"]!.GetValue<string>()))!;
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(logical,
+            new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        envelope["content"] = Convert.ToBase64String(bytes);
+        envelope["sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        File.WriteAllText(staged, envelope.ToJsonString());
+        File.Move(staged, incoming);
+        Assert.True(app.SyncNow(), app.Synchronization.Error);
+        Assert.Null(app.GetRelationships("b@example.com"));
+
+        Assert.True(app.CanNavigateBack);
+        Assert.True(app.NavigateBack(), app.Status);
+        Assert.Equal("a@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.CanNavigateBack);
+        Assert.True(app.NavigateForward(), app.Status);
+        Assert.Equal("c@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.False(app.CanNavigateForward);
+    }
+
     public class SelectionBoundary : DispatchProxy
     {
         internal IApplicationWorkflow Inner = null!;

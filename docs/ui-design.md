@@ -52,9 +52,9 @@ button.*
 Keep the everyday toolbar focused on search and Settings. Omit the Workspace
 folder-name label from the everyday toolbar; full copyable path orientation
 (including `No Workspace open`) belongs in Settings. Search fills the remaining
-toolbar width (flush left in wide mode, immediately beside the `People` trigger
-in compact mode); Back/Forward Person navigation is deferred to a separate
-future feature. Immediately to the left of `Settings` sits a fixed-footprint,
+toolbar width after the small Back/Forward Person arrows (flush left in wide
+mode, immediately beside the `People` trigger in compact mode). Immediately
+to the left of `Settings` sits a fixed-footprint,
 non-interactive local save-status icon that never shifts the toolbar or
 workspace layout and provides concise hover tooltips whenever an icon is visible
 (see the December 5, 2026 amendment in

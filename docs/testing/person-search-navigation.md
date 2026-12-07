@@ -26,6 +26,28 @@ For portable order and whole-version choice, read [Favorites snapshots](workspac
 
 ## Browsing bookmarks and destinations
 
+Person navigation history extends the same real-workflow `WorkspaceViewModel`
+seam through `NavigateBack`, `NavigateForward`, `CanNavigateBack` and
+`CanNavigateForward`. `SearchFavoriteTests` observes selected email sequences,
+the exact 100/101-visit boundary, branching, duplicate suppression, highlighting,
+rejected destinations, archived/current information, Import suspension and exact
+owner-scoped Person/Team writing and profile drafts. Ordinary browsing retains
+those drafts; history does not add a new Save/Discard decision or bypass existing
+navigation protection.
+`WorkspaceStartupTests` verifies visible-Person seeding, restart and same/different
+Workspace reset without Workspace-byte changes. `ExternalRefreshTests` delivers
+an isolated valid complete snapshot to prove genuinely unavailable visit skipping
+in both directions, rather than treating archived People as unavailable.
+
+The existing compiled search integration checks actual arrow connectors and
+Settings exclusion. The ordinary/responsive search journeys add physical arrow
+clicks, exact resulting identities, enabled/accessibility states and adjacent
+toolbar geometry; the responsive retained-writing journey returns to its exact
+failed owner/editor through those arrows. All existing native selections, size
+matrices and deadlines remain required. Authored assertions and invisible checks
+are not hosted arrow/focus/layout evidence. Mouse-button routing is the separate
+dependent slice; no new scale suite or shared-desktop permission is implied.
+
 Adaptive People navigation is observed through `WorkspaceViewModel.PeopleNavigation`
 and its navigation/query/browsing operations. Focused cases preserve an exact
 secondary note and frozen search destination, and retain owner/editor, expansion,

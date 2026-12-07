@@ -99,6 +99,7 @@ public partial class MainWindow
     {
         if (exitIntent is null) return;
         ExitDecision.Visibility = Visibility.Visible;
+        UpdatePeopleNavigation();
         var state = workflow.ExitStatus;
         ExitRisk.Text = (updateHandoffPending ? "Update handoff is pending. Exit anyway stops without waiting for it.\n" : "") +
             (HasUnsavedWindowChanges && !state.HasUnsavedChanges ? "Local edits or work are not confirmed saved and may be lost if you exit.\n" : "") +
@@ -114,6 +115,7 @@ public partial class MainWindow
         normalExitReady = false;
         exitFeedbackTimer.Stop();
         ExitDecision.Visibility = Visibility.Collapsed;
+        UpdatePeopleNavigation();
         previous?.Cancel();
     }
 

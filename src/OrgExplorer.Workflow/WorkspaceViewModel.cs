@@ -184,6 +184,8 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
                         ongoingPreferenceError = null;
                         ResetPeopleSearch();
                         PeopleNavigation = new("", false, null, null, [], 0);
+                        personVisits.Clear();
+                        personVisitPosition = -1;
                         LayoutPreferenceFeedback = null;
                         ViewPreferenceFeedback = null;
                         ViewRecoveryFeedback = null;
@@ -366,6 +368,8 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PersonNotesView)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TeamNotesView)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PeopleNavigation)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanNavigateBack)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanNavigateForward)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PaneProportions)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(LayoutPreferenceFeedback)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ViewPreferenceFeedback)));

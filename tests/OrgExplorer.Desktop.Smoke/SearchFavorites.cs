@@ -11,6 +11,58 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static partial class Program
 {
+    private static void AssertPersonHistoryChrome(AutomationElement window)
+    {
+        var controls = ControlObservation.Capture(window, "PersonBack", "PersonForward", "SearchQuery");
+        var back = controls.Bounds("PersonBack");
+        var forward = controls.Bounds("PersonForward");
+        var query = controls.Bounds("SearchQuery");
+        if (back.Width <= 0 || forward.Width <= 0 || back.Right > forward.Left ||
+            forward.Right > query.Left || query.Left - forward.Right > 16 ||
+            Math.Abs(back.Top - query.Top) > 2 || Math.Abs(forward.Top - query.Top) > 2 ||
+            Find(window, "PersonBack").Current.Name != "Back" || Find(window, "PersonForward").Current.Name != "Forward")
+            throw new InvalidOperationException($"Person history arrows must remain labelled, visible and immediately beside search: back={back}, forward={forward}, query={query}.");
+    }
+
+    private static void ClickPersonHistory(AutomationElement window, bool forward, string email)
+    {
+        var id = forward ? "PersonForward" : "PersonBack";
+        var arrow = Find(window, id);
+        if (!arrow.Current.IsEnabled || !arrow.Current.IsKeyboardFocusable)
+            throw new InvalidOperationException($"{id} is not an enabled keyboard-accessible history command.");
+        PrimaryClick(() => Find(window, id));
+        Await(() => CurrentPersonEmail(window) == email && Value(window, "SearchQuery") == "");
+        AssertSelectionMatchesProfile(window);
+    }
+
+    private static void AssertPersonHistoryArrows(AutomationElement window)
+    {
+        AssertPersonHistoryChrome(window);
+        if (Find(window, "PersonBack").Current.IsEnabled || Find(window, "PersonForward").Current.IsEnabled)
+            throw new InvalidOperationException("The initial visible Person must seed history with both arrows disabled.");
+        QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
+        NavigateToManager(window, "morgan@example.com");
+        ClickPersonHistory(window, forward: false, "avery@example.com");
+        ClickPersonHistory(window, forward: false, "alex@example.com");
+        if (Find(window, "PersonBack").Current.IsEnabled)
+            throw new InvalidOperationException("Back remained enabled at the seeded history endpoint.");
+        ClickPersonHistory(window, forward: true, "avery@example.com");
+        ClickPersonHistory(window, forward: true, "morgan@example.com");
+        if (Find(window, "PersonForward").Current.IsEnabled)
+            throw new InvalidOperationException("Forward remained enabled after resuming the final visit.");
+        ClickPersonHistory(window, forward: false, "avery@example.com");
+        SelectTreePerson(window, "alex@example.com");
+        if (Find(window, "PersonForward").Current.IsEnabled)
+            throw new InvalidOperationException("Opening a new Person after Back retained the obsolete Forward branch.");
+        SetSettingsVisible(window, true);
+        if (Find(window, "PersonBack").Current.IsEnabled || Find(window, "PersonForward").Current.IsEnabled)
+            throw new InvalidOperationException("Settings did not suspend Person history.");
+        SetSettingsVisible(window, false);
+        if (!Find(window, "PersonBack").Current.IsEnabled)
+            throw new InvalidOperationException("Returning from Settings discarded Person history.");
+        CaptureVisualEvidence(window, "search-person-history-arrows");
+    }
+
     private static void RunSearchFavoriteFlow(string executable, string root, bool responsive = false)
     {
         Process? process = null;
@@ -49,11 +101,14 @@ internal static partial class Program
                 throw new InvalidOperationException("Automatic selection activated a search highlight.");
             Set(window, "SearchQuery", "");
             AssertSelectedPeopleRow(window, "alex@example.com");
+            AssertPersonHistoryArrows(window);
             if (responsive)
             {
                 ResizeWindow(window, 1100, 900);
                 AssertSelectedPeopleRow(window, "alex@example.com");
+                AssertPersonHistoryChrome(window);
             }
+
             QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
             Await(() => Find(window, "ProfileHeading").Current.Name == "Ave Preferred (Avery Directory)");
             AssertGroupedSearchResults(window);
@@ -165,6 +220,8 @@ internal static partial class Program
             AssertSearchReading(window, "New current Team writing", readingId: "InheritedTeamReading");
             RequestPersonArchival(window, archived: true);
             QueryAndSelect(window, "007b", "avery@example.com", "Archived person", "Profile:");
+            QueryAndSelect(window, "alex@example", "alex@example.com", "Current", "Profile:");
+            ClickPersonHistory(window, forward: false, "avery@example.com");
             if (!Find(window, "PersonArchivalStatus").Current.Name.StartsWith("Archived"))
                 throw new InvalidOperationException("Archived match opened a current profile.");
             if (responsive)

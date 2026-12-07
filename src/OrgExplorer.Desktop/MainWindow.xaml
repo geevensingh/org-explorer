@@ -463,6 +463,18 @@
       <Button x:Name="OpenPeopleButton" DockPanel.Dock="Left" Content="_People" Visibility="Collapsed"
               AutomationProperties.AutomationId="OpenPeople" AutomationProperties.Name="People"
               Click="TogglePeople" Margin="0,0,12,0"/>
+      <Button x:Name="PersonBackButton" DockPanel.Dock="Left" Style="{StaticResource QuietButton}"
+              AutomationProperties.AutomationId="PersonBack" AutomationProperties.Name="Back"
+              Click="NavigatePersonBack" ToolTip="Back to the previous Person" IsEnabled="False"
+              Width="32" Padding="6,5" Margin="0,0,2,0">
+        <TextBlock Text="&#xE72B;" FontFamily="Segoe Fluent Icons"/>
+      </Button>
+      <Button x:Name="PersonForwardButton" DockPanel.Dock="Left" Style="{StaticResource QuietButton}"
+              AutomationProperties.AutomationId="PersonForward" AutomationProperties.Name="Forward"
+              Click="NavigatePersonForward" ToolTip="Forward to the next Person" IsEnabled="False"
+              Width="32" Padding="6,5" Margin="0,0,8,0">
+        <TextBlock Text="&#xE72A;" FontFamily="Segoe Fluent Icons"/>
+      </Button>
       <Grid Margin="0,0,10,0">
         <TextBox x:Name="SearchQuery" AutomationProperties.AutomationId="SearchQuery" AutomationProperties.Name="Local search"
                  Padding="32,6,36,6" VerticalContentAlignment="Center"

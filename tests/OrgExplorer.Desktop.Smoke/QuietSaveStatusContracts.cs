@@ -117,11 +117,13 @@ internal static partial class Program
         }
         Rect BoundsOf(FrameworkElement element) =>
             element.TransformToAncestor(content).TransformBounds(new Rect(new Size(element.ActualWidth, element.ActualHeight)));
-        (Rect? OpenPeople, Rect Search, Rect Icon, Rect Settings) ToolbarGeometry(double width, double height)
+        (Rect? OpenPeople, Rect Back, Rect Forward, Rect Search, Rect Icon, Rect Settings) ToolbarGeometry(double width, double height)
         {
             Layout(width, height);
             var openPeople = Control<Button>("OpenPeopleButton");
             return (openPeople.Visibility == Visibility.Visible ? BoundsOf(openPeople) : null,
+                BoundsOf(Control<FrameworkElement>("PersonBackButton")),
+                BoundsOf(Control<FrameworkElement>("PersonForwardButton")),
                 BoundsOf(Control<FrameworkElement>("SearchQuery")),
                 BoundsOf(Control<FrameworkElement>("WorkspaceSaveStatus")),
                 BoundsOf(Control<FrameworkElement>("OpenSettingsButton")));
@@ -165,8 +167,8 @@ internal static partial class Program
         }
         void AssertWarningIconState(string context) =>
             AssertIconState("Warning", expectedTooltip: null, context, requireNonEmptyTooltip: true);
-        void AssertSameGeometry((Rect? OpenPeople, Rect Search, Rect Icon, Rect Settings) baseline,
-            (Rect? OpenPeople, Rect Search, Rect Icon, Rect Settings) current, string context)
+        void AssertSameGeometry((Rect? OpenPeople, Rect Back, Rect Forward, Rect Search, Rect Icon, Rect Settings) baseline,
+            (Rect? OpenPeople, Rect Back, Rect Forward, Rect Search, Rect Icon, Rect Settings) current, string context)
         {
             static bool Close(Rect a, Rect b) =>
                 Math.Abs(a.X - b.X) < 0.5 && Math.Abs(a.Y - b.Y) < 0.5 &&
@@ -174,18 +176,24 @@ internal static partial class Program
             if (baseline.OpenPeople.HasValue != current.OpenPeople.HasValue ||
                 baseline.OpenPeople is { } bPeople && current.OpenPeople is { } cPeople && !Close(bPeople, cPeople) ||
                 !Close(baseline.Search, current.Search) || !Close(baseline.Icon, current.Icon) ||
+                !Close(baseline.Back, current.Back) || !Close(baseline.Forward, current.Forward) ||
                 !Close(baseline.Settings, current.Settings))
                 throw new InvalidOperationException($"{context}: toolbar shifted! baseline={baseline}, current={current}.");
             if (window.FindName("WorkspaceName") is not null)
                 throw new InvalidOperationException($"{context}: WorkspaceName must be removed from the everyday toolbar.");
             var chromeLeft = BoundsOf(Control<FrameworkElement>("ExplorerChrome")).Left;
+            var back = current.Back;
+            var forward = current.Forward;
+            if (back.Width <= 0 || forward.Width <= 0 || back.Right > forward.Left ||
+                forward.Right > current.Search.Left || current.Search.Left - forward.Right > 9)
+                throw new InvalidOperationException($"{context}: Person history arrows must sit immediately beside SearchQuery.");
             if (current.OpenPeople is { } compactPeople)
             {
-                if (Math.Abs(compactPeople.Left - chromeLeft) > 1 || current.Search.Left < compactPeople.Right - 1)
-                    throw new InvalidOperationException($"{context}: compact SearchQuery must sit immediately to the right of OpenPeople: {current}, chromeLeft={chromeLeft}.");
+                if (Math.Abs(compactPeople.Left - chromeLeft) > 1 || back.Left < compactPeople.Right - 1)
+                    throw new InvalidOperationException($"{context}: compact Person history/search must sit immediately to the right of OpenPeople: {current}, chromeLeft={chromeLeft}.");
             }
-            else if (Math.Abs(current.Search.Left - chromeLeft) > 1)
-                throw new InvalidOperationException($"{context}: wide SearchQuery must start flush left at toolbar edge: {current}, chromeLeft={chromeLeft}.");
+            else if (Math.Abs(back.Left - chromeLeft) > 1)
+                throw new InvalidOperationException($"{context}: wide Person history/search must start flush left at toolbar edge: {current}, chromeLeft={chromeLeft}.");
             if (current.Icon.Left < current.Search.Right - 1 || current.Icon.Right > current.Settings.Left + 1)
                 throw new InvalidOperationException($"{context}: save-status icon must sit directly between SearchQuery and OpenSettings: {current}.");
         }
