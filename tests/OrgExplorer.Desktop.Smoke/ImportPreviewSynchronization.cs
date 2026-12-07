@@ -93,6 +93,56 @@ internal static partial class Program
                 """);
             return file;
         }
+        void AssertPreviewValidating(string phase)
+        {
+            var icon = Control<FrameworkElement>("WorkspaceSaveStatus");
+            var state = AutomationProperties.GetItemStatus(icon);
+            var accessibleName = AutomationProperties.GetName(icon);
+            var tooltip = icon.ToolTip as string;
+            var helpText = AutomationProperties.GetHelpText(icon);
+            if (state != "Saving" ||
+                !string.Equals(tooltip, "Validating Import preview...", StringComparison.Ordinal) ||
+                !string.Equals(accessibleName, "Workspace save status: Validating Import preview", StringComparison.Ordinal) ||
+                !string.IsNullOrEmpty(helpText))
+                throw new InvalidOperationException(
+                    $"{phase}: expected Local save spinner for Import preview, got state='{state}', tooltip='{tooltip}', name='{accessibleName}', helpText='{helpText}'.");
+            var inlineStatus = window.FindName("ImportPreviewStatus") as TextBlock
+                ?? throw new InvalidOperationException($"{phase}: missing inline ImportPreviewStatus control in Import view.");
+            var inlineName = System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(inlineStatus)?.GetName();
+            if (inlineStatus.Visibility != Visibility.Visible ||
+                !string.Equals(inlineStatus.Text, "Validating Import preview...", StringComparison.Ordinal) ||
+                !string.Equals(inlineName, "Validating Import preview...", StringComparison.Ordinal) ||
+                AutomationProperties.GetAutomationId(inlineStatus) != "ImportPreviewStatus" ||
+                AutomationProperties.GetLiveSetting(inlineStatus) != AutomationLiveSetting.Polite)
+                throw new InvalidOperationException(
+                    $"{phase}: expected visible inline ImportPreviewStatus 'Validating Import preview...', got visibility={inlineStatus.Visibility}, text='{inlineStatus.Text}', name='{inlineName}', id='{AutomationProperties.GetAutomationId(inlineStatus)}', live={AutomationProperties.GetLiveSetting(inlineStatus)}.");
+            if (Control<TextBox>("ImportDiagnostics").Visibility != Visibility.Collapsed ||
+                Control<TextBlock>("ImportImpactText").Visibility != Visibility.Collapsed ||
+                Control<TextBlock>("ImportActionsText").Visibility != Visibility.Collapsed ||
+                Control<TextBlock>("ImportObservationText").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException(
+                    $"{phase}: previous Import review diagnostics/summary must stay collapsed while validating a new preview.");
+            if (Control<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException(
+                    $"{phase}: OperationalNotice must stay Collapsed during healthy Import preview validation, got '{Control<TextBlock>("NoticeSummary").Text}'.");
+        }
+        void AssertPreviewValidatingCleared(string phase)
+        {
+            var icon = Control<FrameworkElement>("WorkspaceSaveStatus");
+            var state = AutomationProperties.GetItemStatus(icon);
+            var accessibleName = AutomationProperties.GetName(icon);
+            var tooltip = icon.ToolTip as string;
+            if (state != "Saved" ||
+                !string.Equals(tooltip, "All local changes saved", StringComparison.Ordinal) ||
+                !string.Equals(accessibleName, "Workspace save status: All local changes saved", StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    $"{phase}: expected Local save indicator to return to Saved after Import preview, got state='{state}', tooltip='{tooltip}', name='{accessibleName}'.");
+            var inlineStatus = window.FindName("ImportPreviewStatus") as TextBlock
+                ?? throw new InvalidOperationException($"{phase}: missing inline ImportPreviewStatus control in Import view.");
+            if (inlineStatus.Visibility != Visibility.Collapsed || !string.IsNullOrEmpty(inlineStatus.Text))
+                throw new InvalidOperationException(
+                    $"{phase}: expected inline ImportPreviewStatus to clear after preview, got visibility={inlineStatus.Visibility}, text='{inlineStatus.Text}'.");
+        }
         void AssertPreviewValid(string phase)
         {
             if (!Control<Button>("ApplyButton").IsEnabled)
@@ -210,7 +260,9 @@ internal static partial class Program
                 {
                     Invoke("PreviewButton");
                     PumpUntil(() => gateEntered.IsSet);
+                    AssertPreviewValidating("during-preview-before-core");
                     AdvancePeriodicSyncAndWait();
+                    AssertPreviewValidating("during-preview-before-core-after-sync");
                 }
                 finally
                 {
@@ -221,6 +273,7 @@ internal static partial class Program
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
                 Control<Button>("PreviewButton").IsEnabled);
             Settle();
+            AssertPreviewValidatingCleared("after-preview-before-core");
             AssertPreviewValid("periodic-sync-during-preview-before-core");
             ApplyAndVerifyOffice("1002A");
 
@@ -240,7 +293,9 @@ internal static partial class Program
                 {
                     Invoke("PreviewButton");
                     PumpUntil(() => gateEntered.IsSet);
+                    AssertPreviewValidating("during-preview-after-core");
                     AdvancePeriodicSyncAndWait();
+                    AssertPreviewValidating("during-preview-after-core-after-sync");
                 }
                 finally
                 {
@@ -251,6 +306,7 @@ internal static partial class Program
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
                 Control<Button>("PreviewButton").IsEnabled);
             Settle();
+            AssertPreviewValidatingCleared("after-preview-after-core");
             AssertPreviewValid("periodic-sync-during-preview-after-core");
             ApplyAndVerifyOffice("1003A");
 
@@ -353,6 +409,7 @@ internal static partial class Program
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
                 Control<Button>("PreviewButton").IsEnabled);
             Settle();
+            AssertPreviewValidatingCleared("after-changed-revision-during-preview");
             AssertPreviewInvalidated("changed-revision-during-preview");
             Invoke("PreviewButton");
             PumpUntil(() => Control<Button>("ApplyButton").IsEnabled);
@@ -396,6 +453,144 @@ internal static partial class Program
                 if (!model.ChooseWorkspaceVersion(review.Id, localChoice.Revision))
                     throw new InvalidOperationException("Divergence resolution remained blocked by invalidated preview: " + model.Status);
             }
+
+            // 8. Held unreadable-file preview shows toolbar spinner + inline validating status, never flashes OperationalNotice,
+            //    and clears both cleanly when the inline read error renders; re-previewing the same path once fixed clears prior
+            //    diagnostics while validating, and invalid-JSON preview clears both cleanly on validation error.
+            var missingThenFixedPath = Path.Combine(root, "missing-then-fixed-import.json");
+            var noticeControl = Control<FrameworkElement>("OperationalNotice");
+            var visibilityDescriptor = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+                UIElement.VisibilityProperty, typeof(UIElement));
+            var flashedDuringUnreadable = false;
+            string? flashedSummary = null;
+            EventHandler observeNoticeFlash = (_, _) =>
+            {
+                if (noticeControl.Visibility == Visibility.Visible)
+                {
+                    flashedDuringUnreadable = true;
+                    flashedSummary = Control<TextBlock>("NoticeSummary").Text;
+                }
+            };
+            visibilityDescriptor.AddValueChanged(noticeControl, observeNoticeFlash);
+            try
+            {
+                Control<TextBox>("ImportPath").Text = missingThenFixedPath;
+                using (var beforeEntered = new ManualResetEventSlim())
+                using (var beforeRelease = new ManualResetEventSlim())
+                using (var afterEntered = new ManualResetEventSlim())
+                using (var afterRelease = new ManualResetEventSlim())
+                {
+                    boundary.BeforePreviewImportFile = () =>
+                    {
+                        beforeEntered.Set();
+                        if (!beforeRelease.Wait(TimeSpan.FromSeconds(20)))
+                            throw new TimeoutException("Unreadable BeforePreviewImportFile gate was not released.");
+                    };
+                    boundary.AfterPreviewImportFile = () =>
+                    {
+                        afterEntered.Set();
+                        if (!afterRelease.Wait(TimeSpan.FromSeconds(20)))
+                            throw new TimeoutException("Unreadable AfterPreviewImportFile gate was not released.");
+                    };
+                    try
+                    {
+                        Invoke("PreviewButton");
+                        PumpUntil(() => beforeEntered.IsSet);
+                        AssertPreviewValidating("held-unreadable-before-core");
+                        beforeRelease.Set();
+                        PumpUntil(() => afterEntered.IsSet);
+                        AssertPreviewValidating("held-unreadable-after-core");
+                    }
+                    finally
+                    {
+                        boundary.BeforePreviewImportFile = null;
+                        boundary.AfterPreviewImportFile = null;
+                        beforeRelease.Set();
+                        afterRelease.Set();
+                    }
+                }
+                PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
+                    Control<Button>("PreviewButton").IsEnabled);
+                Settle();
+                AssertPreviewValidatingCleared("after-unreadable-preview");
+                var readDiagnostics = Control<TextBox>("ImportDiagnostics");
+                if (readDiagnostics.Visibility != Visibility.Visible ||
+                    !readDiagnostics.Text.Contains("Import file could not be read", StringComparison.Ordinal) ||
+                    AutomationProperties.GetName(readDiagnostics) != readDiagnostics.Text ||
+                    Control<Button>("ApplyButton").IsEnabled)
+                    throw new InvalidOperationException(
+                        $"Unreadable Import preview did not render accessible inline error: visibility={readDiagnostics.Visibility}, text='{readDiagnostics.Text}'.");
+
+                // Fix the file at the exact same path (without editing ImportPath) and re-preview: prior diagnostics must clear while validating.
+                File.WriteAllText(missingThenFixedPath, """
+                    {"schemaVersion":1,"batchId":"93000000-0000-4000-8000-000000000801",
+                     "observedAt":"2026-11-28T17:00:00Z","people":[
+                     {"email":"report@example.com","officeNumber":"1009A"}]}
+                    """);
+                using (var gateEntered = new ManualResetEventSlim())
+                using (var gateRelease = new ManualResetEventSlim())
+                {
+                    boundary.BeforePreviewImportFile = () =>
+                    {
+                        gateEntered.Set();
+                        if (!gateRelease.Wait(TimeSpan.FromSeconds(20)))
+                            throw new TimeoutException("Same-path re-preview gate was not released.");
+                    };
+                    try
+                    {
+                        Invoke("PreviewButton");
+                        PumpUntil(() => gateEntered.IsSet);
+                        AssertPreviewValidating("held-repreview-same-path-after-read-error");
+                    }
+                    finally
+                    {
+                        boundary.BeforePreviewImportFile = null;
+                        gateRelease.Set();
+                    }
+                }
+                PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
+                    Control<Button>("PreviewButton").IsEnabled);
+                Settle();
+                AssertPreviewValidatingCleared("after-repreview-same-path");
+                AssertPreviewValid("repreview-same-path-after-read-error");
+            }
+            finally { visibilityDescriptor.RemoveValueChanged(noticeControl, observeNoticeFlash); }
+            if (flashedDuringUnreadable)
+                throw new InvalidOperationException($"Unreadable or valid Import preview transiently flashed OperationalNotice Visible: '{flashedSummary}'.");
+
+            // Held invalid-JSON preview clears both toolbar spinner and inline validating status when validation errors render.
+            var invalidImportPath = Path.Combine(root, "invalid-import.json");
+            File.WriteAllText(invalidImportPath, "{not valid json");
+            Control<TextBox>("ImportPath").Text = invalidImportPath;
+            using (var gateEntered = new ManualResetEventSlim())
+            using (var gateRelease = new ManualResetEventSlim())
+            {
+                boundary.BeforePreviewImportFile = () =>
+                {
+                    gateEntered.Set();
+                    if (!gateRelease.Wait(TimeSpan.FromSeconds(20)))
+                        throw new TimeoutException("Invalid-JSON preview gate was not released.");
+                };
+                try
+                {
+                    Invoke("PreviewButton");
+                    PumpUntil(() => gateEntered.IsSet);
+                    AssertPreviewValidating("held-invalid-json-preview");
+                }
+                finally
+                {
+                    boundary.BeforePreviewImportFile = null;
+                    gateRelease.Set();
+                }
+            }
+            PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
+                Control<Button>("PreviewButton").IsEnabled);
+            Settle();
+            AssertPreviewValidatingCleared("after-invalid-json-preview");
+            if (Control<TextBox>("ImportDiagnostics").Visibility != Visibility.Visible ||
+                string.IsNullOrWhiteSpace(Control<TextBox>("ImportDiagnostics").Text) ||
+                Control<Button>("ApplyButton").IsEnabled)
+                throw new InvalidOperationException("Invalid-JSON preview did not render inline validation diagnostics.");
 
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Import preview synchronization verification cannot create a native window.");

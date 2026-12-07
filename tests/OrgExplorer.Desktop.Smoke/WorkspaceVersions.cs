@@ -38,12 +38,17 @@ internal static partial class Program
             Control<Button>("DismissNoticeButton").Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Diverged conflict infobar did not expose non-dismissible Review versions action.");
         var compiledSaveStatus = Control<FrameworkElement>("WorkspaceSaveStatus");
-        if (AutomationProperties.GetItemStatus(compiledSaveStatus) != "Warning" ||
-            compiledSaveStatus.ToolTip is not string divergedTooltip ||
-            !divergedTooltip.Contains("diverged", StringComparison.OrdinalIgnoreCase) ||
-            !AutomationProperties.GetHelpText(compiledSaveStatus).Contains("diverged", StringComparison.OrdinalIgnoreCase))
+        var compiledSyncStatus = Control<FrameworkElement>("WorkspaceSyncStatus");
+        if (AutomationProperties.GetItemStatus(compiledSaveStatus) != "Saved" ||
+            compiledSaveStatus.ToolTip as string != "All local changes saved" ||
+            !string.IsNullOrEmpty(AutomationProperties.GetHelpText(compiledSaveStatus)))
             throw new InvalidOperationException(
-                $"Compiled diverged Workspace must show Warning icon with divergence tooltip/HelpText, got state='{AutomationProperties.GetItemStatus(compiledSaveStatus)}', tooltip='{compiledSaveStatus.ToolTip}'.");
+                $"Compiled diverged Workspace must keep WorkspaceSaveStatus healthy ('Saved'), got state='{AutomationProperties.GetItemStatus(compiledSaveStatus)}', tooltip='{compiledSaveStatus.ToolTip}'.");
+        if (AutomationProperties.GetItemStatus(compiledSyncStatus) != "Warning" ||
+            compiledSyncStatus.ToolTip as string != "Workspace versions diverged — edits paused. Review versions in Settings." ||
+            AutomationProperties.GetHelpText(compiledSyncStatus) != "Workspace versions diverged — edits paused. Review versions in Settings.")
+            throw new InvalidOperationException(
+                $"Compiled diverged Workspace must show Warning on WorkspaceSyncStatus with divergence tooltip/HelpText, got state='{AutomationProperties.GetItemStatus(compiledSyncStatus)}', tooltip='{compiledSyncStatus.ToolTip}'.");
         Invoke("NoticeReviewVersionsButton");
         PumpUntil(() => Control<FrameworkElement>("SettingsPanel").Visibility == Visibility.Visible &&
             Control<FrameworkElement>("WorkspaceVersionsPanel").Visibility == Visibility.Visible &&
@@ -58,7 +63,12 @@ internal static partial class Program
         if (AutomationProperties.GetItemStatus(compiledSaveStatus) != "Saved" ||
             compiledSaveStatus.ToolTip as string != "All local changes saved" ||
             !string.IsNullOrEmpty(AutomationProperties.GetHelpText(compiledSaveStatus)))
-            throw new InvalidOperationException("Resolving compiled Workspace divergence did not return WorkspaceSaveStatus to Saved.");
+            throw new InvalidOperationException("Resolving compiled Workspace divergence must keep WorkspaceSaveStatus Saved.");
+        if (AutomationProperties.GetItemStatus(compiledSyncStatus) != "WaitingToPublish" ||
+            compiledSyncStatus.ToolTip as string != "Saved locally — waiting to publish to synchronization folder" ||
+            !string.IsNullOrEmpty(AutomationProperties.GetHelpText(compiledSyncStatus)))
+            throw new InvalidOperationException(
+                $"Resolving compiled Workspace divergence did not transition WorkspaceSyncStatus to WaitingToPublish, got state='{AutomationProperties.GetItemStatus(compiledSyncStatus)}', tooltip='{compiledSyncStatus.ToolTip}'.");
         select("avery@example.com");
         if (workflow.GetRelationships("avery@example.com")!.Person.PreferredName != "Compiled deliberate incoming" ||
             workflow.GetWorkspaceVersionReview() is not { } retained ||
@@ -115,11 +125,16 @@ internal static partial class Program
         Await(() => IsVisible(window, "OperationalNotice") && IsVisible(window, "NoticeReviewVersions") &&
             Find(window, "NoticeReviewVersions").Current.IsEnabled);
         var saveStatus = Find(window, "WorkspaceSaveStatus");
-        if (saveStatus.Current.ItemStatus != "Warning" ||
-            !saveStatus.Current.Name.Contains("Warning", StringComparison.Ordinal) ||
-            !saveStatus.Current.HelpText.Contains("diverged", StringComparison.OrdinalIgnoreCase))
+        if (saveStatus.Current.ItemStatus != "Saved" ||
+            !string.IsNullOrEmpty(saveStatus.Current.HelpText))
             throw new InvalidOperationException(
-                $"WorkspaceSaveStatus must show Warning with divergence explanation while diverged, got state='{saveStatus.Current.ItemStatus}', name='{saveStatus.Current.Name}', helpText='{saveStatus.Current.HelpText}'.");
+                $"WorkspaceSaveStatus must stay healthy ('Saved') during Workspace divergence, got state='{saveStatus.Current.ItemStatus}', name='{saveStatus.Current.Name}', helpText='{saveStatus.Current.HelpText}'.");
+        var syncStatus = Find(window, "WorkspaceSyncStatus");
+        if (syncStatus.Current.ItemStatus != "Warning" ||
+            !syncStatus.Current.Name.Contains("Warning", StringComparison.Ordinal) ||
+            syncStatus.Current.HelpText != "Workspace versions diverged — edits paused. Review versions in Settings.")
+            throw new InvalidOperationException(
+                $"WorkspaceSyncStatus must show Warning with divergence explanation while diverged, got state='{syncStatus.Current.ItemStatus}', name='{syncStatus.Current.Name}', helpText='{syncStatus.Current.HelpText}'.");
         if (IsVisible(window, "DismissNotice") || IsVisible(window, "NoticeRecovery"))
             throw new InvalidOperationException("Diverged conflict infobar must hide DismissNotice and never render removed NoticeRecovery.");
         Click(window, "NoticeReviewVersions");
@@ -142,7 +157,8 @@ internal static partial class Program
         SetSettingsVisible(window, false);
         SelectTreePerson(window, "avery@example.com", expectNavigation: false);
         Await(() => CurrentPersonEmail(window) == "avery@example.com" && Find(window, "EditProfile").Current.IsEnabled &&
-            Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Saved");
+            Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Saved" &&
+            Find(window, "WorkspaceSyncStatus").Current.ItemStatus == "WaitingToPublish");
         AssertProfileValue(window, "OfficeNumber", "009D");
         AssertPhotoVisible(window);
         CaptureVisualEvidence(window, "sqlite-conflict-selected-complete");

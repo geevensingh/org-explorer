@@ -258,6 +258,12 @@ internal static partial class Program
                 saveStatus.Current.Name.Contains("Warning", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(
                     $"WorkspaceSaveStatus must remain healthy ('Saved') during non-diverged sync failure, got state='{saveStatus.Current.ItemStatus}', name='{saveStatus.Current.Name}'.");
+            var syncStatus = Find(window, "WorkspaceSyncStatus");
+            if (syncStatus.Current.ItemStatus != "Warning" ||
+                !syncStatus.Current.Name.Contains("Warning", StringComparison.Ordinal) ||
+                syncStatus.Current.HelpText != "Synchronization failed — local edits still save. Open Settings for details.")
+                throw new InvalidOperationException(
+                    $"WorkspaceSyncStatus must show Warning during non-diverged sync failure, got state='{syncStatus.Current.ItemStatus}', name='{syncStatus.Current.Name}', helpText='{syncStatus.Current.HelpText}'.");
             if (IsVisible(window, "NoticeRecovery") || IsVisible(window, "NoticeReviewVersions") || IsVisible(window, "NoticeRetry"))
                 throw new InvalidOperationException("Non-diverged sync failure must show DismissNotice without NoticeRecovery, NoticeRetry or NoticeReviewVersions.");
             Click(window, "DismissNotice");
@@ -279,7 +285,8 @@ internal static partial class Program
             Click(window, "SyncNow");
             Await(() => Find(window, "SynchronizationStatus").Current.Name.Contains("Locally saved and published."));
             SetSettingsVisible(window, false);
-            Await(() => !IsVisible(window, "OperationalNotice"));
+            Await(() => !IsVisible(window, "OperationalNotice") &&
+                Find(window, "WorkspaceSyncStatus").Current.ItemStatus == "Published");
             if (!Find(window, "InheritedTeamSummary").Current.Name.Contains("Needs review"))
                 throw new InvalidOperationException("Snapshot retry silently confirmed externally changed Team context.");
             foreach (var kind in new[] { "Person", "Team" })

@@ -42,22 +42,28 @@ note text in a maximized window.
 
 ## Everyday chrome and Settings
 
-*December 5, 2026 amendment (approved design; implementation and hosted
-verification pending): removes the everyday toolbar's Workspace folder-name
-label, relocates the fixed-footprint local save-status icon beside `Settings`
-with hover tooltips on visible states, removes the visible `People` pane heading
-in wide and compact modes, and removes the compact overlay's `Close People`
-button.*
+*December 5, 2026 amendment (implemented): removes the everyday toolbar's
+Workspace folder-name label, relocates the fixed-footprint local save-status
+icon beside `Settings` with hover tooltips on visible states, removes the
+visible `People` pane heading in wide and compact modes, and removes the
+compact overlay's `Close People` button.*
+
+*December 7, 2026 amendment (approved design; implementation and hosted
+verification pending): places a second fixed-footprint, non-interactive
+Synchronization status icon immediately to the right of Local save (to the left
+of `Settings`) so waiting-to-publish, active syncing, and unconfigured
+local-only states remain visible before user actions or exit.*
 
 Keep the everyday toolbar focused on search and Settings. Omit the Workspace
 folder-name label from the everyday toolbar; full copyable path orientation
 (including `No Workspace open`) belongs in Settings. Search fills the remaining
 toolbar width (flush left in wide mode, immediately beside the `People` trigger
 in compact mode); Back/Forward Person navigation is deferred to a separate
-future feature. Immediately to the left of `Settings` sits a fixed-footprint,
-non-interactive local save-status icon that never shifts the toolbar or
-workspace layout and provides concise hover tooltips whenever an icon is visible
-(see the December 5, 2026 amendment in
+future feature. Immediately to the left of `Settings` sit two adjacent
+fixed-footprint, non-interactive status icons (**Local save** and
+**Synchronization**) that never shift the toolbar or workspace layout and
+provide concise hover tooltips whenever an icon is visible (see the December 7,
+2026 amendment in
 [visual-refresh-design.md](visual-refresh-design.md#everyday-toolbar)).
 
 Display the full copyable current folder path in Settings. One **Open Workspace...**
@@ -128,7 +134,8 @@ Maintain comfortable reading line lengths; purposeful breathing room is allowed.
 
 When the wide arrangement no longer fits, replace persistent People navigation
 with a clearly labelled People control opening a temporary panel. Keep search,
-the fixed-footprint save-status icon, and Settings directly accessible.
+the fixed-footprint Local save and Synchronization status icons, and Settings
+directly accessible.
 
 Omit the visible `People` pane heading in both wide and compact modes while
 retaining the accessible `"People"` landmark name for screen readers: browsing

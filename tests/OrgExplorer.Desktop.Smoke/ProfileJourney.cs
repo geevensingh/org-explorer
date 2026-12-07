@@ -204,6 +204,8 @@ internal static partial class Program
             AssertProfileFieldKeyboard(window, workspace);
             Set(window, "OfficeNumber", "Cancelled office");
             Await(() => Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Blank");
+            if (Find(window, "WorkspaceSyncStatus").Current.ItemStatus == "Blank")
+                throw new InvalidOperationException("Dirty Edit profile must blank only WorkspaceSaveStatus, not WorkspaceSyncStatus.");
             if (IsVisible(window, "OperationalNotice") || IsVisible(window, "RetryProfileSave") || IsVisible(window, "DiscardProfileDraft"))
                 throw new InvalidOperationException("Modifying fields in healthy Edit profile must not open OperationalNotice or profile Retry/Discard buttons.");
             AssertToolbarGeometryUnchanged(window, toolbarBeforeProfileEdit, "profile-edit-dirty");
@@ -265,6 +267,8 @@ internal static partial class Program
             AssertValue(entry, "PreferredName", "Avery Example");
             Set(entry, "PreferredName", "Unconfirmed name");
             Await(() => Find(window, "WorkspaceSaveStatus").Current.ItemStatus == "Blank");
+            if (Find(window, "WorkspaceSyncStatus").Current.ItemStatus == "Blank")
+                throw new InvalidOperationException("Dirty Preferred name must blank only WorkspaceSaveStatus, not WorkspaceSyncStatus.");
             if (IsVisible(window, "OperationalNotice"))
                 throw new InvalidOperationException("Typing an unsubmitted Preferred name must not open OperationalNotice.");
             Find(entry, "PreferredName").SetFocus();
@@ -1398,13 +1402,13 @@ internal static partial class Program
         }
     }
 
-    private readonly record struct ToolbarGeometry(Rect SearchQuery, Rect SaveStatus, Rect OpenSettings);
+    private readonly record struct ToolbarGeometry(Rect SearchQuery, Rect SaveStatus, Rect SyncStatus, Rect OpenSettings);
 
     private static ToolbarGeometry CaptureToolbarGeometry(AutomationElement window)
     {
-        var controls = ControlObservation.Capture(window, "SearchQuery", "WorkspaceSaveStatus", "OpenSettings");
+        var controls = ControlObservation.Capture(window, "SearchQuery", "WorkspaceSaveStatus", "WorkspaceSyncStatus", "OpenSettings");
         return new(controls.Bounds("SearchQuery"), controls.Bounds("WorkspaceSaveStatus"),
-            controls.Bounds("OpenSettings"));
+            controls.Bounds("WorkspaceSyncStatus"), controls.Bounds("OpenSettings"));
     }
 
     private static void AssertToolbarGeometryUnchanged(AutomationElement window, ToolbarGeometry before, string context)
@@ -1414,7 +1418,7 @@ internal static partial class Program
             Math.Abs(a.Left - b.Left) <= 1.5 && Math.Abs(a.Top - b.Top) <= 1.5 &&
             Math.Abs(a.Width - b.Width) <= 1.5 && Math.Abs(a.Height - b.Height) <= 1.5;
         if (!Same(before.SearchQuery, after.SearchQuery) || !Same(before.SaveStatus, after.SaveStatus) ||
-            !Same(before.OpenSettings, after.OpenSettings))
+            !Same(before.SyncStatus, after.SyncStatus) || !Same(before.OpenSettings, after.OpenSettings))
             throw new InvalidOperationException($"Toolbar layout shifted during {context}: before={before}, after={after}.");
     }
 
@@ -1424,22 +1428,28 @@ internal static partial class Program
         {
             var readiness = new CacheRequest { TreeScope = TreeScope.Element };
             readiness.Add(AutomationElement.ItemStatusProperty);
-            var ready = ControlObservation.Capture(window, readiness, "SearchQuery", "OpenSettings", "WorkspaceSaveStatus");
+            var ready = ControlObservation.Capture(window, readiness, "SearchQuery", "OpenSettings", "WorkspaceSaveStatus", "WorkspaceSyncStatus");
             return ready.IsVisible("SearchQuery") && ready.IsVisible("OpenSettings") &&
-                ready.IsVisible("WorkspaceSaveStatus") && ready["WorkspaceSaveStatus"].Cached.ItemStatus == "Saved";
+                ready.IsVisible("WorkspaceSaveStatus") && ready["WorkspaceSaveStatus"].Cached.ItemStatus == "Saved" &&
+                ready.IsVisible("WorkspaceSyncStatus") && !string.IsNullOrWhiteSpace(ready["WorkspaceSyncStatus"].Cached.ItemStatus);
         });
-        var toolbar = ControlObservation.Capture(window, "WorkspaceName", "SearchQuery", "WorkspaceSaveStatus", "OpenSettings",
+        var toolbar = ControlObservation.Capture(window, "WorkspaceName", "SearchQuery", "WorkspaceSaveStatus", "WorkspaceSyncStatus", "OpenSettings",
             "WorkspacePath", "OpenWorkspace", "ChooseWorkspace", "OpenImport");
         if (toolbar.Contains("WorkspaceName"))
             throw new InvalidOperationException("Everyday chrome must not display a Workspace folder-name label.");
-        var icon = toolbar["WorkspaceSaveStatus"].Cached;
+        var saveIcon = toolbar["WorkspaceSaveStatus"].Cached;
+        var syncIcon = toolbar["WorkspaceSyncStatus"].Cached;
         var scale = DpiScale(window);
-        if (icon.IsKeyboardFocusable || string.IsNullOrWhiteSpace(icon.Name) ||
-            icon.BoundingRectangle.IsEmpty || icon.BoundingRectangle.Width <= 0 ||
-            icon.BoundingRectangle.Left < toolbar.Bounds("SearchQuery").Right - scale ||
-            icon.BoundingRectangle.Right > toolbar.Bounds("OpenSettings").Left + scale)
-            throw new InvalidOperationException("WorkspaceSaveStatus must be a non-interactive, named fixed-footprint icon immediately to the left of Settings: " +
-                $"name='{icon.Name}', focusable={icon.IsKeyboardFocusable}, icon={icon.BoundingRectangle}, " +
+        if (saveIcon.IsKeyboardFocusable || string.IsNullOrWhiteSpace(saveIcon.Name) ||
+            saveIcon.BoundingRectangle.IsEmpty || saveIcon.BoundingRectangle.Width <= 0 ||
+            syncIcon.IsKeyboardFocusable || string.IsNullOrWhiteSpace(syncIcon.Name) ||
+            syncIcon.BoundingRectangle.IsEmpty || syncIcon.BoundingRectangle.Width <= 0 ||
+            saveIcon.BoundingRectangle.Left < toolbar.Bounds("SearchQuery").Right - scale ||
+            syncIcon.BoundingRectangle.Left < saveIcon.BoundingRectangle.Right - scale ||
+            syncIcon.BoundingRectangle.Right > toolbar.Bounds("OpenSettings").Left + scale)
+            throw new InvalidOperationException("WorkspaceSaveStatus and WorkspaceSyncStatus must be non-interactive, named fixed-footprint icons in order immediately to the left of Settings: " +
+                $"saveName='{saveIcon.Name}', saveFocusable={saveIcon.IsKeyboardFocusable}, save={saveIcon.BoundingRectangle}, " +
+                $"syncName='{syncIcon.Name}', syncFocusable={syncIcon.IsKeyboardFocusable}, sync={syncIcon.BoundingRectangle}, " +
                 $"search={toolbar.Bounds("SearchQuery")}, settings={toolbar.Bounds("OpenSettings")}.");
         foreach (var id in new[] { "WorkspacePath", "OpenWorkspace", "ChooseWorkspace", "OpenImport" })
             if (toolbar.IsVisible(id))
