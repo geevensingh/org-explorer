@@ -12,6 +12,45 @@ public sealed class WorkspaceStartupTests : IDisposable
     private string Preferences => Path.Combine(root, "app-settings", "workspace-settings.json");
 
     [Fact]
+    public void Archived_startup_recovery_precedes_history_browsing_that_designates_a_current_Person()
+    {
+        var workspace = Path.Combine(root, "workspace");
+        WorkspaceFixtures.CopyCurrent(workspace);
+        var settings = new WorkspaceSettings(Preferences);
+        using (var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), settings))
+        {
+            Assert.True(settings.OpenWorkspace(app, workspace), app.Status);
+            Assert.True(app.NavigatePerson("avery@example.com"));
+            Assert.True(app.EditPersonArchived("avery@example.com", true));
+            Assert.True(app.NavigatePerson("avery@example.com"));
+            Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
+            Assert.True(app.GetRelationships("avery@example.com")!.Person.Archived);
+            Assert.Equal("avery@example.com", settings.GetLastView(workspace)!.PersonEmail);
+        }
+        var writing = WorkspaceFixtures.Bytes(workspace);
+        var preferences = File.ReadAllBytes(Preferences);
+        using var reopened = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), new WorkspaceSettings(Preferences));
+        Assert.True(reopened.OpenWorkspace(workspace), reopened.Status);
+        Assert.Contains("unavailable or archived", reopened.ViewRecoveryFeedback);
+        Assert.Equal("casey@example.com", reopened.PeopleNavigation.SelectedEmail);
+        Assert.Equal("avery@example.com", new WorkspaceSettings(Preferences).GetLastView(workspace)!.PersonEmail);
+        Assert.Equal(preferences, File.ReadAllBytes(Preferences));
+        AssertWorkspaceBytes(workspace, writing);
+        Assert.False(reopened.CanNavigateBack);
+        Assert.False(reopened.CanNavigateForward);
+        Assert.True(reopened.NavigatePerson("avery@example.com"));
+        Assert.True(reopened.NavigatePerson("alex@example.com"));
+        Assert.True(reopened.NavigateBack());
+        Assert.Equal("avery@example.com", reopened.PeopleNavigation.SelectedEmail);
+        Assert.True(reopened.GetRelationships("avery@example.com")!.Person.Archived);
+        Assert.Equal("alex@example.com", new WorkspaceSettings(Preferences).GetLastView(workspace)!.PersonEmail);
+        Assert.True(reopened.OpenWorkspace(workspace));
+        Assert.Equal("alex@example.com", reopened.PeopleNavigation.SelectedEmail);
+        Assert.Null(reopened.ViewRecoveryFeedback);
+        AssertWorkspaceBytes(workspace, writing);
+    }
+
+    [Fact]
     public void Person_history_seeds_the_visible_restored_Person_and_never_survives_restart_or_Workspace_return()
     {
         var first = Path.Combine(root, "first");

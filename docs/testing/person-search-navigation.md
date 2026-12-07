@@ -269,6 +269,11 @@ independently literal; the full populations, actions and deadlines are unchanged
 
 Normal/responsive search journeys observe archived-target startup recovery,
 unchanged Workspace bytes and deliberate archived access with reopened ratios.
+Their archived-history arrow check runs after startup recovery: visiting a current
+Person deliberately replaces the saved startup destination, while Back to an
+archived Person does not restore the old designation. The real-file startup
+replay verifies recovery before that browsing sequence and ordinary current-Person
+restoration afterward; no startup policy or native assertion is weakened.
 No additional whole journeys, manifest changes or deadline increases are needed.
 Startup helpers require the exact Workspace, completed activity, current
 validated data, expected Person and absence of visible Workspace/view recovery

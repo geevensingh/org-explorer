@@ -220,8 +220,6 @@ internal static partial class Program
             AssertSearchReading(window, "New current Team writing", readingId: "InheritedTeamReading");
             RequestPersonArchival(window, archived: true);
             QueryAndSelect(window, "007b", "avery@example.com", "Archived person", "Profile:");
-            QueryAndSelect(window, "alex@example", "alex@example.com", "Current", "Profile:");
-            ClickPersonHistory(window, forward: false, "avery@example.com");
             if (!Find(window, "PersonArchivalStatus").Current.Name.StartsWith("Archived"))
                 throw new InvalidOperationException("Archived match opened a current profile.");
             if (responsive)
@@ -255,6 +253,11 @@ internal static partial class Program
                 Await(() => Math.Abs(RenderedPeoplePercent(window) - peopleBalance!.Value) < .5);
             if (!Find(window, "PersonArchivalStatus").Current.Name.StartsWith("Archived"))
                 throw new InvalidOperationException("Persisted favorite did not reopen the Archived profile.");
+            // A current-Person visit designates a new startup target, so exercise history after archived-startup recovery.
+            QueryAndSelect(window, "alex@example", "alex@example.com", "Current", "Profile:");
+            ClickPersonHistory(window, forward: false, "avery@example.com");
+            if (!Find(window, "PersonArchivalStatus").Current.Name.StartsWith("Archived"))
+                throw new InvalidOperationException("Person history did not reopen the Archived profile.");
             QueryAndSelect(window, "cedar", "avery@example.com", "Historical", "Frozen Team note");
             ExpandHistory(window);
             AssertSearchReading(window, "Former Team writing", readingId: "HistoricalTeamReading");
