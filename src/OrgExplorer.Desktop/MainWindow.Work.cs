@@ -7,6 +7,7 @@ public partial class MainWindow
     private bool workPending;
     private bool ordinaryLocalWorkPending;
     private bool localImportPending;
+    private bool importPreviewPending;
     private bool recoveryWorkPending;
     private bool validationWorkPending;
     private bool saveSpinnerWorkPending;
@@ -25,11 +26,13 @@ public partial class MainWindow
 
     private async Task<T> RunWorkflowCoreAsync<T>(Func<T> operation, string activity,
         bool isImport, bool ordinarySave, bool browseSafeRecovery,
-        bool showsSaveSpinner, bool validatingWorkspace, Action<T>? beforeCompletionRefresh = null)
+        bool showsSaveSpinner, bool validatingWorkspace, bool validatingImportPreview = false,
+        Action<T>? beforeCompletionRefresh = null)
     {
         ordinaryLocalWorkPending = ordinarySave && workflow.Compatibility.SupportsNonblockingNoteAutosave;
         workPending = true;
         localImportPending = isImport && RetainsPersonDrafts;
+        importPreviewPending = validatingImportPreview;
         recoveryWorkPending = browseSafeRecovery;
         validationWorkPending = validatingWorkspace;
         saveSpinnerWorkPending = showsSaveSpinner;
@@ -74,9 +77,11 @@ public partial class MainWindow
             workPending = false;
             ordinaryLocalWorkPending = false;
             localImportPending = false;
+            importPreviewPending = false;
             recoveryWorkPending = false;
             validationWorkPending = false;
             saveSpinnerWorkPending = false;
+            if (validatingImportPreview) ClearImportPreviewStatus();
             completion.TrySetResult();
             if (!openingViewPending) WorkflowActivity.Text = "Ready";
             UpdateWorkspaceSaveStatus();

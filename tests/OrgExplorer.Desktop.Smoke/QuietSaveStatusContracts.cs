@@ -851,9 +851,12 @@ internal static partial class Program
         }
 
         using var observer = new SaveStatusObserver();
+        var previewProxy = DispatchProxy.Create<IApplicationWorkflow, ImportPreviewSyncBoundary>();
+        var previewBoundary = (ImportPreviewSyncBoundary)(object)previewProxy;
+        previewBoundary.Inner = ApplicationWorkflow.CreateFileBacked(fileObserver: observer);
         var nextFolder = (string?)workspace;
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
-            [ApplicationWorkflow.CreateFileBacked(fileObserver: observer), (Func<Window, string?>)(_ => nextFolder),
+            [previewProxy, (Func<Window, string?>)(_ => nextFolder),
                 (Action<string>)(_ => { }), new SnapshotClock()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
             ?? throw new InvalidOperationException("Missing control: " + name);
@@ -870,13 +873,40 @@ internal static partial class Program
                 Control<Button>("DiscardProfileButton").Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException($"{stage}: RetryProfileButton and DiscardProfileButton must stay Collapsed during healthy editing.");
         }
-        void RequireSavingIcon(string stage, string expectedTooltip)
+        void RequireSavingIcon(string stage, string expectedTooltip, string? expectedAccessibleName = null)
         {
             var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+            var actualName = AutomationProperties.GetName(saveIcon);
             if (AutomationProperties.GetItemStatus(saveIcon) != "Saving" ||
-                !string.Equals(saveIcon.ToolTip as string, expectedTooltip, StringComparison.Ordinal))
+                !string.Equals(saveIcon.ToolTip as string, expectedTooltip, StringComparison.Ordinal) ||
+                (expectedAccessibleName is not null && !string.Equals(actualName, expectedAccessibleName, StringComparison.Ordinal)))
                 throw new InvalidOperationException(
-                    $"{stage}: expected Saving spinner with tooltip '{expectedTooltip}', got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}'.");
+                    $"{stage}: expected Saving spinner with tooltip '{expectedTooltip}' and name '{expectedAccessibleName ?? "(any)"}', got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}', name='{actualName}'.");
+        }
+        void RequireSavedIcon(string stage)
+        {
+            var saveIcon = Control<FrameworkElement>("WorkspaceSaveStatus");
+            if (AutomationProperties.GetItemStatus(saveIcon) != "Saved" ||
+                !string.Equals(saveIcon.ToolTip as string, "All local changes saved", StringComparison.Ordinal) ||
+                !string.Equals(AutomationProperties.GetName(saveIcon), "Workspace save status: All local changes saved", StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    $"{stage}: expected Saved icon, got state='{AutomationProperties.GetItemStatus(saveIcon)}', tooltip='{saveIcon.ToolTip}', name='{AutomationProperties.GetName(saveIcon)}'.");
+        }
+        void RequireInlineImportPreviewStatus(string stage, bool expectedVisible)
+        {
+            var status = Control<TextBlock>("ImportPreviewStatus");
+            if (expectedVisible)
+            {
+                if (status.Visibility != Visibility.Visible ||
+                    !string.Equals(status.Text, "Validating Import preview...", StringComparison.Ordinal))
+                    throw new InvalidOperationException(
+                        $"{stage}: expected visible ImportPreviewStatus 'Validating Import preview...', got visibility={status.Visibility}, text='{status.Text}'.");
+            }
+            else if (status.Visibility != Visibility.Collapsed || !string.IsNullOrEmpty(status.Text))
+            {
+                throw new InvalidOperationException(
+                    $"{stage}: expected collapsed empty ImportPreviewStatus, got visibility={status.Visibility}, text='{status.Text}'.");
+            }
         }
 
         try
@@ -969,23 +999,53 @@ internal static partial class Program
                 """);
             Control<TextBox>("ImportPath").Text = validImport;
             RequireNoticeCollapsed("import-path-changed");
-            Invoke("PreviewButton");
-            PumpUntil(() => Control<Button>("ApplyButton").IsEnabled);
+            RequireInlineImportPreviewStatus("import-path-changed", expectedVisible: false);
+            using (var previewEntered = new ManualResetEventSlim())
+            using (var previewRelease = new ManualResetEventSlim())
+            {
+                previewBoundary.BeforePreviewImportFile = () =>
+                {
+                    previewEntered.Set();
+                    if (!previewRelease.Wait(TimeSpan.FromSeconds(15)))
+                        throw new TimeoutException("Held valid Import preview gate was not released.");
+                };
+                try
+                {
+                    Invoke("PreviewButton");
+                    PumpUntil(() => previewEntered.IsSet);
+                    RequireNoticeCollapsed("import-preview-in-flight");
+                    RequireSavingIcon("import-preview-in-flight", "Validating Import preview...",
+                        "Workspace save status: Validating Import preview");
+                    RequireInlineImportPreviewStatus("import-preview-in-flight", expectedVisible: true);
+                }
+                finally
+                {
+                    previewBoundary.BeforePreviewImportFile = null;
+                    previewRelease.Set();
+                }
+            }
+            PumpUntil(() => Control<Button>("ApplyButton").IsEnabled &&
+                Control<TextBlock>("WorkflowActivity").Text == "Ready");
             RequireNoticeCollapsed("import-previewed");
+            RequireSavedIcon("import-previewed");
+            RequireInlineImportPreviewStatus("import-previewed", expectedVisible: false);
             observer.Hold("local-sqlite-commit");
             try
             {
                 Invoke("ApplyButton");
                 PumpUntil(() => observer.Entered.IsSet);
                 RequireNoticeCollapsed("import-apply-in-flight");
-                RequireSavingIcon("import-apply-in-flight", "Applying reviewed Import...");
+                RequireSavingIcon("import-apply-in-flight", "Applying reviewed Import...",
+                    "Workspace save status: Applying reviewed Import");
+                RequireInlineImportPreviewStatus("import-apply-in-flight", expectedVisible: false);
             }
             finally { observer.ClearHold(); }
             PumpUntil(() => Control<TextBlock>("WorkflowActivity").Text == "Ready" &&
                 model.GetRelationships("avery@example.com")!.Person.OfficeBuilding == "Oak");
             RequireNoticeCollapsed("import-applied");
+            RequireSavedIcon("import-applied");
 
-            // Unreadable Import file -> inline ImportDiagnostics Visible & accessible, OperationalNotice NEVER flashes Visible across preview, path edit, or return to People!
+            // Unreadable Import file -> held spinner + inline validating status, then inline ImportDiagnostics Visible & accessible, OperationalNotice NEVER flashes Visible across preview, path edit, or return to People!
             var noticeControl = Control<FrameworkElement>("OperationalNotice");
             var visibilityDescriptor = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
                 UIElement.VisibilityProperty, typeof(UIElement));
@@ -1004,9 +1064,34 @@ internal static partial class Program
             {
                 Control<TextBox>("ImportPath").Text = Path.Combine(root, "does-not-exist-import.json");
                 RequireNoticeCollapsed("import-missing-path-changed");
-                Invoke("PreviewButton");
+                using (var previewEntered = new ManualResetEventSlim())
+                using (var previewRelease = new ManualResetEventSlim())
+                {
+                    previewBoundary.BeforePreviewImportFile = () =>
+                    {
+                        previewEntered.Set();
+                        if (!previewRelease.Wait(TimeSpan.FromSeconds(15)))
+                            throw new TimeoutException("Held unreadable Import preview gate was not released.");
+                    };
+                    try
+                    {
+                        Invoke("PreviewButton");
+                        PumpUntil(() => previewEntered.IsSet);
+                        RequireNoticeCollapsed("import-unreadable-preview-in-flight");
+                        RequireSavingIcon("import-unreadable-preview-in-flight", "Validating Import preview...",
+                            "Workspace save status: Validating Import preview");
+                        RequireInlineImportPreviewStatus("import-unreadable-preview-in-flight", expectedVisible: true);
+                    }
+                    finally
+                    {
+                        previewBoundary.BeforePreviewImportFile = null;
+                        previewRelease.Set();
+                    }
+                }
                 PumpUntil(() => Control<TextBox>("ImportDiagnostics").Visibility == Visibility.Visible &&
                     Control<TextBlock>("WorkflowActivity").Text == "Ready");
+                RequireSavedIcon("import-unreadable-file");
+                RequireInlineImportPreviewStatus("import-unreadable-file", expectedVisible: false);
                 var importDiagnostics = Control<TextBox>("ImportDiagnostics");
                 if (!importDiagnostics.Text.Contains("Import file could not be read", StringComparison.Ordinal) ||
                     !AutomationProperties.GetName(importDiagnostics).Contains("Import file could not be read", StringComparison.Ordinal) ||
@@ -1100,6 +1185,8 @@ internal static partial class Program
         }
         finally
         {
+            previewBoundary.BeforePreviewImportFile = null;
+            previewBoundary.AfterPreviewImportFile = null;
             observer.ClearHold();
             ClosePublishedCompiledWindow(window);
         }
