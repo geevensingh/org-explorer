@@ -19,6 +19,11 @@ preview and enabled Apply control before, during and after `PreviewImport`,
 while genuine changed-revision refreshes and preserved divergence invalidate the
 preview and replace stale rendered review controls with explicit guidance to
 preview again (`--verify-import-preview-sync`, also in `--verify-profile-refresh`).
+The same held `PreviewImport` contract (and `--verify-quiet-save-status`) also
+verifies that preview validation shows both the Local save toolbar activity
+spinner (`"Validating Import preview..."`) and the inline Import view status
+without opening the top operational infobar, clearing both cleanly on preview
+completion, stale invalidation, invalid JSON, and unreadable-file read errors.
 For local membership/order and exact saved state, read [Favorites storage](workspace-storage-recovery.md#favorites-ordering-and-initialization).
 For complete-snapshot transport, read [Favorites snapshots](workspace-synchronization.md#favorites-ordering-in-complete-snapshots).
 

@@ -654,6 +654,10 @@
                 IsEnabled="False" Click="ApplyImport" HorizontalAlignment="Right" Margin="0,8,0,0"/>
         <TextBlock DockPanel.Dock="Top" Text="Reviewed changes — no data changes until Apply." Margin="0,0,0,4"/>
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+          <TextBlock x:Name="ImportPreviewStatus" Visibility="Collapsed"
+                     Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,4"
+                     AutomationProperties.AutomationId="ImportPreviewStatus"
+                     AutomationProperties.LiveSetting="Polite"/>
           <TextBox x:Name="ImportDiagnostics" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,4"
                      IsReadOnly="True" IsReadOnlyCaretVisible="True" MaxHeight="56" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                      BorderThickness="0" Background="Transparent" Padding="0"

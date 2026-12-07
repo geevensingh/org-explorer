@@ -66,9 +66,11 @@ public partial class MainWindow
                 ? "Reconciling local saves"
                 : validationWorkPending
                     ? "Validating local Workspace"
-                    : localImportPending
-                        ? "Applying reviewed Import"
-                        : "Saving locally";
+                    : importPreviewPending
+                        ? "Validating Import preview"
+                        : localImportPending
+                            ? "Applying reviewed Import"
+                            : "Saving locally";
             WorkspaceSaveStatus.Show(WorkspaceSaveStatusState.Saving,
                 $"Workspace save status: {activity}", $"{activity}...");
             return;

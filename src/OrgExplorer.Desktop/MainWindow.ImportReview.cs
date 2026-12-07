@@ -70,6 +70,7 @@ public partial class MainWindow
 {
     private void ShowImportReview(ImportPreview result)
     {
+        ClearImportPreviewStatus();
         var diagnostics = result.Errors.Concat(result.Warnings).Concat(result.Messages).ToArray();
         ImportDiagnostics.Text = string.Join("\n", diagnostics);
         ImportDiagnostics.Visibility = diagnostics.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
