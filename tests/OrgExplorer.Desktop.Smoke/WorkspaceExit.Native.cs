@@ -179,10 +179,12 @@ internal static partial class Program
             EnsurePeopleBrowsing(window);
             Await(() => Find(window, "WorkspaceSyncStatus").Current.ItemStatus == "NotConfigured");
             var syncIndicator = Find(window, "WorkspaceSyncStatus").Current;
-            if (!syncIndicator.Name.Contains("No synchronization folder configured — changes stay on this computer only",
+            var syncToolbarStatus = syncIndicator.ItemStatus;
+            var syncToolbarName = syncIndicator.Name;
+            if (!syncToolbarName.Contains("No synchronization folder configured — changes stay on this computer only",
                     StringComparison.Ordinal))
                 throw new InvalidOperationException("Native unconfigured Workspace did not show NotConfigured accessible name: " +
-                    syncIndicator.Name);
+                    syncToolbarName);
             SetSettingsVisible(window, true);
             Await(() => Find(window, "SynchronizationStatus").Current.Name ==
                 "No synchronization folder configured. Changes stay on this computer only.");
@@ -204,7 +206,7 @@ internal static partial class Program
             {
                 mode = "unconfigured", processId = process.Id, hostExecutable = host,
                 hostSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(host))),
-                syncToolbarStatus = syncIndicator.ItemStatus,
+                syncToolbarStatus,
                 normalCloseWithoutExitDecision = true,
                 requested, exited, frequency = Stopwatch.Frequency,
                 actualProcessExited = process.HasExited, process.ExitCode,

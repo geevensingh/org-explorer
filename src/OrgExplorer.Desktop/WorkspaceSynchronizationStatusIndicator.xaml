@@ -37,7 +37,7 @@
             Stroke="#0969DA" StrokeThickness="1.4"
             StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
     </Canvas>
-    <Canvas x:Name="NotConfiguredIcon" Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" Opacity="0.72">
+    <Canvas x:Name="NotConfiguredIcon" Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
       <Path Data="M 1.2,3.4 C 1.2,2.7 1.7,2.2 2.4,2.2 L 5.2,2.2 L 6.4,3.5 L 11.6,3.5 C 12.3,3.5 12.8,4.0 12.8,4.7 L 12.8,10.8 C 12.8,11.5 12.3,12.0 11.6,12.0 L 2.4,12.0 C 1.7,12.0 1.2,11.5 1.2,10.8 Z"
             Stroke="#7A8A9A" StrokeThickness="1.25" StrokeLineJoin="Round"/>
       <Path Data="M 2.0,12.4 L 12.2,2.2"

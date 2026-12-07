@@ -590,17 +590,24 @@ internal static partial class Program
                     flashedSyncing = true;
             };
             itemStatusDescriptor.AddValueChanged(syncControl, watchSyncFlash);
+            observer.Hold("snapshot.local-read");
             try
             {
                 clock.Advance(TimeSpan.FromSeconds(60));
-                PumpUntil(() => model.IsSynchronizing);
+                PumpUntil(() => observer.Entered.IsSet && model.IsSynchronizing &&
+                    model.Synchronization.Phase == WorkspaceSynchronizationPhase.Checking);
+                observer.ClearHold();
                 PumpUntil(() => !model.IsSynchronizing);
                 // Settle dispatcher callbacks.
                 var settled = false;
                 _ = window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.ContextIdle);
                 PumpUntil(() => settled);
             }
-            finally { itemStatusDescriptor.RemoveValueChanged(syncControl, watchSyncFlash); }
+            finally
+            {
+                observer.ClearHold();
+                itemStatusDescriptor.RemoveValueChanged(syncControl, watchSyncFlash);
+            }
             if (flashedSyncing)
                 throw new InvalidOperationException("Fast automatic idle Checking (< 1s) must not flash Syncing.");
             AssertSync("Published",
