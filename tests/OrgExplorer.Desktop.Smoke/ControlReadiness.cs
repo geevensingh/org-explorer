@@ -164,6 +164,17 @@ internal static class ControlReadiness
             ? observePerson().Email == email && readQuery() == ""
             : excludedSurfaceVisible());
 
+    internal static void AssertExcludedMousePersonHistory(Action<bool> inputOnExcludedSurface,
+        Action returnToPeople, Action assertRetainedHistory)
+    {
+        foreach (var forward in new[] { false, true })
+        {
+            inputOnExcludedSurface(forward);
+            returnToPeople();
+            assertRetainedHistory();
+        }
+    }
+
     internal static TPattern AwaitExpandedPattern<TPattern>(Action expand, Func<TPattern> find,
         Action<Func<bool>> awaitState) where TPattern : class
     {

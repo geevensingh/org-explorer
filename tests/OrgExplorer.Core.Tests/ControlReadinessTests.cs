@@ -5,6 +5,48 @@ namespace OrgExplorer.Core.Tests;
 
 public sealed class ControlReadinessTests
 {
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("Person")]
+    [InlineData("history")]
+    public void Excluded_mouse_history_detects_hidden_navigation_before_the_opposite_input_can_conceal_it(string changed)
+    {
+        var email = "alex@example.com";
+        var back = true;
+        var forward = false;
+        var peopleVisible = false;
+        var inputs = new List<bool>();
+
+        Assert.Throws<TimeoutException>(() => ControlReadiness.AssertExcludedMousePersonHistory(
+            direction =>
+            {
+                peopleVisible = false;
+                inputs.Add(direction);
+                if (changed == "Person") email = direction ? "alex@example.com" : "avery@example.com";
+                else (back, forward) = direction ? (true, false) : (false, true);
+            },
+            () => peopleVisible = true,
+            () =>
+            {
+                Assert.True(peopleVisible);
+                AwaitReady(() => email == "alex@example.com" && back && !forward);
+            }));
+        Assert.Equal(new[] { false }, inputs);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Excluded_mouse_history_observes_retained_Person_and_history_between_each_separate_input()
+    {
+        var actions = new List<string>();
+        ControlReadiness.AssertExcludedMousePersonHistory(
+            direction => actions.Add(direction ? "Forward" : "Back"),
+            () => actions.Add("People"),
+            () => actions.Add("Observe Person and history"));
+        Assert.Equal(new[] { "Back", "People", "Observe Person and history",
+            "Forward", "People", "Observe Person and history" }, actions);
+    }
+
     [Fact]
     [Trait("Category", "Runner")]
     public void Mouse_history_exclusion_observes_the_active_surface_without_waiting_for_hidden_Person_controls()

@@ -52,6 +52,19 @@ internal static partial class Program
         if (browsing) AssertSelectionMatchesProfile(window);
     }
 
+    private static void AssertRetainedPersonHistory(AutomationElement window, string email)
+    {
+        Await(() =>
+        {
+            var controls = ControlObservation.Capture(window, "Email", "PersonBack", "PersonForward");
+            return controls.Contains("Email") && controls.Contains("PersonBack") && controls.Contains("PersonForward") &&
+                controls["Email"].Cached.Name == email &&
+                controls["PersonBack"].Cached.IsEnabled && !controls["PersonForward"].Cached.IsEnabled &&
+                Value(window, "SearchQuery") == "";
+        });
+        AssertSelectionMatchesProfile(window);
+    }
+
     private static void AssertPersonHistoryArrows(AutomationElement window)
     {
         AssertPersonHistoryChrome(window);
@@ -79,36 +92,46 @@ internal static partial class Program
         SelectTreePerson(window, "alex@example.com");
         if (Find(window, "PersonForward").Current.IsEnabled)
             throw new InvalidOperationException("Opening a new Person after Back retained the obsolete Forward branch.");
-        SetSettingsVisible(window, true);
-        if (Find(window, "PersonBack").Current.IsEnabled || Find(window, "PersonForward").Current.IsEnabled)
-            throw new InvalidOperationException("Settings did not suspend Person history.");
-        MousePersonHistory(window, () => Find(window, "WorkspacePath"), forward: false, "alex@example.com", browsing: false);
-        MousePersonHistory(window, () => Find(window, "WorkspacePath"), forward: true, "alex@example.com", browsing: false);
-        SetSettingsVisible(window, false);
-        Await(() => CurrentPersonEmail(window) == "alex@example.com");
-        if (!Find(window, "PersonBack").Current.IsEnabled)
-            throw new InvalidOperationException("Returning from Settings discarded Person history.");
-        OpenImportView(window);
-        MousePersonHistory(window, () => Find(window, "ImportPath"), forward: false, "alex@example.com", browsing: false);
-        MousePersonHistory(window, () => Find(window, "ImportPath"), forward: true, "alex@example.com", browsing: false);
-        ReturnToPeople(window);
-        Await(() => CurrentPersonEmail(window) == "alex@example.com");
+        ControlReadiness.AssertExcludedMousePersonHistory(
+            forward =>
+            {
+                SetSettingsVisible(window, true);
+                if (Find(window, "PersonBack").Current.IsEnabled || Find(window, "PersonForward").Current.IsEnabled)
+                    throw new InvalidOperationException("Settings did not suspend Person history.");
+                MousePersonHistory(window, () => Find(window, "WorkspacePath"), forward, "alex@example.com", browsing: false);
+            },
+            () => SetSettingsVisible(window, false),
+            () => AssertRetainedPersonHistory(window, "alex@example.com"));
+        ControlReadiness.AssertExcludedMousePersonHistory(
+            forward =>
+            {
+                OpenImportView(window);
+                MousePersonHistory(window, () => Find(window, "ImportPath"), forward, "alex@example.com", browsing: false);
+            },
+            () => ReturnToPeople(window),
+            () => AssertRetainedPersonHistory(window, "alex@example.com"));
         BeginProfileEditing(window);
         Set(window, "OfficeNumber", "Mouse-retained profile writing");
         Find(window, "OfficeNumber").SetFocus();
         MousePersonHistory(window, () => Find(window, "OfficeNumber"), forward: false, "avery@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "alex@example.com");
         AssertValue(window, "OfficeNumber", "Mouse-retained profile writing");
-        SetSettingsVisible(window, true);
-        Click(window, "OpenImport");
-        var dialog = ProfileLeaveWindow(window);
-        MousePersonHistory(window, () => Find(dialog, "StayOnProfile"), forward: false, "alex@example.com", browsing: false);
-        MousePersonHistory(window, () => Find(dialog, "StayOnProfile"), forward: true, "alex@example.com", browsing: false);
-        Click(dialog, "StayOnProfile");
-        Await(() => Status(window).StartsWith("Navigation blocked:"));
-        AssertImportHidden(window);
-        Await(() => CurrentPersonEmail(window) == "alex@example.com");
-        AssertValue(window, "OfficeNumber", "Mouse-retained profile writing");
+        ControlReadiness.AssertExcludedMousePersonHistory(
+            forward =>
+            {
+                SetSettingsVisible(window, true);
+                Click(window, "OpenImport");
+                var dialog = ProfileLeaveWindow(window);
+                MousePersonHistory(window, () => Find(dialog, "StayOnProfile"), forward, "alex@example.com", browsing: false);
+            },
+            () => Click(ProfileLeaveWindow(window), "StayOnProfile"),
+            () =>
+            {
+                Await(() => Status(window).StartsWith("Navigation blocked:"));
+                AssertImportHidden(window);
+                AssertRetainedPersonHistory(window, "alex@example.com");
+                AssertValue(window, "OfficeNumber", "Mouse-retained profile writing");
+            });
         Find(window, "OfficeNumber").SetFocus();
         MousePersonHistory(window, () => Find(window, "OfficeNumber"), forward: false, "avery@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "alex@example.com");
@@ -242,14 +265,23 @@ internal static partial class Program
                 if (Find(window, "FavoriteStatus").Current.Name.StartsWith("Marked"))
                     throw new InvalidOperationException("Browsing fabricated a committed favorite action.");
                 CaptureVisualEvidence(window, "search-rejected-favorite-writing-retained");
-                process.CloseMainWindow();
-                Await(() => ExitDecisionVisible(window) && Find(window, "ExitRisk").Current.Name.Contains("may be lost"));
-                MousePersonHistory(window, () => Find(window, "CancelExit"), forward: false, "avery@example.com", browsing: false);
-                MousePersonHistory(window, () => Find(window, "CancelExit"), forward: true, "avery@example.com", browsing: false);
-                if (!ExitDecisionVisible(window) || Find(window, "FavoriteStatus").Current.Name.StartsWith("Marked"))
-                    throw new InvalidOperationException("Mouse history bypassed the exit decision or submitted failed Favorite writing.");
-                Click(window, "CancelExit");
-                Await(() => !ExitDecisionVisible(window) && CurrentPersonEmail(window) == "avery@example.com");
+                ControlReadiness.AssertExcludedMousePersonHistory(
+                    forward =>
+                    {
+                        process.CloseMainWindow();
+                        Await(() => ExitDecisionVisible(window) && Find(window, "ExitRisk").Current.Name.Contains("may be lost"));
+                        MousePersonHistory(window, () => Find(window, "CancelExit"), forward, "avery@example.com", browsing: false);
+                        if (!ExitDecisionVisible(window) || Find(window, "FavoriteStatus").Current.Name.StartsWith("Marked"))
+                            throw new InvalidOperationException("Mouse history bypassed the exit decision or submitted failed Favorite writing.");
+                    },
+                    () => Click(window, "CancelExit"),
+                    () =>
+                    {
+                        Await(() => !ExitDecisionVisible(window));
+                        AssertRetainedPersonHistory(window, "avery@example.com");
+                        if (Find(window, "FavoriteStatus").Current.Name.StartsWith("Marked"))
+                            throw new InvalidOperationException("Excluded mouse history submitted failed Favorite writing.");
+                    });
             }
             ReconcileSmokeLocalSaves(window);
             Click(window, "RetryProfileSave");

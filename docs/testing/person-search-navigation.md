@@ -59,11 +59,16 @@ physical mouse inputs over both editors and other children, endpoint and bidirec
 equivalence, retained profile writing, canceled dialog and Settings/Import/exit
 exclusion, and archived access after startup recovery. The responsive failed-writing
 journey additionally returns to its exact owner/editor through mouse history.
-Excluded mouse checks observe the still-visible Settings/Import/dialog/exit target,
-then verify the exact retained Person when People becomes visible again; hidden
-Person providers are not a readiness prerequisite on another screen. The shared
-runner readiness cases and actual compiled Settings/Import replay reject this
-observation error without replaying input or nesting another readiness deadline.
+Each excluded mouse input observes the still-visible Settings/Import/dialog/exit
+target, returns to People, then verifies the exact retained Person and both
+history-arrow availability states before opening that surface for the opposite
+input. Dialog cancellation also retains exact profile writing; canceled exit
+retains failed Favorite writing. Hidden Person providers are not a readiness
+prerequisite on another screen. The shared runner regression detects simulated
+hidden Person/history changes before an opposite input can conceal a round trip;
+actual compiled Settings/Import/modal replay checks each input independently.
+No input is repeated to repair routing or observation, and existing readiness
+deadlines remain unchanged.
 These authored extensions need exact-candidate hosted execution; compiled delivery
 does not prove physical mouse routing or focus. No new scenario, scale suite,
 deadline, lane selection or shared-desktop permission is implied.
