@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "recordType": "ci-worker-reference",
+  "contractVersion": "ci-two-tier-v2",
+  "repository": "geevensingh/org-explorer",
+  "worker": "desktop-people",
+  "revision": "b5bd04d18657ad93cedf89d2718ebf2d015716f4",
+  "runId": "47922092794",
+  "runAttempt": "3",
+  "controllerRevision": "b5bd04d18657ad93cedf89d2718ebf2d015716f4",
+  "writerRevision": "b5bd04d18657ad93cedf89d2718ebf2d015716f4",
+  "producerAttempt": "1",
+  "workflowPath": ".github/workflows/ci.yml",
+  "sourceEvent": "push",
+  "sourceBranch": "main",
+  "sourceRepository": "geevensingh/org-explorer",
+  "authority": "trusted-main-push",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "measurements": null,
+  "observedAt": "2026-12-07T22:31:10.9362126+00:00",
+  "effectiveJobId": 147026747127,
+  "jobOutcome": "success",
+  "selectionArtifactId": "16110592268",
+  "originalObservation": {
+    "measuredAt": "2026-12-07T21:29:39.1484552+00:00",
+    "artifactName": "desktop-people-attempt-1",
+    "executionSeconds": 439.7378895,
+    "runAttempt": "1",
+    "runId": "47922092794",
+    "jobId": 146987553292,
+    "state": "retained",
+    "hosted": {
+      "steps": [
+        {
+          "seconds": 1.0,
+          "name": "Set up job",
+          "finishedAt": "2026-12-07T21:22:18Z",
+          "startedAt": "2026-12-07T21:22:17Z",
+          "outcome": "success",
+          "clockValid": true
+        },
+        {
+          "seconds": 1.0,
+          "name": "Start execution budget before setup",
+          "finishedAt": "2026-12-07T21:22:19Z",
+          "startedAt": "2026-12-07T21:22:18Z",
+          "outcome": "success",
+          "clockValid": true
+        },
+        {
+          "seconds": 6.0,
+          "name": "Run actions/checkout@v4",
+          "finishedAt": "2026-12-07T21:22:25Z",
+          "startedAt": "2026-12-07T21:22:19Z",
+          "outcome": "success",
+          "clockValid": true
+        },
+        {
+          "seconds": 8.0,
+          "name": "Run actions/setup-dotnet@v4",
+          "finishedAt": "2026-12-07T21:22:33Z",
+          "startedAt": "2026-12-07T21:22:25Z",
+          "outcome": "success",
+          "clockValid": true
+        },
+        {
+          "seconds": 426.0,
+          "name": "Run .\\eng\\Run-CiLane.ps1 desktop -DesktopPartition people",
+          "finishedAt": "2026-12-07T21:29:39Z",
+          "startedAt": "2026-12-07T21:22:33Z",
+          "outcome": "success",
+          "clockValid": true
+        },
+        {
+          "seconds": 2.0,
+          "name": "Run actions/upload-artifact@v4",
+          "finishedAt": "2026-12-07T21:29:41Z",
+          "startedAt": "2026-12-07T21:29:39Z",
+          "outcome": "success",
+          "clockValid": true
+        },
+        {
+          "seconds": 0.0,
+          "name": "Publish successful execution receipt",
+          "finishedAt": "2026-12-07T21:29:41Z",
+          "startedAt": "2026-12-07T21:29:41Z",
+          "outcome": "success",
+          "clockValid": true
+        },
+        {
+          "seconds": 1.0,
+          "name": "Post Run actions/setup-dotnet@v4",
+          "finishedAt": "2026-12-07T21:29:42Z",
+          "startedAt": "2026-12-07T21:29:41Z",
+          "outcome": "success",
+          "clockValid": true
+        },
+        {
+          "seconds": 1.0,
+          "name": "Post Run actions/checkout@v4",
+          "finishedAt": "2026-12-07T21:29:43Z",
+          "startedAt": "2026-12-07T21:29:42Z",
+          "outcome": "success",
+          "clockValid": true
+        },
+        {
+          "seconds": 0.0,
+          "name": "Complete job",
+          "finishedAt": "2026-12-07T21:29:43Z",
+          "startedAt": "2026-12-07T21:29:43Z",
+          "outcome": "success",
+          "clockValid": true
+        }
+      ],
+      "finishedAt": "2026-12-07T21:29:45Z",
+      "startedAt": "2026-12-07T21:22:16Z",
+      "scope": "API job wall time including setup and post/upload, not product latency",
+      "seconds": 449.0,
+      "clockValid": true
+    },
+    "validation": "success",
+    "revision": "b5bd04d18657ad93cedf89d2718ebf2d015716f4",
+    "artifactId": "16106875836",
+    "path": "lanes/47922092794/1/desktop-people.json"
+  },
+  "diagnostics": [
+    "Reused execution: not a new timing sample or a fresh complete same-attempt cohort."
+  ],
+  "tier": "lower-tier-ci",
+  "selection": "desktop-people"
+}
