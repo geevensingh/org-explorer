@@ -15,8 +15,37 @@ foreach ($_dep in @('TimingPolicy.ps1', 'ScaleCleanupPolicy.ps1')) {
 
 function Test-UiScaleProperty($Object, [string]$Name) {
     if ($null -eq $Object) { return $false }
-    if ($Object -is [Collections.IDictionary]) { return $Object.Contains($Name) }
+    if ($Object -is [Collections.IDictionary]) {
+        if ($Object.Contains($Name)) { return $true }
+        foreach ($key in $Object.Keys) {
+            if ([string]::Equals([string]$key, $Name, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+        return $false
+    }
     return [bool]$Object.PSObject.Properties[$Name]
+}
+
+function ConvertTo-UiScaleLookup($Value) {
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [Collections.IDictionary]) {
+        $result = [Collections.Hashtable]::new($Value.Count, [StringComparer]::OrdinalIgnoreCase)
+        foreach ($entry in $Value.GetEnumerator()) {
+            $key = [string]$entry.Key
+            if ($result.ContainsKey($key)) {
+                throw "Duplicate case-insensitive UI-scale property: $key"
+            }
+            $result[$key] = ConvertTo-UiScaleLookup $entry.Value
+        }
+        return $result
+    }
+    if ($Value -is [Collections.IList]) {
+        $items = [object[]]::new($Value.Count)
+        for ($i = 0; $i -lt $Value.Count; $i++) {
+            $items[$i] = ConvertTo-UiScaleLookup $Value[$i]
+        }
+        return ,$items
+    }
+    return $Value
 }
 
 function Get-UiScalePlan {
@@ -80,6 +109,7 @@ function Assert-UiScalePhases([string] $Log, [string[]] $Expected) {
 function Assert-UiScaleWorkerReport($Report, [string] $Worker, [string] $Revision,
     [string] $RunId, [string] $RunAttempt, [string] $CohortId, [int] $Sample,
     [string] $ExpectedPolicyVersion = 'rich-scale-original-v1') {
+    $Report = ConvertTo-UiScaleLookup $Report
     if ($Revision -cnotmatch '^[0-9a-f]{40}$' -or !$RunId -or !$RunAttempt) {
         throw 'UI-scale collection requires exact candidate, run and attempt.'
     }
@@ -156,6 +186,8 @@ function Read-UiScaleEvidence([string]$Run, [string]$Name, [string]$Revision,
 }
 
 function Assert-UiScaleEvidenceIdentity($Data, [string]$Revision, [string]$RunId, [string]$RunAttempt, $Binding) {
+    $Data = ConvertTo-UiScaleLookup $Data
+    if ($null -ne $Binding) { $Binding = ConvertTo-UiScaleLookup $Binding }
     if ($Data.revision -cne $Revision -or $Data.runId -cne $RunId -or $Data.runAttempt -cne $RunAttempt -or
         $Data.productExeSha256 -cnotmatch '^[0-9A-F]{64}$' -or $Data.productAssemblySha256 -cnotmatch '^[0-9A-F]{64}$' -or
         ($null -ne $Binding -and ($Data.productExeSha256 -cne $Binding.productFiles.'OrgExplorer.Desktop.exe' -or
@@ -235,6 +267,8 @@ function Assert-UiScaleRichEvidence($Evidence, $Handoff, [string] $Revision, [st
     [ValidateSet('complete', 'prefix', 'tail')][string]$Worker = 'complete',
     [ValidateSet('rich-note-original-v1', 'rich-note-continuous-v2')]
     [string] $ExpectedTypingVersion = 'rich-note-original-v1') {
+    $Evidence = ConvertTo-UiScaleLookup $Evidence
+    $Handoff = ConvertTo-UiScaleLookup $Handoff
     $policy = Get-ApprovedTimingPolicy $ExpectedPolicyVersion
     $typingEdits = if ($ExpectedTypingVersion -ceq 'rich-note-continuous-v2') { 12 } else { 6 }
     function Read-Evidence([string] $Name) {
