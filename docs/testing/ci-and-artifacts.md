@@ -279,6 +279,18 @@ dotnet run --project tests\OrgExplorer.Desktop.Smoke -c Release --no-build -- `
   src\OrgExplorer.Desktop\bin\Release\net10.0-windows\OrgExplorer.Desktop.exe --verify-xaml
 ```
 
+The core queue divides the resolved processor budget across its admitted
+companion processes using `DOTNET_PROCESSOR_COUNT`; four companions on a
+four-CPU runner each receive one runtime CPU, not four copies of the whole
+runner budget. Independent fixture pools honor that share, including one-CPU
+execution. Controlled runner cases still explicitly exercise their original
+one-, three- and four-CPU configurations. `CoreContracts.Tests.ps1` checks the
+actual runtime CPU count in every fresh companion while preserving complete
+ordered receipts, overlap, isolation, failure and owned-descendant controls.
+The allocation is recorded as `configuration.coreContracts.runtimeProcessors`;
+it changes comparison identity, not earlier receipts or source timing policy.
+The 22 required companions and 420-second including-setup ceiling are unchanged.
+
 `CiGate.Tests.ps1` includes `CiAcceptance.Tests.ps1`, crossing the actual final
 gate with real native validators and isolated source Git history. Only GitHub
 metadata/download effects are controlled. Each isolated acceptance worker uses

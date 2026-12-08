@@ -308,7 +308,7 @@ return @($results.ToArray())
 
     # Order batches longest-first so bounded workers finish evenly without a tail straggler.
     $orderedBodies = @($taskBodies[4], $taskBodies[5], $taskBodies[2], $taskBodies[6], $taskBodies[0], $taskBodies[3], $taskBodies[1])
-    $maxWorkers = [Math]::Min(3, [Math]::Max(2, [Environment]::ProcessorCount))
+    $maxWorkers = [Math]::Min(3, [Math]::Max(1, [Environment]::ProcessorCount))
     $pool = [RunspaceFactory]::CreateRunspacePool(1, $maxWorkers)
     $pool.Open()
     $jobs = [Collections.Generic.List[object]]::new()

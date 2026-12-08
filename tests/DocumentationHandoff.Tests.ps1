@@ -294,7 +294,7 @@ return $checks
 '@
     )
 
-    $maxWorkers = [Math]::Min(4, [Math]::Max(2, [Environment]::ProcessorCount))
+    $maxWorkers = [Math]::Min(4, [Math]::Max(1, [Environment]::ProcessorCount))
     $pool = [RunspaceFactory]::CreateRunspacePool(1, $maxWorkers)
     $pool.Open()
     $jobs = [Collections.Generic.List[object]]::new()
