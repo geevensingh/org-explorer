@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "recordType": "main-validation-queue-enqueue",
+  "queueVersion": "main-validation-queue-v1",
+  "repository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "entryKind": "diagnostic-nightly",
+  "entryId": "b5bd04d18657ad93cedf89d2718ebf2d015716f4-48171095561-1",
+  "revision": "b5bd04d18657ad93cedf89d2718ebf2d015716f4",
+  "sourceBranch": "main",
+  "triggerEvent": "schedule",
+  "triggerRunId": "48171095561",
+  "triggerRunAttempt": "1",
+  "ciRunId": null,
+  "ciRunAttempt": null,
+  "controllerRevision": "b5bd04d18657ad93cedf89d2718ebf2d015716f4",
+  "mainRevision": "b5bd04d18657ad93cedf89d2718ebf2d015716f4",
+  "enqueuedAt": "2026-12-08T21:58:21.2101540+00:00",
+  "capacityLimit": 8,
+  "backlogDepthAtEnqueue": 1
+}
