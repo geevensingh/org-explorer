@@ -88,10 +88,16 @@ The comparison is the exact source SHA in the **last successfully published**
 app release's `release-provenance.json`, validated against its immutable
 lightweight `v{version}` tag. Failed drafts/prereleases are not comparison
 baselines. No releases means an explicit first publication, initially `0.1.0`
-from the app project. Subsequent versions increment the last published patch.
-Already reserved version tags are skipped, never moved/reused; failed late
-attempts can therefore leave gaps and unpublished drafts. Patch exhaustion fails
-for an owner-reviewed policy change, rather than inventing a fourth component.
+from the app project. Subsequent **Release versions** default to incrementing
+the last published `patch`, and bump `minor` or `major` when one or more
+**Release intent** files are added between the last published source and the
+candidate (see [Release versioning and compatibility contracts](#release-versioning-and-compatibility-contracts)).
+Already reserved `patch`/`minor` version tags are skipped by incrementing
+`patch`, never moved/reused; failed late attempts can therefore leave gaps and
+unpublished drafts. An already reserved explicit `targetVersion` tag (such as
+`v1.0.0` or `v2.0.0`) fails closed so the owner can inspect the failed milestone
+attempt. Component exhaustion (`999999999`) fails for an owner-reviewed policy
+change, rather than inventing a fourth component.
 
 Classification includes `src`, assets/schemas, runtime dependencies and locks,
 SDK/NuGet/MSBuild inputs, the pinned packager and production release scripts/
@@ -100,7 +106,12 @@ workflow. It also reads linked shipped resources from the source projects at
 removed shipped resource. Unknown inputs conservatively count as product.
 Simple project-property and output-copy resource paths are included; unsupported
 dynamic MSBuild resource expressions fail planning instead of silently excluding
-their shipped effects.
+their shipped effects. Adding a bump-bearing Release intent (`minor`,
+`breaking`, or `major`) under `eng/release-intents/` also authorizes
+publication even without other product-file changes, allowing milestone-only
+graduations (such as `1.0.0`) or explicitly agreed minor milestones. Adding a
+`compatible-contract` intent alone or deleting/pruning already-released intent
+files does not trigger a release.
 Repository-only docs, tests, skills and unrelated test tooling normally do not.
 Mixed changes count. A failed product attempt followed by a docs-only commit
 still includes that pending product effect and gets a new attempt.
@@ -118,8 +129,75 @@ upstream qualification is authenticated, but does not claim that packaging or
 publication succeeded; inspect the `publish` job for its outcome.
 
 App assembly/package/feed versions are generated together. Import schema,
-Workspace format and signed-update protocol versions remain independent,
-deliberate compatibility contracts; a patch release changes none of them.
+Workspace format, snapshot/note/favorites interchange, signed-update protocol/
+trust/settings, and packaging identity remain independent, deliberate
+**Compatibility contracts**; ordinary patch and minor feature releases preserve
+them unless explicitly updated under the contract guardrail below. Desktop
+updater behavior (`UpdateChecker` / `UpdateInstaller`) remains unchanged: all
+strictly newer signed `major.minor.patch` releases follow the same authenticated
+update workflow.
+
+### Release versioning and compatibility contracts
+
+*(Approved design; implementation pending; see [ADR 0009](adr/0009-release-versioning-intents.md)
+and [agent versioning rubric](agents/versioning.md).)*
+
+The Release version remains a canonical three-part `major.minor.patch` string:
+
+- **Major (`X.0.0`)**: breaking changes to user-owned state or external
+  Compatibility contracts once `>= 1.0.0`, or explicit owner-chosen product
+  milestones (including `0.x` to `1.0.0` graduation).
+- **Minor (`x.Y.0`)**: notable new user-visible capabilities, substantial
+  compatible UX/workflow redesigns, explicitly agreed minor milestones, or
+  breaking Compatibility contract changes while still on `0.x`.
+- **Patch (`x.y.Z`)**: bug fixes, reliability/performance hardening, small UX
+  polish, internal refactors, and build/dependency/release-pipeline changes
+  affecting shipped bits.
+
+Non-patch bumps and backward-compatible Compatibility contract acknowledgements
+are declared through sparse, immutable JSON files added under
+`eng/release-intents/<YYYY-MM-DD>-<slug>.json` (`schemaVersion: 1`, ASCII
+lowercase kebab-case filenames). Ordinary `patch` PRs add no intent file.
+Supported `kind` values:
+
+- `"minor"` — requires `summary` and `rationale`; forbids `targetVersion`.
+- `"breaking"` — requires `summary` and `rationale`; bumps `minor` while the
+  last published version is `0.x` (forbids `targetVersion`) and bumps `major`
+  once `>= 1.0.0` (requires `targetVersion` equal to `nextMajor.0.0`).
+- `"major"` — requires `targetVersion` equal to `nextMajor.0.0`, `summary`, and
+  `rationale`; always bumps `major` and may also list `contracts`.
+- `"compatible-contract"` — requires `contracts` and `rationale`; forbids
+  `summary` and `targetVersion`; acknowledges backward-compatible/additive edits
+  to tracked Compatibility contracts without bumping or triggering a release.
+
+`Get-ReleasePlan` stays 100% deterministic from Git: it reads only Release
+intent files added (`--diff-filter=A`) in `$lastSource..$Candidate`, validates
+every intent and contract rule, and applies the highest resolved bump once per
+release (`major > minor > patch`, defaulting to `patch`). Merging an approved PR
+authorizes automatic publication for `patch`, `minor`, and `major` alike once
+qualification passes—there is no post-merge manual release pause. Merged intent
+files are immutable (PR CI rejects edits to existing intent files) and may be
+pruned in later PRs without triggering a release.
+
+All five Compatibility contract surfaces are recorded in
+`eng/compatibility-contracts.json`:
+
+1. Local SQLite Workspace schema (`workspace.sqlite`: `SupportedWorkspaceVersion`,
+   SQLite `format_version`).
+2. Snapshot, Note, and Favorites interchange formats (`workspace.snapshot`,
+   `workspace.note`, `workspace.favorites`).
+3. Import batch schema (`import.schema`: `schemaVersion`,
+   `schemas/import-v1.schema.json` SHA256 digest).
+4. Update protocol, trust root, and local settings (`update.protocol`,
+   `update.trust`, `update.settings`, `workspace.settings`).
+5. Windows packaging identity (`packaging.identity`: `appId`, `platform`,
+   `channel`, `minimumWindowsBuild`).
+
+Core contract tests verify live source and packaging files match
+`eng/compatibility-contracts.json`. PR CI and `Get-ReleasePlan` diff the
+manifest against the comparison baseline and fail closed if any tracked contract
+ID changed without an added `breaking`, `major`, or `compatible-contract`
+Release intent naming that contract ID in `contracts`.
 
 ## Native application identity
 
@@ -183,15 +261,20 @@ interval. The serialization applies to this workflow, not an owner concurrently 
 GitHub Releases. Owners must not manually move tags, replace assets or alter latest
 during publication.
 
-Future app release descriptions begin with **Changes since the last successful
-release**. They list every first-parent mainline commit subject, chronologically,
-from the authenticated last published app source (exclusive) through the exact
-authorized candidate (inclusive). Each entry links to its exact commit; a full
-comparison link pins both source SHAs. Failed drafts/prereleases and intervening
-metadata renewals never replace that original app baseline. Subjects are not
-ranked or filtered by keywords or changed files: an earlier substantial product
-change remains visible alongside its follow-up. First-parent history shows
-squash/merge subjects without duplicating side-branch WIP commits.
+For `minor` and `major` releases, app release descriptions open with a concise
+**Release highlights** section stating the version transition and resolved bump
+level (`minor` or `major`), followed by the `summary` entry from each
+contributing bump-bearing Release intent. For `patch` releases (and immediately
+below highlights for `minor`/`major` releases), descriptions continue with
+**Changes since the last successful release**. They list every first-parent
+mainline commit subject, chronologically, from the authenticated last published
+app source (exclusive) through the exact authorized candidate (inclusive). Each
+entry links to its exact commit; a full comparison link pins both source SHAs.
+Failed drafts/prereleases and intervening metadata renewals never replace that
+original app baseline. Subjects are not ranked or filtered by keywords or
+changed files: an earlier substantial product change remains visible alongside
+its follow-up. First-parent history shows squash/merge subjects without
+duplicating side-branch WIP commits.
 
 A first product publication explicitly says there is no previous successful app
 release and lists the complete mainline history through its candidate, without
@@ -221,7 +304,9 @@ Only a completely uploaded, verified **draft** becomes public/latest. Assets:
 - unsigned `package-metadata.json` inventory;
 - protocol-1 `org-explorer-update.win-x64.json`;
 - `release-provenance.json`, recording `kind=product-release`, exact source, comparison
-  baseline, CI and verification/release run IDs, either durable `upstreamQualification`
+  baseline, `versionDecision` (previous version, resolved version, resolved bump
+  level, contributing Release intent records and rationales, and accounted
+  Compatibility contract changes), CI and verification/release run IDs, either durable `upstreamQualification`
   provenance (for automatic `Main validation`-qualified releases, binding the
   `ci-health-data` qualification path/commit/digest, cohort identity/health,
   higher-tier graph selection/job, and lower-tier CI provenance) or explicit

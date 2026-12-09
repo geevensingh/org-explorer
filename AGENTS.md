@@ -34,3 +34,10 @@ Read `docs/testing.md` before placing, migrating or running tests, changing CI,
 or claiming validation. It owns required-smoke versus explicit scale selection
 and exact-candidate verification. Default to non-UI local checks; desktop
 automation requires hosted Windows or an explicitly authorized isolated desktop.
+
+### Release versioning
+
+Read `docs/agents/versioning.md` when specifying, implementing, reviewing, or
+opening PRs for changes that may affect the **Release version** or a
+**Compatibility contract**. Never add a `major` or `1.0.0` Release intent
+without explicit owner authorization.
