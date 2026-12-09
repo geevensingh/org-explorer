@@ -106,9 +106,8 @@ function Invoke-ControlledCore([string]$FixturePath, [string]$Mode = 'overlap', 
 '@
 
 function Invoke-ParallelSlots([object[]]$SlotDefinitions, [hashtable]$Context) {
-    # Bound Phase 1 concurrency to 2 balanced slots (serial uses 1 CPU; failures/terminal use 2 CPUs -> <=3 CPUs total)
-    # while Phase 2 (overlap + timeout cancellation) runs solo below so hosted 4-vCPU runners are never oversubscribed.
-    $pool = [RunspaceFactory]::CreateRunspacePool(1, [Math]::Min(2, [Math]::Max(1, $SlotDefinitions.Count)))
+    $workers = [Math]::Min(2, [Math]::Min([Environment]::ProcessorCount, [Math]::Max(1, $SlotDefinitions.Count)))
+    $pool = [RunspaceFactory]::CreateRunspacePool(1, $workers)
     $pool.Open()
     $jobs = [Collections.Generic.List[object]]::new()
     try {
@@ -221,6 +220,10 @@ param([string]$Assembly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $name = Split-Path $PSCommandPath -Leaf
+Write-Output "CONTROLLED-RUNTIME-PROCESSORS $([Environment]::ProcessorCount)"
+if ([Environment]::ProcessorCount -ne 1) {
+    throw 'A companion inherited the whole runner CPU budget instead of its admitted share.'
+}
 foreach ($channel in @('GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
     $path = [Environment]::GetEnvironmentVariable($channel)
     if (!$path -or !$path.StartsWith((Join-Path $root '.ci-results\core') + [IO.Path]::DirectorySeparatorChar,
@@ -300,6 +303,7 @@ if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tes
                 name = 'terminal-budget'
                 body = @'
 $terminal = Invoke-ControlledCore $ctx.f1 'terminal-budget'
+Assert ([regex]::Matches($terminal.output, '(?m)^CONTROLLED-RUNTIME-PROCESSORS 1\r?$').Count -eq $ctx.names.Count) 'Required companions did not receive their admitted one-CPU runtime share.'
 Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
     $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
 Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and
@@ -313,6 +317,7 @@ return 'ok'
                 name = 'terminal-reporting'
                 body = @'
 $terminal = Invoke-ControlledCore $ctx.f2 'terminal-reporting'
+Assert ([regex]::Matches($terminal.output, '(?m)^CONTROLLED-RUNTIME-PROCESSORS 1\r?$').Count -eq $ctx.names.Count) 'Required companions did not receive their admitted one-CPU runtime share.'
 Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
     $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
 Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and
@@ -329,8 +334,7 @@ return 'ok'
         return
     }
 
-    # Phase 1: overlap independent non-timing controls across 2 balanced slots (1-CPU serial + compiled-failure +
-    # report-failure on slot 1 alongside failure + terminal-budget + terminal-reporting at 3 CPUs on slot 2 -> <=4 CPUs total).
+    # Independent control groups share the admitted runtime budget; explicit runner configurations remain under test.
     $phase1Ctx = @{ root = $root; pwshExe = $pwshExe; holderDelayMs = $HolderStartupDelayMilliseconds; names = $names; f1 = $f1; f2 = $f2; scopeAssemblyPath = $scopeAssemblyPath }
     $phase1Slots = @(
         @{

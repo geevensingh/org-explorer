@@ -36,12 +36,16 @@ public sealed partial class WorkspaceViewModel
         }
     }
 
-    // Inner waits can finish before the exit continuation runs; cancellation must cover that gap.
-    public async Task PrepareForExitAsync(CancellationToken cancellationToken)
+    // Return the cancellation promise itself; an async wrapper would need a worker to acknowledge Cancel.
+    public Task PrepareForExitAsync(CancellationToken cancellationToken) =>
+        PrepareForExitWithSuppressionAsync(cancellationToken).WaitAsync(cancellationToken);
+
+    private async Task PrepareForExitWithSuppressionAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var periodicSuppression = SuppressPeriodicSynchronization();
-        await PrepareForExitCoreAsync(cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
+        using var cancellation = cancellationToken.Register(static state => ((IDisposable)state!).Dispose(), periodicSuppression);
+        await PrepareForExitCoreAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task PrepareForExitCoreAsync(CancellationToken cancellationToken)

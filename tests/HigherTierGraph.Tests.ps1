@@ -405,7 +405,7 @@ public class ReportingImportTests {
     $prevGlobal = $env:GIT_CONFIG_GLOBAL
     $env:GIT_CONFIG_NOSYSTEM = '1'
     $env:GIT_CONFIG_GLOBAL = 'NUL'
-    $pool = [RunspaceFactory]::CreateRunspacePool(1, 4)
+    $pool = [RunspaceFactory]::CreateRunspacePool(1, [Math]::Min(4, [Environment]::ProcessorCount))
     $pool.Open()
     $jobs = [Collections.Generic.List[object]]::new()
     try {
