@@ -83,7 +83,7 @@ dotnet $tool capture-summary $run $captureFile
 dotnet $tool source-finish $run $claimId $completeOriginalOutcomesFile
 ```
 
-`capture-summary` extracts bounded target/hit snippets and ready-to-use `suggestedFailureOutcomes` for call-wide errors so workers avoid `grep`ing raw `response.json` files. Use exact `source-finish` and draft JSON shapes from [worker.md](worker.md). For manual unprepared capture or legacy strict-run commands, see [legacy-strict.md](legacy-strict.md). Neither tool display text nor a host temporary path substitutes for original evidence.
+`capture-summary` extracts bounded target/hit snippets, per-result errors/denials, `suggestedOutcomes` for mapped mixed batches, and `suggestedFailureOutcomes` for call-wide failures so workers avoid `grep`ing raw `response.json` files. Use exact `source-finish` and draft JSON shapes from [worker.md](worker.md). For manual unprepared capture or legacy strict-run commands, see [legacy-strict.md](legacy-strict.md). Neither tool display text nor a host temporary path substitutes for original evidence.
 
 If event flushing is late, wait briefly and recapture the **same ticket**, bounded
 by the [capture contract](collection.md#recover-an-unverifiable-capture).

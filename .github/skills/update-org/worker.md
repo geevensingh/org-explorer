@@ -29,13 +29,14 @@ Repeat until `prepare-next` returns `claim.claimId == null` with no `retryAt`:
        { "target": "<directoryId>", "response": { "statusCode": 200, "data": { "matchedHitIds": ["..."] } } }
      ]
      ```
-   - Call-wide error (e.g. `InternalError` / `stoppedReason: "error"`): write `capture-summary`'s `suggestedFailureOutcomes` verbatim, or put error/status fields inside `response`:
+   - Call-wide error (`callError != null`, e.g. `InternalError`, `statusCode: 403`, or `stoppedReason: "error"`): write `capture-summary`'s `suggestedFailureOutcomes` verbatim, or put error/status fields inside `response`:
      ```json
      [
        { "target": "<directoryId>", "response": { "statusCode": 500, "error": { "code": "InternalError", "message": "..." } } }
      ]
      ```
-   - On auth/access/policy denial (`stopReason` non-null), stop immediately and report to the coordinator.
+   - Mixed results (`hasMixedResults == true`, e.g. HTTP 200 for one target and HTTP 503/403 for another): write `suggestedOutcomes` when non-null, or map `hits` and `resultErrors` per identity so succeeded targets stay `200` and failed targets retain their exact status/error.
+   - On auth/access/policy denial (`denied == true` or `source-finish` returns non-null `stopReason`), record the denial via `source-finish`, stop immediately, and report to the coordinator.
 5. For all `state == "completed"` targets in the `source-finish` response, write one batch draft file `$workerFolder\drafts-<batch>.json` and record in one call:
    ```powershell
    dotnet $tool record-profile-batch $run $worker $captureFile $batchDraftsFile
@@ -58,7 +59,7 @@ Repeat until `prepare-next` returns `claim.claimId == null` with no `retryAt`:
    - Valid `state` values: `"value"` (non-empty `value`), `"clear"` (`value: null`, source-backed removal), `"unknown"` (`value: null`, omitted from Import).
    - `reason` is **always a non-empty string** (never `null`), including when `state` is `"value"`.
    - Always include both `officeState` and `officeCountry`. Optional producer-managed fields: `officeBuilding`, `officeNumber`, `jobTitle`, `department`.
-   - On exit code 1 with partial failures, fix only the failed item(s) and resubmit; retained successes stay persisted. On transient Windows file lock, wait 2s and retry once without re-calling WorkIQ.
+   - On exit code 1 with partial failures, fix the failed item(s) and resubmit; retained successes stay persisted. For a failed item whose `directoryId` was invalid or missing, either keep it at its original index in the same batch file or resubmit only the failed item(s) carrying `"repairId": "<failedItem.inputFile>"`. On transient Windows file lock, wait 2s and retry once without re-calling WorkIQ.
 
 ### Location evidence rules
 

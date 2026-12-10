@@ -735,6 +735,196 @@ public sealed partial class OrgExportTests
     }
 
     [Fact]
+    public async Task Cli_capture_summary_surfaces_denials_preserves_mixed_results_and_projects_nested_office_location()
+    {
+        // 1. toolSucceeded=true with bare statusCode:403 must surface denial and call-wide failure outcomes.
+        var denyPath = SeedWorkflow(people: 2);
+        using (var denySession = ExportSession.Open(denyPath))
+        {
+            denySession.NextJob("w1");
+            var events = Path.Combine(root, "summary-403.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = denySession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-403");
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "deny-bare", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-403");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "deny-bare", success = true,
+                result = new { content = "{\"statusCode\":403}" } }, "agent-403");
+            denySession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", denyPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.True(summary["denied"]!.GetValue<bool>());
+            Assert.False(summary["hasMixedResults"]!.GetValue<bool>());
+            Assert.NotNull(summary["callError"]);
+            var suggestedFile = Path.Combine(root, "summary-403-outcomes.json");
+            File.WriteAllText(suggestedFile, summary["suggestedFailureOutcomes"]!.ToJsonString());
+            var completion = denySession.FinishSource(prepared.Claim.ClaimId!.Value, suggestedFile);
+            Assert.NotNull(completion.StopReason);
+        }
+
+        // 1b. toolSucceeded=true with only a 403 nested under data.results surfaces call-wide denial.
+        var nestedOnlyDenyPath = SeedWorkflow(people: 2);
+        using (var nestedOnlySession = ExportSession.Open(nestedOnlyDenyPath))
+        {
+            nestedOnlySession.NextJob("w1");
+            var events = Path.Combine(root, "summary-nested-only-403.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = nestedOnlySession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-403b");
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "deny-nested-only", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-403b");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "deny-nested-only", success = true,
+                result = new { content = "{\"data\":{\"results\":[{\"statusCode\":403}]}}" } }, "agent-403b");
+            nestedOnlySession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", nestedOnlyDenyPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.True(summary["denied"]!.GetValue<bool>());
+            Assert.False(summary["hasMixedResults"]!.GetValue<bool>());
+            Assert.NotNull(summary["callError"]);
+            var suggestedFile = Path.Combine(root, "summary-nested-only-403-outcomes.json");
+            File.WriteAllText(suggestedFile, summary["suggestedFailureOutcomes"]!.ToJsonString());
+            var completion = nestedOnlySession.FinishSource(prepared.Claim.ClaimId!.Value, suggestedFile);
+            Assert.NotNull(completion.StopReason);
+        }
+
+        // 2. toolSucceeded=true with 403 nested under data.results alongside a 200 result keeps mixed outcomes distinct.
+        var nestedDenyPath = SeedWorkflow(people: 2);
+        using (var nestedSession = ExportSession.Open(nestedDenyPath))
+        {
+            var job = nestedSession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-nested-403.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = nestedSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-nested");
+            var payload = new JsonObject
+            {
+                ["data"] = new JsonObject
+                {
+                    ["results"] = new JsonArray(
+                        new JsonObject
+                        {
+                            ["statusCode"] = 200,
+                            ["data"] = new JsonObject
+                            {
+                                ["directoryId"] = people[0].Id,
+                                ["email"] = people[0].Email,
+                                ["current_position"] = new JsonObject
+                                {
+                                    ["company"] = new JsonObject { ["office_location"] = "BLDG 42/1098" }
+                                }
+                            }
+                        },
+                        new JsonObject { ["statusCode"] = 403 })
+                }
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "nested-403", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-nested");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "nested-403", success = true,
+                result = new { content = payload } }, "agent-nested");
+            nestedSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", nestedDenyPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.True(summary["denied"]!.GetValue<bool>());
+            Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
+            Assert.Null(summary["callError"]);
+            Assert.Null(summary["suggestedFailureOutcomes"]);
+            var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
+            Assert.Equal("BLDG 42/1098", hit["officeLocation"]!.GetValue<string>());
+            var resultError = Assert.Single(summary["resultErrors"]!.AsArray())!.AsObject();
+            Assert.Equal(403, resultError["statusCode"]!.GetValue<int>());
+            Assert.True(resultError["denied"]!.GetValue<bool>());
+            var outcomesFile = Path.Combine(root, "summary-nested-403-outcomes.json");
+            File.WriteAllText(outcomesFile, summary["suggestedOutcomes"]!.ToJsonString());
+            var completion = nestedSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
+            Assert.Equal("completed", completion.Reads.Single(r => r.Target == people[0].Id).State);
+            Assert.Equal("failed", completion.Reads.Single(r => r.Target == people[1].Id).State);
+            Assert.NotNull(completion.StopReason);
+        }
+
+        // 3. toolSucceeded=false with mixed HTTP 200 + HTTP 503 results must not copy failures onto the succeeded target.
+        var mixedPath = SeedWorkflow(people: 2);
+        using (var mixedSession = ExportSession.Open(mixedPath))
+        {
+            var job = mixedSession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-mixed-503.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = mixedSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-mixed");
+            var payload = new JsonObject
+            {
+                ["results"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["statusCode"] = 200,
+                        ["data"] = new JsonObject { ["directoryId"] = people[0].Id, ["hits"] = new JsonArray() }
+                    },
+                    new JsonObject { ["statusCode"] = 503 })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "mixed-503", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-mixed");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "mixed-503", success = false,
+                result = new { content = payload } }, "agent-mixed");
+            mixedSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", mixedPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.False(summary["denied"]!.GetValue<bool>());
+            Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
+            Assert.Null(summary["callError"]);
+            Assert.Null(summary["suggestedFailureOutcomes"]);
+            var resultError = Assert.Single(summary["resultErrors"]!.AsArray())!.AsObject();
+            Assert.Equal(503, resultError["statusCode"]!.GetValue<int>());
+            Assert.True(resultError["retryable"]!.GetValue<bool>());
+            var outcomesFile = Path.Combine(root, "summary-mixed-503-outcomes.json");
+            File.WriteAllText(outcomesFile, summary["suggestedOutcomes"]!.ToJsonString());
+            var completion = mixedSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
+            Assert.Null(completion.StopReason);
+            Assert.Equal("completed", completion.Reads.Single(r => r.Target == people[0].Id).State);
+            var failedRead = completion.Reads.Single(r => r.Target == people[1].Id);
+            Assert.Equal("failed", failedRead.State);
+            Assert.True(failedRead.RecoveryEligible);
+        }
+
+        // 4. Flat hit containing only current_position.company.office_location (no markdown, address, or top-level officeLocation).
+        var locPath = SeedWorkflow(people: 1);
+        using (var locSession = ExportSession.Open(locPath))
+        {
+            var job = locSession.NextJob("w1").Job!;
+            var person = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!.Single();
+            var events = Path.Combine(root, "summary-nested-loc.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = locSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-loc");
+            var payload = new JsonObject
+            {
+                ["results"] = new JsonArray(new JsonObject
+                {
+                    ["id"] = person.Id,
+                    ["email"] = person.Email,
+                    ["current_position"] = new JsonObject
+                    {
+                        ["company"] = new JsonObject { ["office_location"] = "STUDIO B/214" }
+                    }
+                })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "nested-loc", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-loc");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "nested-loc", success = true,
+                result = new { content = payload } }, "agent-loc");
+            locSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", locPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var hit = Assert.Single(JsonNode.Parse(run.Output)!["hits"]!.AsArray())!.AsObject();
+            Assert.Equal("STUDIO B/214", hit["officeLocation"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
     public async Task Cli_record_profile_batch_retains_valid_items_and_resolves_fixed_failures()
     {
         var path = SeedWorkflow(people: 2);
@@ -775,23 +965,20 @@ public sealed partial class OrgExportTests
         Assert.Equal(1, firstResult.Failed);
         Assert.True(firstResult.Items[0].Recorded);
         Assert.False(firstResult.Items[1].Recorded);
+        Assert.EndsWith("#1", firstResult.Items[1].InputFile, StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(path, "profiles", people[0].Id + ".json")));
         Assert.Single(Directory.GetFiles(Path.Combine(path, "profile-errors"), "*.json"));
 
-        // Fix the second item in the same batch file; unidentified error must clear and job must finish cleanly.
-        Save(mixedDrafts, new[]
+        // Retry ONLY the corrected failed item at index 0 in a separate file using its stable repairId; unidentified error must clear.
+        var retryDrafts = Path.Combine(root, "retry-only-failed-draft.json");
+        Save(retryDrafts, new[]
         {
-            new ExportSession.ProfileDraftBatchItem(people[0].Id, new Dictionary<string, ExportSession.Field>
-            {
-                ["officeState"] = new("value", "Washington", "Fictitious work profile evidence."),
-                ["officeCountry"] = new("value", "United States", "Fictitious work profile evidence.")
-            }),
-            new ExportSession.ProfileDraftBatchItem(people[1].Id, UnknownFields())
+            new ExportSession.ProfileDraftBatchItem(people[1].Id, UnknownFields(), RepairId: firstResult.Items[1].InputFile)
         });
-        var secondRun = await RunCli("record-profile-batch", path, "w1", prepared.CaptureFile!, mixedDrafts);
+        var secondRun = await RunCli("record-profile-batch", path, "w1", prepared.CaptureFile!, retryDrafts);
         Assert.True(secondRun.ExitCode == 0, secondRun.Error);
         var secondResult = JsonSerializer.Deserialize<ExportSession.ProfileBatchResult>(secondRun.Output, ExportSession.Json)!;
-        Assert.Equal(2, secondResult.Succeeded);
+        Assert.Equal(1, secondResult.Succeeded);
         Assert.Equal(0, secondResult.Failed);
         Assert.Empty(Directory.GetFiles(Path.Combine(path, "profile-errors"), "*.json"));
         session.FinishJob("w1", job.JobId);
