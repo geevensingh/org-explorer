@@ -364,7 +364,52 @@ internal static partial class Program
             Settle();
             if (Math.Abs(host.ColumnDefinitions[0].ActualWidth - (host.ActualWidth - 8) / 2) > 1)
                 throw new InvalidOperationException("The original captured replay must exercise actual bounded automatic growth.");
+            scroll.ScrollToBottom();
+            Settle();
+            var discoveryReads = 0;
+            var targetX = host.TransformToAncestor(root).Transform(new Point()).X + (host.ActualWidth - 8) * .45;
+            DividerDragObservation ObserveDivider()
+            {
+                var peer = UIElementAutomationPeer.CreatePeerForElement(divider);
+                if (peer.GetAutomationId() != "PeopleDivider")
+                    throw new InvalidOperationException("The compiled drag must discover the actual named divider provider.");
+                Rect Bounds(FrameworkElement element) =>
+                    element.TransformToAncestor(root).TransformBounds(new Rect(element.RenderSize));
+                return new(Bounds(divider), Bounds((FrameworkElement)window.FindName("PersonScroll")),
+                    Bounds(host), peer.IsEnabled(), divider.Visibility != Visibility.Visible);
+            }
+            var prepared = PrepareDividerDrag(() => ++discoveryReads == 1 ? null : ObserveDivider(), targetX, PumpUntil);
+            if (discoveryReads < 2 || prepared != ObserveDivider() ||
+                Math.Abs(host.ColumnDefinitions[0].ActualWidth - (host.ActualWidth - 8) / 2) > 1)
+                throw new InvalidOperationException("Divider preparation must observe fresh actual geometry without moving the grown pane.");
+            void ExpectPreparationFailure(Func<DividerDragObservation?> observe, double target)
+            {
+                var refused = false;
+                try
+                {
+                    PrepareDividerDrag(observe, target, condition =>
+                    {
+                        for (var poll = 0; poll < 3; poll++)
+                            if (condition()) return;
+                        throw new TimeoutException("Controlled unchanged observation bound expired.");
+                    });
+                }
+                catch (TimeoutException error)
+                {
+                    refused = error.Message.Contains("No drag input was sent.");
+                }
+                if (!refused || Math.Abs(host.ColumnDefinitions[0].ActualWidth - (host.ActualWidth - 8) / 2) > 1)
+                    throw new InvalidOperationException("Missing/unreachable divider preparation must fail without moving the pane.");
+            }
+            ExpectPreparationFailure(() => null, targetX);
+            ExpectPreparationFailure(() => ObserveDivider() with { Offscreen = true }, targetX);
+            ExpectPreparationFailure(() => ObserveDivider() with { Enabled = false }, targetX);
+            ExpectPreparationFailure(() => ObserveDivider() with { Divider = Rect.Empty }, targetX);
+            ExpectPreparationFailure(ObserveDivider, prepared.Host.Right + 1);
             DragPercent(45);
+            if (Math.Abs(host.ColumnDefinitions[0].ActualWidth - (host.ActualWidth - 8) * .45) > 1)
+                throw new InvalidOperationException("The prepared second drag must narrow the actual compiled divider once.");
+            Console.WriteLine("PASS: captured missing-then-present divider discovery after bulk growth/end-scroll prepares fresh actual provider geometry before one drag; permanent absence, offscreen/disabled/empty divider and outside-host targets remain bounded failures without input.");
             divider.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Left)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent });
             Settle();

@@ -200,6 +200,21 @@ The hosted responsive journey additionally observes bulk growth to the 50%
 ceiling, scrolling invariance and physical/keyboard manual narrowing while deep
 content remains expanded, with growth and manual-pause captures. The subsequent
 bounded-name hover/accessibility and original browsing matrices remain intact.
+Run `48659768417` failed on immediate `PeopleDivider` discovery before the
+second drag after bulk growth/end-scroll. Its growth frame shows the wide divider,
+and its later abnormal-exit UIA capture includes that divider and the unchanged
+owner/deep expansion. Drag preparation now reacquires the divider, Person
+viewport and adaptive host together inside the existing 20-second observation
+bound, requiring enabled/onscreen divider geometry and the original reachable
+start/target predicates before sending mouse input once. Permanent absence or
+unreachable geometry still fails without input; no scroll, reveal or drag is
+retried. The compiled photo/menu/growth journey replays the captured initial
+missing provider observation followed by actual named divider/provider geometry,
+then performs the second routed drag and keyboard adjustment. Missing, disabled,
+offscreen, empty and outside-host controls remain failing preparation cases.
+This locks down the discovery protocol, not the external UIA timing cause or
+hosted physical input; the coordinator's exact-candidate native run remains
+required.
 These hosted checks must run on the exact integration candidate; a local
 compiled pass is not rendered acceptance. Automatic edit/refresh/display-change
 triggers belong to the following #221 slice; expansion allocations already use
