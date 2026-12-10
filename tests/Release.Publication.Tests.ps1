@@ -138,6 +138,7 @@ $missingCurrentCi = $false
 $controllerHeadOverride = $null
 $createdBody = $null
 $newerPublishedReleaseResponse = $null
+$customTagTargets = @{}
 
 # The only fake is the external GitHub CLI boundary. No production API is called.
 function gh {
@@ -221,6 +222,13 @@ function gh {
         '/git/ref/tags/(v0.1.0|metadata-v0.1.0-[0-9]+-[0-9]+)$' {
             $tagTarget = if ($script:publishNewerOnUpload -or ($script:releases | Where-Object { $_.id -eq 555 })) { $newerSource } else { $candidate }
             @{ object = @{ sha = $tagTarget; type = 'commit' } } | ConvertTo-Json -Compress; return
+        }
+        '/git/ref/tags/(.+)$' {
+            $tagName = $Matches[1]
+            if ($script:customTagTargets.ContainsKey($tagName)) {
+                @{ object = @{ sha = $script:customTagTargets[$tagName]; type = 'commit' } } | ConvertTo-Json -Compress; return
+            }
+            throw "Unexpected fake tag endpoint: $endpoint"
         }
         '/git/refs$' {
             Assert ($method -eq 'POST') 'Tags must be created, never force-updated.'
@@ -977,6 +985,551 @@ try {
         $releases = @()
         Assert (!(Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1).plan.publish) 'First scheduled evaluation without a public product must not require or fabricate an original source/release.'
         Remove-Item $sourceRoot -Recurse -Force
+
+        # --- Release versioning provenance (versionDecision) persistence, inventory validation & legacy compatibility (#246) ---
+        $candidate = $savedCandidate; $main = $newerSource; $run.head_sha = $candidate; $uploadDirectory = $null
+        function New-VersionedFixtureDir([string]$Dir, [string]$Version) {
+            if (Test-Path -LiteralPath $Dir) { Remove-Item -LiteralPath $Dir -Recurse -Force }
+            New-Item -Path $Dir -ItemType Directory -Force | Out-Null
+            $pkgName = "geevensingh.OrgExplorer-$Version-full.nupkg"
+            foreach ($fn in @('geevensingh.OrgExplorer-win-Setup.exe', $pkgName, 'geevensingh.OrgExplorer-win-Portable.zip')) {
+                [IO.File]::WriteAllBytes((Join-Path $Dir $fn), [Text.Encoding]::UTF8.GetBytes('abc'))
+            }
+            @(@{ RelativeFileName = 'geevensingh.OrgExplorer-win-Setup.exe'; Type = 'Installer' },
+                @{ RelativeFileName = $pkgName; Type = 'Full' },
+                @{ RelativeFileName = 'geevensingh.OrgExplorer-win-Portable.zip'; Type = 'Portable' }) |
+                ConvertTo-Json | Set-Content (Join-Path $Dir 'assets.win.json') -Encoding utf8NoBOM
+            "A9993E364706816ABA3E25717850C26C9CD0D89D $pkgName 3" | Set-Content (Join-Path $Dir 'RELEASES') -Encoding utf8NoBOM
+            @{ Assets = @(@{ PackageId = 'geevensingh.OrgExplorer'; Type = 'Full'; Version = $Version; FileName = $pkgName; Size = 3
+                SHA1 = 'A9993E364706816ABA3E25717850C26C9CD0D89D'; SHA256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }) } |
+                ConvertTo-Json -Depth 5 | Set-Content (Join-Path $Dir 'releases.win.json') -Encoding utf8NoBOM
+            @{ schemaVersion = 1; appId = 'geevensingh.OrgExplorer'; version = $Version; platform = 'win-x64'; channel = 'win'
+                artifacts = @(Get-ReleaseInventory $Dir) } |
+                ConvertTo-Json -Depth 5 | Set-Content (Join-Path $Dir 'package-metadata.json') -Encoding utf8NoBOM
+            $null = New-SignedReleaseManifest -ReleaseDirectory $Dir -Version $Version -Key $key -KeyId test-active
+        }
+
+        $vdDir = "$fixture-vd"
+        $minorVersionDecision = [ordered]@{
+            previousVersion = '0.1.9'
+            resolvedVersion = '0.2.0'
+            bump = 'minor'
+            intents = @(
+                [ordered]@{
+                    path = 'eng/release-intents/2026-12-09-nav-history.json'
+                    kind = 'minor'
+                    summary = 'Add Back and Forward navigation'
+                    rationale = 'User-visible browsing history.'
+                },
+                [ordered]@{
+                    path = 'eng/release-intents/2026-12-09-sqlite-v2.json'
+                    kind = 'breaking'
+                    summary = 'Upgrade workspace SQLite format'
+                    rationale = 'Pre-1.0 schema bump.'
+                    contracts = @('workspace.sqlite')
+                },
+                [ordered]@{
+                    path = 'eng/release-intents/2026-12-09-bridge-key.json'
+                    kind = 'compatible-contract'
+                    rationale = 'Additive bridge public key.'
+                    contracts = @('update.trust')
+                }
+            )
+            changedContracts = @('update.trust', 'workspace.sqlite')
+        }
+        $minorPlan = [ordered]@{
+            publish = $true; sourceSha = $candidate; lastSourceSha = $previousSource; lastTag = 'v0.1.9'
+            version = '0.2.0'; tag = 'v0.2.0'; versionDecision = $minorVersionDecision
+        }
+        New-VersionedFixtureDir -Dir $vdDir -Version '0.2.0'
+        New-ReleaseProvenance -Plan $minorPlan -ReleaseDirectory $vdDir -CiRunId 420 -VerificationRunId 900 -Qualification (Get-FixtureUpstreamSummary $qualFixtureA)
+        $vdProv = Get-Content (Join-Path $vdDir 'release-provenance.json') -Raw | ConvertFrom-Json
+        Assert (($vdProv.PSObject.Properties.Name -ccontains 'versionDecision') -and
+            $vdProv.versionDecision.previousVersion -ceq '0.1.9' -and
+            $vdProv.versionDecision.resolvedVersion -ceq '0.2.0' -and
+            $vdProv.versionDecision.bump -ceq 'minor' -and
+            @($vdProv.versionDecision.intents).Count -eq 3 -and
+            $vdProv.versionDecision.intents[0].path -ceq 'eng/release-intents/2026-12-09-nav-history.json' -and
+            $vdProv.versionDecision.intents[0].summary -ceq 'Add Back and Forward navigation' -and
+            $vdProv.versionDecision.intents[1].kind -ceq 'breaking' -and
+            @($vdProv.versionDecision.intents[1].contracts) -ceq @('workspace.sqlite') -and
+            !($vdProv.versionDecision.intents[2].PSObject.Properties.Name -ccontains 'summary') -and
+            (@($vdProv.versionDecision.changedContracts) -join ',') -ceq 'update.trust,workspace.sqlite') `
+            'New-ReleaseProvenance must persist complete versionDecision (previousVersion, resolvedVersion, bump, intents, changedContracts) into release-provenance.json.'
+        Assert-ReleaseInventory -ReleaseDirectory $vdDir -Version '0.2.0' -Key $key -KeyId test-active
+
+        # New-ReleaseProvenance must reject null or inconsistent versionDecision upfront.
+        $badNewDir = "$fixture-vd-badnew"
+        New-VersionedFixtureDir -Dir $badNewDir -Version '0.2.0'
+        $badNullVdPlan = @{ sourceSha = $candidate; lastSourceSha = $previousSource; lastTag = 'v0.1.9'; version = '0.2.0'; tag = 'v0.2.0'; versionDecision = $null }
+        Rejects { New-ReleaseProvenance -Plan $badNullVdPlan -ReleaseDirectory $badNewDir -CiRunId 420 -VerificationRunId 900 -Qualification (Get-FixtureUpstreamSummary $qualFixtureA) } 'null versionDecision in New-ReleaseProvenance'
+        $badMismatchVdPlan = @{
+            sourceSha = $candidate; lastSourceSha = $previousSource; lastTag = 'v0.1.9'; version = '0.2.0'; tag = 'v0.2.0'
+            versionDecision = @{ previousVersion = '0.1.9'; resolvedVersion = '0.2.1'; bump = 'minor'; intents = @($minorVersionDecision.intents[0]); changedContracts = @() }
+        }
+        Rejects { New-ReleaseProvenance -Plan $badMismatchVdPlan -ReleaseDirectory $badNewDir -CiRunId 420 -VerificationRunId 900 -Qualification (Get-FixtureUpstreamSummary $qualFixtureA) } 'resolvedVersion mismatch in New-ReleaseProvenance'
+        Remove-Item $badNewDir -Recurse -Force
+
+        # Assert-ReleaseInventory must reject tampered versionDecision fields.
+        $savedVdProvText = Get-Content (Join-Path $vdDir 'release-provenance.json') -Raw
+        foreach ($tamperCase in @(
+            @{ name = 'null-versionDecision'; edit = { param($p) $p.versionDecision = $null } },
+            @{ name = 'extra-field'; edit = { param($p) $p.versionDecision | Add-Member -NotePropertyName extra -NotePropertyValue 1 } },
+            @{ name = 'mismatched-resolvedVersion'; edit = { param($p) $p.versionDecision.resolvedVersion = '0.2.1' } },
+            @{ name = 'mismatched-previousVersion'; edit = { param($p) $p.versionDecision.previousVersion = '0.1.8' } },
+            @{ name = 'invalid-bump'; edit = { param($p) $p.versionDecision.bump = 'huge' } },
+            @{ name = 'bump-contradicts-intents'; edit = { param($p) $p.versionDecision.bump = 'patch' } },
+            @{ name = 'initial-with-lastTag'; edit = { param($p) $p.versionDecision.bump = 'initial'; $p.versionDecision.previousVersion = ''; $p.versionDecision.intents = @(); $p.versionDecision.changedContracts = @() } },
+            @{ name = 'intents-not-array'; edit = { param($p) $p.versionDecision.intents = 'bad' } },
+            @{ name = 'changedContracts-not-array'; edit = { param($p) $p.versionDecision.changedContracts = 'workspace.sqlite' } },
+            @{ name = 'unaccounted-changedContract'; edit = { param($p) $p.versionDecision.changedContracts = @('update.trust', 'workspace.sqlite', 'import.schema') } },
+            @{ name = 'invalid-intent-path'; edit = { param($p) $p.versionDecision.intents[0].path = '../evil.json' } },
+            @{ name = 'compat-with-summary'; edit = { param($p) $p.versionDecision.intents[2] | Add-Member -NotePropertyName summary -NotePropertyValue 'Forbidden' } },
+            @{ name = 'minor-with-targetVersion'; edit = { param($p) $p.versionDecision.intents[0] | Add-Member -NotePropertyName targetVersion -NotePropertyValue '1.0.0' } },
+            @{ name = 'pre1-breaking-with-targetVersion'; edit = { param($p) $p.versionDecision.intents[1] | Add-Member -NotePropertyName targetVersion -NotePropertyValue '2.0.0' } },
+            @{ name = 'multiline-summary'; edit = { param($p) $p.versionDecision.intents[0].summary = "Line 1`nLine 2" } },
+            @{ name = 'extra-intent-field'; edit = { param($p) $p.versionDecision.intents[0] | Add-Member -NotePropertyName extra -NotePropertyValue 'x' } }
+        )) {
+            $tp = $savedVdProvText | ConvertFrom-Json
+            & $tamperCase.edit $tp
+            $tp | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $vdDir 'release-provenance.json') -Encoding utf8NoBOM
+            Rejects { Assert-ReleaseInventory -ReleaseDirectory $vdDir -Version '0.2.0' -Key $key -KeyId test-active } "tampered versionDecision ($($tamperCase.name))"
+        }
+        $savedVdProvText | Set-Content (Join-Path $vdDir 'release-provenance.json') -NoNewline -Encoding utf8NoBOM
+
+        # Get-PublishedReleaseProvenance / Get-LastSuccessfulRelease:
+        # 1) Accepts valid published provenance WITH versionDecision;
+        # 2) Rejects tampered versionDecision on published provenance;
+        # 3) Remains backward-compatible with historical published provenance WITHOUT versionDecision!
+        $customTagTargets['v0.2.0'] = $candidate
+        $releases = @(@{ id = 201; draft = $false; prerelease = $false; published_at = '2026-12-09T00:00:00Z'
+            tag_name = 'v0.2.0'; assets = @(@{ name = 'release-provenance.json'; id = 7 }) })
+        $assetResponse = $savedVdProvText
+        $pubWithVd = Get-LastSuccessfulRelease
+        Assert ($pubWithVd.version -ceq '0.2.0' -and $pubWithVd.versionDecision.bump -ceq 'minor' -and
+            $pubWithVd.versionDecision.resolvedVersion -ceq '0.2.0' -and @($pubWithVd.versionDecision.intents).Count -eq 3) `
+            'Get-PublishedReleaseProvenance must read valid published versionDecision provenance cleanly.'
+        $tamperedPubVd = $savedVdProvText | ConvertFrom-Json
+        $tamperedPubVd.versionDecision.resolvedVersion = '0.9.9'
+        $assetResponse = $tamperedPubVd | ConvertTo-Json -Depth 10
+        Rejects { Get-LastSuccessfulRelease } 'published provenance with mismatched versionDecision.resolvedVersion'
+        $tamperedPubVd2 = $savedVdProvText | ConvertFrom-Json
+        $tamperedPubVd2.versionDecision.bump = 'invalid'
+        $assetResponse = $tamperedPubVd2 | ConvertTo-Json -Depth 10
+        Rejects { Get-LastSuccessfulRelease } 'published provenance with invalid versionDecision.bump'
+
+        # Legacy historical published provenance omitting versionDecision remains readable!
+        $customTagTargets['v0.1.9'] = $previousSource
+        $releases = @(@{ id = 200; draft = $false; prerelease = $false; published_at = '2026-11-15T00:00:00Z'
+            tag_name = 'v0.1.9'; assets = @(@{ name = 'release-provenance.json'; id = 7 }) })
+        $assetResponse = @{ schemaVersion = 1; sourceSha = $previousSource; tag = 'v0.1.9'; version = '0.1.9'; ciRunId = 40; verificationRunId = 41 } | ConvertTo-Json
+        $pubLegacy = Get-LastSuccessfulRelease
+        Assert ($pubLegacy.version -ceq '0.1.9' -and $pubLegacy.sourceSha -ceq $previousSource -and
+            !($pubLegacy.PSObject.Properties.Name -ccontains 'versionDecision')) `
+            'Get-PublishedReleaseProvenance must remain backward-compatible with historical releases lacking versionDecision.'
+        $releases = @()
+        Remove-Item $vdDir -Recurse -Force
+
+        # --- GitHub Release highlights (minor/major), unchanged patch/initial bodies, manual-CI parity & versionDecision agreement (#246) ---
+        $hlDir = "$fixture-hl"
+        $injectionSummary = 'Ship [link](https://evil.invalid) <script>alert(1)</script> `code` ``ticks`` @owner #64 :smile: café 🚀 ~strike~ | \'
+        $expectedInjectionHighlight = '``` Ship [link](https://evil.invalid) <script>alert(1)</script> `code` ``ticks`` @owner #64 :smile: café 🚀 ~strike~ | \ ```'
+        $hlMinorVd = [ordered]@{
+            previousVersion = '0.1.9'
+            resolvedVersion = '0.2.0'
+            bump = 'minor'
+            intents = @(
+                [ordered]@{
+                    path = 'eng/release-intents/2026-12-09-nav-history.json'
+                    kind = 'minor'
+                    summary = $injectionSummary
+                    rationale = 'User-visible browsing capability.'
+                },
+                [ordered]@{
+                    path = 'eng/release-intents/2026-12-09-sqlite-v2.json'
+                    kind = 'breaking'
+                    summary = 'Upgrade workspace SQLite format'
+                    rationale = 'Pre-1.0 schema bump.'
+                    contracts = @('workspace.sqlite')
+                },
+                [ordered]@{
+                    path = 'eng/release-intents/2026-12-09-bridge-key.json'
+                    kind = 'compatible-contract'
+                    rationale = 'Additive bridge public key.'
+                    contracts = @('update.trust')
+                }
+            )
+            changedContracts = @('update.trust', 'workspace.sqlite')
+        }
+        $hlMinorPlan = [ordered]@{
+            publish = $true; sourceSha = $candidate; lastSourceSha = $previousSource; lastTag = 'v0.1.9'
+            version = '0.2.0'; tag = 'v0.2.0'; versionDecision = $hlMinorVd
+        }
+        New-VersionedFixtureDir -Dir $hlDir -Version '0.2.0'
+        New-ReleaseProvenance -Plan $hlMinorPlan -ReleaseDirectory $hlDir -CiRunId 420 -VerificationRunId 900 -Qualification (Get-FixtureUpstreamSummary $qualFixtureA)
+        $customTagTargets['v0.1.9'] = $previousSource
+        $customTagTargets['v0.2.0'] = $candidate
+        $releases = @(@{ id = 200; draft = $false; prerelease = $false; published_at = '2026-11-15T00:00:00Z'
+            tag_name = 'v0.1.9'; assets = @(@{ name = 'release-provenance.json'; id = 7 }) })
+        $assetResponse = @{ schemaVersion = 1; sourceSha = $previousSource; tag = 'v0.1.9'; version = '0.1.9'; ciRunId = 40; verificationRunId = 41 } | ConvertTo-Json
+        $uploadDirectory = $hlDir
+        $main = $newerSource
+
+        # Fail-closed versionDecision agreement checks BEFORE tag/draft creation (zero side effects).
+        $savedHlProvText = Get-Content (Join-Path $hlDir 'release-provenance.json') -Raw
+        $strippedVdProv = $savedHlProvText | ConvertFrom-Json
+        $strippedVdProv.PSObject.Properties.Remove('versionDecision')
+        $strippedVdProv | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $hlDir 'release-provenance.json') -Encoding utf8NoBOM
+        $effects.Clear(); $draft = $false
+        Rejects {
+            Publish-Release -Plan $hlMinorPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+                -ValidationRunId 900 -ValidationRunAttempt 1 -HistoryRemote $qualRemoteA -AllowLocalFixture
+        } 'plan with versionDecision when release-provenance.json omits versionDecision'
+        Assert ($effects.Count -eq 0 -and !$draft) 'Missing provenance versionDecision must fail before tag or draft creation.'
+
+        $alteredRationaleProv = $savedHlProvText | ConvertFrom-Json
+        $alteredRationaleProv.versionDecision.intents[0].rationale = 'Tampered rationale.'
+        $alteredRationaleProv | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $hlDir 'release-provenance.json') -Encoding utf8NoBOM
+        $effects.Clear(); $draft = $false
+        Rejects {
+            Publish-Release -Plan $hlMinorPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+                -ValidationRunId 900 -ValidationRunAttempt 1 -HistoryRemote $qualRemoteA -AllowLocalFixture
+        } 'provenance versionDecision disagreeing with plan versionDecision'
+        Assert ($effects.Count -eq 0 -and !$draft) 'Mismatched provenance versionDecision must fail before tag or draft creation.'
+
+        $savedHlProvText | Set-Content (Join-Path $hlDir 'release-provenance.json') -NoNewline -Encoding utf8NoBOM
+        $planWithoutVd = [ordered]@{
+            publish = $true; sourceSha = $candidate; lastSourceSha = $previousSource; lastTag = 'v0.1.9'
+            version = '0.2.0'; tag = 'v0.2.0'
+        }
+        $effects.Clear(); $draft = $false
+        Rejects {
+            Publish-Release -Plan $planWithoutVd -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+                -ValidationRunId 900 -ValidationRunAttempt 1 -HistoryRemote $qualRemoteA -AllowLocalFixture
+        } 'provenance with versionDecision when plan omits versionDecision'
+        Assert ($effects.Count -eq 0 -and !$draft) 'Unexpected provenance versionDecision must fail before tag or draft creation.'
+
+        # Automatic Main validation minor release: prepends safe Release highlights above Changes since the last successful release.
+        $effects.Clear(); $draft = $false
+        Publish-Release -Plan $hlMinorPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+            -ValidationRunId 900 -ValidationRunAttempt 1 -HistoryRemote $qualRemoteA -AllowLocalFixture
+        $expectedMinorHeaderAndChanges = @(
+            '## Release highlights'
+            ''
+            '**Release version:** `v0.1.9` -> `v0.2.0` (`minor`)'
+            ''
+            "- $expectedInjectionHighlight"
+            '- ` Upgrade workspace SQLite format `'
+            ''
+            '## Changes since the last successful release'
+            ''
+            "Since [v0.1.9](https://github.com/geevensingh/org-explorer/releases/tag/v0.1.9). [Full comparison](https://github.com/geevensingh/org-explorer/compare/$previousSource...$candidate)."
+            ''
+            $expectedPendingChanges
+            ''
+            '## Technical provenance'
+            ''
+            "Source commit: $expectedSubject"
+        ) -join "`n"
+        Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and $currentTag -ceq 'v0.2.0' -and
+            $createdBody -ceq "$expectedMinorHeaderAndChanges`n`n$expectedProvenance" -and
+            !$createdBody.Contains('Additive bridge public key')) `
+            "Minor release must prepend safe Release highlights above Changes since the last successful release without compatible-contract entries.`nActual:`n$createdBody"
+
+        # Manual CI dispatch minor release parity: exact same Release highlights and versionDecision provenance!
+        Remove-Item (Join-Path $hlDir 'release-provenance.json')
+        New-ReleaseProvenance -Plan $hlMinorPlan -ReleaseDirectory $hlDir -CiRunId 420 -VerificationRunId 780 -ManualCiDispatch $manualMeta
+        $hlManualProv = Get-Content (Join-Path $hlDir 'release-provenance.json') -Raw | ConvertFrom-Json
+        Assert ($hlManualProv.manualCiDispatch.source -ceq 'manual-ci-dispatch' -and
+            $hlManualProv.versionDecision.bump -ceq 'minor' -and
+            $hlManualProv.versionDecision.resolvedVersion -ceq '0.2.0' -and
+            @($hlManualProv.versionDecision.intents).Count -eq 3) `
+            'Manual CI dispatch provenance must persist the exact same versionDecision as automatic Main validation.'
+        $effects.Clear(); $draft = $false
+        Publish-Release -Plan $hlMinorPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+            -ManualCiDispatch -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1
+        Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and $currentTag -ceq 'v0.2.0' -and
+            $createdBody -ceq "$expectedMinorHeaderAndChanges`n`n$expectedManualFooter") `
+            "Manual CI dispatch minor release must render identical Release highlights with honest manual-CI provenance footer.`nActual:`n$createdBody"
+
+        # Manual CI dispatch also fails closed on versionDecision mismatch with zero side effects!
+        $tamperedManualVdProv = Get-Content (Join-Path $hlDir 'release-provenance.json') -Raw | ConvertFrom-Json
+        $tamperedManualVdProv.versionDecision.intents[0].rationale = 'Tampered manual rationale.'
+        $tamperedManualVdProv | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $hlDir 'release-provenance.json') -Encoding utf8NoBOM
+        $effects.Clear(); $draft = $false
+        Rejects {
+            Publish-Release -Plan $hlMinorPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+                -ManualCiDispatch -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1
+        } 'manual CI dispatch provenance versionDecision disagreeing with plan versionDecision'
+        Assert ($effects.Count -eq 0 -and !$draft) 'Mismatched manual CI versionDecision must fail before tag or draft creation.'
+
+        # Reserved minor tag step (0.1.9 -> 0.2.1 when v0.2.0 was reserved): valid provenance and highlights report resolved v0.2.1 (minor).
+        $hlReservedMinorVd = [ordered]@{
+            previousVersion = '0.1.9'; resolvedVersion = '0.2.1'; bump = 'minor'
+            intents = @([ordered]@{
+                path = 'eng/release-intents/2026-12-09-nav-history.json'
+                kind = 'minor'; summary = 'Add Back and Forward navigation'; rationale = 'User-visible browsing capability.'
+            })
+            changedContracts = @()
+        }
+        $hlReservedMinorPlan = [ordered]@{
+            publish = $true; sourceSha = $candidate; lastSourceSha = $previousSource; lastTag = 'v0.1.9'
+            version = '0.2.1'; tag = 'v0.2.1'; versionDecision = $hlReservedMinorVd
+        }
+        New-VersionedFixtureDir -Dir $hlDir -Version '0.2.1'
+        New-ReleaseProvenance -Plan $hlReservedMinorPlan -ReleaseDirectory $hlDir -CiRunId 420 -VerificationRunId 900 -Qualification (Get-FixtureUpstreamSummary $qualFixtureA)
+        $customTagTargets['v0.2.1'] = $candidate
+        $effects.Clear(); $draft = $false
+        Publish-Release -Plan $hlReservedMinorPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+            -ValidationRunId 900 -ValidationRunAttempt 1 -HistoryRemote $qualRemoteA -AllowLocalFixture
+        Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and $currentTag -ceq 'v0.2.1' -and
+            $createdBody.StartsWith("## Release highlights`n`n**Release version:** ``v0.1.9`` -> ``v0.2.1`` (``minor``)`n`n- `` Add Back and Forward navigation ```n`n## Changes since the last successful release", [StringComparison]::Ordinal)) `
+            "Reserved-tag minor release must validate and show exact resolved v0.2.1 (minor) in Release highlights.`nActual:`n$createdBody"
+
+        # Major 1.0.0 graduation release on BOTH automatic Main validation and manual CI dispatch!
+        $hlMajorVd = [ordered]@{
+            previousVersion = '0.4.2'
+            resolvedVersion = '1.0.0'
+            bump = 'major'
+            intents = @(
+                [ordered]@{
+                    path = 'eng/release-intents/2026-12-10-graduate-v1.json'
+                    kind = 'major'
+                    summary = 'Graduate Org explorer to 1.0.0'
+                    rationale = 'Owner-approved v1.0.0 milestone.'
+                    targetVersion = '1.0.0'
+                }
+            )
+            changedContracts = @()
+        }
+        $hlMajorPlan = [ordered]@{
+            publish = $true; sourceSha = $candidate; lastSourceSha = $previousSource; lastTag = 'v0.4.2'
+            version = '1.0.0'; tag = 'v1.0.0'; versionDecision = $hlMajorVd
+        }
+        New-VersionedFixtureDir -Dir $hlDir -Version '1.0.0'
+        New-ReleaseProvenance -Plan $hlMajorPlan -ReleaseDirectory $hlDir -CiRunId 420 -VerificationRunId 900 -Qualification (Get-FixtureUpstreamSummary $qualFixtureA)
+        $customTagTargets['v0.4.2'] = $previousSource
+        $customTagTargets['v1.0.0'] = $candidate
+        $releases = @(@{ id = 202; draft = $false; prerelease = $false; published_at = '2026-11-20T00:00:00Z'
+            tag_name = 'v0.4.2'; assets = @(@{ name = 'release-provenance.json'; id = 7 }) })
+        $assetResponse = @{ schemaVersion = 1; sourceSha = $previousSource; tag = 'v0.4.2'; version = '0.4.2'; ciRunId = 40; verificationRunId = 41 } | ConvertTo-Json
+        $effects.Clear(); $draft = $false
+        Publish-Release -Plan $hlMajorPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+            -ValidationRunId 900 -ValidationRunAttempt 1 -HistoryRemote $qualRemoteA -AllowLocalFixture
+        $expectedMajorHeaderAndChanges = @(
+            '## Release highlights'
+            ''
+            '**Release version:** `v0.4.2` -> `v1.0.0` (`major`)'
+            ''
+            '- ` Graduate Org explorer to 1.0.0 `'
+            ''
+            '## Changes since the last successful release'
+            ''
+            "Since [v0.4.2](https://github.com/geevensingh/org-explorer/releases/tag/v0.4.2). [Full comparison](https://github.com/geevensingh/org-explorer/compare/$previousSource...$candidate)."
+            ''
+            $expectedPendingChanges
+            ''
+            '## Technical provenance'
+            ''
+            "Source commit: $expectedSubject"
+        ) -join "`n"
+        Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and $currentTag -ceq 'v1.0.0' -and
+            $createdBody -ceq "$expectedMajorHeaderAndChanges`n`n$expectedProvenance") `
+            "Major graduation release must render Release highlights with version transition and major bump level.`nActual:`n$createdBody"
+
+        Remove-Item (Join-Path $hlDir 'release-provenance.json')
+        New-ReleaseProvenance -Plan $hlMajorPlan -ReleaseDirectory $hlDir -CiRunId 420 -VerificationRunId 780 -ManualCiDispatch $manualMeta
+        $effects.Clear(); $draft = $false
+        Publish-Release -Plan $hlMajorPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+            -ManualCiDispatch -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1
+        Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and $currentTag -ceq 'v1.0.0' -and
+            $createdBody -ceq "$expectedMajorHeaderAndChanges`n`n$expectedManualFooter") `
+            "Manual CI dispatch major release must match automatic Release highlights.`nActual:`n$createdBody"
+
+        # Post-1.0 breaking release (v1.2.3 -> v2.0.0) resolves major and renders Release highlights!
+        $hlBreakingMajorVd = [ordered]@{
+            previousVersion = '1.2.3'
+            resolvedVersion = '2.0.0'
+            bump = 'major'
+            intents = @(
+                [ordered]@{
+                    path = 'eng/release-intents/2026-12-11-protocol-v2.json'
+                    kind = 'breaking'
+                    summary = 'Require signed update protocol v2'
+                    rationale = 'Incompatible update protocol change on >= 1.0.0.'
+                    targetVersion = '2.0.0'
+                    contracts = @('update.protocol')
+                }
+            )
+            changedContracts = @('update.protocol')
+        }
+        $hlBreakingMajorPlan = [ordered]@{
+            publish = $true; sourceSha = $candidate; lastSourceSha = $previousSource; lastTag = 'v1.2.3'
+            version = '2.0.0'; tag = 'v2.0.0'; versionDecision = $hlBreakingMajorVd
+        }
+        New-VersionedFixtureDir -Dir $hlDir -Version '2.0.0'
+        New-ReleaseProvenance -Plan $hlBreakingMajorPlan -ReleaseDirectory $hlDir -CiRunId 420 -VerificationRunId 900 -Qualification (Get-FixtureUpstreamSummary $qualFixtureA)
+        $customTagTargets['v1.2.3'] = $previousSource
+        $customTagTargets['v2.0.0'] = $candidate
+        $releases = @(@{ id = 203; draft = $false; prerelease = $false; published_at = '2026-11-22T00:00:00Z'
+            tag_name = 'v1.2.3'; assets = @(@{ name = 'release-provenance.json'; id = 7 }) })
+        $assetResponse = @{ schemaVersion = 1; sourceSha = $previousSource; tag = 'v1.2.3'; version = '1.2.3'; ciRunId = 40; verificationRunId = 41 } | ConvertTo-Json
+        $effects.Clear(); $draft = $false
+        Publish-Release -Plan $hlBreakingMajorPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+            -ValidationRunId 900 -ValidationRunAttempt 1 -HistoryRemote $qualRemoteA -AllowLocalFixture
+        Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and $currentTag -ceq 'v2.0.0' -and
+            $createdBody.StartsWith("## Release highlights`n`n**Release version:** ``v1.2.3`` -> ``v2.0.0`` (``major``)`n`n- `` Require signed update protocol v2 ```n`n## Changes since the last successful release", [StringComparison]::Ordinal)) `
+            "Post-1.0 breaking release must render major Release highlights.`nActual:`n$createdBody"
+
+        # Patch release (even with compatible-contract intent) and initial release must keep exact pre-feature body starting with Changes since the last successful release!
+        $hlPatchVd = [ordered]@{
+            previousVersion = '0.1.9'
+            resolvedVersion = '0.1.10'
+            bump = 'patch'
+            intents = @(
+                [ordered]@{
+                    path = 'eng/release-intents/2026-12-12-bridge-key.json'
+                    kind = 'compatible-contract'
+                    rationale = 'Additive bridge key.'
+                    contracts = @('update.trust')
+                }
+            )
+            changedContracts = @('update.trust')
+        }
+        $hlPatchPlan = [ordered]@{
+            publish = $true; sourceSha = $candidate; lastSourceSha = $previousSource; lastTag = 'v0.1.9'
+            version = '0.1.10'; tag = 'v0.1.10'; versionDecision = $hlPatchVd
+        }
+        New-VersionedFixtureDir -Dir $hlDir -Version '0.1.10'
+        New-ReleaseProvenance -Plan $hlPatchPlan -ReleaseDirectory $hlDir -CiRunId 420 -VerificationRunId 900 -Qualification (Get-FixtureUpstreamSummary $qualFixtureA)
+        $customTagTargets['v0.1.10'] = $candidate
+        $releases = @(@{ id = 200; draft = $false; prerelease = $false; published_at = '2026-11-15T00:00:00Z'
+            tag_name = 'v0.1.9'; assets = @(@{ name = 'release-provenance.json'; id = 7 }) })
+        $assetResponse = @{ schemaVersion = 1; sourceSha = $previousSource; tag = 'v0.1.9'; version = '0.1.9'; ciRunId = 40; verificationRunId = 41 } | ConvertTo-Json
+        $expectedPatchBodyCore = @(
+            '## Changes since the last successful release'
+            ''
+            "Since [v0.1.9](https://github.com/geevensingh/org-explorer/releases/tag/v0.1.9). [Full comparison](https://github.com/geevensingh/org-explorer/compare/$previousSource...$candidate)."
+            ''
+            $expectedPendingChanges
+            ''
+            '## Technical provenance'
+            ''
+            "Source commit: $expectedSubject"
+        ) -join "`n"
+        $effects.Clear(); $draft = $false
+        Publish-Release -Plan $hlPatchPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+            -ValidationRunId 900 -ValidationRunAttempt 1 -HistoryRemote $qualRemoteA -AllowLocalFixture
+        Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and
+            $createdBody -ceq "$expectedPatchBodyCore`n`n$expectedProvenance" -and
+            !$createdBody.Contains('## Release highlights')) `
+            "Patch release must keep exact existing layout without Release highlights.`nActual:`n$createdBody"
+
+        Remove-Item (Join-Path $hlDir 'release-provenance.json')
+        New-ReleaseProvenance -Plan $hlPatchPlan -ReleaseDirectory $hlDir -CiRunId 420 -VerificationRunId 780 -ManualCiDispatch $manualMeta
+        $effects.Clear(); $draft = $false
+        Publish-Release -Plan $hlPatchPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+            -ManualCiDispatch -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1
+        Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and
+            $createdBody -ceq "$expectedPatchBodyCore`n`n$expectedManualFooter" -and
+            !$createdBody.Contains('## Release highlights')) `
+            "Manual CI dispatch patch release must keep exact existing layout without Release highlights.`nActual:`n$createdBody"
+
+        $hlInitialPlan = [ordered]@{
+            publish = $true; sourceSha = $candidate; lastSourceSha = ''; lastTag = ''
+            version = '0.1.0'; tag = 'v0.1.0'
+            versionDecision = [ordered]@{ previousVersion = ''; resolvedVersion = '0.1.0'; bump = 'initial'; intents = @(); changedContracts = @() }
+        }
+        New-VersionedFixtureDir -Dir $hlDir -Version '0.1.0'
+        New-ReleaseProvenance -Plan $hlInitialPlan -ReleaseDirectory $hlDir -CiRunId 420 -VerificationRunId 900 -Qualification (Get-FixtureUpstreamSummary $qualFixtureA)
+        $releases = @()
+        $effects.Clear(); $draft = $false
+        Publish-Release -Plan $hlInitialPlan -ReleaseDirectory $hlDir -CiRunId 420 -Key $key -KeyId test-active -Root $history `
+            -ValidationRunId 900 -ValidationRunAttempt 1 -HistoryRemote $qualRemoteA -AllowLocalFixture
+        Assert (($effects -join ',') -ceq 'tag,draft,upload,publish' -and
+            $createdBody -ceq $expectedFirstChanges -and
+            !$createdBody.Contains('## Release highlights')) `
+            "Initial release with versionDecision must keep exact existing first-release layout.`nActual:`n$createdBody"
+
+        $uploadDirectory = $null
+        Remove-Item $hlDir -Recurse -Force
+
+        # --- Non-publishing release rehearsal flow on a candidate repo carrying Release intents (#246) ---
+        $rehRepo = "$fixture-reh-repo"
+        $rehRelDir = "$fixture-reh-rel"
+        $rehRenDir = "$fixture-reh-ren"
+        New-Item -Path (Join-Path $rehRepo 'src\OrgExplorer.Desktop'), (Join-Path $rehRepo 'eng\release-intents') -ItemType Directory -Force | Out-Null
+        git -C $rehRepo init --quiet -b feature-intents
+        '<Project><PropertyGroup><Version>0.1.0</Version></PropertyGroup></Project>' |
+            Set-Content (Join-Path $rehRepo 'src\OrgExplorer.Desktop\OrgExplorer.Desktop.csproj') -Encoding utf8NoBOM
+        '{"schemaVersion":1,"kind":"minor","summary":"Add feature in PR branch","rationale":"User-visible feature."}' |
+            Set-Content (Join-Path $rehRepo 'eng\release-intents\2026-12-09-pr-minor.json') -Encoding utf8NoBOM
+        '{"schemaVersion":1,"kind":"breaking","summary":"Pre-1.0 schema update","rationale":"Breaking pre-1.0 contract update.","contracts":["workspace.sqlite"]}' |
+            Set-Content (Join-Path $rehRepo 'eng\release-intents\2026-12-09-pr-breaking.json') -Encoding utf8NoBOM
+        '{"schemaVersion":1,"kind":"major","summary":"Graduate to 1.0.0","rationale":"Owner-approved graduation.","targetVersion":"1.0.0"}' |
+            Set-Content (Join-Path $rehRepo 'eng\release-intents\2026-12-09-pr-major.json') -Encoding utf8NoBOM
+        '{"schemaVersion":1,"kind":"compatible-contract","rationale":"Additive signing key.","contracts":["update.trust"]}' |
+            Set-Content (Join-Path $rehRepo 'eng\release-intents\2026-12-09-pr-compat.json') -Encoding utf8NoBOM
+        git -C $rehRepo add --all
+        git -C $rehRepo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Candidate branch with valid minor, breaking, major 1.0.0, and compatible-contract Release intents'
+        if ($LASTEXITCODE -ne 0) { throw 'Rehearsal candidate repo commit failed.' }
+        $rehCandSha = (git -C $rehRepo rev-parse HEAD).Trim()
+
+        # Rehearsal planning has NO -LastRelease and requires ZERO live GitHub Release queries!
+        $effects.Clear()
+        $rehPlan = Get-ReleasePlan -Root $rehRepo -Candidate $rehCandSha
+        Assert ($rehPlan.publish -and $rehPlan.version -ceq '0.1.0' -and $rehPlan.tag -ceq 'v0.1.0' -and
+            $rehPlan.versionDecision.bump -ceq 'initial' -and $rehPlan.versionDecision.previousVersion -ceq '' -and
+            $rehPlan.versionDecision.resolvedVersion -ceq '0.1.0' -and
+            @($rehPlan.versionDecision.intents).Count -eq 0 -and @($rehPlan.versionDecision.changedContracts).Count -eq 0 -and
+            $effects.Count -eq 0) `
+            'Rehearsal Get-ReleasePlan without -LastRelease must succeed deterministically on a candidate branch carrying minor/breaking/major(1.0.0)/compatible-contract Release intents without live GitHub queries.'
+
+        New-VersionedFixtureDir -Dir $rehRelDir -Version $rehPlan.version
+        Remove-Item (Join-Path $rehRelDir 'org-explorer-update.win-x64.json')
+        $rehManifest = New-SignedReleaseManifest -ReleaseDirectory $rehRelDir -Version $rehPlan.version -Key $key -KeyId test-active -Now ([DateTimeOffset]::UtcNow.AddDays(-8))
+        New-ReleaseProvenance -Plan $rehPlan -ReleaseDirectory $rehRelDir -CiRunId 950 -VerificationRunId 951
+        Assert-ReleaseInventory -ReleaseDirectory $rehRelDir -Version $rehPlan.version -Key $key -KeyId test-active
+        $rehProv = Get-Content (Join-Path $rehRelDir 'release-provenance.json') -Raw | ConvertFrom-Json
+        Assert ($rehProv.versionDecision.bump -ceq 'initial' -and $rehProv.versionDecision.resolvedVersion -ceq '0.1.0') `
+            'Rehearsal release-provenance.json must persist valid initial versionDecision.'
+
+        $rehTrustFile = Join-Path $rehRepo 'ephemeral-trust.json'
+        @{ schemaVersion = 1; manifestUrl = 'https://github.com/geevensingh/org-explorer/releases/latest/download/org-explorer-update.win-x64.json'
+            keys = @(@{ keyId = 'test-active'; algorithm = 'ES256'; publicKey = [Convert]::ToBase64String($key.ExportSubjectPublicKeyInfo()) }) } |
+            ConvertTo-Json -Depth 5 | Set-Content $rehTrustFile -Encoding utf8NoBOM
+        $rehOrigAssets = @(Get-ReleaseInventory $rehRelDir | ForEach-Object { @{ name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 } })
+        $rehOrigRel = @{ id = 1; tag_name = $rehPlan.tag; assets = $rehOrigAssets }
+        $rehState = @{ product = $rehProv; productRelease = $rehOrigRel; publication = $rehProv; publicationRelease = $rehOrigRel }
+        Assert-PublishedReleaseInventory $rehOrigRel $rehProv
+        $rehAuth = Read-ReleaseAuthorization -Text (Get-Content $rehManifest -Raw) -TrustFile $rehTrustFile -Product $rehProv
+        $rehDiagQual = [ordered]@{
+            source = 'diagnostic-rehearsal'; relabeledAsMainValidation = $false
+            authoritative = $false; productionQualified = $false; referenceEligible = $false
+            recordType = 'diagnostic-validation'; authority = 'diagnostic-manual'
+            workflowPath = '.github/workflows/main-validation.yml'
+            validationRunId = [long]951; validationRunAttempt = 1; cohortId = "$rehCandSha-951-1"
+            qualificationPayloadSha256 = 'a' * 64
+        }
+        $rehRenPlan = Get-MetadataRenewalPlan -State $rehState -Authorization $rehAuth -ControllerRevision $rehCandSha `
+            -RunId 950 -Attempt 1 -OriginalQualification $rehDiagQual -AllowDiagnosticRehearsal
+        Assert ($rehRenPlan.publish -and $rehRenPlan.version -ceq '0.1.0') 'Rehearsal metadata renewal must retain initial rehearsal app version.'
+        New-MetadataRenewalArtifacts -OriginalDirectory $rehRelDir -Destination $rehRenDir -Plan $rehRenPlan -Key $key `
+            -KeyId test-active -VerificationRunId 950 -ControllerCiRunId 950 -AllowDiagnosticRehearsal
+        $rehRenewedAuth = Read-ReleaseAuthorization -Text (Get-Content (Join-Path $rehRenDir 'org-explorer-update.win-x64.json') -Raw) -TrustFile $rehTrustFile -Product $rehProv
+        Assert (!(Get-MetadataRenewalPlan -State $rehState -Authorization $rehRenewedAuth -ControllerRevision $rehCandSha `
+            -RunId 950 -Attempt 1 -OriginalQualification $rehDiagQual -AllowDiagnosticRehearsal).publish) `
+            'Freshly renewed rehearsal metadata must evaluate as an idempotent no-op.'
+
+        # Malformed checked-in Release intent must still fail rehearsal planning closed.
+        '{"schemaVersion":1,"kind":"minor","summary":"Invalid","rationale":"Extra key.","badField":true}' |
+            Set-Content (Join-Path $rehRepo 'eng\release-intents\2026-12-09-pr-bad.json') -Encoding utf8NoBOM
+        git -C $rehRepo add -- eng/release-intents/2026-12-09-pr-bad.json
+        git -C $rehRepo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Add invalid Release intent'
+        $rehBadSha = (git -C $rehRepo rev-parse HEAD).Trim()
+        Rejects { Get-ReleasePlan -Root $rehRepo -Candidate $rehBadSha } 'malformed Release intent during non-publishing release rehearsal'
+
+        Remove-Item $rehRepo, $rehRelDir, $rehRenDir -Recurse -Force
     } finally { $key.Dispose() }
     Write-Host "PASS: $checks trusted publication checks."
 } finally {
@@ -992,4 +1545,10 @@ try {
     if (Test-Path "$fixture-source") { Remove-Item "$fixture-source" -Recurse -Force }
     if (Test-Path "$fixture-unavailable") { Remove-Item "$fixture-unavailable" -Recurse -Force }
     if (Test-Path "$fixture-shallow") { Remove-Item "$fixture-shallow" -Recurse -Force }
+    if (Test-Path "$fixture-vd") { Remove-Item "$fixture-vd" -Recurse -Force }
+    if (Test-Path "$fixture-vd-badnew") { Remove-Item "$fixture-vd-badnew" -Recurse -Force }
+    if (Test-Path "$fixture-hl") { Remove-Item "$fixture-hl" -Recurse -Force }
+    if (Test-Path "$fixture-reh-repo") { Remove-Item "$fixture-reh-repo" -Recurse -Force }
+    if (Test-Path "$fixture-reh-rel") { Remove-Item "$fixture-reh-rel" -Recurse -Force }
+    if (Test-Path "$fixture-reh-ren") { Remove-Item "$fixture-reh-ren" -Recurse -Force }
 }
