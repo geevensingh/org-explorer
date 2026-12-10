@@ -703,7 +703,7 @@ public sealed partial class OrgExportTests
         Save(errOutcomes, people.Select(p => new ExportSession.SourceResult(p.Id, Ok(new JsonObject()))).ToArray());
         session.FinishSource(prepared.Claim.ClaimId!.Value, errOutcomes);
 
-        // Now verify call-wide InternalError emits ready-to-save suggestedFailureOutcomes that settle under best-effort.
+        // Now verify call-wide InternalError persists suggestedFailureOutcomesFile that settles under best-effort.
         var errPath = SeedWorkflow(people: 2);
         using var errSession = ExportSession.Open(errPath);
         errSession.NextJob("w1");
@@ -726,10 +726,10 @@ public sealed partial class OrgExportTests
         Assert.True(errSummaryRun.ExitCode == 0, errSummaryRun.Error);
         var errSummary = JsonNode.Parse(errSummaryRun.Output)!;
         Assert.NotNull(errSummary["callError"]);
-        var suggested = errSummary["suggestedFailureOutcomes"]!.AsArray();
-        Assert.Equal(2, suggested.Count);
-        var suggestedFile = Path.Combine(root, "suggested-outcomes.json");
-        File.WriteAllText(suggestedFile, suggested.ToJsonString());
+        Assert.False(errSummary.AsObject().ContainsKey("suggestedFailureOutcomes"));
+        var suggestedFile = errSummary["suggestedFailureOutcomesFile"]!.GetValue<string>();
+        Assert.True(File.Exists(suggestedFile));
+        Assert.Equal(2, JsonNode.Parse(File.ReadAllText(suggestedFile))!.AsArray().Count);
         var finished = errSession.FinishSource(errPrepared.Claim.ClaimId!.Value, suggestedFile);
         Assert.All(finished.Reads, read => Assert.Equal("unavailable", read.State));
     }
@@ -757,8 +757,7 @@ public sealed partial class OrgExportTests
             Assert.True(summary["denied"]!.GetValue<bool>());
             Assert.False(summary["hasMixedResults"]!.GetValue<bool>());
             Assert.NotNull(summary["callError"]);
-            var suggestedFile = Path.Combine(root, "summary-403-outcomes.json");
-            File.WriteAllText(suggestedFile, summary["suggestedFailureOutcomes"]!.ToJsonString());
+            var suggestedFile = summary["suggestedFailureOutcomesFile"]!.GetValue<string>();
             var completion = denySession.FinishSource(prepared.Claim.ClaimId!.Value, suggestedFile);
             Assert.NotNull(completion.StopReason);
         }
@@ -783,8 +782,7 @@ public sealed partial class OrgExportTests
             Assert.True(summary["denied"]!.GetValue<bool>());
             Assert.False(summary["hasMixedResults"]!.GetValue<bool>());
             Assert.NotNull(summary["callError"]);
-            var suggestedFile = Path.Combine(root, "summary-nested-only-403-outcomes.json");
-            File.WriteAllText(suggestedFile, summary["suggestedFailureOutcomes"]!.ToJsonString());
+            var suggestedFile = summary["suggestedFailureOutcomesFile"]!.GetValue<string>();
             var completion = nestedOnlySession.FinishSource(prepared.Claim.ClaimId!.Value, suggestedFile);
             Assert.NotNull(completion.StopReason);
         }
@@ -831,14 +829,14 @@ public sealed partial class OrgExportTests
             Assert.True(summary["denied"]!.GetValue<bool>());
             Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
             Assert.Null(summary["callError"]);
-            Assert.Null(summary["suggestedFailureOutcomes"]);
+            Assert.Null(summary["suggestedFailureOutcomesFile"]);
             var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
             Assert.Equal("BLDG 42/1098", hit["officeLocation"]!.GetValue<string>());
             var resultError = Assert.Single(summary["resultErrors"]!.AsArray())!.AsObject();
             Assert.Equal(403, resultError["statusCode"]!.GetValue<int>());
             Assert.True(resultError["denied"]!.GetValue<bool>());
-            var outcomesFile = Path.Combine(root, "summary-nested-403-outcomes.json");
-            File.WriteAllText(outcomesFile, summary["suggestedOutcomes"]!.ToJsonString());
+            Assert.False(resultError.ContainsKey("response"));
+            var outcomesFile = summary["suggestedOutcomesFile"]!.GetValue<string>();
             var completion = nestedSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
             Assert.Equal("completed", completion.Reads.Single(r => r.Target == people[0].Id).State);
             Assert.Equal("failed", completion.Reads.Single(r => r.Target == people[1].Id).State);
@@ -876,12 +874,11 @@ public sealed partial class OrgExportTests
             Assert.False(summary["denied"]!.GetValue<bool>());
             Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
             Assert.Null(summary["callError"]);
-            Assert.Null(summary["suggestedFailureOutcomes"]);
+            Assert.Null(summary["suggestedFailureOutcomesFile"]);
             var resultError = Assert.Single(summary["resultErrors"]!.AsArray())!.AsObject();
             Assert.Equal(503, resultError["statusCode"]!.GetValue<int>());
             Assert.True(resultError["retryable"]!.GetValue<bool>());
-            var outcomesFile = Path.Combine(root, "summary-mixed-503-outcomes.json");
-            File.WriteAllText(outcomesFile, summary["suggestedOutcomes"]!.ToJsonString());
+            var outcomesFile = summary["suggestedOutcomesFile"]!.GetValue<string>();
             var completion = mixedSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
             Assert.Null(completion.StopReason);
             Assert.Equal("completed", completion.Reads.Single(r => r.Target == people[0].Id).State);
@@ -952,8 +949,8 @@ public sealed partial class OrgExportTests
             Assert.True(run.ExitCode == 0, run.Error);
             var summary = JsonNode.Parse(run.Output)!;
             Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
-            Assert.Null(summary["suggestedOutcomes"]);
-            Assert.Null(summary["suggestedFailureOutcomes"]);
+            Assert.Null(summary["suggestedOutcomesFile"]);
+            Assert.Null(summary["suggestedFailureOutcomesFile"]);
             var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
             Assert.Equal(AltId, hit["id"]!.GetValue<string>());
             var resultError = Assert.Single(summary["resultErrors"]!.AsArray())!.AsObject();
@@ -994,7 +991,7 @@ public sealed partial class OrgExportTests
             Assert.Equal("ARRAY-BLDG/9", hit["officeLocation"]!.GetValue<string>());
         }
 
-        // 7. Nested errorCode AccessDenied in results[] must normalize in suggestedFailureOutcomes so FinishSource sets StopReason and preserves retryAfterSeconds.
+        // 7. Nested errorCode AccessDenied in results[] must normalize in suggestedFailureOutcomesFile so FinishSource sets StopReason and preserves retryAfterSeconds.
         var nestedCodePath = SeedWorkflow(people: 2);
         using (var nestedCodeSession = ExportSession.Open(nestedCodePath))
         {
@@ -1021,13 +1018,12 @@ public sealed partial class OrgExportTests
             var summary = JsonNode.Parse(run.Output)!;
             Assert.True(summary["denied"]!.GetValue<bool>());
             Assert.NotNull(summary["callError"]);
-            var suggested = summary["suggestedFailureOutcomes"]!.AsArray();
+            var suggestedFile = summary["suggestedFailureOutcomesFile"]!.GetValue<string>();
+            var suggested = JsonNode.Parse(File.ReadAllText(suggestedFile))!.AsArray();
             Assert.Equal(2, suggested.Count);
             Assert.Equal("AccessDenied", suggested[0]!["response"]!["results"]![0]!["errorCode"]!.GetValue<string>());
             Assert.Equal("AccessDenied", suggested[0]!["response"]!["results"]![0]!["error"]!["code"]!.GetValue<string>());
             Assert.Equal(120, suggested[0]!["response"]!["results"]![0]!["retryAfterSeconds"]!.GetValue<int>());
-            var suggestedFile = Path.Combine(root, "summary-nested-errorcode-outcomes.json");
-            File.WriteAllText(suggestedFile, suggested.ToJsonString());
             var completion = nestedCodeSession.FinishSource(prepared.Claim.ClaimId!.Value, suggestedFile);
             Assert.NotNull(completion.StopReason);
             Assert.All(completion.Reads, read =>
@@ -1063,12 +1059,11 @@ public sealed partial class OrgExportTests
             var summary = JsonNode.Parse(run.Output)!;
             Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
             Assert.Null(summary["callError"]);
-            Assert.Null(summary["suggestedFailureOutcomes"]);
+            Assert.Null(summary["suggestedFailureOutcomesFile"]);
             var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
             Assert.Equal(people[0].Id, hit["target"]!.GetValue<string>());
             Assert.Contains("Bellevue", hit["excerpt"]!.GetValue<string>());
-            var outcomesFile = Path.Combine(root, "summary-mixed-hits-outcomes.json");
-            File.WriteAllText(outcomesFile, summary["suggestedOutcomes"]!.ToJsonString());
+            var outcomesFile = summary["suggestedOutcomesFile"]!.GetValue<string>();
             var completion = mixedHitsSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
             Assert.Equal("completed", completion.Reads.Single(r => r.Target == people[0].Id).State);
             var failedRead = completion.Reads.Single(r => r.Target == people[1].Id);
@@ -1130,7 +1125,7 @@ public sealed partial class OrgExportTests
             Assert.True(run.ExitCode == 0, run.Error);
             var summary = JsonNode.Parse(run.Output)!;
             Assert.Null(summary["callError"]);
-            Assert.Null(summary["suggestedFailureOutcomes"]);
+            Assert.Null(summary["suggestedFailureOutcomesFile"]);
             Assert.False(summary["hasMixedResults"]!.GetValue<bool>());
             var hits = summary["hits"]!.AsArray();
             Assert.Equal(2, hits.Count);
@@ -1142,8 +1137,7 @@ public sealed partial class OrgExportTests
             Assert.Equal("TOWER 3/512", hits[1]!["officeLocation"]!.GetValue<string>());
             Assert.Equal("https://example.test/people/b", hits[1]!["url"]!.GetValue<string>());
 
-            var outcomesFile = Path.Combine(root, "summary-outer-false-all200-outcomes.json");
-            File.WriteAllText(outcomesFile, summary["suggestedOutcomes"]!.ToJsonString());
+            var outcomesFile = summary["suggestedOutcomesFile"]!.GetValue<string>();
             var completion = allOkSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
             Assert.All(completion.Reads, read => Assert.Equal("completed", read.State));
         }
@@ -1172,7 +1166,181 @@ public sealed partial class OrgExportTests
             Assert.True(run.ExitCode == 0, run.Error);
             var summary = JsonNode.Parse(run.Output)!;
             Assert.NotNull(summary["callError"]);
-            Assert.NotNull(summary["suggestedFailureOutcomes"]);
+            Assert.NotNull(summary["suggestedFailureOutcomesFile"]);
+        }
+
+        // 11. Nested mixed container inside results[0].data.hits (200 for A + 503 for B) preserves A's evidence and retries only B, while keeping stdout bounded.
+        var nestedMixedPath = SeedWorkflow(people: 2);
+        using (var nestedMixedSession = ExportSession.Open(nestedMixedPath))
+        {
+            var job = nestedMixedSession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-nested-mixed-hits.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = nestedMixedSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-nm");
+            var giantHitMarkdown = "Office: Portland, Oregon, USA. " + new string('m', 25_000);
+            var giantErrorDetail = "Backend transient failure: " + new string('e', 25_000);
+            var payload = new JsonObject
+            {
+                ["results"] = new JsonArray(new JsonObject
+                {
+                    ["statusCode"] = 200,
+                    ["data"] = new JsonObject
+                    {
+                        ["hits"] = new JsonArray(
+                            new JsonObject
+                            {
+                                ["statusCode"] = 200,
+                                ["directoryId"] = people[0].Id,
+                                ["markdown"] = giantHitMarkdown
+                            },
+                            new JsonObject
+                            {
+                                ["statusCode"] = 503,
+                                ["directoryId"] = people[1].Id,
+                                ["error"] = new JsonObject { ["code"] = "ServiceUnavailable", ["message"] = giantErrorDetail }
+                            })
+                    }
+                })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "nested-mixed", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-nm");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "nested-mixed", success = false,
+                result = new { content = payload } }, "agent-nm");
+            nestedMixedSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", nestedMixedPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            // Stdout stays strictly bounded despite 50 KB of markdown + error payloads.
+            Assert.True(run.Output.Length < 7000, $"Expected bounded stdout, got {run.Output.Length} chars.");
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
+            Assert.Null(summary["callError"]);
+            Assert.Null(summary["suggestedFailureOutcomesFile"]);
+            var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
+            Assert.Equal(people[0].Id, hit["target"]!.GetValue<string>());
+            Assert.True(hit["truncated"]!.GetValue<bool>());
+            Assert.Equal(2400, hit["excerpt"]!.GetValue<string>().Length);
+            var errSummaryItem = Assert.Single(summary["resultErrors"]!.AsArray())!.AsObject();
+            Assert.Equal(people[1].Id, errSummaryItem["target"]!.GetValue<string>());
+            Assert.True(errSummaryItem["errorTruncated"]!.GetValue<bool>());
+            Assert.False(errSummaryItem.ContainsKey("response"));
+
+            // Persisted files keep the full un-truncated outcomes/errors and feed FinishSource directly.
+            var outcomesFile = summary["suggestedOutcomesFile"]!.GetValue<string>();
+            var resultErrorsFile = summary["resultErrorsFile"]!.GetValue<string>();
+            Assert.Contains(giantHitMarkdown, File.ReadAllText(outcomesFile), StringComparison.Ordinal);
+            Assert.Contains(giantErrorDetail, File.ReadAllText(resultErrorsFile), StringComparison.Ordinal);
+            var completion = nestedMixedSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
+            Assert.Equal("completed", completion.Reads.Single(r => r.Target == people[0].Id).State);
+            var failedRead = completion.Reads.Single(r => r.Target == people[1].Id);
+            Assert.Equal("failed", failedRead.State);
+            Assert.True(failedRead.RecoveryEligible);
+        }
+
+        // 12. Single-object root/data responses project location evidence and retain root identity/citations.
+        var singleObjPath = SeedWorkflow(people: 1);
+        using (var singleSession = ExportSession.Open(singleObjPath))
+        {
+            var job = singleSession.NextJob("w1").Job!;
+            var person = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!.Single();
+            var events = Path.Combine(root, "summary-single-obj.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = singleSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-single");
+            var payload = new JsonObject
+            {
+                ["statusCode"] = 200,
+                ["data"] = new JsonObject
+                {
+                    ["directoryId"] = person.Id,
+                    ["email"] = person.Email,
+                    ["url"] = "https://example.test/people/single",
+                    ["current_position"] = new JsonObject
+                    {
+                        ["company"] = new JsonObject { ["office_location"] = "BLDG 42/1098" }
+                    }
+                }
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "single-obj", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-single");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "single-obj", success = true,
+                result = new { content = payload } }, "agent-single");
+            singleSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", singleObjPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.Null(summary["callError"]);
+            var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
+            Assert.Equal("root", hit["source"]!.GetValue<string>());
+            Assert.Equal(person.Id, hit["target"]!.GetValue<string>());
+            Assert.Equal(person.Id, hit["id"]!.GetValue<string>());
+            Assert.Equal(person.Email, hit["email"]!.GetValue<string>());
+            Assert.Equal("https://example.test/people/single", hit["url"]!.GetValue<string>());
+            Assert.Equal("BLDG 42/1098", hit["officeLocation"]!.GetValue<string>());
+        }
+
+        // 13. Root markdown object with identity/citations (no statusCode, no container arrays) projects through the same hit projector.
+        var rootMdPath = SeedWorkflow(people: 1);
+        using (var rootMdSession = ExportSession.Open(rootMdPath))
+        {
+            var job = rootMdSession.NextJob("w1").Job!;
+            var person = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!.Single();
+            var events = Path.Combine(root, "summary-root-md.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = rootMdSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-md");
+            var payload = new JsonObject
+            {
+                ["id"] = person.Id,
+                ["email"] = person.Email,
+                ["url"] = "https://example.test/people/md",
+                ["markdown"] = "Office: Denver, Colorado, USA"
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "root-md", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-md");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "root-md", success = true,
+                result = new { content = payload } }, "agent-md");
+            rootMdSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", rootMdPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var hit = Assert.Single(JsonNode.Parse(run.Output)!["hits"]!.AsArray())!.AsObject();
+            Assert.Equal("root", hit["source"]!.GetValue<string>());
+            Assert.Equal(person.Id, hit["target"]!.GetValue<string>());
+            Assert.Equal(person.Id, hit["id"]!.GetValue<string>());
+            Assert.Equal("https://example.test/people/md", hit["url"]!.GetValue<string>());
+            Assert.Contains("Denver", hit["excerpt"]!.GetValue<string>());
+        }
+
+        // 14. Large call-wide failure across multiple targets bounds stdout while persisting full outcomes locally.
+        var bigFailPath = SeedWorkflow(people: 2);
+        using (var bigFailSession = ExportSession.Open(bigFailPath))
+        {
+            bigFailSession.NextJob("w1");
+            var events = Path.Combine(root, "summary-big-fail.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = bigFailSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-bf");
+            var bigMsg = "Upstream gateway failure: " + new string('x', 30_000);
+            var payload = new JsonObject
+            {
+                ["statusCode"] = 500,
+                ["error"] = new JsonObject { ["code"] = "InternalError", ["message"] = bigMsg }
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "big-fail", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-bf");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "big-fail", success = false,
+                result = new { content = payload } }, "agent-bf");
+            bigFailSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", bigFailPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            Assert.True(run.Output.Length < 4000, $"Expected bounded stdout on call-wide failure, got {run.Output.Length} chars.");
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.Equal(600, summary["callError"]!.GetValue<string>().Length);
+            var failureFile = summary["suggestedFailureOutcomesFile"]!.GetValue<string>();
+            Assert.Contains(bigMsg, File.ReadAllText(failureFile), StringComparison.Ordinal);
+            var completion = bigFailSession.FinishSource(prepared.Claim.ClaimId!.Value, failureFile);
+            Assert.All(completion.Reads, read => Assert.Equal("failed", read.State));
         }
     }
 

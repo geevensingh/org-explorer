@@ -29,13 +29,13 @@ Repeat until `prepare-next` returns `claim.claimId == null` with no `retryAt`:
        { "target": "<directoryId>", "response": { "statusCode": 200, "data": { "matchedHitIds": ["..."] } } }
      ]
      ```
-   - Call-wide error (`callError != null`, e.g. `InternalError`, `statusCode: 403`, or `stoppedReason: "error"`): write `capture-summary`'s `suggestedFailureOutcomes` verbatim, or put error/status fields inside `response`:
+   - Call-wide error (`callError != null`, e.g. `InternalError`, `statusCode: 403`, or `stoppedReason: "error"`): pass `capture-summary`'s `suggestedFailureOutcomesFile` directly to `source-finish`, or put error/status fields inside `response`:
      ```json
      [
        { "target": "<directoryId>", "response": { "statusCode": 500, "error": { "code": "InternalError", "message": "..." } } }
      ]
      ```
-   - Mixed results (`hasMixedResults == true`, e.g. HTTP 200 for one target and HTTP 503/403 for another): write `suggestedOutcomes` when non-null, or map `hits` and `resultErrors` per identity so succeeded targets stay `200` and failed targets retain their exact status/error.
+   - Mixed results (`hasMixedResults == true`, e.g. HTTP 200 for one target and HTTP 503/403 for another) or mapped all-200 recovery: pass `suggestedOutcomesFile` directly to `source-finish` when non-null, or inspect `resultErrorsFile` and map `hits`/`resultErrors` per identity so succeeded targets stay `200` and failed targets retain their exact status/error.
    - On auth/access/policy denial (`denied == true` or `source-finish` returns non-null `stopReason`), record the denial via `source-finish`, stop immediately, and report to the coordinator.
 5. For all `state == "completed"` targets in the `source-finish` response, write one batch draft file `$workerFolder\drafts-<batch>.json` and record in one call:
    ```powershell
