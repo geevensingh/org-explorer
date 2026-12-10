@@ -51,12 +51,17 @@ jobs:
           "LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString('O'))" >> $env:GITHUB_ENV
           "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
           cache: true
           cache-dependency-path: '**/packages.lock.json'
-      - run: .\eng\Run-CiLane.ps1 core
+      - env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: .\eng\Run-CiLane.ps1 core
       - uses: actions/upload-artifact@v4
         id: evidence
         if: ${{ always() }}

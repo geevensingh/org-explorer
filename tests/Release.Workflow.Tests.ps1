@@ -76,6 +76,31 @@ foreach ($forbidden in @('Scale_fixtures_opt_out_of_production_updates', 'checkO
 }
 
 $ci = Get-Content "$root\.github\workflows\ci.yml" -Raw
+$ciCoreJob = [regex]::Match($ci, '(?ms)^  core:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+if (!$ciCoreJob -or
+    $ciCoreJob -notmatch '(?s)-\s+uses:\s+actions/checkout@v4\r?\n\s+with:\r?\n\s+fetch-depth:\s*0\b' -or
+    $ciCoreJob -notmatch '(?s)env:\r?\n\s+PR_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}\r?\n\s+GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}\r?\n\s+run:\s*\.\\eng\\Run-CiLane\.ps1 core\b') {
+    throw 'ci.yml core job must checkout with fetch-depth: 0 and pass PR_BASE_SHA and GH_TOKEN to .\eng\Run-CiLane.ps1 core.'
+}
+foreach ($requiredJobContract in @(
+    @{ id = 'core'; name = 'Core and view models' },
+    @{ id = 'filesystem'; name = 'Real filesystem persistence' },
+    @{ id = 'desktop'; name = 'Actual Windows desktop smoke (${{ matrix.partition }})'; partitions = 'partition: [people, workspace]' },
+    @{ id = 'high-resolution'; name = 'High-resolution Windows smoke (${{ matrix.partition }})'; partitions = 'partition: [reading, context]' },
+    @{ id = 'ci'; name = 'CI' }
+)) {
+    $jobBody = [regex]::Match($ci, "(?ms)^  $([regex]::Escape($requiredJobContract.id)):\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)").Groups['body'].Value
+    if (!$jobBody -or !$jobBody.Contains("name: $($requiredJobContract.name)")) {
+        throw "ci.yml required job '$($requiredJobContract.id)' must retain exact name '$($requiredJobContract.name)'."
+    }
+    if ($requiredJobContract.ContainsKey('partitions') -and !$jobBody.Contains($requiredJobContract.partitions)) {
+        throw "ci.yml required matrix job '$($requiredJobContract.id)' must retain '$($requiredJobContract.partitions)'."
+    }
+}
+if ($release -match '(?m)^\s+environment:' -or
+    $release -match '(?i)(OPENAI_API_KEY|ANTHROPIC_API_KEY|AZURE_OPENAI|COPILOT_TOKEN|models\.inference\.ai\.azure\.com|api\.openai\.com|api\.anthropic\.com|\bgh\s+models\b|manual[_ -]?approval)') {
+    throw 'release.yml must retain PR-authorized publication with zero post-merge approval pauses and zero LLM runtime dependencies.'
+}
 if (!$ci.Contains('inputs.run_scale_verification && !inputs.run_release_verification')) {
     throw 'Selecting both manual verification options must run scale only through release verification, without duplicate artifact names.'
 }
@@ -574,10 +599,15 @@ try {
     & "$root\eng\Invoke-Release.ps1" -Mode Plan -ValidationRunId 900 -ValidationRunAttempt 1 -RepositoryRoot $repo -HistoryRemote $remA -AllowLocalFixture
     $outAText = Get-Content -LiteralPath $outA -Raw
     $sumAText = Get-Content -LiteralPath $sumA -Raw
+    $planA = Get-Content (Join-Path $repo '.artifacts\release-plan.json') -Raw | ConvertFrom-Json
     if (!$outAText.Contains('publish=true') -or !$outAText.Contains('version=0.1.1') -or
         !$outAText.Contains("candidate=$revA") -or !$outAText.Contains('ci-run-id=420') -or !$outAText.Contains('ci-run-attempt=2') -or
         !$outAText.Contains('validation-run-id=900') -or !$outAText.Contains('validation-run-attempt=1') -or
+        $null -eq $planA.versionDecision -or $planA.versionDecision.previousVersion -cne '0.1.0' -or
+        $planA.versionDecision.resolvedVersion -cne '0.1.1' -or $planA.versionDecision.bump -cne 'patch' -or
+        @($planA.versionDecision.intents).Count -ne 0 -or @($planA.versionDecision.changedContracts).Count -ne 0 -or
         !$sumAText.Contains('Upstream Main validation qualification is authenticated') -or
+        !$sumAText.Contains('Version decision') -or !$sumAText.Contains('`patch`') -or
         !$sumAText.Contains('run 900 attempt 1')) {
         throw "Invoke-Release Plan failed to resolve earlier qualified commit A while main is at pending B.`nOutputs:`n$outAText`nSummary:`n$sumAText"
     }
@@ -948,7 +978,11 @@ foreach (`$fn in @('geevensingh.OrgExplorer-win-Setup.exe', "geevensingh.OrgExpl
             ($outManAutoText -cnotmatch '(?m)^validation-run-id=\r?$') -or
             ($outManAutoText -cnotmatch '(?m)^validation-run-attempt=\r?$') -or
             !$planManAuto.manualCiDispatch -or $planManAuto.mainValidationRun -ne $false -or $planManAuto.releaseRunId -ne 780 -or
+            $null -eq $planManAuto.versionDecision -or $planManAuto.versionDecision.previousVersion -cne '0.1.0' -or
+            $planManAuto.versionDecision.resolvedVersion -cne '0.1.1' -or $planManAuto.versionDecision.bump -cne 'patch' -or
+            @($planManAuto.versionDecision.intents).Count -ne 0 -or @($planManAuto.versionDecision.changedContracts).Count -ne 0 -or
             !$sumManAutoText.Contains('Owner-dispatched trusted main CI is authenticated') -or
+            !$sumManAutoText.Contains('Version decision') -or !$sumManAutoText.Contains('`patch`') -or
             $sumManAutoText.Contains('Upstream Main validation qualification')) {
             throw "Manual CI workflow_dispatch Plan (blank candidate) failed.`nOutputs:`n$outManAutoText`nSummary:`n$sumManAutoText"
         }

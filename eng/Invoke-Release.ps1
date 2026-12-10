@@ -417,6 +417,7 @@ try {
                 version = $plan.version
                 tag = $plan.tag
                 changedPaths = $plan.changedPaths
+                versionDecision = $plan.versionDecision
                 reason = $plan.reason
                 mainRevision = $mainHead
                 releaseRunId = $manualCi.releaseRunId
@@ -435,6 +436,7 @@ try {
                 version = $plan.version
                 tag = $plan.tag
                 changedPaths = $plan.changedPaths
+                versionDecision = $plan.versionDecision
                 reason = $plan.reason
                 mainRevision = $mainHead
                 validationRunId = $upstream.validationRunId

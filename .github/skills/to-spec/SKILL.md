@@ -21,7 +21,14 @@ Check with the user that these seams match their expectations.
 verified producer record into the spec, including its no-changes case when
 applicable. This is handoff synthesis, not another design interview.
 
-4. Write the spec using the template below, then publish it to the project issue tracker. Apply the `ready-for-agent` triage label - no need for additional triage.
+4. Classify the change under [Release versioning](../../../docs/agents/versioning.md):
+record the expected **Release version** impact (`patch`, `minor`, `breaking`, or
+`major`), any affected **Compatibility contract** surfaces, and explicit owner
+approval whenever a `major` or `1.0.0` **Release intent** is planned. If a
+planned `major` or `1.0.0` **Release intent** does not already have explicit
+owner approval in the conversation, confirm it with the owner before publishing.
+
+5. Write the spec using the template below, then publish it to the project issue tracker. Apply the `ready-for-agent` triage label - no need for additional triage.
 
 <spec-template>
 
@@ -68,6 +75,14 @@ A list of testing decisions that were made. Include:
 - A description of what makes a good test (only test external behavior, not implementation details)
 - Which modules will be tested
 - Prior art for the tests (i.e. similar types of tests in the codebase)
+
+## Release Version Impact
+
+Using the shared release-versioning rubric, record:
+
+- **Expected Release version impact:** `patch` (default), `minor`, `breaking`, or `major`, with a brief rationale.
+- **Affected Compatibility contract surfaces:** affected surface(s) or `None` (noting breaking vs. backward-compatible impact).
+- **Owner approval (`major` / `1.0.0`):** explicit owner approval whenever a `major` or `1.0.0` **Release intent** is planned; otherwise `N/A`.
 
 ## Documentation handoff
 

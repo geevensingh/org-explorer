@@ -129,3 +129,23 @@ person attributes.
 Explicit person updates reviewed and accepted together; omission does not assert
 that a person or attribute has disappeared.
 _Avoid_: Complete snapshot, implicit replacement
+
+### Release versioning
+
+**Release version**:
+The canonical three-part `major.minor.patch` identifier of a published desktop
+application release, distinct from retained Workspace snapshot revisions and
+independent format or protocol versions.
+_Avoid_: Build number, workspace version, schema version
+
+**Compatibility contract**:
+A persisted or external format, protocol, trust, or packaging-identity contract
+whose incompatible change can invalidate existing user state or unattended
+application updates.
+_Avoid_: Internal schema, app version
+
+**Release intent**:
+An explicit, reviewable declaration attached to a change that records either an
+intended non-patch Release version increment or a backward-compatible
+acknowledgement of a modified Compatibility contract.
+_Avoid_: Changelog fragment, commit trailer, version override

@@ -8,15 +8,9 @@ if ($null -eq $_localLoadedScriptsVar) {
 }
 $script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
-foreach ($_dep in @('LaneHealth.ps1', 'MainValidation.ps1')) {
+foreach ($_dep in @('ReleaseVersioning.ps1', 'LaneHealth.ps1', 'MainValidation.ps1')) {
     $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
     if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
-}
-
-function Test-ReleaseProperty($Object, [string]$Name) {
-    if ($null -eq $Object) { return $false }
-    if ($Object -is [Collections.IDictionary]) { return $Object.Contains($Name) }
-    return ($Object.PSObject.Properties.Name -ccontains $Name)
 }
 
 function Resolve-ReleaseGitDirectory([string]$GitDirectory, [string]$SourceDirectory) {

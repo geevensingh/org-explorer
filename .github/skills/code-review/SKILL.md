@@ -5,7 +5,7 @@ description: "Review the changes since a fixed point (commit, branch, tag, or me
 
 Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
 
-- **Standards**: does the code conform to this repo's documented coding standards?
+- **Standards**: does the code conform to this repo's documented coding standards and **Release version** / **Compatibility contract** rules?
 - **Spec**: does the code faithfully implement the originating issue / spec?
 
 Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. Start every sub-agent with a fresh context window.
@@ -33,7 +33,7 @@ Look for the originating spec, in this order:
 
 ### 3. Identify the standards sources
 
-Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
+Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md`, `CONTRIBUTING.md`, or [Release versioning](../../../docs/agents/versioning.md) exists, it must be on the list.
 
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
 
@@ -55,6 +55,13 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 - **Middle Man**: a class or function that mostly just delegates onward. → cut it, call the real target direct.
 - **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
 
+The Standards axis also runs an independent **Release versioning audit** against `docs/agents/versioning.md` and the **Compatibility contract** surfaces. Because CI checks schema and manifest synchronization rather than product judgment, evaluate the diff for:
+
+- **Missed `minor` or `breaking` bumps**: user-visible capabilities, compatible UX/workflow redesigns, or incompatible user-state/contract changes without the matching **Release intent**.
+- **Inflated bumps**: non-patch **Release intents** added for changes that belong to the `patch` default (or backward-compatible contract edits misclassified as bumps).
+- **Unversioned behavioral compatibility breaks**: behavioral changes across **Compatibility contract** surfaces that break existing user state, updates, or packaging without changing a tracked constant.
+- **Unauthorized `major` or `1.0.0` intents**: any `major`-resolving **Release intent** (`kind: "major"`, or `kind: "breaking"` once `>= 1.0.0`) lacking explicit owner authorization in the user's request or approved spec (hard violation).
+
 ### 4. Spawn both sub-agents in parallel
 
 Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
@@ -62,8 +69,9 @@ Issue both sub-agent calls together, in the foreground, and aggregate the report
 **Standards sub-agent prompt** should include:
 
 - The full diff command and commit list.
-- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
-- The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. Under 400 words."
+- The list of standards-source files you found in step 3 (including `docs/agents/versioning.md`), **plus the smell baseline and Release versioning audit checklist from step 3** pasted in full (the sub-agent has no other access to them).
+- Whether the user's request or originating spec contains explicit owner authorization for a `major` or `1.0.0` **Release intent** (state "none provided" when absent).
+- The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); (b) any baseline smell you spot: name it and quote the hunk; and (c) the Release versioning audit against `docs/agents/versioning.md` and the Compatibility contract surfaces—flagging missed `minor` or `breaking` bumps, inflated bumps, unversioned behavioral compatibility breaks, and unauthorized `major` or `1.0.0` intents (or confirm no versioning issues found). Distinguish hard violations from judgement calls: documented-standard breaches and unauthorized `major` or `1.0.0` intents are hard violations, while baseline smells and borderline `patch`/`minor` calls are judgement calls, and a documented repo standard overrides the baseline. Skip purely mechanical checks tooling enforces, but always run the Release versioning audit. Under 400 words."
 
 **Spec sub-agent prompt** should include:
 
