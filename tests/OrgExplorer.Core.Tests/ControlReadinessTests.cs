@@ -5,6 +5,35 @@ namespace OrgExplorer.Core.Tests;
 
 public sealed class ControlReadinessTests
 {
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void History_endpoint_reacquires_both_controls_after_transient_discovery_without_input()
+    {
+        var observations = 0;
+        ControlReadiness.AssertPersonHistoryState(() => ++observations switch
+        {
+            1 => (false, null),
+            2 => (null, false),
+            _ => (false, false)
+        }, false, false, AwaitReady);
+        Assert.Equal(3, observations);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void History_endpoint_does_not_wait_away_an_observed_wrong_state_or_provider_failure()
+    {
+        var observations = 0;
+        Assert.Throws<InvalidOperationException>(() => ControlReadiness.AssertPersonHistoryState(
+            () => { observations++; return (false, true); }, false, false, AwaitReady));
+        Assert.Equal(1, observations);
+        Assert.Throws<TimeoutException>(() => ControlReadiness.AssertPersonHistoryState(
+            () => (false, null), false, false, AwaitReady));
+        var failure = new InvalidOperationException("External provider refused observation.");
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => ControlReadiness.AssertPersonHistoryState(
+            () => throw failure, false, false, AwaitReady)));
+    }
+
     [Theory]
     [Trait("Category", "Runner")]
     [InlineData("Person")]

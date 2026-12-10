@@ -196,6 +196,20 @@ replayed. Existing expansion survives before the deep-row journey. Actual
 native header visibility, clickable points, photo pixels and navigation remain
 hosted evidence; an invisible pass does not establish acceptance.
 
+Run `48666282735` stopped earlier in that journey on Morgan's initials. Its
+original rejected PNG shows the native `No local photo` tooltip covering the
+right circle probe; the JSON records `anchor-background-right`, expected
+`214B79`, actual `9FCFF7`, with correct Morgan identity and 144-DIP viewport.
+Initials observation now sends one absolute pointer move to the actual window's
+title area before the original bounded pixel observation, preventing a retained
+photo hover from obstructing it. No tooltip, pixel, circle, identity, size or
+deadline requirement is removed, and no movement is retried after rejection.
+The complete compiled Import/history/photo/menu replay checks that preparation
+at all six return sizes against the real anchored photo, preserves both tooltip
+bindings and exact identity/query, and rejects missing geometry/refused input.
+It cannot prove native tooltip dismissal or screen pixels; those still require
+the coordinator's exact-candidate hosted run.
+
 The hosted responsive journey additionally observes bulk growth to the 50%
 ceiling, scrolling invariance and physical/keyboard manual narrowing while deep
 content remains expanded, with growth and manual-pause captures. The subsequent

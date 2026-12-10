@@ -21,20 +21,15 @@ internal static partial class Program
     private static void VerifyBrowsingManagerAfterConstrainedRows(Type type, string settings, Func<Window, string?> chooseFolder)
     {
         var folder = Path.Combine(settings, "browsing-manager-after-constrained-rows");
+        var import = Path.Combine(folder, "photo-browsing.json");
         using (var seed = ApplicationWorkflow.CreateFileBacked())
         {
             if (!seed.OpenWorkspace(folder))
                 throw new InvalidOperationException("Hosted browsing replay workspace failed: " + seed.Status);
             CreatePhotoFixture(Path.Combine(folder, "avery.png"));
-            var import = Path.Combine(folder, "photo-browsing.json");
             File.WriteAllText(import,
                 """{"schemaVersion":1,"batchId":"22300000-0000-4000-8000-000000000002","observedAt":"2026-12-05T00:00:00Z","people":[""" +
                 SearchBrowsingPeople(responsive: true, photo: true) + "]}");
-            if (!seed.ApplyImport(seed.PreviewImportFile(import).Id))
-                throw new InvalidOperationException("Hosted browsing replay fixture failed: " + seed.Status);
-            if (seed.CreatePersonNote("avery@example.com", "Individual context",
-                "# Orchid\nPrivate Person writing\n\n" + SearchBrowsingParagraphs()) is null)
-                throw new InvalidOperationException("Hosted browsing replay note failed: " + seed.Status);
         }
         if (!new WorkspaceSettings(Path.Combine(settings, "workspace-settings.json")).SetPaneProportions(folder, new(27, 35)))
             throw new InvalidOperationException("Hosted browsing replay preference fixture failed.");
@@ -52,7 +47,6 @@ internal static partial class Program
             var host = (Grid)window.FindName("ExplorerPanel");
             var divider = (GridSplitter)window.FindName("PeopleDivider");
             var model = (WorkspaceViewModel)tree.DataContext;
-            var manager = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "morgan@example.com");
             void Settle(double width = 1920, double height = 1040)
             {
                 root.Measure(new Size(width, height));
@@ -73,12 +67,84 @@ internal static partial class Program
                 Settle();
             }
             Settle();
+            var query = (TextBox)window.FindName("SearchQuery");
+            void Invoke(Button button) => ((IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(button)
+                .GetPattern(PatternInterface.Invoke)).Invoke();
+            query.Text = "browse";
+            Invoke((Button)window.FindName("OpenSettingsButton"));
+            PumpUntil(() => ((FrameworkElement)window.FindName("SettingsPanel")).Visibility == Visibility.Visible);
+            Invoke((Button)window.FindName("OpenImportButton"));
+            PumpUntil(() => ((FrameworkElement)window.FindName("ImportPanel")).Visibility == Visibility.Visible);
+            ((TextBox)window.FindName("ImportPath")).Text = import;
+            Invoke((Button)window.FindName("PreviewButton"));
+            PumpUntil(() => ((Button)window.FindName("ApplyButton")).IsEnabled);
+            Invoke((Button)window.FindName("ApplyButton"));
+            PumpUntil(() => model.Status.Contains("applied") && !((Button)window.FindName("ApplyButton")).IsEnabled);
+            var backToPeople = LogicalDescendants((DependencyObject)window.FindName("ImportPanel")).OfType<Button>()
+                .Single(button => System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "BackToPeople");
+            Invoke(backToPeople);
+            Settle();
             if (((TextBlock)window.FindName("Email")).Text != "alex@example.com")
                 throw new InvalidOperationException("Rearranged responsive roots must preserve the automatic Alex destination.");
-            var query = (TextBox)window.FindName("SearchQuery");
+            var manager = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "morgan@example.com");
             void Press(UIElement target, Key key) => target.RaiseEvent(new KeyEventArgs(
                 Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, key)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            var initialResults = (ListBox)window.FindName("SearchResults");
+            PumpUntil(() => initialResults.Items.Count == 40 && query.Text == "browse");
+            if (((TextBlock)window.FindName("Email")).Text != "alex@example.com")
+                throw new InvalidOperationException("Unaccepted browse highlights changed the seeded Person.");
+            ((Button)window.FindName("ClearSearchButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            var historyReads = 0;
+            (bool? Back, bool? Forward) History()
+            {
+                var backPeer = UIElementAutomationPeer.CreatePeerForElement((Button)window.FindName("PersonBackButton"));
+                var forwardPeer = UIElementAutomationPeer.CreatePeerForElement((Button)window.FindName("PersonForwardButton"));
+                if (backPeer.GetAutomationId() != "PersonBack" || forwardPeer.GetAutomationId() != "PersonForward")
+                    throw new InvalidOperationException("The real compiled history controls lost their public identities.");
+                return (backPeer.IsEnabled(), forwardPeer.IsEnabled());
+            }
+            ControlReadiness.AssertPersonHistoryState(() => ++historyReads == 1
+                ? (History().Back, null) : History(), false, false, PumpUntil);
+            if (historyReads < 2 || query.Text != "" || ((TextBlock)window.FindName("Email")).Text != "alex@example.com")
+                throw new InvalidOperationException("Initial search-clear history discovery changed the actual seeded owner/query.");
+            query.Text = "007b";
+            PumpUntil(() => initialResults.SelectedItem is PersonSearchResult { Person.Email: "avery@example.com" });
+            Press(query, Key.Enter);
+            PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == "avery@example.com" && query.Text == "");
+            Invoke((Button)window.FindName("Manager"));
+            PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == "morgan@example.com");
+            void HistoryVisit(bool forward, string email)
+            {
+                Invoke((Button)window.FindName(forward ? "PersonForwardButton" : "PersonBackButton"));
+                PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == email && query.Text == "");
+                Settle();
+            }
+            HistoryVisit(false, "avery@example.com");
+            HistoryVisit(false, "alex@example.com");
+            ControlReadiness.AssertPersonHistoryState(History, false, true, PumpUntil);
+            HistoryVisit(true, "avery@example.com");
+            HistoryVisit(true, "morgan@example.com");
+            ControlReadiness.AssertPersonHistoryState(History, true, false, PumpUntil);
+            HistoryVisit(false, "avery@example.com");
+            var alex = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "alex@example.com");
+            var alexRow = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(alex);
+            ((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(alexRow)
+                .GetPattern(PatternInterface.SelectionItem)).Select();
+            PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == "alex@example.com");
+            Settle();
+            ControlReadiness.AssertPersonHistoryState(History, true, false, PumpUntil);
+            if (model.CreatePersonNote("avery@example.com", "Individual context",
+                "# Orchid\nPrivate Person writing\n\n" + SearchBrowsingParagraphs()) is null)
+                throw new InvalidOperationException("Hosted browsing replay note failed: " + model.Status);
+            Console.WriteLine("PASS: actual compiled workspace/Import Preview/Apply/Back to People, 40 unaccepted browse highlights, Clear, accepted query, Manager, Back/Forward endpoints and tree branching preserve exact identity/history through missing-then-present external discovery.");
+            var photoManager = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(manager);
+            ((IExpandCollapseProvider)UIElementAutomationPeer.CreatePeerForElement(photoManager)
+                .GetPattern(PatternInterface.ExpandCollapse)).Collapse();
+            Settle();
+            if (photoManager.IsExpanded || ((TextBlock)window.FindName("Email")).Text != "alex@example.com")
+                throw new InvalidOperationException("Deliberate cold photo-fixture collapse changed the current Person or retained expansion.");
             void VerifyMenuContext(Size size)
             {
                 void Layout() => Settle(size.Width, size.Height);
@@ -329,6 +395,20 @@ internal static partial class Program
                 if (initials.Text != "M" || initials.Visibility != Visibility.Visible ||
                     importedImage.Visibility != Visibility.Collapsed)
                     throw new InvalidOperationException("The photo navigation replay lost Morgan's actual initials at " + size);
+                var pointerMoves = 0;
+                var photoBounds = importedPhoto.TransformToAncestor(root).TransformBounds(new Rect(importedPhoto.RenderSize));
+                PreparePhotoPixelObservation(new Rect(root.RenderSize), point =>
+                {
+                    pointerMoves++;
+                    if (!new Rect(root.RenderSize).Contains(point) || point.Y >= photoBounds.Top ||
+                        photoBounds.Contains(point))
+                        throw new InvalidOperationException("Photo observation did not park above the actual anchored photo.");
+                });
+                if (pointerMoves != 1 || importedPhoto.ToolTip as string != "No local photo" ||
+                    initials.ToolTip as string != "No local photo for Morgan" ||
+                    ((TextBlock)window.FindName("Email")).Text != "morgan@example.com" ||
+                    query.Text != "")
+                    throw new InvalidOperationException("Photo observation must move away once before pixels, without removing the real tooltip or changing identity/query.");
                 SelectPhotoThroughTree(size);
                 var photo = (FrameworkElement)window.FindName("Photo");
                 var image = (Image)photo.FindName("PhotoImage");
@@ -340,6 +420,25 @@ internal static partial class Program
             if (photoSelections != 7 || managerExposures != 7 || reportExposures != 7 || photoExpansions != 1)
                 throw new InvalidOperationException($"Photo tree preparation must expand its initially collapsed Manager once, then expose and select once per destination: selections={photoSelections}; managerExposures={managerExposures}; reportExposures={reportExposures}; expansions={photoExpansions}.");
             Console.WriteLine("PASS: current visible tree-report selection after one-time scroll/conditional expansion returns Morgan initials to Avery's real photo at six sizes without search, selection retries or lost expansion.");
+            var rejectedPointerMoves = 0;
+            try
+            {
+                PreparePhotoPixelObservation(Rect.Empty, _ => rejectedPointerMoves++);
+                throw new InvalidOperationException("Missing actual window bounds were accepted for photo observation.");
+            }
+            catch (InvalidOperationException error) when (error.Message.StartsWith("Actual window geometry is unavailable")) { }
+            if (rejectedPointerMoves != 0)
+                throw new InvalidOperationException("Unavailable photo preparation geometry sent pointer input.");
+            var pointerFailure = new InvalidOperationException("Controlled external pointer refusal.");
+            try
+            {
+                PreparePhotoPixelObservation(new Rect(root.RenderSize), _ => { rejectedPointerMoves++; throw pointerFailure; });
+                throw new InvalidOperationException("External pointer refusal was accepted.");
+            }
+            catch (InvalidOperationException error) when (ReferenceEquals(error, pointerFailure)) { }
+            if (rejectedPointerMoves != 1)
+                throw new InvalidOperationException("Photo observation retried refused pointer movement.");
+            Console.WriteLine("PASS: six complete photo/Manager/tree returns prepare one pointer move above the real photo before observation, preserving tooltip/identity/query; missing geometry and refused input fail without retry. Native tooltip dismissal and pixels remain hosted-only evidence.");
             Console.WriteLine("PASS: complete photo/overlay/long-reading/query/menu-binding journey retains exact note reading, all original Alex/Morgan targets and subtree/outside/search-clear reset boundaries in a capped 184px tree at six sizes.");
             Settle();
             if (tree.ItemContainerGenerator.ContainerFromItem(manager) is TreeViewItem initialManager)

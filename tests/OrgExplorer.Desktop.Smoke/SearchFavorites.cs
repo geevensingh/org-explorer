@@ -14,7 +14,9 @@ internal static partial class Program
 {
     private static void AssertPersonHistoryChrome(AutomationElement window)
     {
-        var controls = ControlObservation.Capture(window, "PersonBack", "PersonForward", "SearchQuery");
+        var controls = ControlReadiness.AwaitControl(
+            () => ControlObservation.Capture(window, "PersonBack", "PersonForward", "SearchQuery"),
+            current => current.Contains("PersonBack") && current.Contains("PersonForward") && current.Contains("SearchQuery"), Await);
         var back = controls.Bounds("PersonBack");
         var forward = controls.Bounds("PersonForward");
         var query = controls.Bounds("SearchQuery");
@@ -28,10 +30,13 @@ internal static partial class Program
     private static void ClickPersonHistory(AutomationElement window, bool forward, string email)
     {
         var id = forward ? "PersonForward" : "PersonBack";
-        var arrow = Find(window, id);
-        if (!arrow.Current.IsEnabled || !arrow.Current.IsKeyboardFocusable)
-            throw new InvalidOperationException($"{id} is not an enabled keyboard-accessible history command.");
-        PrimaryClick(() => Find(window, id));
+        PrimaryClick(() =>
+        {
+            var arrow = Find(window, id);
+            if (!arrow.Current.IsKeyboardFocusable)
+                throw new InvalidOperationException($"{id} is not a keyboard-accessible history command.");
+            return arrow;
+        });
         Await(() => CurrentPersonEmail(window) == email && Value(window, "SearchQuery") == "");
         AssertSelectionMatchesProfile(window);
     }
@@ -69,36 +74,30 @@ internal static partial class Program
     private static void AssertPersonHistoryArrows(AutomationElement window)
     {
         AssertPersonHistoryChrome(window);
-        if (Find(window, "PersonBack").Current.IsEnabled || Find(window, "PersonForward").Current.IsEnabled)
-            throw new InvalidOperationException("The initial visible Person must seed history with both arrows disabled.");
+        AssertPersonHistoryState(window, back: false, forward: false);
         QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
         NavigateToManager(window, "morgan@example.com");
         ClickPersonHistory(window, forward: false, "avery@example.com");
         ClickPersonHistory(window, forward: false, "alex@example.com");
-        if (Find(window, "PersonBack").Current.IsEnabled)
-            throw new InvalidOperationException("Back remained enabled at the seeded history endpoint.");
+        AssertPersonHistoryState(window, back: false, forward: true);
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "alex@example.com");
         ClickPersonHistory(window, forward: true, "avery@example.com");
         ClickPersonHistory(window, forward: true, "morgan@example.com");
-        if (Find(window, "PersonForward").Current.IsEnabled)
-            throw new InvalidOperationException("Forward remained enabled after resuming the final visit.");
+        AssertPersonHistoryState(window, back: true, forward: false);
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "avery@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "alex@example.com");
-        if (Find(window, "PersonBack").Current.IsEnabled)
-            throw new InvalidOperationException("Mouse Back did not traverse exactly one visit per press/release.");
+        AssertPersonHistoryState(window, back: false, forward: true);
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "avery@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
         ClickPersonHistory(window, forward: false, "avery@example.com");
         SelectTreePerson(window, "alex@example.com");
-        if (Find(window, "PersonForward").Current.IsEnabled)
-            throw new InvalidOperationException("Opening a new Person after Back retained the obsolete Forward branch.");
+        AssertPersonHistoryState(window, back: true, forward: false);
         ControlReadiness.AssertExcludedMousePersonHistory(
             forward =>
             {
                 SetSettingsVisible(window, true);
-                if (Find(window, "PersonBack").Current.IsEnabled || Find(window, "PersonForward").Current.IsEnabled)
-                    throw new InvalidOperationException("Settings did not suspend Person history.");
+                AssertPersonHistoryState(window, back: false, forward: false);
                 MousePersonHistory(window, () => Find(window, "WorkspacePath"), forward, "alex@example.com", browsing: false);
             },
             () => SetSettingsVisible(window, false),
@@ -140,6 +139,14 @@ internal static partial class Program
         CancelProfileEditing(window);
         CaptureVisualEvidence(window, "search-person-history-arrows");
     }
+
+    private static void AssertPersonHistoryState(AutomationElement window, bool back, bool forward) =>
+        ControlReadiness.AssertPersonHistoryState(() =>
+        {
+            var controls = ControlObservation.Capture(window, "PersonBack", "PersonForward");
+            return (controls.Contains("PersonBack") ? controls["PersonBack"].Cached.IsEnabled : null,
+                controls.Contains("PersonForward") ? controls["PersonForward"].Cached.IsEnabled : null);
+        }, back, forward, Await);
 
     private static void RunSearchFavoriteFlow(string executable, string root, bool responsive = false)
     {
