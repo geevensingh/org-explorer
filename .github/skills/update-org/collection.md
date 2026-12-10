@@ -81,43 +81,27 @@ payloads go under `$run` or the host's local temporary output area, not the chec
 |---|---|
 | `start LABEL ROOT-ID ACCOUNT-ID [WORKER-LIMIT]` | Atomically creates a versioned private run and records the standing policy. Default two workers; one for genuine serial operation. Returns collector/protocol identity and host limits. |
 | `status RUN` | Compact phase, counts, next bounded directory/metadata work, retry deadline, sample-based estimate and collector identity; no source payloads. |
-| `next-job RUN WORKER` | Persists one immutable disjoint assignment when a worker slot is free. Repeated claims do not create duplicate jobs. |
+| `next-job RUN WORKER` | Persists one immutable disjoint assignment (16, 32, or 48 people by org size) when a worker slot is free. Repeated claims do not create duplicate jobs. |
 | `finish-job RUN WORKER JOB-ID` | Validates source/observation/photo coverage and hashes before completing the current owner's job. |
 | `resume-job RUN JOB-ID NEW-WORKER REASON` | Reassigns a confirmed stopped worker's job after affected source claims settle; preserves attempts and appends the handoff. |
 | `prepare-next RUN WORKER PHASE TOOL-NAME EVENTS.jsonl [AGENT-ID]` | Selects the next bounded directory/metadata/profile/photo request and creates its exact claim-bound descriptor and capture ticket. Call WorkIQ only when the returned claim is granted. |
-| `prepare-source RUN WORKER KIND TARGETS.json TOOL-NAME EVENTS.jsonl [AGENT-ID]` | Advanced explicit-target equivalent of prepared requests; enforces the host's 25/4/1 limits and assigned enrichment scope. |
-| `finish-capture RUN TICKET.json` | Captures/finishes one bound structured or binary call, ingesting complete mixed batches or validating successful photo bytes without hand-written response JSON. Profiles retain explicit per-identity outcome association. |
-| `record-profile RUN WORKER DIRECTORY-ID CAPTURE.json DRAFT.json` | Writes the current job owner's observation with exact directory email, original captured lookup time and evidence array; fields/reasons remain the worker's grounded interpretation. |
-| `upgrade-run RUN REASON` | Explicitly upgrades stopped compatible unversioned state with original byte snapshots and a resumable journal, without resetting policy or attempts. Refuses unknown policy schemas, active work and sealed exports. |
-| `init LABEL ROOT-ID ACCOUNT-ID` | Returns a new private staging path below local `OrgExplorer\Imports`. |
-| `capture-start RUN EVENTS.jsonl REQUEST.json` | Bookmarks the caller's local session event stream for one exact tool invocation; returns a private capture-ticket path. See below. |
+| `prepare-source RUN WORKER KIND TARGETS.json TOOL-NAME EVENTS.jsonl [AGENT-ID]` | Explicit-target equivalent of prepared requests; enforces the host's 25/4/1 limits and assigned enrichment scope. |
+| `finish-capture RUN TICKET.json` | Captures/finishes one bound structured or binary call, ingesting complete mixed batches or validating successful photo bytes without hand-written response JSON. |
 | `capture RUN TICKET.json` | Returns original response/request file references, tool-call identity, source-result counts and outer tool outcome. Incomplete/ambiguous capture fails explicitly. |
-| `capture-fail RUN CLAIM-ID TICKET.json REASON` | After bounded local recapture and confirmed-stopped work: records immutable correlated diagnostics, preserves observed denials/delays, and schedules the permitted replacement read or unavailable optional outcome. Rejects a usable capture or missing safely correlated completion diagnostics. |
+| `capture-summary RUN CAPTURE.json` | Extracts bounded target/hit snippets and `suggestedFailureOutcomes` from a completed capture so workers avoid scanning raw payloads. |
+| `capture-fail RUN CLAIM-ID TICKET.json REASON` | After bounded local recapture and confirmed-stopped work: records correlated diagnostics, preserves observed denials/delays, and schedules the permitted replacement read or unavailable optional outcome. |
+| `source-finish RUN CLAIM-ID RESULTS.json` | Records and returns only this claim's outcomes plus invocation recovery/stop flags; retains the result file for handoff. Use `source-status` for the full ledger. |
+| `record-profile-batch RUN WORKER CAPTURE.json BATCH-DRAFTS.json` | Records all succeeded profile drafts from one capture in a single lock/call, returning `ProfileBatchResult` (`exit 1` on partial failures while retaining valid observations). |
+| `record-profile RUN WORKER DIRECTORY-ID CAPTURE.json DRAFT.json` | Single-person equivalent of `record-profile-batch`. |
 | `plan RUN` | Returns pending directory paths/errors or job-file paths and fresh photo-metadata paths. |
 | `source-status RUN` | Returns the persistent invocation-wide source record, including active claims, failures, deferred first reads, saved result paths and recovery consumption. |
-| `source-claim RUN WORKER KIND TARGETS.json` | Claims a source call, or returns `claimId:null` with a blocker. Kinds/target limits are defined below. |
-| `source-finish RUN CLAIM-ID RESULTS.json` | Records and returns only this claim's outcomes plus invocation recovery/stop flags; retains the result file for handoff. Use `source-status` for the full ledger. |
-| `source-refresh-manager RUN DIRECTORY-ID REASON` | Reopens only a completed Manager confirmation made stale by newer conflicting reporting evidence in `plan.managerRefreshes`; archives the previous observation/attempts and records the reason and required freshness. |
-| `source-authorize-best-effort RUN REASON` | Records the standing best-effort policy before failed reads. The helper thereafter schedules retries and unavailable outcomes per target automatically. |
-| `source-recover RUN` | Coordinator only: enrolls a newly eligible failed set after all active claims settle, under the run's recorded recovery approvals. |
-| `source-authorize-per-read-recovery RUN REASON` | Coordinator only: records this skill's standing per-read recovery approval for the run. |
-| `source-authorize-unclassified-recovery RUN KIND TARGET REASON` | Coordinator only, after explicit approval for that failed read: grants its second attempt when the saved failure has no source error status/code. |
-| `source-authorize-matching-error-recovery RUN KIND TARGET REASON` | Coordinator only: records an exact saved error/source-kind match covered by the standing policy or a new explicit approval. |
-| `source-authorize-not-found-recovery RUN KIND TARGET REASON` | Coordinator only: grants an exact failed read's second attempt under the standing photo-404 policy or a new explicit approval; not confirmed absence. |
-| `source-omit-photo RUN DIRECTORY-ID REASON` | Coordinator only: records the standing exhausted-photo omission for that exact ID, retaining failed receipts and omitting `photoPath` to preserve an existing app photo. |
+| `source-refresh-manager RUN DIRECTORY-ID REASON` | Reopens only a completed Manager confirmation made stale by newer conflicting reporting evidence in `plan.managerRefreshes`. |
 | `source-interrupt RUN CLAIM-ID REASON` | Coordinator only: releases a claim after confirming its worker stopped, preserving uncertain reads as failures. |
-| `ingest RUN REQUESTS.json RESPONSE.json` | The request file is an array of 1-50 exact relative paths, in order. The response is the full WorkIQ `fetch` envelope, `{"results":[...]}`. Saves every nested status, including failures. |
-| `profile RUN DIRECTORY-ID OBSERVATION.json [WORKER]` | Records a grounded work-profile observation and copies its relevant evidence into the run. Current owner is required once persistent jobs exist. |
-| `profiles RUN FILES.json [WORKER]` | Processes every observation file path for the current owner; returns [counts and correlated item outcomes](#profile-batch-outcomes), exiting nonzero if any fail. |
-| `cache RUN DIRECTORY-ID` | Reuses photo bytes only with matching fresh metadata, connected-user identity and byte hash. A miss returns `reused:false`. |
-| `cached-photos RUN IDS.json` | Runs cache checks for an array of assigned directory IDs. |
-| `photo RUN DIRECTORY-ID BLOB.json` | Materializes the full successful `fetch_blob` JSON response, verifying MIME/magic and decoded length. |
-| `photos RUN INPUTS.json` | Batch input: `[{"directoryId":"...","responseFile":"..."}]`. |
-| `publish RUN` | Checks the actual app preview, copies verified photo cache entries and atomically publishes a new immutable export. |
+| `upgrade-run RUN REASON` | Explicitly upgrades stopped compatible unversioned state with original byte snapshots and a resumable journal, without resetting policy or attempts. |
+| `ingest` / `profile` / `profiles` / `cache` / `cached-photos` / `photo` / `photos` | Low-level materialization and retained-result repair commands. |
+| `publish RUN` | Checks the actual app preview, verifies disk receipts directly, copies verified photo cache entries and atomically publishes a new immutable export. |
 
-The other `source-authorize-*`, `source-recover` and `source-omit-photo` commands
-remain available for earlier strict runs. New best-effort runs do not need those
-per-failure approval/enrollment steps.
+For pre-best-effort strict runs (`init`, `source-authorize-*`, `source-recover`, `source-omit-photo`) and manual unprepared capture (`source-claim`, `capture-start`), see [legacy-strict.md](legacy-strict.md).
 Ownerless observation commands remain compatible only before persistent jobs exist;
 after dispatch, supply the current worker even when repairing retained evidence.
 
@@ -153,54 +137,17 @@ alternative when no preparation command has already granted a claim and ticket.
 
 ### Capture one source call
 
-**Manual alternative only:** `prepare-next` and `prepare-source` already claim,
-write the descriptor and bookmark capture. For those calls, invoke the returned
-request and finish its returned ticket through the [prepared workflow](workflow.md#prepare-one-source-call).
-Start at step 1 below only when no prepared claim/ticket exists.
+Prepared calls (`prepare-next`, `prepare-source`) create and bind the claim,
+descriptor, and capture ticket automatically; follow the
+[prepared workflow](workflow.md#prepare-one-source-call). For manual unprepared
+capture, see [legacy-strict.md](legacy-strict.md#manual-unprepared-capture).
 
-Use the **calling session's** runtime-provided `events.jsonl` path. A worker with
-its own event file uses that file. A native worker sharing its parent's event
-stream must also supply its runtime-provided `agentId` (or legacy
-`parentToolCallId`) in the request descriptor. Omission selects root-only events,
-not any worker. If the host does not expose a complete local event stream and
-worker identity, report that prerequisite as a blocker; use no transcript search
-or hand-written payload substitute.
-
-1. Claim the source call through the [shared gate](#source-coordination).
-   If granted, write a descriptor under your private worker folder, containing only the
-   exact configured `toolName`, complete `arguments` you will invoke, the granted
-   `claimId`, and optional worker scope. Load tool definitions first. Example shape:
-   `{"toolName":"<configured WorkIQ fetch name>","arguments":{"entityUrls":["<pending path>"]},"claimId":"<granted UUID>"}`.
-   Binary reads use their exact `path` arguments; grounded profile reads use
-   their complete actual arguments. Descriptors contain requests, never responses.
-   The helper binds the original ticket and its hash to that claim's attempt.
-2. Before the source call, run
-   `$ticket = (& dotnet $tool capture-start $run $events $descriptor) | ConvertFrom-Json`.
-   Invoke that exact WorkIQ tool once with those arguments. Use separate tickets
-   for independent calls; repeated identical calls inside one ticket are ambiguous.
-3. Run `$capture = (& dotnet $tool capture $run $ticket) | ConvertFrom-Json`.
-   A missing completion can be captured again after it arrives, without repeating
-   the source read. Delayed native-event arrival is not proof that worker capture
-   is unsupported: verify exact tool name, complete arguments and runtime worker
-   scope, then recapture the same ticket when the completion arrives. Changed
-   session history, ambiguous identity, unsupported transport and incomplete
-   payloads are explicit capture failures. Preserve the ticket and diagnostic,
-   then follow the claim-bound capture-failure path below; never repair or
-   reconstruct source bytes.
-   Capture scans a snapshot of available bytes and parses only newline-terminated
-   JSONL records. An unrelated uncommitted final record is deferred until a later
-   capture, not parsed as corrupt JSON or allowed to hide an earlier completion.
-   Before fan-out, prove this path with the first normal bounded call and retain
-   its success; do not repeat it as a separate preflight.
-4. Record the captured outcomes with `source-finish` before any further source
-   call. Create its result array by local JSON parsing of the captured response,
-   preserving ordered results, nested statuses and errors without passing payloads
-   through the model. For directory/photo-metadata reads, pass `$capture.requestsFile` and
-   `$capture.responseFile` to `ingest`. For photo bytes, pass the response file
-   directly to `photo`/`photos`. Profile observations reference the response file
-   in `evidenceFiles`. Use a file reader only on the captured evidence needed
-   for interpretation; normal coordinator/worker messages contain counts,
-   ticket/file references and blockers.
+Capture scans a snapshot of available newline-terminated JSONL bytes, verifies
+exact tool name, complete arguments, worker scope (`agentId` or legacy
+`parentToolCallId`), and unchanged prefix history directly from disk (deferring
+an unrelated uncommitted final record until a later capture). Ticket creation
+uses a run-local prefix checkpoint that `capture` never trusts and `publish`
+deletes before sealing.
 
 Capture supports original JSON in event `result.content`, native
 `structuredContent`, one native text `contents` block, and full `detailedContent`.
@@ -212,24 +159,15 @@ inspecting unusable capture diagnostics for denials and retry delays; those
 diagnostic bytes are still not accepted as a usable source response.
 Host-capped text with the marker
 `Output too large to display.\nFull output saved to: <absolute path>` is an explicit
-blocker. A path and a fresh modification time cannot establish which invocation
-wrote the bytes: another call may have replaced the file. Saved-file support
-requires an explicit adapter with a verified immutable per-invocation file
-contract or a source-provided digest bound to that completion. A digest computed
-after reading the file does not establish that binding. Preserve the completion
-diagnostic and report the unsupported host transport; multipart/binary display
-blocks, excerpts, missing files and incomplete batches are not reconstructed.
+blocker: an unbound temp-file path cannot prove invocation identity. Preserve the
+completion diagnostic and report the unsupported host transport.
 
-Each ticket retains immutable original start/completion events,
-ordered requests and the extracted response. Matching uses the stream bookmark,
-exact tool name/arguments, worker scope and tool-call ID, with exclusive claims
-preventing two tickets from consuming the same invocation. The completion record
-retains all outer errors and nested statuses. `toolSucceeded` describes only the
-outer tool execution; `nonSuccessResults` counts non-200/error entries where
-source statuses are available (otherwise null). Neither proves authorization
-or publication readiness. Ingest mixed batches even after an outer failure so
-successes remain available; inspect failures and follow the centralized recovery
-and authorization rules before further source reads.
+Each ticket retains immutable original start/completion events, ordered requests
+and the extracted response; exclusive claims prevent two tickets from consuming
+the same invocation. `toolSucceeded` describes only the outer tool execution;
+`nonSuccessResults` counts non-200/error entries where source statuses are
+available (otherwise null). Ingest mixed batches even after an outer failure so
+successes remain available.
 
 ### Profile batch outcomes
 
@@ -395,59 +333,13 @@ contract, not a path or a digest computed after reading unrelated bytes.
 
 ### Earlier strict runs
 
-Explicit error fragments `Status code is <HTTP status name>` are source statuses,
-including transient `ServiceUnavailable` and denial `Forbidden`. Recovery checks
-both string errors and their supported message-only object wrappers. It checks
-the retained original result with the current classifier without rewriting prior
-attempts. A newly recognized denial persists the invocation stop.
-
-For a run without `bestEffortEnrichment`, the coordinator pauses dispatch on any `stopReason` or failed read with
-`accountedFor:false`, then settles all active claims. Count distinct unfinished
-`reads[].attempts[].claimId` values, not active identity rows. Apply the standing
-policy through these paths; workers cannot enroll recovery or omissions.
-
-- **Transient failure:** verify `perReadRecovery` is recorded, then run
-  `source-recover` for each newly failed eligible set. The generic helper retains
-  a one-pass default without that authorization; this skill registers the
-  standing exception during initialization.
-- **Known unclassified profile error:** on its first occurrence in this run, use
-  `source-authorize-matching-error-recovery` with the exact failed target and a
-  reason citing the standing policy. Then run `source-recover`, including for
-  later occurrences. Keep earlier error approvals; new distinct approved errors
-  append rather than replace them. The helper matches source kind and exact
-  error content, treating a string and a message-only object as equivalent.
-- **Photo download 404:** use `source-authorize-not-found-recovery` for the exact
-  failed path, citing the standing policy. This directly grants that read's
-  second attempt; it does not need `source-recover`.
-- **Other unclassified failure:** preserve diagnostics and obtain a new decision
-  before using `source-authorize-unclassified-recovery`. That command also
-  directly grants the exact read's second attempt.
-- **Exhausted non-denied photo:** use `source-omit-photo` for its exact retained
-  directory ID, citing the standing policy; no repeated omission question.
-- **Unresolved required read or unsupported capture:** retain progress and report
-  the blocker. An exhausted profile/hierarchy read is not an omittable photo.
-
-Authorization commands return their authorization object, not the full ledger.
-Inspect `source-status` after recording them; only a granted `source-claim`
-permits a call. Preserve approval timestamps/reasons and original attempts.
-While failures remain, only eligible recovery reads can be claimed. The latest
-actual returned retry delay applies to the whole invocation; inspect attempt
-`retryAt` values and honor the latest deadline. Each read has at most two total
-attempts. After recovery/omission clears the gate, resume paused jobs and fill
-free worker slots; queued targets with zero attempts remain first reads.
-
-For an omission, fresh successful photo metadata and both failed download
-receipts remain required. The read stays `failed` with `photoOmission` and
-`accountedFor:true`; it is not a success or
-confirmed absence. Use `accountedFor` when checking dispatch blockers.
-`cached-photos` reports `omitted:true` for that photo. Preserve its omission
-warning and count separately from `ImageNotFound`. Other source and enrichment
-coverage remains mandatory; denials cannot be waived.
+For pre-best-effort runs (`bestEffortEnrichment == null`), see
+[legacy-strict.md](legacy-strict.md#earlier-strict-runs)
+for coordinator recovery, matching-error/404 approvals, and photo-omission rules.
 
 Nested authentication/access/policy denials or forbidden responses persist a
-stop reason: no further source claims, recovery or queued dispatch in this run.
-Tell the user the prerequisite and retain diagnostics; use no alternate tools,
-paths, agents, strategies or providers to get around the denial.
+stop reason in both best-effort and strict runs: stop all further source claims,
+recovery and queued dispatch, report the prerequisite, and retain diagnostics.
 
 Claims do not expire automatically: a timeout cannot prove the remote call
 stopped. After confirming an interrupted worker has stopped, the coordinator
@@ -468,108 +360,20 @@ authenticated source client.
 
 ## Worker protocol
 
-Use only the identities in the assigned job file; the shared source record is
-coordination, not additional assignments. All workers share the compiled helper read-only;
-write individual inputs/evidence under your own `$run\workers\<batch-id>` folder.
-Only the coordinator collects directory/photo-metadata receipts and publishes.
+Assigned workers follow [worker.md](worker.md) for the complete self-contained
+enrichment loop, exact `source-finish` and `record-profile-batch` / `record-profile`
+JSON schemas, location evidence rules, and output hygiene. For manual observation
+files (`profile` / `profiles`), see [legacy-strict.md](legacy-strict.md#manual-observation-shape-profile--profiles).
 
-1. Invoke `workiq`; use the [prepared source-call workflow](workflow.md#prepare-one-source-call)
-   for each lookup, or the manual alternative only when no prepared claim exists. Search fresh
-   indexed **M365 People work-profile evidence** with explicit grounding, using
-   at most four assigned identities per granted query.
-   Verify each hit against its exact directory ID/email; similar names are not
-   identity evidence. Retain relevant company/work-position location evidence,
-   actual returned citations and uncertainty qualifiers, not unrelated personal
-   details or personal street addresses.
-2. Derive fields using the source hierarchy below, then write one observation per
-   assigned Person. If a successful, bounded source search finds no indexed
-   profile evidence in its searched scope, record explicit unknowns with that evidence. Failed
-   reads instead retain errors in `source-finish`. Follow its queued retry or
-   unavailable outcome; never submit a failed lookup as an unknown observation.
-   Keep unrelated reads running; do not expand providers.
-3. Use `record-profile` with the current worker name for captured interpretations,
-   or `profiles RUN FILES.json WORKER` for manual observations in one call per batch. Inspect
-   the complete [batch outcome](#profile-batch-outcomes), retain its successes,
-   and report every failed item for coordinated correction/recovery. Use
-   `cached-photos`; download only cache misses whose fresh metadata succeeded.
-   Metadata-confirmed `ImageNotFound` needs no binary call and omits `photoPath`. Other 404s,
-   nulls, denied reads and service errors are not photo absence.
-   A coordinator-authorized `omitted:true` photo needs no further download;
-   retain the failed receipts, report its omission separately, and preserve all
-   other profile/photo requirements.
-   For `lookupUnavailable:true`, preserve the failed-lookup diagnostics and omit
-   the unsourced image; do not count it as confirmed absence.
-4. Prepare remaining `/users/{exact-directory-id}/photo/$value` reads through
-   WorkIQ's configured `fetch_blob` tool and finish the returned capture ticket.
-   Keep supplied image resolution. For the manual alternative, pass captured
-   response files to `photo`/`photos` instead of automatic `finish-capture`.
-   Return counts, file paths and errors, never base64. An invalid cache is a
-   reported blocker, not permission to silently use corrupted bytes.
-
-### Observation shape
-
-All properties are required; `error` is null only when the lookup completed.
-`observedAt` is the current run's actual lookup time, not an old evidence date.
-`evidenceFiles` are absolute local paths to relevant newly obtained source results.
-Each source file must itself be fresh for this run; a current observation
-timestamp cannot make a previous run's source file current.
-The helper copies them into content-addressed provenance. Each field needs a
-source attribution or explicit uncertainty reason.
-
-```json
-{
-  "directoryId": "authoritative-directory-guid",
-  "email": "person@example.test",
-  "observedAt": "UTC timestamp of this lookup",
-  "fields": {
-    "officeState": {
-      "state": "value",
-      "value": "Washington",
-      "reason": "Matched directory ID; company.address.state in the cited work-profile evidence."
-    },
-    "officeCountry": {
-      "state": "unknown",
-      "value": null,
-      "reason": "Successful lookup did not establish work country."
-    }
-  },
-  "evidenceFiles": ["absolute local evidence file"],
-  "warnings": [],
-  "error": null
-}
-```
-
-States are `value` (nonempty text), `clear` (null plus explicit source-backed
-removal), and `unknown` (null plus reason; omitted from the Import). Always account
-for `officeState` and `officeCountry`. Optional producer-managed observations are
-`officeBuilding`, `officeNumber`, `jobTitle` and `department`. The helper gets
-email, directory display name, hierarchy and basic role fields from fresh directory
-receipts; preferred name, favorites, notes and archival are outside this refresh.
-
-### Location evidence
-
-Prefer the Person's own `current_position.company.office_location` and
-`current_position.company.address`. Basic directory state/country may be empty
-even when indexed work-profile evidence is richer. If an exact physical site has
-independently verified geography, cite that site evidence. For an explicit work
-city, a public authoritative geographic reference can resolve it only when the
-place is unambiguous. Public queries contain place names only, never employee or
-internal organizational data. Store relevant actual URLs locally.
-
-Treat `Unassigned`, `N/a`, default-looking contradictory countries and ambiguous
-cities as unknown. Never inherit a Manager's geography, assume a remote worker's
-state, or turn a city-name match into identity evidence. Flag spelling
-normalizations and conflicting/ambiguous evidence for review.
+### Helper office-location rules
 
 Preserve room letters, dots and leading zeroes. The helper splits clear
 `BUILDING/ROOM` directory locations, flags `/Mobile` and `/REDMND` rather than
 treating them as room numbers, and supplies fallback physical building/room clears
 for `HOME OFFICE` or `NO WORKSPACE` only where there is no sourced observation for
 that field. Conflicting sourced values take precedence and are flagged for review.
-Other removals require a `clear` observation with
-source evidence; missing data is not removal. Missing photos always preserve a
-saved image. Normalize sourced US country spellings to `USA`; keep sourced state
-names or abbreviations consistently rather than inventing missing geography.
+Other removals require a `clear` observation with source evidence; missing data
+and missing photos always preserve saved Workspace values.
 
 ## Completion and retained data
 

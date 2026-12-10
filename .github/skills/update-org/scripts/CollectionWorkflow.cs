@@ -21,6 +21,11 @@ public sealed partial class ExportSession
         public string? CaptureFile => TicketFile is null ? null : System.IO.Path.Combine(System.IO.Path.GetDirectoryName(TicketFile)!, "capture.json");
     }
     public sealed record ProfileDraft(Dictionary<string, Field> Fields, string[]? Warnings = null, string[]? EvidenceFiles = null);
+    public sealed record ProfileDraftBatchItem(string DirectoryId, Dictionary<string, Field> Fields,
+        string[]? Warnings = null, string[]? EvidenceFiles = null);
+
+    public static int JobBatchSize(int peopleCount)
+        => peopleCount >= 1000 ? 48 : peopleCount >= 500 ? 32 : 16;
 
     public JobDispatch NextJob(string worker)
     {
@@ -48,7 +53,7 @@ public sealed partial class ExportSession
     }
 
     private CollectionJob[] CreateJobFiles(Collection collection)
-        => collection.People.Chunk(16).Select(group =>
+        => collection.People.Chunk(JobBatchSize(collection.People.Length)).Select(group =>
         {
             var relative = "workers\\" + group[0].Id + ".json";
             var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(group, Json) + "\n");
@@ -58,11 +63,16 @@ public sealed partial class ExportSession
 
     private void EnsureCollectionJobs(SourceLedger ledger, Collection collection)
     {
-        var planned = CreateJobFiles(collection);
-        if (ledger.CollectionJobs.Count == 0) ledger.CollectionJobs.AddRange(planned);
-        Require(ledger.CollectionJobs.Count == planned.Length && planned.All(expected =>
-            ledger.CollectionJobs.Any(job => job.JobId == expected.JobId && job.JobFile == expected.JobFile
-                && job.JobSha256 == expected.JobSha256 && job.DirectoryIds.SequenceEqual(expected.DirectoryIds))),
+        if (ledger.CollectionJobs.Count == 0)
+        {
+            ledger.CollectionJobs.AddRange(CreateJobFiles(collection));
+            return;
+        }
+        var expectedIds = collection.People.Select(person => person.Id).ToArray();
+        var recordedIds = ledger.CollectionJobs.SelectMany(job => job.DirectoryIds).ToArray();
+        Require(recordedIds.SequenceEqual(expectedIds)
+            && ledger.CollectionJobs.All(job => File.Exists(Within(job.JobFile))
+                && Hash(File.ReadAllBytes(Within(job.JobFile))) == job.JobSha256),
             "The verified population changed after dispatch; preserve original assignments rather than retargeting them.");
     }
 
@@ -180,6 +190,7 @@ public sealed partial class ExportSession
     public PreparedSource PrepareSource(string worker, string kind, string targetsFile, string toolName,
         string eventsFile, string? agentId = null)
     {
+        Require(!string.IsNullOrWhiteSpace(worker), "A source worker identity is required.");
         Require(!string.IsNullOrWhiteSpace(toolName), "Supply the exact tool name from the current configured WorkIQ definitions.");
         Require(agentId is null || !string.IsNullOrWhiteSpace(agentId), "Use the actual native worker identity, not an empty scope.");
         var requested = Read<string[]>(targetsFile);
@@ -188,6 +199,8 @@ public sealed partial class ExportSession
         var maximum = kind switch { "structured" => StructuredBatchLimit, "profile" => 4, "photo" => 1,
             _ => throw new ArgumentException("Expected structured, profile or photo source reads.") };
         Require(targets.Length is > 0 && targets.Length <= maximum, $"This host uses at most {maximum} {kind} targets per request.");
+        Require(targets.Distinct(StringComparer.Ordinal).Count() == targets.Length, "Duplicate source targets.");
+        eventsFile = System.IO.Path.GetFullPath(eventsFile);
         Local(eventsFile);
         using (var stream = OpenEvents(eventsFile))
         {
@@ -197,36 +210,40 @@ public sealed partial class ExportSession
                 Require(stream.ReadByte() == '\n', "Wait for the final event record before preparing a source request.");
             }
         }
-        var sources = SourceStatus();
-        RequireJobSource(sources, worker, kind, targets);
         if (kind is "profile" or "photo")
         {
             Require(agentId is not null || run.WorkerLimit == 1 || worker == "coordinator",
                 "Supply the native worker's runtime agentId; a missing descriptor scope is not proof worker capture is unavailable.");
         }
-        var claim = ClaimSource(worker, kind, targets);
-        if (claim.ClaimId is null) return new(claim, null, null, null);
-        JsonObject arguments;
-        if (kind == "structured") arguments = new() { ["entityUrls"] = JsonSerializer.SerializeToNode(claim.Targets, Json) };
-        else if (kind == "photo") arguments = new() { ["path"] = claim.Targets.Single() };
-        else
+        if (kind == "profile") WarmComplete();
+        return WithSources(ledger =>
         {
-            var people = Complete().People.ToDictionary(person => person.Id);
-            var identities = string.Join("\n", claim.Targets.Select(id => $"directoryId={id}; email={people[id].Email}"));
-            arguments = new()
+            RequireJobSource(ledger, worker, kind, targets);
+            var claim = ClaimSourceInLedger(ledger, worker, kind, targets);
+            if (claim.ClaimId is null) return new PreparedSource(claim, null, null, null);
+            JsonObject arguments;
+            if (kind == "structured") arguments = new() { ["entityUrls"] = JsonSerializer.SerializeToNode(claim.Targets, Json) };
+            else if (kind == "photo") arguments = new() { ["path"] = claim.Targets.Single() };
+            else
             {
-                ["query"] = "Find indexed M365 People work-profile evidence for these exact identities:\n" + identities
-                    + "\nReturn each identity's current_position.company.office_location and company.address state/country, actual citations and uncertainty. Do not infer geography from a Manager or remote status.",
-                ["strategy"] = "grounding", ["capabilities"] = new JsonArray(new JsonObject { ["name"] = "People" })
-            };
-        }
-        var request = new CaptureRequest(toolName, arguments, agentId, ClaimId: claim.ClaimId);
-        var directory = Within("requests");
-        Directory.CreateDirectory(directory);
-        var descriptor = System.IO.Path.Combine(directory, claim.ClaimId + ".json");
-        Immutable(descriptor, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request, Json) + "\n"));
-        var ticket = BeginCapture(eventsFile, descriptor);
-        return new(claim, request, descriptor, ticket);
+                var people = Complete().People.ToDictionary(person => person.Id);
+                var identities = string.Join("\n", claim.Targets.Select(id => $"directoryId={id}; email={people[id].Email}"));
+                arguments = new()
+                {
+                    ["query"] = "Find indexed M365 People work-profile evidence for these exact identities:\n" + identities
+                        + "\nReturn each identity's current_position.company.office_location and company.address state/country, actual citations and uncertainty. Do not infer geography from a Manager or remote status.",
+                    ["strategy"] = "grounding", ["capabilities"] = new JsonArray(new JsonObject { ["name"] = "People" })
+                };
+            }
+            var request = new CaptureRequest(toolName, arguments, agentId, ClaimId: claim.ClaimId);
+            var ticket = CreateCaptureTicket(eventsFile, request);
+            BindCaptureTicketInLedger(ledger, claim.ClaimId.Value, request, ticket);
+            var directory = Within("requests");
+            Directory.CreateDirectory(directory);
+            var descriptor = System.IO.Path.Combine(directory, claim.ClaimId + ".json");
+            Immutable(descriptor, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request, Json) + "\n"));
+            return new PreparedSource(claim, request, descriptor, ticket);
+        });
     }
 
     public PreparedSource PrepareNextSource(string worker, string phase, string toolName, string eventsFile, string? agentId = null)
@@ -325,6 +342,7 @@ public sealed partial class ExportSession
         var ticketFile = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(captureFile)!, "ticket.json");
         var ticket = Read<CaptureTicket>(ticketFile);
         RequireCaptureBinding(ticketFile, ticket, active: false);
+        WarmComplete();
         return WithSources(sources =>
         {
             RequireObservationOwner(sources, worker, [id]);
@@ -346,6 +364,190 @@ public sealed partial class ExportSession
             return Profile(id, input, sources, worker);
         });
     }
+
+    public ProfileBatchResult RecordProfileDraftBatch(string captureFile, string batchDraftFile, string? worker = null)
+    {
+        captureFile = System.IO.Path.GetFullPath(captureFile);
+        Require(captureFile.StartsWith(path + "\\captures\\", StringComparison.OrdinalIgnoreCase)
+            && System.IO.Path.GetFileName(captureFile) == "capture.json", "Use this run's completed capture.json.");
+        var captured = Read<CapturedResult>(captureFile);
+        var ticketFile = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(captureFile)!, "ticket.json");
+        var ticket = Read<CaptureTicket>(ticketFile);
+        RequireCaptureBinding(ticketFile, ticket, active: false);
+        Require(ticket.Request.Arguments["strategy"]?.GetValue<string>() == "grounding",
+            "A profile observation requires a grounding request.");
+        var drafts = Read<ProfileDraftBatchItem[]>(batchDraftFile);
+        if (drafts.Length == 0) return new ProfileBatchResult(0, 0, []);
+        var started = Read<JsonObject>(captured.StartFile);
+        var observedAt = DateTimeOffset.Parse(Text(started, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.None);
+        WarmComplete();
+        return WithSources(sources =>
+        {
+            RequireObservationOwner(sources, worker, []);
+            var people = Complete().People.ToDictionary(person => person.Id, StringComparer.OrdinalIgnoreCase);
+            var directory = Within("workers\\observations");
+            Directory.CreateDirectory(directory);
+            var errors = System.IO.Path.Combine(path, "profile-errors");
+            var items = new ProfileOutcome[drafts.Length];
+            for (var index = 0; index < drafts.Length; index++)
+            {
+                var draft = drafts[index];
+                string? normalizedId = null;
+                var key = Hash(Encoding.UTF8.GetBytes(System.IO.Path.GetFullPath(batchDraftFile).ToUpperInvariant() + "#" + index));
+                var unidentifiedError = System.IO.Path.Combine(errors, "unidentified-" + key + ".json");
+                var input = System.IO.Path.Combine(directory, "batch-" + index + ".json");
+                try
+                {
+                    if (draft is null) throw new InvalidOperationException("A batch draft item cannot be null.");
+                    normalizedId = SourceTarget("profile", draft.DirectoryId);
+                    RequireObservationOwner(sources, worker, [normalizedId]);
+                    var source = sources.Reads.SingleOrDefault(read => read.Kind == "profile" && read.Target == normalizedId);
+                    Require(source is not null && source.State == "completed" && source.Attempts[^1].ClaimId == ticket.Request.ClaimId,
+                        "Record an observation only from that identity's latest completed profile lookup.");
+                    Require(people.TryGetValue(normalizedId, out var person), "Assigned directory identity was not found.");
+                    var observation = new Observation(normalizedId, person!.Email, draft.Fields,
+                        [captured.ResponseFile, .. draft.EvidenceFiles ?? []], draft.Warnings ?? [], null, observedAt);
+                    input = System.IO.Path.Combine(directory, normalizedId + ".json");
+                    Save(input, observation);
+                    items[index] = RecordProfile(index, normalizedId, input, sources, worker);
+                    if (items[index].Recorded && File.Exists(unidentifiedError)) File.Delete(unidentifiedError);
+                }
+                catch (Exception error) when (error is not ObservationOwnershipException && error is (ArgumentException or InvalidOperationException
+                    or IOException or UnauthorizedAccessException or JsonException or NotSupportedException or FormatException))
+                {
+                    Local(errors);
+                    Directory.CreateDirectory(errors);
+                    var failureFile = System.IO.Path.Combine(errors, (normalizedId ?? "unidentified") + "-" + key + ".json");
+                    Save(failureFile, new ProfileFailure(batchDraftFile, normalizedId, observedAt, error.Message));
+                    items[index] = new ProfileOutcome(index, batchDraftFile, normalizedId ?? draft?.DirectoryId, false, error.Message);
+                }
+            }
+            var succeeded = items.Count(item => item.Recorded);
+            return new ProfileBatchResult(succeeded, items.Length - succeeded, items);
+        });
+    }
+
+    public object CaptureSummary(string captureFile)
+    {
+        captureFile = System.IO.Path.GetFullPath(captureFile);
+        Require(captureFile.StartsWith(path + "\\captures\\", StringComparison.OrdinalIgnoreCase)
+            && System.IO.Path.GetFileName(captureFile) == "capture.json", "Use this run's completed capture.json.");
+        var captured = Read<CapturedResult>(captureFile);
+        var ticketFile = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(captureFile)!, "ticket.json");
+        var ticket = Read<CaptureTicket>(ticketFile);
+        RequireCaptureBinding(ticketFile, ticket, active: false);
+        var sources = SourceStatus();
+        var claimedReads = ticket.Request.ClaimId is { } claimId
+            ? sources.Reads.Where(read => read.Attempts.Any(attempt => attempt.ClaimId == claimId)).ToArray()
+            : [];
+        var kind = claimedReads.Length > 0 ? claimedReads[0].Kind
+            : ticket.Request.Arguments["strategy"]?.GetValue<string>() == "grounding" ? "profile" : "unknown";
+        var byId = kind == "profile" ? Complete().People.ToDictionary(person => person.Id, StringComparer.OrdinalIgnoreCase) : null;
+        var targets = claimedReads.Select(read =>
+        {
+            if (byId is not null && byId.TryGetValue(read.Target, out var person))
+                return (object)new
+                {
+                    directoryId = person.Id, email = person.Email, displayName = person.Name,
+                    officeLocation = Text(person.Directory, "officeLocation"),
+                    city = Text(person.Directory, "city"), state = Text(person.Directory, "state"),
+                    country = Text(person.Directory, "country")
+                };
+            return new { target = read.Target };
+        }).ToArray();
+
+        var responseNode = Read<JsonNode>(captured.ResponseFile);
+        var responseObj = responseNode as JsonObject;
+        string? callError = null;
+        SourceResult[]? suggestedFailureOutcomes = null;
+        if (responseObj is not null)
+        {
+            var stoppedReason = responseObj["stoppedReason"]?.GetValue<string>();
+            var hasError = !captured.ToolSucceeded
+                || responseObj["error"] is not null
+                || responseObj["errorCode"] is not null
+                || string.Equals(stoppedReason, "error", StringComparison.OrdinalIgnoreCase);
+            if (hasError)
+            {
+                var outcome = SourceOutcome(kind, claimedReads.FirstOrDefault()?.Target ?? "", responseObj);
+                callError = outcome.Error ?? responseObj["errorCode"]?.GetValue<string>()
+                    ?? responseObj["message"]?.GetValue<string>() ?? "Source tool returned an error.";
+                if (claimedReads.Length > 0)
+                {
+                    var normalizedError = responseObj.DeepClone().AsObject();
+                    if (normalizedError["error"] is null)
+                        normalizedError["error"] = new JsonObject
+                        {
+                            ["code"] = normalizedError["errorCode"]?.DeepClone() ?? JsonValue.Create("SourceError"),
+                            ["message"] = JsonValue.Create(callError)
+                        };
+                    suggestedFailureOutcomes = claimedReads
+                        .Select(read => new SourceResult(read.Target, normalizedError.DeepClone().AsObject())).ToArray();
+                }
+            }
+        }
+
+        const int maxExcerptChars = 2400;
+        var hits = new List<object>();
+        if (responseObj is not null)
+        {
+            var topMarkdown = OptionalJsonText(responseObj, "markdown");
+            var arrays = new[] { "results", "retrievalHits", "hits" };
+            foreach (var arrayName in arrays)
+            {
+                if (responseObj[arrayName] is not JsonArray array) continue;
+                foreach (var entry in array.OfType<JsonObject>())
+                {
+                    var text = OptionalJsonText(entry, "markdown")
+                        ?? OptionalJsonText(entry, "extract")
+                        ?? OptionalJsonText(entry, "summary")
+                        ?? OptionalJsonText(entry, "content");
+                    var truncated = text is not null && text.Length > maxExcerptChars;
+                    var excerpt = truncated ? text![..maxExcerptChars] : text;
+                    hits.Add(new
+                    {
+                        source = arrayName,
+                        id = OptionalJsonText(entry, "id") ?? OptionalJsonText(entry, "directoryId"),
+                        title = OptionalJsonText(entry, "title") ?? OptionalJsonText(entry, "displayName"),
+                        email = OptionalJsonText(entry, "email") ?? OptionalJsonText(entry, "mail") ?? OptionalJsonText(entry, "userPrincipalName"),
+                        url = OptionalJsonText(entry, "url") ?? OptionalJsonText(entry, "webUrl"),
+                        officeLocation = OptionalJsonText(entry, "officeLocation"),
+                        address = entry["address"] ?? entry["current_position"]?["company"]?["address"],
+                        metadata = entry["metadata"],
+                        excerpt,
+                        truncated
+                    });
+                }
+            }
+            if (hits.Count == 0 && !string.IsNullOrWhiteSpace(topMarkdown))
+            {
+                var truncated = topMarkdown.Length > maxExcerptChars;
+                hits.Add(new
+                {
+                    source = "markdown",
+                    excerpt = truncated ? topMarkdown[..maxExcerptChars] : topMarkdown,
+                    truncated
+                });
+            }
+        }
+
+        return new
+        {
+            claimId = ticket.Request.ClaimId,
+            captured.ToolCallId,
+            captured.ToolSucceeded,
+            captureFile,
+            captured.ResponseFile,
+            callError,
+            suggestedFailureOutcomes,
+            targets,
+            hitCount = hits.Count,
+            hits
+        };
+    }
+
+    private static string? OptionalJsonText(JsonObject obj, string name)
+        => obj[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
     public object Status()
     {

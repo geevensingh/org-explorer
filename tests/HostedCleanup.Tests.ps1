@@ -201,7 +201,9 @@ try {
     $signer = & $startProcess pwsh -ArgumentList @('-NoProfile', '-File', "`"$signing`"",
         "`"$results\cleanup-proof.json`"", "`"$trust`"", "`"$signerAssembly`"", $controllerRevision) -PassThru -NoNewWindow
     $previousHosting = @($env:GITHUB_ACTIONS, $env:RUNNER_ENVIRONMENT, $env:RUNNER_OS)
+    $previousGhHost = $env:GH_HOST
     $env:GITHUB_ACTIONS = 'true'; $env:RUNNER_ENVIRONMENT = 'github-hosted'; $env:RUNNER_OS = 'Windows'
+    $env:GH_HOST = 'msft.ghe.com'
     $failure = $null
     $case = 'hosted'
     try {
@@ -233,7 +235,9 @@ try {
         Invoke-ScaleSuite -Suite non-ui-performance -Label 'Hosted cleanup contract' `
             -ResultsDirectory $results -ExpectedRevision $revision -ExpectedPolicyVersion ci-timing-v4 `
             -Selection $selection -Verify $verify
+        if ($env:GH_HOST -cne 'msft.ghe.com') { throw 'Cleanup verification did not restore caller GH_HOST.' }
     } catch { $failure = $_ }
+    finally { $env:GH_HOST = $previousGhHost }
     $report = Get-Content -LiteralPath (Join-Path $results 'result.json') -Raw | ConvertFrom-Json
     if ($failure -or $report.outcome -cne 'success' -or $report.observedOutcome -cne 'success') {
         throw "Completed verification on the authenticated disposable fixture must retain a failed cleanup warning, not invalidate proof. Actual: $($report.outcome); authentication: $($report.cleanup.authenticationFailure); $($report.failure)"

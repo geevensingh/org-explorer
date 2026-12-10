@@ -21,73 +21,56 @@ collection milestone.
 
 ## 1. Establish the source and local run
 
-Verify the execution context is local Windows before collecting workplace data.
-RDP alone does not make that runtime a cloud agent.
-If remote/cloud execution or the source connection is unavailable, stop and
-explain the prerequisite; do not install tools, change accounts or switch providers.
+Verify local Windows execution before collecting workplace data; an RDP session name does not indicate cloud execution. Stop and explain the prerequisite if remote/cloud execution or WorkIQ is unavailable rather than installing tools or switching accounts/providers.
 
 Read [the primary command workflow](workflow.md) and the
-[standing policy](collection.md#standing-execution-policy). Use the collection
-protocol for its detailed source/capture/recovery contracts. Invoke `workiq` and
+[standing policy](collection.md#standing-execution-policy). Invoke `workiq` and
 follow its current people, structured-read, grounding, binary-download and recovery contracts.
-Resolve the exact directory root and connected user's directory ID; ask for
+Resolve the exact directory root and connected user's directory ID serially; ask for
 selection when identity is ambiguous. A missing argument requires a root.
-Resolve these prerequisites serially. A failed prerequisite lookup stops here;
-do not perform an unrecorded recovery before the shared run exists.
+A failed prerequisite lookup stops here before creating a run.
 
-Build the bundled helper, then use `start` to initialize the private staging run
+Build the bundled helper, then call `start` to initialize the private staging run
 and standing policy atomically. Completion:
-one unambiguous root and a helper-created local run path, outside Git/cloud sync.
-Retain the returned collector/protocol identity and host limits.
-Use current source results, not any previous conversation or employee fixture.
+one unambiguous root and a helper-created local run path outside Git/cloud sync,
+with current source results rather than prior sessions or fixtures.
 
 ## 2. Establish the complete reporting subtree
 
 Use the [prepared source-call workflow](workflow.md#prepare-one-source-call):
 `prepare-next` selects pending paths, claims them and bookmarks capture once.
-Invoke its exact returned request once, then finish the returned ticket as directed
-for structured results, profile evidence or photo bytes. Output counts and local
-references, not source payloads. The [manual capture alternative](collection.md#capture-one-source-call)
-is only for calls not already prepared; it creates its own claim and bookmark.
+Invoke its exact returned request once, then finish the returned ticket as directed.
+Output counts and local references, not source payloads. For unprepared calls, see
+[manual capture](legacy-strict.md#manual-unprepared-capture).
 Traverse every direct-report page, including leaves and excluded accounts.
-Follow the root's Manager chain to its sourced endpoint; ancestors supply context,
-not permission to enumerate their other reports.
+Follow the root's Manager chain to its sourced endpoint without enumerating ancestors' other reports.
 
-Keep distinct emails distinct. Exclude only the explicitly labeled
-`(NON EA SC ALT)` accounts; retain contractor primary and documented agent-user
-accounts. Other suspected duplicates remain separate and are flagged, not merged
-by name. A retained report whose Manager would be excluded is a blocker, not
-permission to invent a move.
+Keep distinct emails distinct. Exclude only `(NON EA SC ALT)` accounts; retain
+contractor primary and documented agent-user accounts. Flag suspected duplicates
+without merging by name. A retained report whose Manager would be excluded is a blocker.
 
 Completion: `plan` has no pending directory paths or errors, and produces
-disjoint local job files. Never silently truncate the requested subtree.
+disjoint local job files covering the full subtree.
 
 ## 3. Enrich in bounded parallel batches
 
-Fetch fresh photo metadata for all retained people, at most 25 paths per
-structured-read call, and ingest every individual result. Dispatch the job files
-to **up to two concurrent subagents**, each with one disjoint batch. Use a fresh
-agent for the next independent batch, not a reusable message-driven worker pool.
-If subagents or worker capture are genuinely unavailable, report the limitation
-and continue serially under the standing policy.
+Fetch fresh photo metadata for all retained people (at most 25 paths per
+structured-read call) and ingest every individual result. Dispatch job files via
+`next-job` to **up to two concurrent fresh subagents**, one disjoint batch per agent
+(never a reusable worker pool). If subagents or worker capture are genuinely
+unavailable, report the limitation and continue serially under `coordinator`.
 
-Use `next-job` for persistent disjoint assignments. Give each worker the original
-requested root, its job path, run path, helper path, and
-[worker protocol](collection.md#worker-protocol). Workers query fresh indexed
-M365 work-profile evidence, preserve source identity, record field uncertainty,
-and materialize or verifiably reuse photos locally. They return only job identity,
-counts, local paths and errors. Neither image payloads nor employee lists belong
-in coordinator messages, Git, issues, Libraries or shared attachments.
-Use `record-profile` for source-bound lookup timestamps/evidence arrays and
-`finish-job` for validated completion; stopped workers use `resume-job`, not a
-fresh assignment or reset.
+Give each worker the original requested root, its job path, worker folder, run path,
+helper path, events path, runtime `agentId`, and [the worker protocol](worker.md).
+Workers run `prepare-next`, `capture`, `capture-summary`, `source-finish`,
+`record-profile-batch` (or `record-profile`), photo cache/download capture, and `finish-job`.
+Stopped workers use `resume-job`. Workers return only job identity, counts, local paths
+and errors — omit employee lists, payloads, and base64 bytes.
 
 Completion: every job finishes, every retained person has a fresh accounted-for
-profile lookup with either a valid observation or helper-recorded unavailability,
-and each photo has verified bytes, metadata-confirmed `ImageNotFound`, or a
-helper-recorded unavailable/omitted outcome. Unavailable is not a successful
-empty lookup. Use the protocol's complete batch outcomes to establish
-coverage, including when a helper invocation exits nonzero after retaining successes.
+profile lookup (valid observation or helper-recorded unavailability), and each photo
+has verified bytes, metadata-confirmed `ImageNotFound`, or helper-recorded
+unavailable/omitted status. Use complete batch outcomes even when a helper command exits nonzero after retaining successes.
 
 ## 4. Recover or stop
 

@@ -660,6 +660,144 @@ public sealed partial class OrgExportTests
         Assert.Equal(priorLedger, File.ReadAllBytes(Path.Combine(path, "source-coordination.json")));
     }
 
+    [Fact]
+    public async Task Cli_capture_summary_extracts_bounded_hits_and_call_wide_error_outcomes()
+    {
+        var path = SeedWorkflow(people: 2);
+        using var session = ExportSession.Open(path);
+        var job = session.NextJob("w1").Job!;
+        var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+        var events = Path.Combine(root, "capture-summary.jsonl");
+        File.WriteAllText(events, "");
+
+        var prepared = session.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-1");
+        var hugeMarkdown = "Office: Redmond, Washington, USA. " + new string('z', 5000);
+        var payload = new JsonObject
+        {
+            ["results"] = new JsonArray(new JsonObject
+            {
+                ["id"] = people[0].Id,
+                ["title"] = people[0].Name,
+                ["email"] = people[0].Email,
+                ["markdown"] = hugeMarkdown,
+                ["metadata"] = new JsonObject { ["url"] = "https://example.test/people/0" }
+            })
+        }.ToJsonString();
+        AppendEvent(events, "tool.execution_start", new { toolCallId = "sum-ok", toolName = prepared.Request!.ToolName,
+            arguments = prepared.Request.Arguments }, "agent-1");
+        AppendEvent(events, "tool.execution_complete", new { toolCallId = "sum-ok", success = true,
+            result = new { content = payload } }, "agent-1");
+        session.Capture(prepared.TicketFile!);
+
+        var summaryRun = await RunCli("capture-summary", path, prepared.CaptureFile!);
+        Assert.True(summaryRun.ExitCode == 0, summaryRun.Error);
+        var summary = JsonNode.Parse(summaryRun.Output)!;
+        Assert.Null(summary["callError"]);
+        Assert.Equal(2, summary["targets"]!.AsArray().Count);
+        var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
+        Assert.True(hit["truncated"]!.GetValue<bool>());
+        Assert.Equal(2400, hit["excerpt"]!.GetValue<string>().Length);
+        Assert.Equal("https://example.test/people/0", hit["metadata"]!["url"]!.GetValue<string>());
+
+        var errOutcomes = Path.Combine(root, "summary-ok-outcomes.json");
+        Save(errOutcomes, people.Select(p => new ExportSession.SourceResult(p.Id, Ok(new JsonObject()))).ToArray());
+        session.FinishSource(prepared.Claim.ClaimId!.Value, errOutcomes);
+
+        // Now verify call-wide InternalError emits ready-to-save suggestedFailureOutcomes that settle under best-effort.
+        var errPath = SeedWorkflow(people: 2);
+        using var errSession = ExportSession.Open(errPath);
+        errSession.NextJob("w1");
+        var errEvents = Path.Combine(root, "capture-summary-err.jsonl");
+        File.WriteAllText(errEvents, "");
+        var errPrepared = errSession.PrepareNextSource("w1", "profile", "workiq-retrieve", errEvents, "agent-2");
+        var internalErr = new JsonObject
+        {
+            ["errorCode"] = "InternalError",
+            ["stoppedReason"] = "error",
+            ["recoveryAction"] = "None"
+        }.ToJsonString();
+        AppendEvent(errEvents, "tool.execution_start", new { toolCallId = "sum-err", toolName = errPrepared.Request!.ToolName,
+            arguments = errPrepared.Request.Arguments }, "agent-2");
+        AppendEvent(errEvents, "tool.execution_complete", new { toolCallId = "sum-err", success = false,
+            result = new { content = internalErr } }, "agent-2");
+        errSession.Capture(errPrepared.TicketFile!);
+
+        var errSummaryRun = await RunCli("capture-summary", errPath, errPrepared.CaptureFile!);
+        Assert.True(errSummaryRun.ExitCode == 0, errSummaryRun.Error);
+        var errSummary = JsonNode.Parse(errSummaryRun.Output)!;
+        Assert.NotNull(errSummary["callError"]);
+        var suggested = errSummary["suggestedFailureOutcomes"]!.AsArray();
+        Assert.Equal(2, suggested.Count);
+        var suggestedFile = Path.Combine(root, "suggested-outcomes.json");
+        File.WriteAllText(suggestedFile, suggested.ToJsonString());
+        var finished = errSession.FinishSource(errPrepared.Claim.ClaimId!.Value, suggestedFile);
+        Assert.All(finished.Reads, read => Assert.Equal("unavailable", read.State));
+    }
+
+    [Fact]
+    public async Task Cli_record_profile_batch_retains_valid_items_and_resolves_fixed_failures()
+    {
+        var path = SeedWorkflow(people: 2);
+        using var session = ExportSession.Open(path);
+        var job = session.NextJob("w1").Job!;
+        var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+        var events = Path.Combine(root, "batch-draft.jsonl");
+        File.WriteAllText(events, "");
+        var prepared = session.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-1");
+        AppendEvent(events, "tool.execution_start", new { toolCallId = "batch-p", toolName = prepared.Request!.ToolName,
+            arguments = prepared.Request.Arguments }, "agent-1");
+        AppendEvent(events, "tool.execution_complete", new { toolCallId = "batch-p", success = true,
+            result = new { content = "{\"hits\":[]}" } }, "agent-1");
+        session.Capture(prepared.TicketFile!);
+        var outcomesFile = Path.Combine(root, "batch-draft-outcomes.json");
+        Save(outcomesFile, people.Select(p => new ExportSession.SourceResult(p.Id, Ok(new JsonObject()))).ToArray());
+        session.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
+
+        var mixedDrafts = Path.Combine(root, "mixed-batch-drafts.json");
+        Save(mixedDrafts, new[]
+        {
+            new ExportSession.ProfileDraftBatchItem(people[0].Id, new Dictionary<string, ExportSession.Field>
+            {
+                ["officeState"] = new("value", "Washington", "Fictitious work profile evidence."),
+                ["officeCountry"] = new("value", "United States", "Fictitious work profile evidence.")
+            }),
+            new ExportSession.ProfileDraftBatchItem("not-a-guid", new Dictionary<string, ExportSession.Field>
+            {
+                ["officeState"] = new("unknown", null, "No work state."),
+                ["officeCountry"] = new("unknown", null, "No work country.")
+            })
+        });
+
+        var firstRun = await RunCli("record-profile-batch", path, "w1", prepared.CaptureFile!, mixedDrafts);
+        Assert.Equal(1, firstRun.ExitCode);
+        var firstResult = JsonSerializer.Deserialize<ExportSession.ProfileBatchResult>(firstRun.Output, ExportSession.Json)!;
+        Assert.Equal(1, firstResult.Succeeded);
+        Assert.Equal(1, firstResult.Failed);
+        Assert.True(firstResult.Items[0].Recorded);
+        Assert.False(firstResult.Items[1].Recorded);
+        Assert.True(File.Exists(Path.Combine(path, "profiles", people[0].Id + ".json")));
+        Assert.Single(Directory.GetFiles(Path.Combine(path, "profile-errors"), "*.json"));
+
+        // Fix the second item in the same batch file; unidentified error must clear and job must finish cleanly.
+        Save(mixedDrafts, new[]
+        {
+            new ExportSession.ProfileDraftBatchItem(people[0].Id, new Dictionary<string, ExportSession.Field>
+            {
+                ["officeState"] = new("value", "Washington", "Fictitious work profile evidence."),
+                ["officeCountry"] = new("value", "United States", "Fictitious work profile evidence.")
+            }),
+            new ExportSession.ProfileDraftBatchItem(people[1].Id, UnknownFields())
+        });
+        var secondRun = await RunCli("record-profile-batch", path, "w1", prepared.CaptureFile!, mixedDrafts);
+        Assert.True(secondRun.ExitCode == 0, secondRun.Error);
+        var secondResult = JsonSerializer.Deserialize<ExportSession.ProfileBatchResult>(secondRun.Output, ExportSession.Json)!;
+        Assert.Equal(2, secondResult.Succeeded);
+        Assert.Equal(0, secondResult.Failed);
+        Assert.Empty(Directory.GetFiles(Path.Combine(path, "profile-errors"), "*.json"));
+        session.FinishJob("w1", job.JobId);
+        Assert.Equal("complete", session.SourceStatus().CollectionJobs.Single().State);
+    }
+
     private ExportSession.PreparedSource CompleteCapturedWorkflowProfile(ExportSession session, string worker, string name)
     {
         var events = Path.Combine(root, name + ".jsonl");
