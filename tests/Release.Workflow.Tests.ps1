@@ -79,8 +79,8 @@ $ci = Get-Content "$root\.github\workflows\ci.yml" -Raw
 $ciCoreJob = [regex]::Match($ci, '(?ms)^  core:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
 if (!$ciCoreJob -or
     $ciCoreJob -notmatch '(?s)-\s+uses:\s+actions/checkout@v4\r?\n\s+with:\r?\n\s+fetch-depth:\s*0\b' -or
-    $ciCoreJob -notmatch '(?s)env:\r?\n\s+PR_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}\r?\n\s+run:\s*\.\\eng\\Run-CiLane\.ps1 core\b') {
-    throw 'ci.yml core job must checkout with fetch-depth: 0 and pass PR_BASE_SHA: ${{ github.event.pull_request.base.sha }} to .\eng\Run-CiLane.ps1 core.'
+    $ciCoreJob -notmatch '(?s)env:\r?\n\s+PR_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}\r?\n\s+GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}\r?\n\s+run:\s*\.\\eng\\Run-CiLane\.ps1 core\b') {
+    throw 'ci.yml core job must checkout with fetch-depth: 0 and pass PR_BASE_SHA and GH_TOKEN to .\eng\Run-CiLane.ps1 core.'
 }
 foreach ($requiredJobContract in @(
     @{ id = 'core'; name = 'Core and view models' },

@@ -13,6 +13,26 @@ if ($script:OrgExplorerLoadedScripts['ReleaseVersioning.ps1'] -cne $_verPath) { 
 
 $CompatibilityContractsManifestRelativePath = 'eng/compatibility-contracts.json'
 $CompatibilityContractsManifestMaxBytes = 65536
+$CompatibilityContractSourceFiles = @(
+    'eng/Package-Windows.ps1'
+    'eng/ReleaseSigning.ps1'
+    'schemas/import-v1.schema.json'
+    'src/OrgExplorer.Desktop/update-trust.json'
+    'src/OrgExplorer.Workflow/ApplicationWorkflow.Compatibility.cs'
+    'src/OrgExplorer.Workflow/ApplicationWorkflow.Favorites.cs'
+    'src/OrgExplorer.Workflow/ApplicationWorkflow.ImportValidation.cs'
+    'src/OrgExplorer.Workflow/ApplicationWorkflow.LocalSqlite.cs'
+    'src/OrgExplorer.Workflow/ApplicationWorkflow.NoteDocuments.cs'
+    'src/OrgExplorer.Workflow/ApplicationWorkflow.PersonNotes.cs'
+    'src/OrgExplorer.Workflow/ApplicationWorkflow.Synchronization.cs'
+    'src/OrgExplorer.Workflow/ApplicationWorkflow.TeamNoteDocuments.cs'
+    'src/OrgExplorer.Workflow/ApplicationWorkflow.Validation.cs'
+    'src/OrgExplorer.Workflow/Updates/ReleaseChecks.cs'
+    'src/OrgExplorer.Workflow/Updates/UpdateChecker.cs'
+    'src/OrgExplorer.Workflow/Updates/UpdateSettings.cs'
+    'src/OrgExplorer.Workflow/Updates/UpdateTrust.cs'
+    'src/OrgExplorer.Workflow/WorkspaceSettings.cs'
+)
 
 function Read-CompatibilityContractsGitBlob {
     param(
@@ -320,9 +340,21 @@ function Read-CompatibilityContractsManifest {
 
 function Read-ContractSourceText {
     param(
-        [Parameter(Mandatory)][string]$Root,
-        [Parameter(Mandatory)][string]$RelativePath
+        [AllowEmptyString()][string]$Root = '',
+        [Parameter(Mandatory)][string]$RelativePath,
+        [AllowNull()][Collections.IDictionary]$FileTexts = $null
     )
+    if ($null -ne $FileTexts) {
+        $hasKey = if ($FileTexts -is [Collections.Generic.IDictionary[string, string]]) {
+            $FileTexts.ContainsKey($RelativePath)
+        } else {
+            $FileTexts.Contains($RelativePath)
+        }
+        if (!$hasKey -or $null -eq $FileTexts[$RelativePath]) {
+            throw "Live Compatibility contract source file '$RelativePath' is missing."
+        }
+        return [string]$FileTexts[$RelativePath]
+    }
     $fullPath = Join-Path $Root ($RelativePath.Replace('/', '\'))
     if (!(Test-Path -LiteralPath $fullPath -PathType Leaf)) {
         throw "Live Compatibility contract source file '$RelativePath' is missing."
@@ -405,14 +437,36 @@ function Parse-CSharpIntPatternVersions {
 
 function Get-LiveCompatibilityContracts {
     param(
-        [Parameter(Mandatory)][string]$Root
+        [AllowEmptyString()][string]$Root = '',
+        [AllowEmptyString()][string]$Revision = '',
+        [AllowNull()]$Reader = $null,
+        [AllowNull()][Collections.IDictionary]$FileTexts = $null
     )
+    if ($null -eq $FileTexts -and ![string]::IsNullOrEmpty($Revision)) {
+        $specs = [string[]]@($CompatibilityContractSourceFiles | ForEach-Object { "${Revision}:$_" })
+        if ($null -ne $Reader) {
+            $entries = Read-ReleaseGitBatchObjects -Reader $Reader -Specs $specs -MaxBytes 1048576
+        } else {
+            $entries = @(Read-ReleaseGitBatch -Root $Root -Specs $specs -MaxBytes 1048576 `
+                -FailureMessage "Cannot read Compatibility contract source files at revision '$Revision'.")
+        }
+        $FileTexts = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+        for ($i = 0; $i -lt $CompatibilityContractSourceFiles.Count; $i++) {
+            $rel = $CompatibilityContractSourceFiles[$i]
+            $entry = $entries[$i]
+            if ($entry.missing -or $entry.type -cne 'blob') {
+                throw "Live Compatibility contract source file '$rel' is missing at revision '$Revision'."
+            }
+            $FileTexts[$rel] = $entry.text
+        }
+    }
+
     # 1. workspace.sqlite
-    $compatCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.Compatibility.cs'
-    $validationCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.Validation.cs'
-    $localSqliteCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.LocalSqlite.cs'
-    $syncCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.Synchronization.cs'
-    $favoritesCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.Favorites.cs'
+    $compatCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.Compatibility.cs' -FileTexts $FileTexts
+    $validationCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.Validation.cs' -FileTexts $FileTexts
+    $localSqliteCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.LocalSqlite.cs' -FileTexts $FileTexts
+    $syncCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.Synchronization.cs' -FileTexts $FileTexts
+    $favoritesCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.Favorites.cs' -FileTexts $FileTexts
 
     $compatSupported = Get-SingleRegexIntCapture -Text $compatCs `
         -Pattern 'public\s+int\s+SupportedWorkspaceVersion\s*\{\s*get;\s*init;\s*\}\s*=\s*(\d+)\s*;' `
@@ -474,9 +528,9 @@ function Get-LiveCompatibilityContracts {
         throw "Inconsistent workspace.snapshot supportedVersions (ReadLocalSnapshotFormat=[$($snapLocalVersions -join ',')], SnapshotEnvelope=[$($snapEnvVersions -join ',')])."
     }
 
-    $noteDocsCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.NoteDocuments.cs'
-    $personNotesCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.PersonNotes.cs'
-    $teamNoteDocsCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.TeamNoteDocuments.cs'
+    $noteDocsCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.NoteDocuments.cs' -FileTexts $FileTexts
+    $personNotesCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.PersonNotes.cs' -FileTexts $FileTexts
+    $teamNoteDocsCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.TeamNoteDocuments.cs' -FileTexts $FileTexts
     $noteReadVer = Get-SingleRegexIntCapture -Text $noteDocsCs `
         -Pattern 'if\s*\(\s*metadata\.SchemaVersion\s*!=\s*(\d+)\s*\)' `
         -Description 'workspace.note SchemaVersion check (NoteDocuments.cs)'
@@ -502,7 +556,7 @@ function Get-LiveCompatibilityContracts {
 
     # 3. import.schema
     $importSchemaRel = 'schemas/import-v1.schema.json'
-    $importSchemaText = Read-ContractSourceText -Root $Root -RelativePath $importSchemaRel
+    $importSchemaText = Read-ContractSourceText -Root $Root -RelativePath $importSchemaRel -FileTexts $FileTexts
     $importNormalized = $importSchemaText.Replace("`r`n", "`n").Replace("`r", "`n")
     $importNormalizedBytes = [Text.UTF8Encoding]::new($false, $true).GetBytes($importNormalized)
     $importSha256 = [BitConverter]::ToString([Security.Cryptography.SHA256]::HashData($importNormalizedBytes)).Replace('-', '').ToLowerInvariant()
@@ -521,7 +575,7 @@ function Get-LiveCompatibilityContracts {
         }
     } finally { $importDoc.Dispose() }
 
-    $importValidationCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.ImportValidation.cs'
+    $importValidationCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/ApplicationWorkflow.ImportValidation.cs' -FileTexts $FileTexts
     $importCodeVer = Get-SingleRegexIntCapture -Text $importValidationCs `
         -Pattern 'TryGetDecimal\(out\s+var\s+number\)\s*\|\|\s*number\s*!=\s*(\d+)' `
         -Description 'import.schema ValidateImportVersion (ImportValidation.cs)'
@@ -530,12 +584,12 @@ function Get-LiveCompatibilityContracts {
     }
 
     # 4. update.protocol, update.trust, update.settings, workspace.settings
-    $updateCheckerCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/Updates/UpdateChecker.cs'
-    $updateTrustCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/Updates/UpdateTrust.cs'
-    $updateSettingsCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/Updates/UpdateSettings.cs'
-    $releaseChecksCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/Updates/ReleaseChecks.cs'
-    $workspaceSettingsCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/WorkspaceSettings.cs'
-    $releaseSigningPs1 = Read-ContractSourceText -Root $Root -RelativePath 'eng/ReleaseSigning.ps1'
+    $updateCheckerCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/Updates/UpdateChecker.cs' -FileTexts $FileTexts
+    $updateTrustCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/Updates/UpdateTrust.cs' -FileTexts $FileTexts
+    $updateSettingsCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/Updates/UpdateSettings.cs' -FileTexts $FileTexts
+    $releaseChecksCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/Updates/ReleaseChecks.cs' -FileTexts $FileTexts
+    $workspaceSettingsCs = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Workflow/WorkspaceSettings.cs' -FileTexts $FileTexts
+    $releaseSigningPs1 = Read-ContractSourceText -Root $Root -RelativePath 'eng/ReleaseSigning.ps1' -FileTexts $FileTexts
 
     $checkerProtocolVer = Get-SingleRegexIntCapture -Text $updateCheckerCs `
         -Pattern 'release\.GetProperty\("protocolVersion"\)\.GetInt32\(\)\s*!=\s*(\d+)' `
@@ -547,7 +601,7 @@ function Get-LiveCompatibilityContracts {
         throw "Inconsistent update.protocol protocolVersion (UpdateChecker.cs=$checkerProtocolVer, ReleaseSigning.ps1=$signerProtocolVer)."
     }
 
-    $trustText = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Desktop/update-trust.json'
+    $trustText = Read-ContractSourceText -Root $Root -RelativePath 'src/OrgExplorer.Desktop/update-trust.json' -FileTexts $FileTexts
     $trustDoc = [Text.Json.JsonDocument]::Parse($trustText, $jsonOpts)
     try {
         $trustRoot = $trustDoc.RootElement
@@ -641,7 +695,7 @@ function Get-LiveCompatibilityContracts {
     }
 
     # 5. packaging.identity
-    $packagePs1 = Read-ContractSourceText -Root $Root -RelativePath 'eng/Package-Windows.ps1'
+    $packagePs1 = Read-ContractSourceText -Root $Root -RelativePath 'eng/Package-Windows.ps1' -FileTexts $FileTexts
     $vpkPackId = Get-SingleRegexStringCapture -Text $packagePs1 -Pattern '--packId\s+([^\s''"`]+)' -Description 'packaging.identity vpk --packId (Package-Windows.ps1)'
     $vpkChannel = Get-SingleRegexStringCapture -Text $packagePs1 -Pattern '--channel\s+([^\s''"`]+)' -Description 'packaging.identity vpk --channel (Package-Windows.ps1)'
     $pkgAppId = Get-SingleRegexStringCapture -Text $packagePs1 -Pattern "appId\s*=\s*'([^']+)'" -Description 'packaging.identity metadata appId (Package-Windows.ps1)'
@@ -725,34 +779,54 @@ function Get-LiveCompatibilityContracts {
 
 function Assert-CompatibilityContracts {
     param(
-        [Parameter(Mandatory)][string]$Root
+        [Parameter(Mandatory)][string]$Root,
+        [AllowEmptyString()][string]$Revision = '',
+        [AllowNull()]$Reader = $null,
+        [AllowNull()]$Manifest = $null,
+        [AllowNull()][Collections.IDictionary]$FileTexts = $null
     )
-    $manifestPath = Join-Path $Root 'eng\compatibility-contracts.json'
-    $manifest = Read-CompatibilityContractsManifest -Path $manifestPath
-    $live = Get-LiveCompatibilityContracts -Root $Root
+    if ($null -eq $Manifest) {
+        if ([string]::IsNullOrEmpty($Revision)) {
+            $manifestPath = Join-Path $Root 'eng\compatibility-contracts.json'
+            $Manifest = Read-CompatibilityContractsManifest -Path $manifestPath
+        } elseif ($null -ne $Reader) {
+            $manObjs = Read-ReleaseGitBatchObjects -Reader $Reader -Specs @("${Revision}:${CompatibilityContractsManifestRelativePath}") `
+                -MaxBytes $CompatibilityContractsManifestMaxBytes
+            if ($manObjs[0].missing) {
+                throw "Required file '$CompatibilityContractsManifestRelativePath' is missing at revision '$Revision'."
+            }
+            if ($manObjs[0].type -cne 'blob') {
+                throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$Revision'."
+            }
+            $Manifest = Read-CompatibilityContractsManifest -Json $manObjs[0].text
+        } else {
+            $Manifest = Read-CompatibilityContractsManifest -Root $Root -Revision $Revision
+        }
+    }
+    $live = Get-LiveCompatibilityContracts -Root $Root -Revision $Revision -Reader $Reader -FileTexts $FileTexts
 
     $allIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($id in $manifest.contractIds) { $null = $allIds.Add($id) }
+    foreach ($id in $Manifest.contractIds) { $null = $allIds.Add($id) }
     foreach ($id in $live.contractIds) { $null = $allIds.Add($id) }
     $sortedAll = [string[]]@($allIds)
     [Array]::Sort($sortedAll, [StringComparer]::Ordinal)
 
     $mismatches = [Collections.Generic.List[string]]::new()
     foreach ($id in $sortedAll) {
-        $inManifest = $manifest.canonical.Contains($id)
+        $inManifest = $Manifest.canonical.Contains($id)
         $inLive = $live.canonical.Contains($id)
         if (!$inManifest) {
             $mismatches.Add("missing from eng/compatibility-contracts.json: $id")
         } elseif (!$inLive) {
             $mismatches.Add("untracked extra contract ID in eng/compatibility-contracts.json: $id")
-        } elseif ($manifest.canonical[$id] -cne $live.canonical[$id]) {
-            $mismatches.Add("drifted contract '$id': manifest=$($manifest.canonical[$id]) live=$($live.canonical[$id])")
+        } elseif ($Manifest.canonical[$id] -cne $live.canonical[$id]) {
+            $mismatches.Add("drifted contract '$id': manifest=$($Manifest.canonical[$id]) live=$($live.canonical[$id])")
         }
     }
     if ($mismatches.Count -gt 0) {
         throw "Live repository Compatibility contracts disagree with eng/compatibility-contracts.json:`n - $($mismatches -join "`n - ")"
     }
-    return $manifest
+    return $Manifest
 }
 
 function Compare-CompatibilityContractsManifests {
@@ -861,7 +935,7 @@ function Assert-CompatibilityContractCoverage {
     }
 }
 
-function Get-PublishedReleaseTagState {
+function Get-LocalReleaseTagVersions {
     param(
         [Parameter(Mandatory)][string]$Root
     )
@@ -890,31 +964,142 @@ function Get-PublishedReleaseTagState {
         $tagLines = @(Invoke-ReleaseGitLines -Root $Root -Arguments @('tag', '-l', 'v*') `
             -FailureMessage 'Cannot inspect local Git release tags.')
     }
-    $reserved = [Collections.Generic.List[string]]::new()
-    $highestVersion = ''
-    $bestMajor = -1
-    $bestMinor = -1
-    $bestPatch = -1
+    $reserved = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($tag in $tagLines) {
-        if ($tag -cmatch '^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\z') {
-            $maj = [int]$Matches[1]
-            $min = [int]$Matches[2]
-            $pat = [int]$Matches[3]
-            $ver = "$maj.$min.$pat"
-            $reserved.Add($ver)
-            if ($maj -gt $bestMajor -or
-                ($maj -eq $bestMajor -and $min -gt $bestMinor) -or
-                ($maj -eq $bestMajor -and $min -eq $bestMinor -and $pat -gt $bestPatch)) {
-                $bestMajor = $maj
-                $bestMinor = $min
-                $bestPatch = $pat
-                $highestVersion = $ver
+        if ($tag -cmatch '^v((0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8}))\z') {
+            $null = $reserved.Add($Matches[1])
+        }
+    }
+    $arr = [string[]]@($reserved)
+    [Array]::Sort($arr, [StringComparer]::Ordinal)
+    return $arr
+}
+
+function Invoke-CompatibilityContractsApi {
+    param(
+        [Parameter(Mandatory)][string]$Endpoint,
+        [bool]$Paginate = $false,
+        [string[]]$Headers = @(),
+        [AllowNull()][scriptblock]$ReadApi = $null
+    )
+    if ($null -ne $ReadApi) {
+        return & $ReadApi $Endpoint $Paginate
+    }
+    $apiArgs = [Collections.Generic.List[string]]::new()
+    $apiArgs.Add('api')
+    $apiArgs.Add($Endpoint)
+    if ($Paginate) { $apiArgs.Add('--paginate'); $apiArgs.Add('--slurp') }
+    foreach ($header in $Headers) { $apiArgs.Add('-H'); $apiArgs.Add($header) }
+    $text = & gh @apiArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "GitHub API request '$Endpoint' failed; cannot determine the last successfully published product release baseline."
+    }
+    if ($text) { return (($text -join "`n") | ConvertFrom-Json -Depth 30) }
+    return $null
+}
+
+function Get-PublishedReleaseBaseline {
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [AllowEmptyString()][string]$Repository = '',
+        [AllowNull()][scriptblock]$ReadApi = $null
+    )
+    $repo = if (![string]::IsNullOrWhiteSpace($Repository)) {
+        $Repository.Trim()
+    } elseif (![string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY)) {
+        $env:GITHUB_REPOSITORY.Trim()
+    } else {
+        $repoVar = Get-Variable -Name ReleaseRepository -ErrorAction SilentlyContinue
+        if ($null -ne $repoVar -and ![string]::IsNullOrWhiteSpace([string]$repoVar.Value)) {
+            ([string]$repoVar.Value).Trim()
+        } else {
+            'geevensingh/org-explorer'
+        }
+    }
+
+    $reservedSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($ver in @(Get-LocalReleaseTagVersions -Root $Root)) {
+        $null = $reservedSet.Add($ver)
+    }
+
+    $tagPages = Invoke-CompatibilityContractsApi -Endpoint "repos/$repo/git/matching-refs/tags/v" -Paginate $true -ReadApi $ReadApi
+    $remoteTagByName = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    foreach ($page in @($tagPages)) {
+        foreach ($reference in @($page)) {
+            if ($null -eq $reference -or !(Test-ReleaseProperty $reference 'ref')) { continue }
+            $refStr = [string]$reference.ref
+            if ($refStr -cmatch '^refs/tags/(v((0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})))\z') {
+                $tagName = $Matches[1]
+                $null = $reservedSet.Add($Matches[2])
+                if ((Test-ReleaseProperty $reference 'object') -and $null -ne $reference.object) {
+                    $remoteTagByName[$tagName] = $reference.object
+                }
             }
         }
     }
+
+    $releasePages = Invoke-CompatibilityContractsApi -Endpoint "repos/$repo/releases" -Paginate $true -ReadApi $ReadApi
+    $published = [Collections.Generic.List[object]]::new()
+    foreach ($page in @($releasePages)) {
+        foreach ($rel in @($page)) {
+            if ($null -eq $rel) { continue }
+            $isDraft = (Test-ReleaseProperty $rel 'draft') -and [bool]$rel.draft
+            $isPre = (Test-ReleaseProperty $rel 'prerelease') -and [bool]$rel.prerelease
+            if (!$isDraft -and !$isPre) { $published.Add($rel) }
+        }
+    }
+
+    $publishedVersion = ''
+    if ($published.Count -gt 0) {
+        $ordered = @($published.ToArray() | Sort-Object `
+            @{ Expression = { [DateTimeOffset]$_.published_at }; Descending = $true },
+            @{ Expression = { [long]$_.id }; Descending = $true })
+        $products = @($ordered | Where-Object {
+            (Test-ReleaseProperty $_ 'tag_name') -and
+            [string]$_.tag_name -cmatch '^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\z'
+        })
+        if ($products.Count -eq 0) {
+            throw 'Public metadata has no recognized original app release. Owner must reconcile provenance; no guessed baseline is allowed.'
+        }
+        $productRelease = $products[0]
+        $releaseAssets = if ((Test-ReleaseProperty $productRelease 'assets') -and $null -ne $productRelease.assets) {
+            @($productRelease.assets)
+        } else { @() }
+        $provAssets = @($releaseAssets | Where-Object { (Test-ReleaseProperty $_ 'name') -and [string]$_.name -ceq 'release-provenance.json' })
+        if ($provAssets.Count -ne 1) {
+            throw 'Last published release lacks unique release-provenance.json. Owner must reconcile legacy publication before automation proceeds.'
+        }
+        $provenance = Invoke-CompatibilityContractsApi -Endpoint "repos/$repo/releases/assets/$($provAssets[0].id)" `
+            -Paginate $false -Headers @('Accept: application/octet-stream') -ReadApi $ReadApi
+        if ($null -eq $provenance -or
+            !(Test-ReleaseProperty $provenance 'schemaVersion') -or $provenance.schemaVersion -ne 1 -or
+            !(Test-ReleaseProperty $provenance 'sourceSha') -or [string]$provenance.sourceSha -cnotmatch '^[0-9a-f]{40}\z' -or
+            !(Test-ReleaseProperty $provenance 'version') -or
+            !(Test-ReleaseProperty $provenance 'tag') -or
+            [string]$provenance.tag -cne [string]$productRelease.tag_name -or
+            [string]$provenance.tag -cne "v$($provenance.version)" -or
+            ((Test-ReleaseProperty $provenance 'kind') -and [string]$provenance.kind -cne 'product-release')) {
+            throw 'Last published product release has invalid provenance.'
+        }
+        Assert-ReleaseVersion ([string]$provenance.version)
+        $tagObj = if ($remoteTagByName.ContainsKey([string]$productRelease.tag_name)) {
+            $remoteTagByName[[string]$productRelease.tag_name]
+        } else {
+            $tagRef = Invoke-CompatibilityContractsApi -Endpoint "repos/$repo/git/ref/tags/$($productRelease.tag_name)" -Paginate $false -ReadApi $ReadApi
+            if ($null -ne $tagRef -and (Test-ReleaseProperty $tagRef 'object')) { $tagRef.object } else { $null }
+        }
+        if ($null -eq $tagObj -or !(Test-ReleaseProperty $tagObj 'type') -or !(Test-ReleaseProperty $tagObj 'sha') -or
+            [string]$tagObj.type -cne 'commit' -or [string]$tagObj.sha -cne [string]$provenance.sourceSha) {
+            throw 'Published tag and recorded exact source disagree.'
+        }
+        $publishedVersion = [string]$provenance.version
+    }
+
+    $reservedArr = [string[]]@($reservedSet)
+    [Array]::Sort($reservedArr, [StringComparer]::Ordinal)
     return [ordered]@{
-        highestVersion   = $highestVersion
-        reservedVersions = [string[]]@($reserved.ToArray())
+        publishedVersion = $publishedVersion
+        reservedVersions = $reservedArr
     }
 }
 
@@ -923,7 +1108,11 @@ function Assert-ReleasePrGuardrail {
         [Parameter(Mandatory)][string]$Root,
         [AllowEmptyString()][string]$BaseRevision = '',
         [AllowEmptyString()][string]$HeadRevision = '',
-        [switch]$FromCiEnvironment
+        [switch]$FromCiEnvironment,
+        [AllowEmptyString()][string]$LastPublishedVersion = '',
+        [AllowNull()][AllowEmptyCollection()][string[]]$ReservedVersions = $null,
+        [AllowEmptyString()][string]$Repository = '',
+        [AllowNull()][scriptblock]$ReadApi = $null
     )
     $effectiveBaseInput = $BaseRevision
     if ([string]::IsNullOrEmpty($effectiveBaseInput) -and $FromCiEnvironment) {
@@ -959,8 +1148,9 @@ function Assert-ReleasePrGuardrail {
                 if ($headBatch[1].type -cne 'blob') {
                     throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$($headBatch[0].sha)'."
                 }
-                $manifest = Read-CompatibilityContractsManifest -Json $headBatch[1].text
                 $headCommit = $headBatch[0].sha
+                $manifest = Read-CompatibilityContractsManifest -Json $headBatch[1].text
+                $manifest = Assert-CompatibilityContracts -Root $Root -Revision $headCommit -Reader $reader -Manifest $manifest
                 $treePaths = Read-ReleaseGitTreePaths -Reader $reader -RootTreeSpec "${headCommit}:eng/release-intents" -Prefix 'eng/release-intents' -AllowMissingRoot
                 foreach ($relPath in $treePaths) { Assert-ReleaseIntentRelativePath -RelativePath $relPath }
                 $treeIntentList = [Collections.Generic.List[object]]::new()
@@ -1023,6 +1213,7 @@ function Assert-ReleasePrGuardrail {
                 throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$headCommit'."
             }
             $manifest = Read-CompatibilityContractsManifest -Json $commitBatch[2].text
+            $manifest = Assert-CompatibilityContracts -Root $Root -Revision $headCommit -Reader $reader -Manifest $manifest
         }
 
         $effectiveBase = ''
@@ -1203,10 +1394,35 @@ function Assert-ReleasePrGuardrail {
     Assert-CompatibilityContractCoverage -ChangedContracts $changedContracts -AddedIntents $addedIntents
 
     if ($addedIntents.Count -gt 0) {
-        $tagState = Get-PublishedReleaseTagState -Root $Root
-        if (![string]::IsNullOrEmpty($tagState.highestVersion)) {
-            $null = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion $tagState.highestVersion `
-                -Intents $addedIntents -ReservedVersions $tagState.reservedVersions -ChangedContracts $changedContracts
+        $reservedSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($ver in @(Get-LocalReleaseTagVersions -Root $Root)) {
+            $null = $reservedSet.Add($ver)
+        }
+        if ($PSBoundParameters.ContainsKey('ReservedVersions') -and $null -ne $ReservedVersions) {
+            foreach ($ver in @($ReservedVersions)) {
+                if (![string]::IsNullOrEmpty($ver)) {
+                    Assert-ReleaseVersion $ver
+                    $null = $reservedSet.Add($ver)
+                }
+            }
+        }
+        if ($PSBoundParameters.ContainsKey('LastPublishedVersion')) {
+            $publishedVersion = $LastPublishedVersion
+            if (![string]::IsNullOrEmpty($publishedVersion)) {
+                Assert-ReleaseVersion $publishedVersion
+            }
+        } else {
+            $baseline = Get-PublishedReleaseBaseline -Root $Root -Repository $Repository -ReadApi $ReadApi
+            $publishedVersion = $baseline.publishedVersion
+            foreach ($ver in @($baseline.reservedVersions)) {
+                $null = $reservedSet.Add($ver)
+            }
+        }
+        if (![string]::IsNullOrEmpty($publishedVersion)) {
+            $reservedArr = [string[]]@($reservedSet)
+            [Array]::Sort($reservedArr, [StringComparer]::Ordinal)
+            $null = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion $publishedVersion `
+                -Intents $addedIntents -ReservedVersions $reservedArr -ChangedContracts $changedContracts
         }
     }
 

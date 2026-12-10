@@ -1106,17 +1106,25 @@ $slotCompatibilityAndPr = {
         $twoContractManifestObj.contracts['packaging.identity'].minimumWindowsBuild = 26100
         $twoContractManifestJson = $twoContractManifestObj | ConvertTo-Json -Depth 10
 
-        $removedContractManifestObj = $liveManifestRaw | ConvertFrom-Json -AsHashtable
-        $removedContractManifestObj.contracts.Remove('workspace.favorites')
-        $removedContractManifestJson = $removedContractManifestObj | ConvertTo-Json -Depth 10
+        $baseWithRetiredManifestObj = $liveManifestRaw | ConvertFrom-Json -AsHashtable
+        $baseWithRetiredManifestObj.contracts['legacy.retired'] = [ordered]@{ formatVersion = 1 }
+        $baseWithRetiredManifestJson = $baseWithRetiredManifestObj | ConvertTo-Json -Depth 10
 
-        $noopManifestObj = $liveManifestRaw | ConvertFrom-Json -AsHashtable
-        $noopManifestObj.contracts['workspace.note'].schemaVersion = 2
-        $noopManifestJson = $noopManifestObj | ConvertTo-Json -Depth 10
+        $driftedManifestObj = $liveManifestRaw | ConvertFrom-Json -AsHashtable
+        $driftedManifestObj.contracts['workspace.note'].schemaVersion = 2
+        $driftedManifestJson = $driftedManifestObj | ConvertTo-Json -Depth 10
+
+        $origCheckerRaw = [IO.File]::ReadAllText((Join-Path $root 'src\OrgExplorer.Workflow\Updates\UpdateChecker.cs'), [Text.UTF8Encoding]::new($false, $true))
+        $driftedCheckerRaw = $origCheckerRaw.Replace('release.GetProperty("protocolVersion").GetInt32() != 1', 'release.GetProperty("protocolVersion").GetInt32() != 2')
+        Assert ($driftedCheckerRaw -cne $origCheckerRaw) 'UpdateChecker.cs fixture must contain protocolVersion != 1.'
+        $origSigningRaw = [IO.File]::ReadAllText((Join-Path $root 'eng\ReleaseSigning.ps1'), [Text.UTF8Encoding]::new($false, $true))
+        $driftedSigningRaw = $origSigningRaw.Replace('protocolVersion = 1', 'protocolVersion = 2')
+        Assert ($driftedSigningRaw -cne $origSigningRaw) 'ReleaseSigning.ps1 fixture must contain protocolVersion = 1.'
 
         $mergedMinorIntentJson = '{"schemaVersion":1,"kind":"minor","summary":"Historical merged feature","rationale":"Merged in prior release."}'
         $oldCompatIntentJson = "{`n  `"schemaVersion`": 1,`n  `"kind`": `"compatible-contract`",`n  `"rationale`": `"Additive second ES256 key for bridge rotation.`",`n  `"contracts`": [`n    `"update.trust`"`n  ]`n}`n"
         $similarNewCompatIntentJson = "{`n  `"schemaVersion`": 1,`n  `"kind`": `"compatible-contract`",`n  `"rationale`": `"Additive third ES256 key for bridge rotation.`",`n  `"contracts`": [`n    `"update.trust`"`n  ]`n}`n"
+        $retireLegacyIntentJson = '{"schemaVersion":1,"kind":"breaking","summary":"Retire legacy interchange contract","rationale":"Removed legacy contract.","contracts":["legacy.retired"]}'
 
         New-Item -ItemType Directory -Path $prFixture -Force | Out-Null
         git -C $prFixture init --quiet -b main
@@ -1169,22 +1177,52 @@ $slotCompatibilityAndPr = {
                 'eng/release-intents/2026-12-10-new-bridge-key.json' = $similarNewCompatIntentJson
             } }
             @{ name = 'deletedManifestHead'; from = 'baseWithManifest'; message = 'Delete compatibility contracts manifest'; delete = @('eng/compatibility-contracts.json') }
-            @{ name = 'removedUncoveredHead'; from = 'baseWithManifest'; message = 'Remove workspace.favorites contract without covering intent'; files = @{
-                'eng/compatibility-contracts.json' = $removedContractManifestJson
-                'src/retire-favorites.txt' = 'retire favorites contract'
+            @{ name = 'driftedUpdateProtocolHead'; from = 'baseWithManifest'; message = 'Bump both update-protocol constants without updating manifest'; files = @{
+                'src/OrgExplorer.Workflow/Updates/UpdateChecker.cs' = $driftedCheckerRaw
+                'eng/ReleaseSigning.ps1' = $driftedSigningRaw
             } }
-            @{ name = 'removedUnknownIdHead'; from = 'removedUncoveredHead'; message = 'Remove workspace.favorites with unknown contract ID in intent'; files = @{
-                'eng/release-intents/2026-12-12-retire-unknown.json' = '{"schemaVersion":1,"kind":"breaking","summary":"Retire favorites","rationale":"Remove contract.","contracts":["workspace.favorites","does.not.exist"]}'
+            @{ name = 'compatDriftedManifestHead'; from = 'baseWithManifest'; message = 'Change manifest without matching source update'; files = @{
+                'eng/compatibility-contracts.json' = $driftedManifestJson
+                'eng/release-intents/2026-12-12-drifted-compat.json' = '{"schemaVersion":1,"kind":"compatible-contract","rationale":"Drifted manifest-only change.","contracts":["workspace.note"]}'
             } }
-            @{ name = 'removedCoveredHead'; from = 'removedUncoveredHead'; message = 'Remove workspace.favorites with breaking intent naming removed ID'; files = @{
-                'eng/release-intents/2026-12-12-retire-favorites.json' = '{"schemaVersion":1,"kind":"breaking","summary":"Retire workspace favorites interchange","rationale":"Removed legacy favorites contract.","contracts":["workspace.favorites"]}'
+            @{ name = 'compatNoopHead'; from = 'baseWithManifest'; message = 'Compatible-contract intent without shipped product changes'; files = @{
+                'eng/release-intents/2026-12-12-noop-compat.json' = '{"schemaVersion":1,"kind":"compatible-contract","rationale":"Compatible acknowledgement without shipped changes.","contracts":["workspace.note"]}'
+            } }
+            @{ name = 'baseWithRetiredCandidate'; from = 'baseWithManifest'; message = 'Historical baseline carrying a contract later retired'; files = @{
+                'eng/compatibility-contracts.json' = $baseWithRetiredManifestJson
+            } }
+            @{ name = 'removedUncoveredHead'; from = 'baseWithRetiredCandidate'; message = 'Remove legacy.retired contract without covering intent'; files = @{
+                'eng/compatibility-contracts.json' = $liveManifestRaw
+                'src/retire-legacy.txt' = 'retire legacy contract'
+            } }
+            @{ name = 'removedUnknownIdHead'; from = 'baseWithRetiredCandidate'; message = 'Remove legacy.retired with unknown contract ID in intent'; files = @{
+                'eng/compatibility-contracts.json' = $liveManifestRaw
+                'src/retire-legacy.txt' = 'retire legacy contract'
+                'eng/release-intents/2026-12-12-retire-unknown.json' = '{"schemaVersion":1,"kind":"breaking","summary":"Retire legacy","rationale":"Remove contract.","contracts":["legacy.retired","does.not.exist"]}'
+            } }
+            @{ name = 'removedCoveredHead'; from = 'baseWithRetiredCandidate'; message = 'Remove legacy.retired with breaking intent naming removed ID'; files = @{
+                'eng/compatibility-contracts.json' = $liveManifestRaw
+                'src/retire-legacy.txt' = 'retire legacy contract'
+                'eng/release-intents/2026-12-12-retire-legacy.json' = $retireLegacyIntentJson
+            } }
+            @{ name = 'removedBranchIntentHead'; from = 'removedUncoveredHead'; message = 'Add breaking intent in second branch commit'; files = @{
+                'eng/release-intents/2026-12-12-retire-legacy.json' = $retireLegacyIntentJson
+            } }
+            @{ name = 'mergedRemovedHead'; from = 'baseWithRetiredCandidate'; merge = 'removedBranchIntentHead'; message = 'Merge two-commit contract retirement PR'; files = @{
+                'eng/compatibility-contracts.json' = $liveManifestRaw
+                'src/retire-legacy.txt' = 'retire legacy contract'
+                'eng/release-intents/2026-12-12-retire-legacy.json' = $retireLegacyIntentJson
+            } }
+            @{ name = 'afterMergedRemovedHead'; from = 'mergedRemovedHead'; message = 'Subsequent commit after merge-committed contract retirement'; files = @{
+                'src/after-merge-retire.txt' = 'follow-up after merge retirement'
+                'eng/release-intents/2026-12-13-after-merge.json' = '{"schemaVersion":1,"kind":"minor","summary":"Follow-up after merge retirement","rationale":"Feature after merge-committed retirement."}'
             } }
             @{ name = 'afterRemovedHead'; from = 'removedCoveredHead'; message = 'Subsequent PR after contract removal with unpruned historical intent'; files = @{
                 'src/after-retire.txt' = 'subsequent feature after retirement'
                 'eng/release-intents/2026-12-13-post-retire-feature.json' = '{"schemaVersion":1,"kind":"minor","summary":"Add post-retirement capability","rationale":"Follow-up feature after contract removal."}'
             } }
             @{ name = 'afterRemovedReuseRetiredHead'; from = 'removedCoveredHead'; message = 'Subsequent PR erroneously referencing already-retired contract ID'; files = @{
-                'eng/release-intents/2026-12-13-reuse-retired.json' = '{"schemaVersion":1,"kind":"compatible-contract","rationale":"Should reject already-retired ID.","contracts":["workspace.favorites"]}'
+                'eng/release-intents/2026-12-13-reuse-retired.json' = '{"schemaVersion":1,"kind":"compatible-contract","rationale":"Should reject already-retired ID.","contracts":["legacy.retired"]}'
             } }
             @{ name = 'post1BreakNoTargetHead'; from = 'unaccountedHead'; message = 'Post-1.0 breaking without targetVersion'; files = @{
                 'eng/release-intents/2026-12-11-break-no-target.json' = '{"schemaVersion":1,"kind":"breaking","summary":"Drop old trust","rationale":"Missing targetVersion on >= 1.0.0.","contracts":["update.trust"]}'
@@ -1194,10 +1232,6 @@ $slotCompatibilityAndPr = {
             } }
             @{ name = 'post1V2OkHead'; from = 'unaccountedHead'; message = 'Post-1.0 breaking with matching targetVersion 2.0.0'; files = @{
                 'eng/release-intents/2026-12-11-break-v2.json' = '{"schemaVersion":1,"kind":"breaking","summary":"Drop v1 trust root","rationale":"Approved v2.0.0 breaking release.","targetVersion":"2.0.0","contracts":["update.trust"]}'
-            } }
-            @{ name = 'compatNoopHead'; from = 'baseWithManifest'; message = 'Manifest-only compatible-contract acknowledgement'; files = @{
-                'eng/compatibility-contracts.json' = $noopManifestJson
-                'eng/release-intents/2026-12-12-noop-compat.json' = '{"schemaVersion":1,"kind":"compatible-contract","rationale":"Manifest-only compatible acknowledgement without shipped changes.","contracts":["workspace.note"]}'
             } }
         )
 
@@ -1218,19 +1252,25 @@ $slotCompatibilityAndPr = {
         $baseWithCompatIntent = $prCommits.baseWithCompatIntent
         $pruneSimilarCompatHead = $prCommits.pruneSimilarCompatHead
         $deletedManifestHead = $prCommits.deletedManifestHead
+        $driftedUpdateProtocolHead = $prCommits.driftedUpdateProtocolHead
+        $compatDriftedManifestHead = $prCommits.compatDriftedManifestHead
+        $compatNoopHead = $prCommits.compatNoopHead
+        $baseWithRetiredCandidate = $prCommits.baseWithRetiredCandidate
         $removedUncoveredHead = $prCommits.removedUncoveredHead
         $removedUnknownIdHead = $prCommits.removedUnknownIdHead
         $removedCoveredHead = $prCommits.removedCoveredHead
+        $removedBranchIntentHead = $prCommits.removedBranchIntentHead
+        $mergedRemovedHead = $prCommits.mergedRemovedHead
+        $afterMergedRemovedHead = $prCommits.afterMergedRemovedHead
         $afterRemovedHead = $prCommits.afterRemovedHead
         $afterRemovedReuseRetiredHead = $prCommits.afterRemovedReuseRetiredHead
         $post1BreakNoTargetHead = $prCommits.post1BreakNoTargetHead
         $post1WrongMajorHead = $prCommits.post1WrongMajorHead
         $post1V2OkHead = $prCommits.post1V2OkHead
-        $compatNoopHead = $prCommits.compatNoopHead
 
         # Rollout transition from a pre-manifest baseline returns no diff and passes PR guardrail.
         Assert (@(Get-CompatibilityContractDiff -Root $prFixture -BaseRevision $preManifestBase -HeadRevision $baseWithManifest).Count -eq 0) 'Pre-manifest baseline diff must return empty for first rollout transition.'
-        $rolloutPr = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $preManifestBase -HeadRevision $baseWithManifest
+        $rolloutPr = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $preManifestBase -HeadRevision $baseWithManifest -LastPublishedVersion '0.1.9'
         Assert ($rolloutPr.prChecked -and @($rolloutPr.changedContracts).Count -eq 0) 'PR guardrail must allow first rollout transition from a pre-manifest baseline.'
 
         # Case A: Routine non-contract edits to contract-adjacent files + JSON reformatting -> zero false positives (working-tree check).
@@ -1242,72 +1282,162 @@ $slotCompatibilityAndPr = {
         # Case B: Unaccounted Compatibility contract diff (update.trust bridge key added in live file + manifest, no intent).
         $diffTrust = @(Get-CompatibilityContractDiff -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $unaccountedHead)
         Assert ($diffTrust.Count -eq 1 -and $diffTrust[0] -ceq 'update.trust') 'Contract diff must identify update.trust as the exact changed contract ID.'
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $unaccountedHead } 'Unaccounted Compatibility contract change must fail closed in PR guardrail.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $unaccountedHead -LastPublishedVersion '0.1.19' } 'Unaccounted Compatibility contract change must fail closed in PR guardrail.'
 
         # Case C: minor intent does NOT cover a Compatibility contract change.
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $minorWrongHead } 'A minor intent must not satisfy a Compatibility contract diff.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $minorWrongHead -LastPublishedVersion '0.1.19' } 'A minor intent must not satisfy a Compatibility contract diff.'
 
         # Case D: compatible-contract intent covering update.trust passes PR guardrail.
-        $compatPrRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $compatOkHead
+        $compatPrRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $compatOkHead -LastPublishedVersion '0.1.19'
         Assert ($compatPrRes.prChecked -and ($compatPrRes.changedContracts -join ',') -ceq 'update.trust' -and
             @($compatPrRes.addedIntents).Count -eq 1) 'compatible-contract intent covering changed contract must pass PR guardrail.'
 
-        # Case E: breaking intent on 0.x tags (v0.1.19 > v0.1.9 numeric): omits targetVersion passes, declaring targetVersion fails.
-        $breakPrRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $breaking0xHead
+        # Case E: breaking intent against published 0.1.19: omits targetVersion passes, declaring targetVersion fails.
+        $breakPrRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $breaking0xHead -LastPublishedVersion '0.1.19'
         Assert ($breakPrRes.prChecked -and ($breakPrRes.changedContracts -join ',') -ceq 'update.trust') 'Pre-1.0 breaking intent without targetVersion covering changed contract must pass.'
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $breaking0xBadTargetHead } 'Pre-1.0 breaking intent declaring targetVersion must fail closed against 0.x tags.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $breaking0xBadTargetHead -LastPublishedVersion '0.1.19' } 'Pre-1.0 breaking intent declaring targetVersion must fail closed against published 0.x baseline.'
 
         # Case F: Partial coverage (2 contracts changed, only 1 covered) fails; adding major(1.0.0) covering second passes.
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $partialHead } 'Partial contract coverage (1 of 2 changed contracts) must fail closed.'
-        $combinedRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $combinedHead
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $partialHead -LastPublishedVersion '0.1.19' } 'Partial contract coverage (1 of 2 changed contracts) must fail closed.'
+        $combinedRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $combinedHead -LastPublishedVersion '0.1.19'
         Assert (($combinedRes.changedContracts -join ',') -ceq 'packaging.identity,update.trust') 'Combined breaking + major intents covering all changed contracts must pass with canonical sorted changedContracts.'
 
         # Case G: Unrecognized contract ID in added Release intent fails closed.
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $unknownContractHead } 'Unrecognized contract ID in Release intent must fail closed.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $unknownContractHead -LastPublishedVersion '0.1.19' } 'Unrecognized contract ID in Release intent must fail closed.'
 
         # Case H: Modifying an already-merged Release intent file (M) fails closed.
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $editMergedHead } 'Modifying an already-merged Release intent file must fail closed.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $editMergedHead -LastPublishedVersion '0.1.19' } 'Modifying an already-merged Release intent file must fail closed.'
 
         # Case I: Renaming an already-merged Release intent file (R100) fails closed.
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $renameMergedHead } 'Renaming an already-merged Release intent file must fail closed.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $renameMergedHead -LastPublishedVersion '0.1.19' } 'Renaming an already-merged Release intent file must fail closed.'
 
         # Case J: Pruning an old merged intent (D) + adding an unrelated OR very similar new intent (A) passes cleanly under -M100%.
-        $pruneRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $pruneAndAddHead
+        $pruneRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $pruneAndAddHead -LastPublishedVersion '0.1.19'
         Assert ($pruneRes.prChecked -and @($pruneRes.addedIntents).Count -eq 1) 'Pruning an old intent while adding an unrelated new intent must pass.'
-        $pruneSimilarRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithCompatIntent -HeadRevision $pruneSimilarCompatHead
+        $pruneSimilarRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithCompatIntent -HeadRevision $pruneSimilarCompatHead -LastPublishedVersion '0.1.19'
         Assert ($pruneSimilarRes.prChecked -and @($pruneSimilarRes.addedIntents).Count -eq 1 -and
             $pruneSimilarRes.addedIntents[0].path -ceq 'eng/release-intents/2026-12-10-new-bridge-key.json') 'Pruning a released compatible-contract intent while adding a very similar new compatible-contract intent must pass under -M100%.'
 
-        # Case K: Deleting eng/compatibility-contracts.json fails closed.
+        # Case K: Deleting eng/compatibility-contracts.json or drifting source vs manifest fails closed.
         Rejects { Get-CompatibilityContractDiff -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $deletedManifestHead } 'Deleting eng/compatibility-contracts.json must fail closed in diff.'
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $deletedManifestHead } 'Deleting eng/compatibility-contracts.json must fail closed in PR guardrail.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $deletedManifestHead -LastPublishedVersion '0.1.19' } 'Deleting eng/compatibility-contracts.json must fail closed in PR guardrail.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $driftedUpdateProtocolHead -LastPublishedVersion '0.1.19' } 'Drifted candidate update.protocol constants without manifest update must fail closed in PR guardrail.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -HeadRevision $driftedUpdateProtocolHead } 'No-base revision PR guardrail must reject candidate source drift against its manifest.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $compatDriftedManifestHead -LastPublishedVersion '0.1.19' } 'Drifted manifest-only change disagreeing with candidate source must fail closed in PR guardrail.'
 
         # Case K2: Removing a Compatibility contract ID from eng/compatibility-contracts.json + retired-ID historical intents.
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $removedUncoveredHead } 'Removing a Compatibility contract ID without naming it in an added intent must fail closed in PR guardrail.'
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $removedUnknownIdHead } 'Removing a Compatibility contract ID while also naming a genuinely unknown ID must fail closed in PR guardrail.'
-        $removedPrRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $removedCoveredHead
-        Assert ($removedPrRes.prChecked -and ($removedPrRes.changedContracts -join ',') -ceq 'workspace.favorites' -and
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithRetiredCandidate -HeadRevision $removedUncoveredHead -LastPublishedVersion '0.1.19' } 'Removing a Compatibility contract ID without naming it in an added intent must fail closed in PR guardrail.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithRetiredCandidate -HeadRevision $removedUnknownIdHead -LastPublishedVersion '0.1.19' } 'Removing a Compatibility contract ID while also naming a genuinely unknown ID must fail closed in PR guardrail.'
+        $removedPrRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithRetiredCandidate -HeadRevision $removedCoveredHead -LastPublishedVersion '0.1.19'
+        Assert ($removedPrRes.prChecked -and ($removedPrRes.changedContracts -join ',') -ceq 'legacy.retired' -and
             @($removedPrRes.addedIntents).Count -eq 1) 'Removing a Compatibility contract ID with a breaking intent naming that removed ID must pass PR guardrail.'
+        $removedTwoCommitPrRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithRetiredCandidate -HeadRevision $removedBranchIntentHead -LastPublishedVersion '0.1.19'
+        Assert ($removedTwoCommitPrRes.prChecked -and ($removedTwoCommitPrRes.changedContracts -join ',') -ceq 'legacy.retired' -and
+            @($removedTwoCommitPrRes.addedIntents).Count -eq 1) 'Two-commit PR retiring a Compatibility contract ID must pass PR guardrail.'
         $removedNoBaseRes = Assert-ReleasePrGuardrail -Root $prFixture -HeadRevision $removedCoveredHead
-        Assert (!$removedNoBaseRes.prChecked -and @($removedNoBaseRes.contractIds).Count -eq 9) 'No-base single-tree guardrail check after merging a contract removal must not reject the historical breaking intent.'
-        $afterRemovedPrRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $removedCoveredHead -HeadRevision $afterRemovedHead
+        Assert (!$removedNoBaseRes.prChecked -and @($removedNoBaseRes.contractIds).Count -eq 10) 'No-base single-tree guardrail check after merging a contract removal must not reject the historical breaking intent.'
+        $afterRemovedPrRes = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $removedCoveredHead -HeadRevision $afterRemovedHead -LastPublishedVersion '0.2.0'
         Assert ($afterRemovedPrRes.prChecked -and @($afterRemovedPrRes.changedContracts).Count -eq 0 -and
             @($afterRemovedPrRes.addedIntents).Count -eq 1) 'Subsequent PR after contract removal with unpruned historical intent naming the retired ID must pass PR guardrail.'
         $afterRemovedNoBaseRes = Assert-ReleasePrGuardrail -Root $prFixture -HeadRevision $afterRemovedHead
         Assert (!$afterRemovedNoBaseRes.prChecked -and $afterRemovedNoBaseRes.treeIntentCount -eq 3) 'Subsequent no-base check with unpruned historical retired-ID intent must pass.'
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $removedCoveredHead -HeadRevision $afterRemovedReuseRetiredHead } 'A subsequent PR adding a new intent referencing an already-retired contract ID must fail closed.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $removedCoveredHead -HeadRevision $afterRemovedReuseRetiredHead -LastPublishedVersion '0.2.0' } 'A subsequent PR adding a new intent referencing an already-retired contract ID must fail closed.'
 
-        # Case L: Post-1.0 tags (v1.2.3) enforce targetVersion=2.0.0 on breaking/major and reject collisions.
+        # Case L: Published product release version is the baseline; existing tags (including failed-attempt reserved tags) are used only for collision checks.
+        git -C $prFixture tag v0.4.2 $baseWithManifest
+        git -C $prFixture tag v1.0.0 $baseWithManifest
+        $publishedReleasesState = [ordered]@{
+            releases = @(
+                @{ id = 10; tag_name = 'v0.4.2'; draft = $false; prerelease = $false; published_at = '2026-12-08T00:00:00Z'
+                    assets = @(@{ id = 402; name = 'release-provenance.json' }) },
+                @{ id = 11; tag_name = 'metadata-v0.4.2-999-1'; draft = $false; prerelease = $false; published_at = '2026-12-09T00:00:00Z'
+                    assets = @(@{ id = 403; name = 'release-provenance.json' }) },
+                @{ id = 12; tag_name = 'v1.0.0'; draft = $true; prerelease = $false; published_at = '2026-12-10T00:00:00Z'
+                    assets = @() },
+                @{ id = 13; tag_name = 'v1.0.1'; draft = $false; prerelease = $true; published_at = '2026-12-10T01:00:00Z'
+                    assets = @() }
+            )
+            tags = @(
+                @{ ref = 'refs/tags/v0.4.2'; object = @{ type = 'commit'; sha = $baseWithManifest } },
+                @{ ref = 'refs/tags/v1.0.0'; object = @{ type = 'commit'; sha = $baseWithManifest } },
+                @{ ref = 'refs/tags/v1.0.1'; object = @{ type = 'commit'; sha = $baseWithManifest } }
+            )
+            provenanceByAssetId = @{
+                '402' = [ordered]@{
+                    schemaVersion = 1; kind = 'product-release'; version = '0.4.2'; tag = 'v0.4.2'
+                    sourceSha = $baseWithManifest; ciRunId = 100; verificationRunId = 200
+                }
+            }
+        }
+        $mockReleaseReadApi = {
+            param([string]$Endpoint, [bool]$Paginate)
+            if ($Endpoint -ceq 'repos/geevensingh/org-explorer/releases') {
+                return ,@($publishedReleasesState.releases)
+            }
+            if ($Endpoint -ceq 'repos/geevensingh/org-explorer/git/matching-refs/tags/v') {
+                return ,@($publishedReleasesState.tags)
+            }
+            if ($Endpoint -cmatch '^repos/geevensingh/org-explorer/releases/assets/([0-9]+)\z') {
+                $aid = $Matches[1]
+                if ($publishedReleasesState.provenanceByAssetId.ContainsKey($aid)) {
+                    return $publishedReleasesState.provenanceByAssetId[$aid]
+                }
+            }
+            throw "Unexpected ReadApi endpoint: $Endpoint"
+        }
+        $baselineRes = Get-PublishedReleaseBaseline -Root $prFixture -Repository 'geevensingh/org-explorer' -ReadApi $mockReleaseReadApi
+        Assert ($baselineRes.publishedVersion -ceq '0.4.2' -and
+            ('1.0.0' -cin $baselineRes.reservedVersions) -and
+            ('1.0.1' -cin $baselineRes.reservedVersions) -and
+            ('0.4.2' -cin $baselineRes.reservedVersions)) 'Published baseline must select last published product v0.4.2 while retaining reserved failed/prerelease tags for collision checks.'
+
+        # With published v0.4.2 and reserved v1.0.0: pre-1.0 breaking passes, targetVersion=2.0.0 fails, and targetVersion=1.0.0 fails on reserved collision!
+        $pre1WithReservedV1 = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $breaking0xHead `
+            -Repository 'geevensingh/org-explorer' -ReadApi $mockReleaseReadApi
+        Assert ($pre1WithReservedV1.prChecked -and ($pre1WithReservedV1.changedContracts -join ',') -ceq 'update.trust') `
+            'Published v0.4.2 with reserved failed tag v1.0.0 must still accept valid pre-1.0 breaking intents.'
+        Rejects {
+            Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $post1V2OkHead `
+                -Repository 'geevensingh/org-explorer' -ReadApi $mockReleaseReadApi
+        } 'Published v0.4.2 with reserved v1.0.0 tag must reject targetVersion 2.0.0 (matching production planning against 0.4.2).'
+        Rejects {
+            Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $combinedHead `
+                -Repository 'geevensingh/org-explorer' -ReadApi $mockReleaseReadApi
+        } 'Published v0.4.2 with reserved v1.0.0 tag must reject targetVersion 1.0.0 due to tag collision.'
+
+        # Invalid provenance, metadata-only releases, or tag-SHA mismatch must fail closed in Get-PublishedReleaseBaseline.
+        $savedReleases = $publishedReleasesState.releases
+        $savedProv402 = $publishedReleasesState.provenanceByAssetId['402']
+        try {
+            $publishedReleasesState.releases = @(@{ id = 11; tag_name = 'metadata-v0.4.2-999-1'; draft = $false; prerelease = $false; published_at = '2026-12-09T00:00:00Z'; assets = @() })
+            Rejects { Get-PublishedReleaseBaseline -Root $prFixture -Repository 'geevensingh/org-explorer' -ReadApi $mockReleaseReadApi } 'Metadata-only published releases with no product release must fail closed.'
+            $publishedReleasesState.releases = $savedReleases
+            $badProv = [ordered]@{
+                schemaVersion = 1; kind = 'product-release'; version = '0.4.2'; tag = 'v0.4.2'
+                sourceSha = ('f' * 40); ciRunId = 100; verificationRunId = 200
+            }
+            $publishedReleasesState.provenanceByAssetId['402'] = $badProv
+            Rejects { Get-PublishedReleaseBaseline -Root $prFixture -Repository 'geevensingh/org-explorer' -ReadApi $mockReleaseReadApi } 'Published tag/sourceSha provenance mismatch must fail closed.'
+            $publishedReleasesState.provenanceByAssetId['402'] = $savedProv402
+            $publishedReleasesState.releases = @()
+            $emptyBaseline = Get-PublishedReleaseBaseline -Root $prFixture -Repository 'geevensingh/org-explorer' -ReadApi $mockReleaseReadApi
+            Assert ($emptyBaseline.publishedVersion -ceq '' -and ('1.0.0' -cin $emptyBaseline.reservedVersions)) 'Zero published releases must return empty publishedVersion while preserving reserved tags.'
+        } finally {
+            $publishedReleasesState.releases = $savedReleases
+            $publishedReleasesState.provenanceByAssetId['402'] = $savedProv402
+        }
+
+        # Post-1.0 published baseline (1.2.3) enforces targetVersion=2.0.0 on breaking/major and rejects tag collisions.
         git -C $prFixture tag v1.2.3 $baseWithManifest
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $post1BreakNoTargetHead } 'Post-1.0 breaking intent omitting targetVersion must fail closed against >= 1.0.0 tags.'
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $post1WrongMajorHead } 'Major intent with mismatched targetVersion against tags must fail closed.'
-        $post1Ok = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $post1V2OkHead
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $post1BreakNoTargetHead -LastPublishedVersion '1.2.3' } 'Post-1.0 breaking intent omitting targetVersion must fail closed against published >= 1.0.0 baseline.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $post1WrongMajorHead -LastPublishedVersion '1.2.3' } 'Major intent with mismatched targetVersion against published baseline must fail closed.'
+        $post1Ok = Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $post1V2OkHead -LastPublishedVersion '1.2.3'
         Assert ($post1Ok.prChecked -and @($post1Ok.addedIntents).Count -eq 1) 'Post-1.0 breaking intent with matching targetVersion 2.0.0 must pass.'
 
         git -C $prFixture tag v2.0.0 $baseWithManifest
-        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $post1V2OkHead } 'Colliding targetVersion against an existing v2.0.0 tag must fail closed in PR guardrail.'
+        Rejects { Assert-ReleasePrGuardrail -Root $prFixture -BaseRevision $baseWithManifest -HeadRevision $post1V2OkHead -LastPublishedVersion '1.2.3' } 'Colliding targetVersion against an existing local v2.0.0 tag must fail closed in PR guardrail.'
 
-        # Case M: -FromCiEnvironment fails closed on pull_request with missing PR_BASE_SHA and runs working-tree PR diff when set.
+        # Case M: -FromCiEnvironment fails closed on pull_request with missing PR_BASE_SHA and runs working-tree PR diff + published baseline checks when set.
         $savedGhEvent = $env:GITHUB_EVENT_NAME
         $savedPrBase = $env:PR_BASE_SHA
         try {
@@ -1317,6 +1447,9 @@ $slotCompatibilityAndPr = {
             $env:PR_BASE_SHA = $baseWithManifest
             $envOk = Assert-ReleasePrGuardrail -Root $prFixture -FromCiEnvironment
             Assert ($envOk.prChecked) 'pull_request CI with PR_BASE_SHA must execute PR diff checks.'
+            git -C $prFixture checkout --quiet $breaking0xHead
+            $envBreakOk = Assert-ReleasePrGuardrail -Root $prFixture -FromCiEnvironment -Repository 'geevensingh/org-explorer' -ReadApi $mockReleaseReadApi
+            Assert ($envBreakOk.prChecked -and @($envBreakOk.addedIntents).Count -eq 1) 'pull_request CI with added pre-1.0 breaking intent must validate against published baseline v0.4.2 even when local v1.0.0/v1.2.3/v2.0.0 tags exist.'
             git -C $prFixture checkout --quiet $unaccountedHead
             Rejects { Assert-ReleasePrGuardrail -Root $prFixture -FromCiEnvironment } 'pull_request CI with PR_BASE_SHA must fail closed on unaccounted contract diff.'
         } finally {
@@ -1324,7 +1457,7 @@ $slotCompatibilityAndPr = {
             $env:PR_BASE_SHA = $savedPrBase
         }
 
-        # Get-ReleasePlan Compatibility contract integration: diff, coverage, changedContracts, unknown IDs, removed IDs, rollout transition.
+        # Get-ReleasePlan Compatibility contract integration: candidate source verification, diff, coverage, changedContracts, unknown IDs, removed IDs, no-baseline rehearsal, rollout transition.
         $lastPreManifest = @{ sourceSha = $preManifestBase; version = '0.1.9'; tag = 'v0.1.9' }
         $planRollout = Get-ReleasePlan -Root $prFixture -Candidate $baseWithManifest -LastRelease $lastPreManifest
         Assert ($planRollout.publish -and $planRollout.version -ceq '0.2.0' -and
@@ -1337,6 +1470,13 @@ $slotCompatibilityAndPr = {
             $planNonContract.versionDecision.bump -ceq 'patch' -and
             @($planNonContract.versionDecision.changedContracts).Count -eq 0) 'Routine non-contract edits must plan cleanly as patch with zero changedContracts.'
 
+        # Candidate source-vs-manifest verification in Get-ReleasePlan (both baseline and no-baseline branches, plus pre-manifest baseline).
+        Rejects { Get-ReleasePlan -Root $prFixture -Candidate $driftedUpdateProtocolHead -LastRelease $lastWithManifest } 'Get-ReleasePlan must reject candidate whose update-protocol constants drifted from its unchanged manifest.'
+        Rejects { Get-ReleasePlan -Root $prFixture -Candidate $driftedUpdateProtocolHead -LastRelease $lastPreManifest } 'Get-ReleasePlan rollout transition from pre-manifest baseline must still verify candidate source against candidate manifest.'
+        Rejects { Get-ReleasePlan -Root $prFixture -Candidate $driftedUpdateProtocolHead } 'No-baseline Get-ReleasePlan must reject candidate whose update-protocol constants drifted from its unchanged manifest.'
+        Rejects { Get-ReleasePlan -Root $prFixture -Candidate $compatDriftedManifestHead -LastRelease $lastWithManifest } 'Get-ReleasePlan must reject manifest-only contract change disagreeing with candidate source.'
+        Rejects { Get-ReleasePlan -Root $prFixture -Candidate $compatDriftedManifestHead } 'No-baseline Get-ReleasePlan must reject manifest-only contract change disagreeing with candidate source.'
+
         Rejects { Get-ReleasePlan -Root $prFixture -Candidate $unaccountedHead -LastRelease $lastWithManifest } 'Get-ReleasePlan must fail closed on unaccounted Compatibility contract diff.'
         Rejects { Get-ReleasePlan -Root $prFixture -Candidate $minorWrongHead -LastRelease $lastWithManifest } 'Get-ReleasePlan must reject a minor intent trying to cover a Compatibility contract diff.'
         Rejects { Get-ReleasePlan -Root $prFixture -Candidate $partialHead -LastRelease $lastWithManifest } 'Get-ReleasePlan must fail closed on partial Compatibility contract coverage.'
@@ -1345,13 +1485,18 @@ $slotCompatibilityAndPr = {
         Rejects { Get-ReleasePlan -Root $prFixture -Candidate $unknownContractHead } 'Initial/no-baseline Get-ReleasePlan must reject an unrecognized contract ID in checked-in intents.'
         Rejects { Get-ReleasePlan -Root $prFixture -Candidate $deletedManifestHead -LastRelease $lastWithManifest } 'Get-ReleasePlan must fail closed when eng/compatibility-contracts.json is removed.'
 
-        Rejects { Get-ReleasePlan -Root $prFixture -Candidate $removedUncoveredHead -LastRelease $lastWithManifest } 'Get-ReleasePlan must fail closed when a Compatibility contract ID is removed without an added covering intent.'
-        Rejects { Get-ReleasePlan -Root $prFixture -Candidate $removedUnknownIdHead -LastRelease $lastWithManifest } 'Get-ReleasePlan must reject genuinely unknown contract IDs even when removing a contract.'
-        $planRemovedCovered = Get-ReleasePlan -Root $prFixture -Candidate $removedCoveredHead -LastRelease $lastWithManifest
+        $lastWithRetired = @{ sourceSha = $baseWithRetiredCandidate; version = '0.1.19'; tag = 'v0.1.19' }
+        Rejects { Get-ReleasePlan -Root $prFixture -Candidate $removedUncoveredHead -LastRelease $lastWithRetired } 'Get-ReleasePlan must fail closed when a Compatibility contract ID is removed without an added covering intent.'
+        Rejects { Get-ReleasePlan -Root $prFixture -Candidate $removedUnknownIdHead -LastRelease $lastWithRetired } 'Get-ReleasePlan must reject genuinely unknown contract IDs even when removing a contract.'
+        Rejects { Get-ReleasePlan -Root $prFixture -Candidate $removedUnknownIdHead } 'No-baseline Get-ReleasePlan must reject genuinely unknown contract IDs alongside a valid retired contract ID.'
+        $planRemovedCovered = Get-ReleasePlan -Root $prFixture -Candidate $removedCoveredHead -LastRelease $lastWithRetired
         Assert ($planRemovedCovered.publish -and $planRemovedCovered.version -ceq '0.2.0' -and
             $planRemovedCovered.versionDecision.bump -ceq 'minor' -and
-            ($planRemovedCovered.versionDecision.changedContracts -join ',') -ceq 'workspace.favorites' -and
+            ($planRemovedCovered.versionDecision.changedContracts -join ',') -ceq 'legacy.retired' -and
             @($planRemovedCovered.versionDecision.intents).Count -eq 1) 'Get-ReleasePlan must accept removing a contract ID with a breaking intent naming it and record it in versionDecision.changedContracts.'
+        $planRemovedNoBaseline = Get-ReleasePlan -Root $prFixture -Candidate $removedCoveredHead
+        Assert ($planRemovedNoBaseline.publish -and $planRemovedNoBaseline.version -ceq '0.1.0' -and
+            $planRemovedNoBaseline.versionDecision.bump -ceq 'initial') 'No-baseline Get-ReleasePlan must accept a contract-retirement commit whose intent names the ID retired in that commit.'
 
         $lastAfterRemoval = @{ sourceSha = $removedCoveredHead; version = '0.2.0'; tag = 'v0.2.0' }
         $planAfterRemoval = Get-ReleasePlan -Root $prFixture -Candidate $afterRemovedHead -LastRelease $lastAfterRemoval
@@ -1359,7 +1504,14 @@ $slotCompatibilityAndPr = {
             $planAfterRemoval.versionDecision.bump -ceq 'minor' -and
             @($planAfterRemoval.versionDecision.changedContracts).Count -eq 0 -and
             @($planAfterRemoval.versionDecision.intents).Count -eq 1) 'Subsequent Get-ReleasePlan after contract removal with unpruned historical intent must pass cleanly.'
+        $planAfterRemovalRehearsal = Get-ReleasePlan -Root $prFixture -Candidate $afterRemovedHead
+        Assert ($planAfterRemovalRehearsal.publish -and $planAfterRemovalRehearsal.version -ceq '0.1.0' -and
+            $planAfterRemovalRehearsal.versionDecision.bump -ceq 'initial') 'No-baseline Get-ReleasePlan rehearsal (Test-ReleaseCandidate.ps1) after contract retirement with retained historical intent must pass cleanly.'
+        $planAfterMergedRemovalRehearsal = Get-ReleasePlan -Root $prFixture -Candidate $afterMergedRemovedHead
+        Assert ($planAfterMergedRemovalRehearsal.publish -and $planAfterMergedRemovalRehearsal.version -ceq '0.1.0' -and
+            $planAfterMergedRemovalRehearsal.versionDecision.bump -ceq 'initial') 'No-baseline Get-ReleasePlan rehearsal after merge-committed two-commit contract retirement must pass cleanly.'
         Rejects { Get-ReleasePlan -Root $prFixture -Candidate $afterRemovedReuseRetiredHead -LastRelease $lastAfterRemoval } 'Subsequent Get-ReleasePlan must reject a newly added intent referencing an already-retired contract ID.'
+        Rejects { Get-ReleasePlan -Root $prFixture -Candidate $afterRemovedReuseRetiredHead } 'No-baseline Get-ReleasePlan must reject a newly added intent referencing an already-retired contract ID.'
 
         $planCompatWithProduct = Get-ReleasePlan -Root $prFixture -Candidate $compatOkHead -LastRelease $lastWithManifest
         Assert ($planCompatWithProduct.publish -and $planCompatWithProduct.version -ceq '0.1.20' -and
@@ -1375,7 +1527,30 @@ $slotCompatibilityAndPr = {
 
         $planCompatNoop = Get-ReleasePlan -Root $prFixture -Candidate $compatNoopHead -LastRelease $lastWithManifest
         Assert (!$planCompatNoop.publish -and
-            ($planCompatNoop.versionDecision.changedContracts -join ',') -ceq 'workspace.note') 'compatible-contract covering a manifest change without shipped product edits must not trigger publication while recording changedContracts.'
+            @($planCompatNoop.versionDecision.changedContracts).Count -eq 0 -and
+            @($planCompatNoop.versionDecision.intents).Count -eq 1 -and
+            $planCompatNoop.versionDecision.intents[0].kind -ceq 'compatible-contract') 'compatible-contract intent without shipped product edits must not trigger publication while retaining the intent record.'
+
+        # Pipe-deadlock regression: reading >50 large blobs with long paths exceeding Windows stdin/stdout pipe buffers must never hang.
+        $pipeFiles = @{}
+        $pipePaths = [Collections.Generic.List[string]]::new()
+        $padBlock = 'x' * 20480
+        for ($i = 1; $i -le 65; $i++) {
+            $longSlug = ('long-intent-pipe-buffer-regression-segment-' + ('a' * 95) + "-$i")
+            $rel = "eng/release-intents/2026-12-10-$longSlug.json"
+            $pipePaths.Add($rel)
+            $pipeFiles[$rel] = "{`"schemaVersion`":1,`"kind`":`"minor`",`"summary`":`"Pipe test $i`",`"rationale`":`"$padBlock-$i`"}"
+        }
+        $pipeCommits = Invoke-FixtureFastImport -Root $prFixture -Commits @(
+            @{ name = 'pipePressure'; message = 'Add 65 large blobs with long paths'; files = $pipeFiles }
+        )
+        $pipeSha = $pipeCommits.pipePressure
+        $pipeSpecs = [string[]]@($pipePaths | ForEach-Object { "${pipeSha}:$_" })
+        Assert (([Text.Encoding]::UTF8.GetByteCount(($pipeSpecs -join "`n") + "`n")) -gt 12000) 'Pipe-pressure test specs must exceed standard Windows anonymous pipe buffer capacity.'
+        $pipeRead = @(Read-ReleaseGitBatch -Root $prFixture -Specs $pipeSpecs -MaxBytes 65536)
+        Assert ($pipeRead.Count -eq 65 -and !$pipeRead[0].missing -and !$pipeRead[64].missing -and
+            $pipeRead[0].text.Contains("$padBlock-1") -and $pipeRead[64].text.Contains("$padBlock-65")) `
+            'Read-ReleaseGitBatch must read >50 large blobs with long paths without pipe deadlocks.'
     } finally {
         $bridgeKey.Dispose()
         if (Test-Path $prFixture) { Remove-Item $prFixture -Recurse -Force }

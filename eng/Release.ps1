@@ -290,7 +290,10 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
             & $addSpec "${Candidate}:$desktopProjectRel"
             foreach ($p in $candCsprojs) { & $addSpec "${Candidate}:$p" }
             foreach ($p in $lastDiffCsprojs) { & $addSpec "${lastSource}:$p" }
-            if ($hasCandManifestFile) { & $addSpec "${Candidate}:$CompatibilityContractsManifestRelativePath" }
+            if ($hasCandManifestFile) {
+                & $addSpec "${Candidate}:$CompatibilityContractsManifestRelativePath"
+                foreach ($srcRel in $CompatibilityContractSourceFiles) { & $addSpec "${Candidate}:$srcRel" }
+            }
             if ($needLastManifest) { & $addSpec "${lastSource}:$CompatibilityContractsManifestRelativePath" }
             foreach ($p in $sortedAddedIntents) { & $addSpec "${Candidate}:$p" }
 
@@ -338,6 +341,16 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
                 throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$Candidate'."
             }
             $candidateManifest = Read-CompatibilityContractsManifest -Json $candManEntry.text
+            $candContractTexts = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+            foreach ($srcRel in $CompatibilityContractSourceFiles) {
+                $srcEntry = $batch[$specIndex["${Candidate}:$srcRel"]]
+                if ($srcEntry.missing -or $srcEntry.type -cne 'blob') {
+                    throw "Live Compatibility contract source file '$srcRel' is missing at revision '$Candidate'."
+                }
+                $candContractTexts[$srcRel] = $srcEntry.text
+            }
+            $candidateManifest = Assert-CompatibilityContracts -Root $Root -Revision $Candidate `
+                -Manifest $candidateManifest -FileTexts $candContractTexts
         }
         $baseManifest = $null
         if ($needLastManifest) {
@@ -391,10 +404,144 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
             }
             & $addSpec "${Candidate}:$desktopProjectRel"
             foreach ($p in $candCsprojs) { & $addSpec "${Candidate}:$p" }
-            if ($hasCandManifestFile) { & $addSpec "${Candidate}:$CompatibilityContractsManifestRelativePath" }
+            if ($hasCandManifestFile) {
+                & $addSpec "${Candidate}:$CompatibilityContractsManifestRelativePath"
+                foreach ($srcRel in $CompatibilityContractSourceFiles) { & $addSpec "${Candidate}:$srcRel" }
+            }
             foreach ($p in $treeIntentPaths) { & $addSpec "${Candidate}:$p" }
 
             $batch = Read-ReleaseGitBatchObjects -Reader $reader -Specs @($batchSpecs.ToArray()) -MaxBytes 1048576
+
+            $candidateManifest = $null
+            if ($hasCandManifestFile) {
+                $candManEntry = $batch[$specIndex["${Candidate}:$CompatibilityContractsManifestRelativePath"]]
+                if ($candManEntry.missing -or $candManEntry.type -cne 'blob') {
+                    throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$Candidate'."
+                }
+                $candidateManifest = Read-CompatibilityContractsManifest -Json $candManEntry.text
+                $candContractTexts = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+                foreach ($srcRel in $CompatibilityContractSourceFiles) {
+                    $srcEntry = $batch[$specIndex["${Candidate}:$srcRel"]]
+                    if ($srcEntry.missing -or $srcEntry.type -cne 'blob') {
+                        throw "Live Compatibility contract source file '$srcRel' is missing at revision '$Candidate'."
+                    }
+                    $candContractTexts[$srcRel] = $srcEntry.text
+                }
+                $candidateManifest = Assert-CompatibilityContracts -Root $Root -Revision $Candidate `
+                    -Manifest $candidateManifest -FileTexts $candContractTexts
+            }
+
+            $currentContractIdSet = $null
+            if ($null -ne $candidateManifest) {
+                $currentContractIdSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                foreach ($id in $candidateManifest.contractIds) { $null = $currentContractIdSet.Add($id) }
+            }
+            $introManifestCache = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+            if ($null -ne $candidateManifest) { $introManifestCache[$Candidate] = $candidateManifest }
+            $introParentsCache = [Collections.Generic.Dictionary[string, string[]]]::new([StringComparer]::Ordinal)
+            $readCommitParents = {
+                param([string]$CommitSha)
+                if ($introParentsCache.ContainsKey($CommitSha)) { return $introParentsCache[$CommitSha] }
+                $commitObj = (Read-ReleaseGitBatchObjects -Reader $reader -Specs @("${CommitSha}^{commit}"))[0]
+                if ($commitObj.missing -or $commitObj.type -cne 'commit') {
+                    throw 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
+                }
+                $parentArr = [string[]]@($commitObj.parents)
+                $introParentsCache[$CommitSha] = $parentArr
+                return $parentArr
+            }
+            $readManifestAtCommit = {
+                param([string]$CommitSha)
+                if ($introManifestCache.ContainsKey($CommitSha)) { return $introManifestCache[$CommitSha] }
+                $objs = Read-ReleaseGitBatchObjects -Reader $reader -Specs @(
+                    "${CommitSha}^{commit}",
+                    "${CommitSha}:$CompatibilityContractsManifestRelativePath"
+                ) -MaxBytes $CompatibilityContractsManifestMaxBytes
+                if ($objs[0].missing -or $objs[0].type -cne 'commit') {
+                    throw 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
+                }
+                $parsedMan = $null
+                if (!$objs[1].missing) {
+                    if ($objs[1].type -cne 'blob') {
+                        throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$CommitSha'."
+                    }
+                    $parsedMan = Read-CompatibilityContractsManifest -Json $objs[1].text
+                }
+                $introManifestCache[$CommitSha] = $parsedMan
+                return $parsedMan
+            }
+            $getAllowedIdsForCommit = {
+                param([string]$CommitSha)
+                $parents = @(& $readCommitParents $CommitSha)
+                $headMan = & $readManifestAtCommit $CommitSha
+                $parentMan = if ($parents.Count -gt 0) { & $readManifestAtCommit $parents[0] } else { $null }
+                $ids = Get-AllowedCompatibilityContractIds -BaseManifest $parentMan -HeadManifest $headMan
+                if ($null -eq $ids) { return $null }
+                return ,([string[]]@($ids))
+            }
+            $testContractsInAllowed = {
+                param([string[]]$ContractIds, [AllowNull()][string[]]$AllowedIds)
+                if ($null -eq $AllowedIds) { return $true }
+                $allowedSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                foreach ($a in $AllowedIds) { $null = $allowedSet.Add($a) }
+                foreach ($cid in $ContractIds) {
+                    if (!$allowedSet.Contains($cid)) { return $false }
+                }
+                return $true
+            }
+
+            foreach ($relPath in $treeIntentPaths) {
+                $e = $batch[$specIndex["${Candidate}:$relPath"]]
+                if ($e.missing -or $e.type -cne 'blob') {
+                    throw "Cannot read Release intent '$relPath' at revision '$Candidate'."
+                }
+                $parsedIntent = Read-ReleaseIntent -Json $e.text -RelativePath $relPath
+                if ($null -ne $currentContractIdSet -and (Test-ReleaseProperty $parsedIntent 'contracts') -and $null -ne $parsedIntent.contracts) {
+                    $intentContracts = [string[]]@($parsedIntent.contracts)
+                    $allInCurrent = $true
+                    foreach ($cid in $intentContracts) {
+                        if (!$currentContractIdSet.Contains($cid)) { $allInCurrent = $false; break }
+                    }
+                    if (!$allInCurrent) {
+                        $introLines = @(Invoke-ReleaseGit $Root @(
+                            'log', '-m', '--first-parent', '--diff-filter=A', '--no-renames', '-n', '1', '--format=%H', $Candidate, '--', $relPath
+                        ))
+                        $introCommit = if ($introLines.Count -gt 0) { $introLines[0].Trim() } else { '' }
+                        if ($introCommit -cnotmatch '^[0-9a-f]{40}\z') {
+                            throw "Cannot determine introduction commit for Release intent '$relPath' at revision '$Candidate'."
+                        }
+                        $allowedAtIntro = & $getAllowedIdsForCommit $introCommit
+                        $curCommit = $introCommit
+                        $validated = $false
+                        $seenIntroCommits = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                        while ($seenIntroCommits.Add($curCommit)) {
+                            $allowedAtCur = if ($curCommit -ceq $introCommit) { $allowedAtIntro } else { & $getAllowedIdsForCommit $curCommit }
+                            if (& $testContractsInAllowed $intentContracts $allowedAtCur) {
+                                $validated = $true
+                                break
+                            }
+                            $curParents = @(& $readCommitParents $curCommit)
+                            if ($curParents.Count -le 1) { break }
+                            $nextIntro = ''
+                            for ($pi = 1; $pi -lt $curParents.Count; $pi++) {
+                                $sideLines = @(Invoke-ReleaseGit $Root @(
+                                    'log', '-m', '--first-parent', '--diff-filter=A', '--no-renames', '-n', '1', '--format=%H', $curParents[$pi], '--', $relPath
+                                ))
+                                if ($sideLines.Count -gt 0 -and $sideLines[0].Trim() -cmatch '^[0-9a-f]{40}\z') {
+                                    $nextIntro = $sideLines[0].Trim()
+                                    break
+                                }
+                            }
+                            if ([string]::IsNullOrEmpty($nextIntro)) { break }
+                            $curCommit = $nextIntro
+                        }
+                        if (!$validated -and $null -ne $allowedAtIntro) {
+                            Assert-ReleaseIntentKnownContracts -Intent $parsedIntent -KnownContractIds $allowedAtIntro
+                        }
+                    }
+                }
+            }
+
             $readerCompleted = $true
             Close-ReleaseGitBatchReader -Reader $reader -ThrowOnNonZero `
                 -FailureMessage 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
@@ -417,24 +564,6 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
             $candProjMap[$p] = $e.text
         }
         $resources = @(Resolve-ShippedResourcesFromTree $Root $paths $candProjMap)
-
-        $candidateManifest = $null
-        if ($hasCandManifestFile) {
-            $candManEntry = $batch[$specIndex["${Candidate}:$CompatibilityContractsManifestRelativePath"]]
-            if ($candManEntry.missing -or $candManEntry.type -cne 'blob') {
-                throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$Candidate'."
-            }
-            $candidateManifest = Read-CompatibilityContractsManifest -Json $candManEntry.text
-        }
-        foreach ($relPath in $treeIntentPaths) {
-            $e = $batch[$specIndex["${Candidate}:$relPath"]]
-            if ($e.missing -or $e.type -cne 'blob') {
-                throw "Cannot read Release intent '$relPath' at revision '$Candidate'."
-            }
-            $readArgs = @{ Json = $e.text; RelativePath = $relPath }
-            if ($null -ne $candidateManifest) { $readArgs.KnownContractIds = $candidateManifest.contractIds }
-            $null = Read-ReleaseIntent @readArgs
-        }
     }
     $hasProductImpact = Test-ProductImpact $paths $resources
     $hasBumpIntent = @($addedIntents | Where-Object { $_.kind -cin @('minor', 'breaking', 'major') }).Count -gt 0

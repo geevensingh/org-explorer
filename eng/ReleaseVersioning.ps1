@@ -145,91 +145,90 @@ function Read-ReleaseGitBatchObjects {
     $stdin = $Reader.stdin
     $stdout = $Reader.stdout
     $utf8Strict = $Reader.utf8Strict
-    $chunkSize = 50
-    for ($startIdx = 0; $startIdx -lt $Specs.Count; $startIdx += $chunkSize) {
-        $endIdx = [Math]::Min($startIdx + $chunkSize - 1, $Specs.Count - 1)
-        $batchSpecs = @($Specs[$startIdx..$endIdx])
-        # Write LF-delimited object specs explicitly in bounded chunks so Windows CRLF or pipe buffers never stall.
-        $specBytes = [Text.Encoding]::UTF8.GetBytes(($batchSpecs -join "`n") + "`n")
+    foreach ($spec in $Specs) {
+        if ($spec -match '[\r\n]') {
+            throw 'Invalid Git object spec containing a line break.'
+        }
+        # Send one LF-delimited object spec and fully drain its stdout response before writing the
+        # next request so long paths or large blobs can never fill both pipe buffers and deadlock.
+        $specBytes = [Text.Encoding]::UTF8.GetBytes($spec + "`n")
         $stdin.Write($specBytes, 0, $specBytes.Length)
         $stdin.Flush()
 
-        foreach ($spec in $batchSpecs) {
-            $headerBuf = [IO.MemoryStream]::new()
-            try {
-                while ($true) {
-                    $b = $stdout.ReadByte()
-                    if ($b -lt 0) { throw "Unexpected EOF reading Git object '$spec'." }
-                    if ($b -eq 10) { break }
-                    if ($b -ne 13) { $headerBuf.WriteByte([byte]$b) }
-                }
-                $header = [Text.Encoding]::ASCII.GetString($headerBuf.ToArray())
-            } finally { $headerBuf.Dispose() }
+        $headerBuf = [IO.MemoryStream]::new()
+        try {
+            while ($true) {
+                $b = $stdout.ReadByte()
+                if ($b -lt 0) { throw "Unexpected EOF reading Git object '$spec'." }
+                if ($b -eq 10) { break }
+                if ($b -ne 13) { $headerBuf.WriteByte([byte]$b) }
+            }
+            $header = [Text.Encoding]::ASCII.GetString($headerBuf.ToArray())
+        } finally { $headerBuf.Dispose() }
 
-            if ($header.EndsWith(' missing', [StringComparison]::Ordinal)) {
-                $results.Add([ordered]@{ spec = $spec; missing = $true; type = ''; sha = ''; text = $null; parents = [string[]]@(); entries = @() })
-                continue
-            }
-            if ($header -cnotmatch '^([0-9a-f]{40}) ([a-z]+) ([0-9]+)\z') {
-                throw "Unexpected Git cat-file header '$header' for '$spec'."
-            }
-            $objSha = $Matches[1]
-            $objType = $Matches[2]
-            $size = [long]$Matches[3]
-            if ($objType -ceq 'blob' -and $size -gt $MaxBytes) {
-                throw "Git blob '$spec' exceeds the $MaxBytes-byte size limit."
-            }
-            $objBytes = New-Object byte[] ([int]$size)
-            $offset = 0
-            while ($offset -lt $size) {
-                $read = $stdout.Read($objBytes, $offset, [int]($size - $offset))
-                if ($read -le 0) { throw "Unexpected EOF reading bytes of Git object '$spec'." }
-                $offset += $read
-            }
-            $lf = $stdout.ReadByte()
-            if ($lf -ne 10) { throw "Unexpected delimiter reading Git object '$spec'." }
-            $text = $null
-            $parents = [string[]]@()
-            $entries = @()
-            if ($objType -ceq 'blob') {
-                try { $text = $utf8Strict.GetString($objBytes) } catch {
-                    throw "Git blob '$spec' is not valid UTF-8: $($_.Exception.Message)"
-                }
-            } elseif ($objType -ceq 'commit') {
-                $parentList = [Collections.Generic.List[string]]::new()
-                $pos = 0
-                while ($pos -lt $objBytes.Length) {
-                    $nl = [Array]::IndexOf($objBytes, [byte]10, $pos)
-                    if ($nl -lt 0) { $nl = $objBytes.Length }
-                    $len = $nl - $pos
-                    if ($len -eq 0) { break }
-                    if ($len -eq 47 -and $objBytes[$pos] -eq 112) {
-                        $hdrLine = [Text.Encoding]::ASCII.GetString($objBytes, $pos, $len)
-                        if ($hdrLine.StartsWith('parent ', [StringComparison]::Ordinal)) {
-                            $parentList.Add($hdrLine.Substring(7))
-                        }
-                    }
-                    $pos = $nl + 1
-                }
-                $parents = [string[]]@($parentList.ToArray())
-            } elseif ($objType -ceq 'tree' -and $IncludeTreeEntries) {
-                $entryList = [Collections.Generic.List[object]]::new()
-                $pos = 0
-                while ($pos -lt $objBytes.Length) {
-                    $sp = [Array]::IndexOf($objBytes, [byte]32, $pos)
-                    if ($sp -lt 0) { throw "Malformed Git tree object '$spec'." }
-                    $mode = [Text.Encoding]::ASCII.GetString($objBytes, $pos, $sp - $pos)
-                    $nul = [Array]::IndexOf($objBytes, [byte]0, $sp + 1)
-                    if ($nul -lt 0 -or ($nul + 21) -gt $objBytes.Length) { throw "Malformed Git tree object '$spec'." }
-                    $name = [Text.Encoding]::UTF8.GetString($objBytes, $sp + 1, $nul - $sp - 1)
-                    $entrySha = [Convert]::ToHexString($objBytes, $nul + 1, 20).ToLowerInvariant()
-                    $pos = $nul + 21
-                    $entryList.Add([ordered]@{ mode = $mode; name = $name; sha = $entrySha })
-                }
-                $entries = @($entryList.ToArray())
-            }
-            $results.Add([ordered]@{ spec = $spec; missing = $false; type = $objType; sha = $objSha; text = $text; parents = $parents; entries = $entries })
+        if ($header.EndsWith(' missing', [StringComparison]::Ordinal)) {
+            $results.Add([ordered]@{ spec = $spec; missing = $true; type = ''; sha = ''; text = $null; parents = [string[]]@(); entries = @() })
+            continue
         }
+        if ($header -cnotmatch '^([0-9a-f]{40}) ([a-z]+) ([0-9]+)\z') {
+            throw "Unexpected Git cat-file header '$header' for '$spec'."
+        }
+        $objSha = $Matches[1]
+        $objType = $Matches[2]
+        $size = [long]$Matches[3]
+        if ($objType -ceq 'blob' -and $size -gt $MaxBytes) {
+            throw "Git blob '$spec' exceeds the $MaxBytes-byte size limit."
+        }
+        $objBytes = New-Object byte[] ([int]$size)
+        $offset = 0
+        while ($offset -lt $size) {
+            $read = $stdout.Read($objBytes, $offset, [int]($size - $offset))
+            if ($read -le 0) { throw "Unexpected EOF reading bytes of Git object '$spec'." }
+            $offset += $read
+        }
+        $lf = $stdout.ReadByte()
+        if ($lf -ne 10) { throw "Unexpected delimiter reading Git object '$spec'." }
+        $text = $null
+        $parents = [string[]]@()
+        $entries = @()
+        if ($objType -ceq 'blob') {
+            try { $text = $utf8Strict.GetString($objBytes) } catch {
+                throw "Git blob '$spec' is not valid UTF-8: $($_.Exception.Message)"
+            }
+        } elseif ($objType -ceq 'commit') {
+            $parentList = [Collections.Generic.List[string]]::new()
+            $pos = 0
+            while ($pos -lt $objBytes.Length) {
+                $nl = [Array]::IndexOf($objBytes, [byte]10, $pos)
+                if ($nl -lt 0) { $nl = $objBytes.Length }
+                $len = $nl - $pos
+                if ($len -eq 0) { break }
+                if ($len -eq 47 -and $objBytes[$pos] -eq 112) {
+                    $hdrLine = [Text.Encoding]::ASCII.GetString($objBytes, $pos, $len)
+                    if ($hdrLine.StartsWith('parent ', [StringComparison]::Ordinal)) {
+                        $parentList.Add($hdrLine.Substring(7))
+                    }
+                }
+                $pos = $nl + 1
+            }
+            $parents = [string[]]@($parentList.ToArray())
+        } elseif ($objType -ceq 'tree' -and $IncludeTreeEntries) {
+            $entryList = [Collections.Generic.List[object]]::new()
+            $pos = 0
+            while ($pos -lt $objBytes.Length) {
+                $sp = [Array]::IndexOf($objBytes, [byte]32, $pos)
+                if ($sp -lt 0) { throw "Malformed Git tree object '$spec'." }
+                $mode = [Text.Encoding]::ASCII.GetString($objBytes, $pos, $sp - $pos)
+                $nul = [Array]::IndexOf($objBytes, [byte]0, $sp + 1)
+                if ($nul -lt 0 -or ($nul + 21) -gt $objBytes.Length) { throw "Malformed Git tree object '$spec'." }
+                $name = [Text.Encoding]::UTF8.GetString($objBytes, $sp + 1, $nul - $sp - 1)
+                $entrySha = [Convert]::ToHexString($objBytes, $nul + 1, 20).ToLowerInvariant()
+                $pos = $nul + 21
+                $entryList.Add([ordered]@{ mode = $mode; name = $name; sha = $entrySha })
+            }
+            $entries = @($entryList.ToArray())
+        }
+        $results.Add([ordered]@{ spec = $spec; missing = $false; type = $objType; sha = $objSha; text = $text; parents = $parents; entries = $entries })
     }
     return ,@($results.ToArray())
 }
