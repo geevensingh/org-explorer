@@ -148,6 +148,19 @@ internal static class ControlReadiness
 
     internal sealed record PersonIdentity(string? Email, bool? StartingViewOffscreen);
 
+    internal static void AssertPersonHistoryState(Func<(bool? Back, bool? Forward)> observe,
+        bool back, bool forward, Action<Func<bool>> awaitState)
+    {
+        (bool? Back, bool? Forward) current = default;
+        awaitState(() =>
+        {
+            current = observe();
+            return current.Back is not null && current.Forward is not null;
+        });
+        if (current.Back != back || current.Forward != forward)
+            throw new InvalidOperationException($"Person history endpoint changed: Back={current.Back}; Forward={current.Forward}; expected={back}/{forward}.");
+    }
+
     internal static string AwaitPersonIdentity(Func<PersonIdentity> observe, Action<Func<bool>> awaitState)
     {
         var identity = AwaitControl(observe,
