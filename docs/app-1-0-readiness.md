@@ -6,7 +6,8 @@ This is a readiness policy, not implementation or release authorization.
 ## Audience and promise
 
 1.0 serves the owner and a small group of technically comfortable Windows users.
-The product remains an individual's private Workspace, not a shared CRM.
+The product remains an individual's private Workspace, not a collaborative,
+multi-user product.
 An unsigned initial installer is acceptable for this audience with explicit
 warnings; authenticated updates remain required. Publicly trusted publisher
 signing is not an additional 1.0 requirement.
@@ -27,13 +28,13 @@ Evaluate People-tree usability first:
 - Adaptive width: [#223](https://github.com/geevensingh/org-explorer/issues/223),
   then dependent [#224](https://github.com/geevensingh/org-explorer/issues/224),
   under [#221](https://github.com/geevensingh/org-explorer/issues/221).
-- Reporting-subtree actions:
-  [#149](https://github.com/geevensingh/org-explorer/issues/149) and
-  [#151](https://github.com/geevensingh/org-explorer/issues/151).
 
-These are permitted enhancements, not mandatory 1.0 scope unless a demonstrated
-gap materially impedes core browsing. Existing command presence is not proof of
-complete acceptance. Do not count umbrella and child tickets as separate defects.
+This is a permitted enhancement, not mandatory 1.0 scope unless a demonstrated
+gap materially impedes core browsing. Do not count umbrella and child tickets as
+separate defects. Reporting-subtree actions
+([#149](https://github.com/geevensingh/org-explorer/issues/149) and
+[#151](https://github.com/geevensingh/org-explorer/issues/151)) are closed as
+delivered per owner review; reopen only for a demonstrated gap.
 
 The investigation established no need for a major new feature, a new telemetry
 service or a new test suite. Support uses GitHub Issues and explicitly shared,
@@ -72,8 +73,9 @@ first; no new stress campaign is required by this policy.
 
 Keep original observations honest. Closure as obsolete is not a claim of causal
 repair. A failure of a required gate on the actual candidate still needs attention.
-Further tracker changes require their own authorization; this session authorized
-and completed only the closure of #25 and its documentation cleanup.
+Tracker changes require their own authorization. After this assessment the owner
+closed #25 and the obsolete or delivered work #26, #50, #80, #133, #149, #151,
+#184, #188 and #190 on December 10, 2026.
 
 ## Point-in-time findings
 
@@ -84,11 +86,13 @@ verdicts or proof that a later candidate is release-ready.
 | Work | Observed status and next assessment |
 | --- | --- |
 | [#230](https://github.com/geevensingh/org-explorer/issues/230) | Concrete current CI-capacity failure: [run 48638581170](https://github.com/geevensingh/org-explorer/actions/runs/48638581170) passed 1,091 core tests but exceeded the inclusive 420-second lane ceiling at 420.43 seconds. The required aggregate failed. This is acceptance infrastructure evidence, not proof of a product defect. |
-| [#26](https://github.com/geevensingh/org-explorer/issues/26) | Reproduced competing-file overwrite/recreation concerned the retired readable-file publisher. It does not establish a defect in current SQLite storage; recommend obsolete-scope reconciliation. |
-| [#80](https://github.com/geevensingh/org-explorer/issues/80) | Historical missing Historical team context search result after automatic refresh, not established loss of persisted data. Current explicit-refresh coverage does not settle the original automatic-refresh observation. Assess current relevance. |
-| [#175](https://github.com/geevensingh/org-explorer/issues/175), [#184](https://github.com/geevensingh/org-explorer/issues/184), [#188](https://github.com/geevensingh/org-explorer/issues/188), [#190](https://github.com/geevensingh/org-explorer/issues/190) | Historical timeout, held-adoption evidence and clipboard diagnostic failures. Inspect current required-run reliability and affected paths before recommending retention or closure; do not automatically make them product blockers. |
-| [#123](https://github.com/geevensingh/org-explorer/issues/123), [#133](https://github.com/geevensingh/org-explorer/issues/133) | CI/performance and rollout umbrellas. Reconcile remaining concrete child obligations without duplicating acceptance work. |
-| [#50](https://github.com/geevensingh/org-explorer/issues/50) | Historical explicit skill-discovery report. No current product defect established; assess current relevance. |
+| [#175](https://github.com/geevensingh/org-explorer/issues/175) | Historical inherited high-resolution reading CI timeout, still open. Inspect current required-run reliability and the affected path before recommending retention or closure; do not automatically make it a product blocker. |
+| [#123](https://github.com/geevensingh/org-explorer/issues/123) | Open CI/performance umbrella. Reconcile remaining concrete child obligations without duplicating acceptance work. |
+| [#221](https://github.com/geevensingh/org-explorer/issues/221), [#223](https://github.com/geevensingh/org-explorer/issues/223), [#224](https://github.com/geevensingh/org-explorer/issues/224) | Open optional adaptive-width enhancement, not a defect or release blocker. |
+
+Other items assessed here (#26, #50, #80, #133, #149, #151, #184, #188, #190) have
+since been closed by the owner as obsolete or delivered; closure is not a claim of
+causal repair.
 
 The reviewed evidence did not establish accepted-data loss or corruption,
 privacy exposure, or unsafe updates in the current app. Those were hypothetical
@@ -98,10 +102,6 @@ severity examples, not findings or reasons to expand scope.
 
 Next work is evidence-based issue reconciliation, resolution of actual current
 acceptance failures and qualification through the existing release workflows.
-Usability enhancements can proceed when independently authorized.
-
-Preserve this planning document on its pushed, unmerged source branch. Follow
+Usability enhancements can proceed when independently authorized. Follow
 [Documentation handoff](agents/documentation-handoff.md) before publishing
-specs/tickets or implementing corresponding work; carry the verified source
-repository, branch, base/documentation SHAs and exact Markdown paths into them.
-The receiving integration owner and branch remain pending during planning.
+specs/tickets or implementing corresponding work.
