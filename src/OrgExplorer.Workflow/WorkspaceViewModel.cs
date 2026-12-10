@@ -184,6 +184,8 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
                         ongoingPreferenceError = null;
                         ResetPeopleSearch();
                         PeopleNavigation = new("", false, null, null, [], 0);
+                        personVisits.Clear();
+                        personVisitPosition = -1;
                         LayoutPreferenceFeedback = null;
                         ViewPreferenceFeedback = null;
                         ViewRecoveryFeedback = null;
@@ -359,13 +361,17 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(LastWorkspaceOpenWasRejected)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(LocalSaveError)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Synchronization)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsConfiguringSynchronization)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSynchronizing)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SynchronizationTrigger)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ExitStatus)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ProfileEdit)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsImportOpen)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PersonNotesView)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TeamNotesView)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PeopleNavigation)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanNavigateBack)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanNavigateForward)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PaneProportions)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(LayoutPreferenceFeedback)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ViewPreferenceFeedback)));

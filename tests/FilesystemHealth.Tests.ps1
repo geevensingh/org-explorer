@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
 . "$root\eng\CiGate.ps1"
+. "$root\eng\LaneHealth.ps1"
 $fixture = Join-Path $root ('.test-workspaces\fh-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $remote = Join-Path $fixture 'history.git'
 $source = Join-Path $fixture 'source'
@@ -387,6 +388,48 @@ rm -- "`$PWD/hooks/pre-receive"
         $pubHistory.paths.Count -eq 4 -and $pubHistory.paths.Contains('test-entries/3.json') -and
         $pubHistory.paths.Contains('test-entries/4.json')) `
         'Push-conflict retry re-validated historical records beyond the single Open-HealthHistory reload.'
+
+    # Regression: Read-HealthHistoryJson streams git cat-file --batch chunks directly into JSON parsing
+    # without retaining every raw JSON blob in memory simultaneously.
+    $batchEntries = @(5..74 | ForEach-Object { @{ recordType = 'test-entry'; id = "$($_)"; authority = 'trusted-main-push' } })
+    $null = Publish-HealthRecords $pubHistory $batchEntries
+    $allPaths = @(1..74 | ForEach-Object { "test-entries/$_.json" })
+    $streamed = @{ count = 0 }
+    $streamedReturn = @(Read-HealthGitBlobs @("--git-dir=$($pubHistory.directory)") @($allPaths | ForEach-Object { "$($pubHistory.tip):$_" }) {
+        param([string]$blobText)
+        if ([string]::IsNullOrEmpty($blobText)) { throw 'Streamed blob text was empty.' }
+        $streamed.count++
+    })
+    Assert ($streamed.count -eq 74 -and $streamedReturn.Count -eq 0) `
+        "Read-HealthGitBlobs -OnBlob did not stream blobs without accumulating raw text (count=$($streamed.count), returned=$($streamedReturn.Count))."
+    $rawPair = @(Read-HealthGitBlobs @("--git-dir=$($pubHistory.directory)") @("$($pubHistory.tip):test-entries/1.json", "$($pubHistory.tip):test-entries/74.json"))
+    Assert ($rawPair.Count -eq 2 -and $rawPair[0].Contains('"id": "1"') -and $rawPair[1].Contains('"id": "74"')) `
+        'Read-HealthGitBlobs without -OnBlob did not return raw blob texts.'
+    $parsedBatch = @(Read-HealthHistoryJson $pubHistory.directory $pubHistory.tip $allPaths)
+    Assert ($parsedBatch.Count -eq 74 -and $parsedBatch[0].id -ceq '1' -and $parsedBatch[73].id -ceq '74') `
+        'Streamed Read-HealthHistoryJson did not preserve all 74 records in exact order.'
+
+    # Regression: a failed root publication must not leave a stale publish-stage ref that leaks
+    # its files/parent into a subsequent root publication reusing the same history handle/directory.
+    $rootRetryRemote = Join-Path $fixture 'root-retry.git'
+    git init --bare --quiet $rootRetryRemote
+    $rootHook = Join-Path $rootRetryRemote 'hooks\pre-receive'
+    "#!/bin/sh`nexit 1" | Set-Content -LiteralPath $rootHook -Encoding utf8NoBOM
+    $rootHistory = Open-HealthHistory (Join-Path $fixture 'root-retry-h.git') $rootRetryRemote -AllowLocalFixture -RecordTypes $customTypes
+    Assert ($null -eq $rootHistory.tip) 'Fresh root-retry remote did not start with null tip.'
+    Rejects {
+        $null = Publish-HealthRecords $rootHistory @(@{ recordType = 'test-entry'; id = '901'; authority = 'trusted-main-push' })
+    } 'Rejected initial root push succeeded.'
+    Assert ($null -eq $rootHistory.tip) 'Failed root push mutated history tip.'
+    Remove-Item -LiteralPath $rootHook -Force
+    $cleanRootCommit = Publish-HealthRecords $rootHistory @(@{ recordType = 'test-entry'; id = '902'; authority = 'trusted-main-push' })
+    $rootTree = @(git --git-dir=$rootRetryRemote ls-tree -r --name-only $cleanRootCommit)
+    $rootParents = @(((git --git-dir=$rootRetryRemote rev-list --parents -n 1 $cleanRootCommit) -split '\s+') | Where-Object { $_ })
+    Assert ($rootTree.Count -eq 1 -and $rootTree[0] -ceq 'test-entries/902.json' -and $rootParents.Count -eq 1) `
+        "Reused root history inherited stale publish-stage commit/files (parents=$($rootParents -join ','), tree=$($rootTree -join ','))."
+    Assert ($rootHistory.paths.Count -eq 1 -and $rootHistory.paths.Contains('test-entries/902.json') -and
+        !$rootHistory.paths.Contains('test-entries/901.json')) `
+        'Reused root history paths diverged from the published root tree.'
     # Synthetic $History without a paths HashSet still detects duplicates via path-only lookup without re-validating.
     $syntheticHistory = @{
         directory = $pubHistory.directory; tip = $pubHistory.tip; records = @($pubHistory.records)

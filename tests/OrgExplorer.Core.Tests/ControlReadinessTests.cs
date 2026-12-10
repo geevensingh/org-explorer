@@ -5,6 +5,94 @@ namespace OrgExplorer.Core.Tests;
 
 public sealed class ControlReadinessTests
 {
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("Person")]
+    [InlineData("history")]
+    public void Excluded_mouse_history_detects_hidden_navigation_before_the_opposite_input_can_conceal_it(string changed)
+    {
+        var email = "alex@example.com";
+        var back = true;
+        var forward = false;
+        var peopleVisible = false;
+        var inputs = new List<bool>();
+
+        Assert.Throws<TimeoutException>(() => ControlReadiness.AssertExcludedMousePersonHistory(
+            direction =>
+            {
+                peopleVisible = false;
+                inputs.Add(direction);
+                if (changed == "Person") email = direction ? "alex@example.com" : "avery@example.com";
+                else (back, forward) = direction ? (true, false) : (false, true);
+            },
+            () => peopleVisible = true,
+            () =>
+            {
+                Assert.True(peopleVisible);
+                AwaitReady(() => email == "alex@example.com" && back && !forward);
+            }));
+        Assert.Equal(new[] { false }, inputs);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Excluded_mouse_history_observes_retained_Person_and_history_between_each_separate_input()
+    {
+        var actions = new List<string>();
+        ControlReadiness.AssertExcludedMousePersonHistory(
+            direction => actions.Add(direction ? "Forward" : "Back"),
+            () => actions.Add("People"),
+            () => actions.Add("Observe Person and history"));
+        Assert.Equal(new[] { "Back", "People", "Observe Person and history",
+            "Forward", "People", "Observe Person and history" }, actions);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Mouse_history_exclusion_observes_the_active_surface_without_waiting_for_hidden_Person_controls()
+    {
+        var observations = 0;
+        ControlReadiness.AwaitMousePersonHistory(false, "alex@example.com",
+            () => throw new InvalidOperationException("Settings does not expose the retained Person provider."),
+            () => throw new InvalidOperationException("Exclusion must not require a browsing query."),
+            () => ++observations == 2, AwaitReady);
+        Assert.Equal(2, observations);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Mouse_history_browsing_requires_the_exact_destination_and_cleared_query_without_nested_waits()
+    {
+        var observations = 0;
+        ControlReadiness.AwaitMousePersonHistory(true, "avery@example.com",
+            () => ++observations switch
+            {
+                1 => new(null, null),
+                2 => new("alex@example.com", null),
+                _ => new("avery@example.com", null)
+            },
+            () => observations < 4 ? "unaccepted query" : "",
+            () => throw new InvalidOperationException("Browsing must observe the Person, not an excluded surface."),
+            AwaitReady);
+        Assert.Equal(4, observations);
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("missing-Person")]
+    [InlineData("wrong-Person")]
+    [InlineData("uncleared-query")]
+    [InlineData("missing-excluded-surface")]
+    public void Mouse_history_keeps_wrong_missing_or_unfinished_observations_as_bounded_failures(string failure)
+    {
+        Assert.Throws<TimeoutException>(() => ControlReadiness.AwaitMousePersonHistory(
+            failure != "missing-excluded-surface", "avery@example.com",
+            () => new(failure == "missing-Person" ? null :
+                failure == "wrong-Person" ? "alex@example.com" : "avery@example.com", null),
+            () => failure == "uncleared-query" ? "unaccepted query" : "",
+            () => false, AwaitReady));
+    }
+
     [Fact]
     [Trait("Category", "Runner")]
     public void Applied_Import_requires_both_finished_UI_application_and_independently_durable_changes()

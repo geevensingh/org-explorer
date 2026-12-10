@@ -1,3 +1,13 @@
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
+
 function Invoke-ReleaseApi([string]$Endpoint, [string[]]$Arguments = @()) {
     $text = & gh api $Endpoint @Arguments
     if ($LASTEXITCODE -ne 0) { throw 'GitHub release API failed. Publication remains incomplete; do not overwrite existing tags/assets to recover.' }
@@ -105,6 +115,7 @@ function Get-PublishedReleaseProvenance($Release) {
         $provenance.tag -cne "v$($provenance.version)" -or
         $provenance.ciRunId -le 0 -or $provenance.verificationRunId -le 0) { throw 'Last publication provenance is invalid.' }
     Assert-ReleaseUpstreamQualificationProvenance $provenance
+    Assert-ReleaseVersionDecisionProvenance $provenance
     if ((Test-ReleaseProperty $provenance 'kind') -and $provenance.kind -ceq 'metadata-renewal' -and
         (Test-ReleaseProperty $provenance 'originalQualification')) {
         Assert-RenewalOriginalQualificationProvenance -OriginalQualification $provenance.originalQualification
@@ -145,7 +156,7 @@ function Assert-UnchangedReleaseBaseline($Plan) {
 }
 
 function Format-ReleaseSubject([string]$Subject, [string]$SourceSha) {
-    if ([string]::IsNullOrWhiteSpace($Subject) -or $Subject -match '\p{Cc}') {
+    if ([string]::IsNullOrWhiteSpace($Subject) -or $Subject -match '[\p{Cc}\u0085\u2028\u2029]') {
         throw "Unusable source commit subject for $SourceSha. Publication stopped before tag or draft creation."
     }
     # A padded code span preserves literal text, including GitHub mentions/emoji and embedded backticks.
@@ -154,6 +165,51 @@ function Format-ReleaseSubject([string]$Subject, [string]$SourceSha) {
         if ($ticks.Length -ge $delimiter.Length) { $delimiter = '`' * ($ticks.Length + 1) }
     }
     return "$delimiter $Subject $delimiter"
+}
+
+function Assert-ReleasePlanVersionDecisionAgreement($Plan, $Provenance) {
+    $planHasVd = Test-ReleaseProperty $Plan 'versionDecision'
+    $provHasVd = Test-ReleaseProperty $Provenance 'versionDecision'
+    if ($planHasVd -ne $provHasVd) {
+        throw 'Packaged versionDecision provenance disagrees with the authorized release plan.'
+    }
+    if (!$planHasVd) { return }
+    if ($null -eq $Plan.versionDecision) {
+        throw 'Release plan versionDecision cannot be null.'
+    }
+    $lastTagVal = if ($null -eq $Plan.lastTag) { '' } else { [string]$Plan.lastTag }
+    Assert-ReleaseVersionDecisionFields -Record $Plan.versionDecision `
+        -ExpectedResolvedVersion ([string]$Plan.version) `
+        -ExpectedLastTag $lastTagVal `
+        -ErrorMessage 'Release plan versionDecision is invalid or mismatched.'
+    if ((Get-CanonicalJsonSha256Lower $Provenance.versionDecision) -cne (Get-CanonicalJsonSha256Lower $Plan.versionDecision)) {
+        throw 'Packaged versionDecision provenance differs from the authorized release plan.'
+    }
+}
+
+function Format-ReleaseHighlights($VersionDecision) {
+    if ($null -eq $VersionDecision -or !(Test-ReleaseProperty $VersionDecision 'bump') -or
+        $VersionDecision.bump -cnotin @('minor', 'major')) {
+        return @()
+    }
+    $bullets = [Collections.Generic.List[string]]::new()
+    foreach ($intent in @($VersionDecision.intents)) {
+        if ($null -eq $intent -or !(Test-ReleaseProperty $intent 'kind')) { continue }
+        if ($intent.kind -cnotin @('minor', 'breaking', 'major')) { continue }
+        $intentPath = if (Test-ReleaseProperty $intent 'path') { [string]$intent.path } else { '<release-intent>' }
+        $intentSummary = if (Test-ReleaseProperty $intent 'summary') { [string]$intent.summary } else { '' }
+        $formatted = Format-ReleaseSubject $intentSummary $intentPath
+        $bullets.Add("- $formatted")
+    }
+    if ($bullets.Count -eq 0) {
+        throw "Release bump '$($VersionDecision.bump)' requires at least one contributing bump-bearing Release intent for Release highlights."
+    }
+    return @(
+        '## Release highlights'
+        ''
+        "**Release version:** ``v$($VersionDecision.previousVersion)`` -> ``v$($VersionDecision.resolvedVersion)`` (``$($VersionDecision.bump)``)"
+        ''
+    ) + @($bullets.ToArray()) + @('')
 }
 
 function Publish-Release {
@@ -206,17 +262,17 @@ function Publish-Release {
             throw 'Packaged upstream Main validation provenance differs from the triggering validation execution.'
         }
     }
+    Assert-ReleasePlanVersionDecisionAgreement -Plan $Plan -Provenance $provenance
     try {
         $subject = (Invoke-ReleaseGit $Root @('show', '-s', '--encoding=UTF-8', '--format=%s', $Plan.sourceSha, '--')) -join "`n"
     } catch { throw "Cannot resolve source commit subject for $($Plan.sourceSha). Publication stopped before tag or draft creation: $_" }
     $subject = Format-ReleaseSubject $subject $Plan.sourceSha
     try {
-        if ((Invoke-ReleaseGit $Root @('rev-parse', '--is-shallow-repository')) -cne 'false') {
+        if (Test-ReleaseShallowRepository $Root) {
             throw 'Release descriptions require complete history, not a shallow checkout. Fetch full history before publication.'
         }
         $range = $Plan.sourceSha
         if ($Plan.lastSourceSha) {
-            $null = Invoke-ReleaseGit $Root @('merge-base', '--is-ancestor', $Plan.lastSourceSha, $Plan.sourceSha)
             $mainline = @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', $Plan.sourceSha, '--'))
             if ($Plan.lastSourceSha -cnotin $mainline) {
                 throw 'The last successful app source is not on the candidate first-parent mainline. Reconcile the release history; do not guess a range.'
@@ -228,7 +284,8 @@ function Publish-Release {
     } catch { throw "Cannot resolve changes since the last successful release. Publication stopped before tag or draft creation: $_" }
     if ($commits.Count -eq 0) { throw 'No mainline changes in the authorized release range. Publication stopped before tag or draft creation.' }
     $repositoryUrl = "https://github.com/$ReleaseRepository"
-    $description = @(
+    $highlightLines = @(if (Test-ReleaseProperty $Plan 'versionDecision') { Format-ReleaseHighlights $Plan.versionDecision })
+    $description = ($highlightLines + @(
         '## Changes since the last successful release'
         ''
         if ($Plan.lastSourceSha) {
@@ -249,7 +306,7 @@ function Publish-Release {
         '## Technical provenance'
         ''
         "Source commit: $subject"
-    ) -join "`n"
+    )) -join "`n"
     $provenanceFooter = if ($isManual) {
         "Exact source: $($Plan.sourceSha). Trusted main CI: $CiRunId (attempt $CiRunAttempt). Owner-dispatched release run: $ReleaseRunId (attempt $ReleaseRunAttempt; Main validation not run). See release-provenance.json for manual CI dispatch provenance and immutable asset hashes. Project-key authenticated updates; not Windows publisher signing."
     } else {
@@ -259,6 +316,8 @@ function Publish-Release {
         -Body "$description`n`n$provenanceFooter" `
         -ReleaseDirectory $ReleaseDirectory -BeforePromotion {
             Assert-ReleaseInventory -ReleaseDirectory $ReleaseDirectory -Version $Plan.version -Key $Key -KeyId $KeyId
+            $liveProvenance = Get-Content (Join-Path $ReleaseDirectory 'release-provenance.json') -Raw | ConvertFrom-Json
+            Assert-ReleasePlanVersionDecisionAgreement -Plan $Plan -Provenance $liveProvenance
             $currentLast = Get-LastSuccessfulRelease
             $currentSource = if ($null -eq $currentLast) { '' } else { $currentLast.sourceSha }
             $currentTag = if ($null -eq $currentLast) { '' } else { $currentLast.tag }

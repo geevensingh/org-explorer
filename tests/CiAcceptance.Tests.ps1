@@ -122,7 +122,7 @@ if (!$WorkerPartition) {
 
         $revisionsPayload = $revisions | ConvertTo-Json -Compress
         $pwshExe = (Get-Process -Id $PID).Path
-        $partitions = @('p1', 'p2', 'p3', 'p4')
+        $partitions = @('p1,p2', 'p3,p4')
         $launched = [Collections.Generic.List[object]]::new()
         try {
             foreach ($p in $partitions) {
@@ -135,7 +135,7 @@ if (!$WorkerPartition) {
                     '-WorkerPartition', $p, '-SharedRoot', $root, '-RevisionsJson', $revisionsPayload)) {
                     $start.ArgumentList.Add($arg)
                 }
-                $start.Environment['GITHUB_STEP_SUMMARY'] = Join-Path $root "step-summary-$p.md"
+                $start.Environment['GITHUB_STEP_SUMMARY'] = Join-Path $root "step-summary-$($p.Replace(',', '-')).md"
                 $start.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
                 $start.Environment['GIT_CONFIG_GLOBAL'] = 'NUL'
                 $proc = [Diagnostics.Process]::Start($start)
@@ -170,6 +170,7 @@ if (!$WorkerPartition) {
         Write-Host 'PASS: current outcomes dominate old passes; ambiguous, absent and cross-boundary evidence fails closed.'
         Write-Host 'PASS: real producer outputs feed the gate; missing uploads publish no usable native receipt.'
         Write-Host 'PASS: two-tier selection receipts, real native completeness/deadline validators, PR merge provenance and source-qualified historical refusals remain effective.'
+        Write-Host 'PASS: immutable source-policy reads and Git-directory resolution are bounded within each isolated fixture worker.'
     } finally {
         Remove-Item -LiteralPath $root -Recurse -Force
     }
@@ -186,19 +187,25 @@ $twoTierRevision = $revisions.twoTier
 $unknownRevision = $revisions.unknown
 $caseNumber = 0
 $uploadOverride = @{}
-$global:CiAcceptanceSourceReadCount = 0
-$global:CiAcceptanceMeasureSourceReads = $false
-$global:CiAcceptanceGit = @(Get-Command git -CommandType Application)[0].Source
-function git {
-    $arguments = @($args)
-    $inputLines = @($input)
-    if ($global:CiAcceptanceMeasureSourceReads -and @($arguments | Where-Object { $_ -cin @('ls-tree', 'show') }).Count) {
-        $global:CiAcceptanceSourceReadCount++
-    }
-    if ($inputLines.Count) { $inputLines | & $global:CiAcceptanceGit @arguments }
-    else { & $global:CiAcceptanceGit @arguments }
-    $global:LASTEXITCODE = $LASTEXITCODE
+$script:HealthHistoryReadContext = @{
+    useLocalGit = $true
+    localPolicyText = @{}
+    localCommitMissing = @{}
+    localGitDirectories = @{}
+    trees = @{}
+    blobs = @{}
 }
+$policyReads = @{}
+$nativeGit = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+Set-Item Function:git -Value ({
+    if ($args -contains 'ls-tree' -or $args -contains 'show' -or $args -contains '--absolute-git-dir') {
+        $key = $args -join '|'
+        if (!$policyReads.ContainsKey($key)) { $policyReads[$key] = 0 }
+        $policyReads[$key]++
+    }
+    & $nativeGit @args
+    $global:LASTEXITCODE = $LASTEXITCODE
+}.GetNewClosure())
 
 function Reset-Selection([int[]]$Origins = @(1, 1, 1, 1, 1, 1), [int]$Attempt = 1, [string]$ContractVersion = 'ci-retry-v1') {
     $script:attempt = $Attempt
@@ -278,17 +285,10 @@ $downloadArtifact = {
 }
 function Invoke-Selection([string]$RunHeadRevision = $revision) {
     $script:caseNumber++
-    $script:outputDirectory = Join-Path $root "selection-$WorkerPartition-$caseNumber"
-    $global:CiAcceptanceSourceReadCount = 0
-    $global:CiAcceptanceMeasureSourceReads = $true
-    try {
-        Invoke-CiGate -Dependencies $dependencies -Repository geevensingh/org-explorer -Revision $revision `
-            -RunId '123' -RunAttempt ([string]$script:attempt) -RunHeadRevision $RunHeadRevision -SourceDirectory $source -OutputDirectory $outputDirectory `
-            -ReadApi $readApi -DownloadArtifact $downloadArtifact
-    } finally {
-        $global:CiAcceptanceMeasureSourceReads = $false
-        Assert ($global:CiAcceptanceSourceReadCount -le 2) 'A CI selection repeatedly launched Git to read its immutable source policy snapshot.'
-    }
+    $script:outputDirectory = Join-Path $root "selection-$($WorkerPartition.Replace(',', '-'))-$caseNumber"
+    Invoke-CiGate -Dependencies $dependencies -Repository geevensingh/org-explorer -Revision $revision `
+        -RunId '123' -RunAttempt ([string]$script:attempt) -RunHeadRevision $RunHeadRevision -SourceDirectory $source -OutputDirectory $outputDirectory `
+        -ReadApi $readApi -DownloadArtifact $downloadArtifact
     return Get-Content (Join-Path $outputDirectory 'selection.json') -Raw | ConvertFrom-Json -AsHashtable
 }
 function Assert-Refused([string]$Reason, [string]$Worker) {
@@ -304,7 +304,9 @@ function Assert-Refused([string]$Reason, [string]$Worker) {
     return $selection
 }
 
-switch -CaseSensitive ($WorkerPartition) {
+foreach ($_partition in ($WorkerPartition -split ',')) {
+$revision = $revisions.current
+switch -CaseSensitive ($_partition) {
     'p1' {
         Reset-Selection
         $selection = Invoke-Selection
@@ -634,5 +636,11 @@ switch -CaseSensitive ($WorkerPartition) {
         $gateJobs[0].conclusion = 'failure'
         $null = Assert-Refused 'Current worker did not succeed' core
     }
-    default { throw "Unknown CiAcceptance worker partition: $WorkerPartition" }
+    default { throw "Unknown CiAcceptance worker partition: $_partition" }
+}
+}
+Assert ($policyReads.Count -gt 0 -and $HealthHistoryReadContext.localPolicyText.Count -gt 0) `
+    'The acceptance matrix did not authenticate real source policy bytes.'
+foreach ($key in $policyReads.Keys) {
+    Assert ($policyReads[$key] -eq 1) "Immutable source authentication was repeated $($policyReads[$key]) times: $key"
 }

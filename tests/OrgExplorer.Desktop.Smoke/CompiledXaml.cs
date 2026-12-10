@@ -419,13 +419,34 @@ internal static partial class Program
             failures.Add("Everyday chrome needs a non-visual, non-focusable WorkspaceChrome automation carrier for Workspace path and freshness.");
         if (window.FindName("WorkspaceSaveStatus") is not FrameworkElement saveStatus || saveStatus.Focusable ||
             KeyboardNavigation.GetIsTabStop(saveStatus) ||
-            saveStatus.Width <= 0 || saveStatus.Height <= 0 || double.IsNaN(saveStatus.Width) || double.IsNaN(saveStatus.Height) ||
+            saveStatus.Width != 20 || saveStatus.Height != 20 ||
             UIElementAutomationPeer.CreatePeerForElement(saveStatus) is not { } saveStatusPeer ||
+            saveStatusPeer.GetAutomationControlType() != AutomationControlType.Text ||
+            saveStatusPeer.GetLocalizedControlType() != "status indicator" ||
             saveStatusPeer.IsKeyboardFocusable() || saveStatusPeer.GetPattern(PatternInterface.Invoke) is not null ||
             saveStatus.ToolTip is not null ||
             string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(saveStatus)))
-            failures.Add("Everyday chrome needs a fixed-footprint, non-interactive, screen-reader-named Workspace save-status icon immediately to the left of Settings.");
+            failures.Add("Everyday chrome needs a fixed-footprint 20x20, non-interactive, screen-reader-named Workspace save-status icon immediately to the left of Synchronization status.");
+        if (window.FindName("WorkspaceSyncStatus") is not FrameworkElement syncStatus || syncStatus.Focusable ||
+            KeyboardNavigation.GetIsTabStop(syncStatus) ||
+            syncStatus.Width != 20 || syncStatus.Height != 20 ||
+            UIElementAutomationPeer.CreatePeerForElement(syncStatus) is not { } syncStatusPeer ||
+            syncStatusPeer.GetAutomationControlType() != AutomationControlType.Text ||
+            syncStatusPeer.GetLocalizedControlType() != "status indicator" ||
+            syncStatusPeer.IsKeyboardFocusable() || syncStatusPeer.GetPattern(PatternInterface.Invoke) is not null ||
+            syncStatus.ToolTip is not null ||
+            System.Windows.Automation.AutomationProperties.GetItemStatus(syncStatus) != "Blank" ||
+            string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(syncStatus)))
+            failures.Add("Everyday chrome needs a fixed-footprint 20x20, non-interactive, screen-reader-named Synchronization status icon immediately to the left of Settings.");
         var search = (FrameworkElement)window.FindName("SearchQuery");
+        foreach (var (controlName, accessibleName) in new[]
+            { ("PersonBackButton", "Back"), ("PersonForwardButton", "Forward") })
+            if (window.FindName(controlName) is not Button { Focusable: true, IsEnabled: false, Visibility: Visibility.Visible } arrow ||
+                !KeyboardNavigation.GetIsTabStop(arrow) ||
+                System.Windows.Automation.AutomationProperties.GetName(arrow) != accessibleName ||
+                UIElementAutomationPeer.CreatePeerForElement(arrow)?.GetPattern(PatternInterface.Invoke) is null ||
+                Contains((FrameworkElement)window.FindName("ExplorerPanel"), arrow))
+                failures.Add($"{controlName}: Person history needs an always-visible, labelled, keyboard-focusable arrow disabled before Workspace opening.");
         if (Contains((FrameworkElement)window.FindName("ExplorerPanel"), search))
             failures.Add("Search must remain directly accessible outside the People view.");
         if (window.FindName("DiscardImportButton") is not Button)
@@ -3253,6 +3274,12 @@ internal static partial class Program
             tree.RaiseEvent(new RoutedPropertyChangedEventArgs<object>(casey, avery, TreeView.SelectedItemChangedEvent));
             Layout();
             Measure("returned-search");
+            Control<Button>("PersonBackButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => Control<TextBlock>("Email").Text == "casey@example.com");
+            Control<Button>("PersonForwardButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com");
+            Layout();
+            Measure("returned-history");
             if (before != Bounds(Control<ScrollViewer>("PersonScroll")) ||
                 Control<TextBlock>("Email").Text != "avery@example.com" || Note<TextBox>("NoteTitle").Text != "" ||
                 Note<TextBox>("MarkdownEditor").Text != draft ||
@@ -3997,6 +4024,102 @@ internal static partial class Program
         Enter(Control<TextBox>("SearchQuery"));
         PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com" &&
             Control<TextBox>("SearchQuery").Text == "");
+        if (!Control<Button>("PersonBackButton").IsEnabled || Control<Button>("PersonForwardButton").IsEnabled)
+            throw new InvalidOperationException("Accepted Person search must enable only Back from the second visit.");
+        Invoke("PersonBackButton");
+        PumpUntil(() => Control<TextBlock>("Email").Text == "alex@example.com");
+        if (Control<Button>("PersonBackButton").IsEnabled || !Control<Button>("PersonForwardButton").IsEnabled)
+            throw new InvalidOperationException("Back to the seeded Person must disable Back and retain Forward.");
+        Invoke("PersonForwardButton");
+        PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com");
+        var editor = (UIElement)Control<FrameworkElement>("PersonNotes").FindName("MarkdownEditor");
+        RaiseCompiledHistoryMouse(editor, forward: false);
+        if (Control<TextBlock>("Email").Text != "alex@example.com" ||
+            Control<Button>("PersonBackButton").IsEnabled || !Control<Button>("PersonForwardButton").IsEnabled)
+            throw new InvalidOperationException("Mouse Back over the compiled note editor must consume one action and use the arrow history position.");
+        queryField.Text = "unmatched-query";
+        RaiseCompiledHistoryMouse(queryField, forward: false);
+        if (Control<TextBlock>("Email").Text != "alex@example.com" || queryField.Text != "unmatched-query")
+            throw new InvalidOperationException("An unavailable mouse Back must consume the action without changing the Person or active query.");
+        RaiseCompiledHistoryMouse((UIElement)Control<FrameworkElement>("TeamNotes").FindName("MarkdownEditor"), forward: true);
+        PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com");
+        RaiseCompiledHistoryMouse(editor, forward: true);
+        if (Control<TextBlock>("Email").Text != "avery@example.com" ||
+            !Control<Button>("PersonBackButton").IsEnabled || Control<Button>("PersonForwardButton").IsEnabled)
+            throw new InvalidOperationException("Mouse Forward must not append a duplicate visit or traverse twice on release.");
+        void AssertRetainedHistory()
+        {
+            if (Control<TextBlock>("Email").Text != "avery@example.com" ||
+                ((WorkspaceViewModel)tree.DataContext).PeopleNavigation.SelectedEmail != "avery@example.com" ||
+                !Control<Button>("PersonBackButton").IsEnabled || Control<Button>("PersonForwardButton").IsEnabled ||
+                queryField.Text != "")
+                throw new InvalidOperationException("Each excluded mouse input must retain the exact Person and history before the opposite input.");
+        }
+        foreach (var forward in new[] { false, true })
+        {
+            ComponentDispatcher.PushModal();
+            try { RaiseCompiledHistoryMouse(editor, forward, consumed: false); }
+            finally { ComponentDispatcher.PopModal(); }
+            AssertRetainedHistory();
+        }
+        Invoke("OpenSettingsButton");
+        if (Control<Button>("PersonBackButton").IsEnabled || Control<Button>("PersonForwardButton").IsEnabled)
+            throw new InvalidOperationException("Settings must suspend both Person history arrows.");
+        Invoke("PersonBackButton");
+        if (Control<TextBlock>("Email").Text != "avery@example.com")
+            throw new InvalidOperationException("A suspended history command changed the Person behind Settings.");
+        ControlReadiness.AssertExcludedMousePersonHistory(
+            forward =>
+            {
+                if (Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible)
+                    Invoke("OpenSettingsButton");
+                RaiseCompiledHistoryMouse(Control<TextBlock>("WorkspacePath"), forward, consumed: false);
+                if (Control<TextBlock>("Email").Text != "avery@example.com")
+                    throw new InvalidOperationException("Mouse history changed the Person behind Settings.");
+                if (Control<Grid>("ExplorerPanel").Visibility != Visibility.Collapsed ||
+                    Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible)
+                    throw new InvalidOperationException("The excluded mouse replay must retain Settings with the Person presentation hidden.");
+                ControlReadiness.AwaitMousePersonHistory(browsing: false, "avery@example.com",
+                    () => Control<Grid>("ExplorerPanel").Visibility == Visibility.Visible
+                        ? new(Control<TextBlock>("Email").Text, null) : new(null, null),
+                    () => queryField.Text, () => Control<FrameworkElement>("SettingsPanel").Visibility == Visibility.Visible,
+                    condition =>
+                    {
+                        if (!condition())
+                            throw new TimeoutException("Mouse exclusion observation waited for a Person provider hidden by actual compiled Settings.");
+                    });
+            },
+            () => Invoke("OpenSettingsButton"), AssertRetainedHistory);
+        ControlReadiness.AssertExcludedMousePersonHistory(
+            forward =>
+            {
+                Invoke("OpenImportButton");
+                RaiseCompiledHistoryMouse(Control<TextBox>("ImportPath"), forward, consumed: false);
+                ControlReadiness.AwaitMousePersonHistory(browsing: false, "avery@example.com",
+                    () => Control<Grid>("ExplorerPanel").Visibility == Visibility.Visible
+                        ? new(Control<TextBlock>("Email").Text, null) : new(null, null),
+                    () => queryField.Text, () => Control<FrameworkElement>("ImportPanel").Visibility == Visibility.Visible,
+                    condition =>
+                    {
+                        if (!condition())
+                            throw new TimeoutException("Mouse exclusion observation waited for a Person provider hidden by actual compiled Import.");
+                    });
+                if (Control<TextBlock>("Email").Text != "avery@example.com")
+                    throw new InvalidOperationException("Mouse history changed the Person behind Import.");
+            },
+            () => VisualDescendants(root).OfType<Button>().Single(button =>
+                System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "BackToPeople")
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent)),
+            AssertRetainedHistory);
+        RaiseCompiledHistoryMouse(editor, forward: false);
+        PumpUntil(() => Control<TextBlock>("Email").Text == "alex@example.com");
+        RaiseCompiledHistoryMouse(editor, forward: true);
+        PumpUntil(() => Control<TextBlock>("Email").Text == "avery@example.com");
+        var left = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            { RoutedEvent = Mouse.PreviewMouseDownEvent };
+        queryField.RaiseEvent(left);
+        if (left.Handled || Control<TextBlock>("Email").Text != "avery@example.com")
+            throw new InvalidOperationException("Person history intercepted an ordinary mouse button.");
         queryField.Text = "alex@example.com";
         Enter(queryField);
         PumpUntil(() => Control<TextBlock>("Email").Text == "alex@example.com" && queryField.Text == "");
@@ -4180,6 +4303,18 @@ internal static partial class Program
                 throw new InvalidOperationException("Search/clear lost the expanded Manager branch after returning to the top.");
         }
         Console.WriteLine("PASS: compiled grouped Person search, ordinary profile activation and manual-clear browsing restoration without a window/native handle.");
+    }
+
+    private static void RaiseCompiledHistoryMouse(UIElement target, bool forward, bool consumed = true)
+    {
+        foreach (var routedEvent in new[] { Mouse.PreviewMouseDownEvent, Mouse.PreviewMouseUpEvent })
+        {
+            var input = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0,
+                forward ? MouseButton.XButton2 : MouseButton.XButton1) { RoutedEvent = routedEvent };
+            target.RaiseEvent(input);
+            if (input.Handled != consumed)
+                throw new InvalidOperationException($"Compiled mouse history consumption mismatch: {routedEvent.Name}; forward={forward}; handled={input.Handled}; expected={consumed}.");
+        }
     }
 
     private static IEnumerable<DependencyObject> VisualDescendants(DependencyObject parent)

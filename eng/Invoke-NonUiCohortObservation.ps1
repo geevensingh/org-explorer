@@ -10,8 +10,14 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. "$PSScriptRoot\FilesystemHealth.ps1"
-. "$PSScriptRoot\NonUiCohort.ps1"
+$_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+foreach ($_dep in @('FilesystemHealth.ps1', 'NonUiCohort.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($null -eq $_ol -or $_ol.Value[$_dep] -cne $_depPath) {
+        . $_depPath
+        $_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+    }
+}
 New-Item -ItemType Directory -Path $WorkingDirectory -Force | Out-Null
 try {
     $run = Invoke-HealthApi "actions/runs/$RunId/attempts/$RunAttempt"
@@ -105,7 +111,9 @@ try {
         (Get-Variable run -ErrorAction SilentlyContinue) -and $null -ne $run -and
         $run.Contains('path') -and $run.path -ceq '.github/workflows/non-ui-cohorts.yml') {
         try {
-            . "$PSScriptRoot\LaneHealth.ps1"
+            $_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+            $_lhPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'LaneHealth.ps1'))
+            if ($null -eq $_ol -or $_ol.Value['LaneHealth.ps1'] -cne $_lhPath) { . $_lhPath }
             $commit = Publish-TimingUnavailable $run $originalError.Exception.Message `
                 (Join-Path $WorkingDirectory 'unavailable-history.git') $HistoryRemote -AllowLocalFixture:$AllowLocalFixture
             $summary += "`n`nBaseline-ineligible unavailable attempt retained: $commit. Candidate qualification remains unknown."

@@ -12,8 +12,14 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. "$PSScriptRoot\LaneHealth.ps1"
-. "$PSScriptRoot\TimingPolicy.ps1"
+$_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+foreach ($_dep in @('LaneHealth.ps1', 'TimingPolicy.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($null -eq $_ol -or $_ol.Value[$_dep] -cne $_depPath) {
+        . $_depPath
+        $_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+    }
+}
 if ($TimingPolicyPreview -and ($Publish -or $PublishObservations)) {
     throw 'Unapproved timing policy previews cannot write qualified or observational history.'
 }
@@ -34,9 +40,34 @@ if ($PublishObservations) {
     if ($trusted) { throw 'Qualified main sources use qualified history, not the ineligible namespace.' }
     Assert-HealthObservationController -AllowLocalFixture:$AllowLocalFixture
 }
-$writerRevision = git -C (Split-Path $PSScriptRoot -Parent) rev-parse HEAD 2>$null
+$writerRepoRoot = Split-Path $PSScriptRoot -Parent
+$writerRevision = $null
 $writerRevisionError = $null
-if ($LASTEXITCODE -ne 0) { $writerRevision = $null; $writerRevisionError = 'Writer revision unavailable; code provenance is incomplete.' }
+$writerDotGit = Join-Path $writerRepoRoot '.git'
+$writerGitDir = $null
+if (Test-Path -LiteralPath $writerDotGit -PathType Container) { $writerGitDir = $writerDotGit }
+elseif (Test-Path -LiteralPath $writerDotGit -PathType Leaf) {
+    $gitDirText = [IO.File]::ReadAllText($writerDotGit).Trim()
+    if ($gitDirText -cmatch '^gitdir:\s*(?<dir>.+)$') {
+        $writerGitDir = [IO.Path]::GetFullPath($Matches.dir.Trim(), $writerRepoRoot)
+    }
+}
+if ($writerGitDir -and (Test-Path -LiteralPath (Join-Path $writerGitDir 'HEAD') -PathType Leaf)) {
+    $headText = [IO.File]::ReadAllText((Join-Path $writerGitDir 'HEAD')).Trim()
+    if ($headText -cmatch '^[0-9a-f]{40}\z') { $writerRevision = $headText }
+    elseif ($headText -cmatch '^ref:\s*(?<ref>.+)$') {
+        $refRel = $Matches.ref.Trim().Replace('/', '\')
+        $refCandidate = Join-Path $writerGitDir $refRel
+        if (Test-Path -LiteralPath $refCandidate -PathType Leaf) {
+            $shaText = [IO.File]::ReadAllText($refCandidate).Trim()
+            if ($shaText -cmatch '^[0-9a-f]{40}\z') { $writerRevision = $shaText }
+        }
+    }
+}
+if (!$writerRevision) {
+    $writerRevision = git -C $writerRepoRoot rev-parse HEAD 2>$null
+    if ($LASTEXITCODE -ne 0) { $writerRevision = $null; $writerRevisionError = 'Writer revision unavailable; code provenance is incomplete.' }
+}
 $pages = Invoke-HealthApi "actions/runs/$RunId/attempts/$RunAttempt/jobs?per_page=100" @('--paginate', '--slurp')
 $jobs = @($pages | ForEach-Object { $_.jobs })
 $pages = Invoke-HealthApi "actions/runs/$RunId/artifacts?per_page=100" @('--paginate', '--slurp')

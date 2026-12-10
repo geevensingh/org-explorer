@@ -1,16 +1,67 @@
-$_loadedScripts = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
-if ($null -ne $_loadedScripts -and $_loadedScripts.Value.ContainsKey($PSCommandPath)) { return }
-if ($null -eq $_loadedScripts) { $script:OrgExplorerLoadedScripts = @{} }
-$script:OrgExplorerLoadedScripts[$PSCommandPath] = $true
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
-. "$PSScriptRoot\TimingPolicy.ps1"
-. "$PSScriptRoot\ScaleCleanupPolicy.ps1"
+foreach ($_dep in @('TimingPolicy.ps1', 'ScaleCleanupPolicy.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
+}
+
+function Test-UiScaleProperty($Object, [string]$Name) {
+    if ($null -eq $Object) { return $false }
+    if ($Object -is [Collections.IDictionary]) {
+        if ($Object.Contains($Name)) { return $true }
+        foreach ($key in $Object.Keys) {
+            if ([string]::Equals([string]$key, $Name, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+        return $false
+    }
+    return [bool]$Object.PSObject.Properties[$Name]
+}
+
+function ConvertTo-UiScaleLookup($Value) {
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [Collections.IDictionary]) {
+        $result = [Collections.Hashtable]::new($Value.Count, [StringComparer]::OrdinalIgnoreCase)
+        foreach ($entry in $Value.GetEnumerator()) {
+            $key = [string]$entry.Key
+            if ($result.ContainsKey($key)) {
+                throw "Duplicate case-insensitive UI-scale property: $key"
+            }
+            $result[$key] = ConvertTo-UiScaleLookup $entry.Value
+        }
+        return $result
+    }
+    if ($Value -is [Collections.IList]) {
+        $items = [object[]]::new($Value.Count)
+        for ($i = 0; $i -lt $Value.Count; $i++) {
+            $items[$i] = ConvertTo-UiScaleLookup $Value[$i]
+        }
+        return ,$items
+    }
+    return $Value
+}
 
 function Get-UiScalePlan {
-    $directory = Join-Path $PSScriptRoot '..\tests'
-    $scenarios = @(Get-Content (Join-Path $directory 'UiScaleScenarios.json') -Raw | ConvertFrom-Json)
-    $workers = Get-Content (Join-Path $directory 'UiScaleWorkers.json') -Raw | ConvertFrom-Json -AsHashtable
-    $phases = Get-Content (Join-Path $directory 'UiScalePhases.json') -Raw | ConvertFrom-Json -AsHashtable
+    $directory = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\tests'))
+    $sPath = Join-Path $directory 'UiScaleScenarios.json'
+    $wPath = Join-Path $directory 'UiScaleWorkers.json'
+    $pPath = Join-Path $directory 'UiScalePhases.json'
+    $stamp = "$([IO.File]::GetLastWriteTimeUtc($sPath).Ticks)|$([IO.File]::GetLastWriteTimeUtc($wPath).Ticks)|$([IO.File]::GetLastWriteTimeUtc($pPath).Ticks)"
+    $cacheVar = Get-Variable -Name UiScalePlanCache -ErrorAction SilentlyContinue
+    if ($null -ne $cacheVar -and $null -ne $cacheVar.Value -and $cacheVar.Value.ContainsKey($directory) -and
+        $cacheVar.Value[$directory].stamp -ceq $stamp) {
+        return $cacheVar.Value[$directory].plan
+    }
+    $scenarios = @(Get-Content $sPath -Raw | ConvertFrom-Json)
+    $workers = Get-Content $wPath -Raw | ConvertFrom-Json -AsHashtable
+    $phases = Get-Content $pPath -Raw | ConvertFrom-Json -AsHashtable
     foreach ($plan in @($workers, $phases)) {
         if ($plan.Count -ne 2 -or !$plan.ContainsKey('prefix') -or !$plan.ContainsKey('tail') -or
             @($plan.Values | Where-Object { $_ -isnot [Collections.IList] -or !$_.Count -or
@@ -24,7 +75,11 @@ function Get-UiScalePlan {
         (Compare-Object @($scenarios | Sort-Object) @($union | Sort-Object) -CaseSensitive)) {
         throw 'UI-scale workers must execute the complete scenario union exactly once.'
     }
-    return @{ workers = $workers; phases = $phases }
+    $resolved = @{ workers = $workers; phases = $phases }
+    if ($null -eq $cacheVar -or $null -eq $cacheVar.Value) { $script:UiScalePlanCache = @{}; $cache = $script:UiScalePlanCache }
+    else { $cache = $cacheVar.Value }
+    $cache[$directory] = @{ stamp = $stamp; plan = $resolved }
+    return $resolved
 }
 
 function Assert-UiScalePhases([string] $Log, [string[]] $Expected) {
@@ -54,13 +109,14 @@ function Assert-UiScalePhases([string] $Log, [string[]] $Expected) {
 function Assert-UiScaleWorkerReport($Report, [string] $Worker, [string] $Revision,
     [string] $RunId, [string] $RunAttempt, [string] $CohortId, [int] $Sample,
     [string] $ExpectedPolicyVersion = 'rich-scale-original-v1') {
+    $Report = ConvertTo-UiScaleLookup $Report
     if ($Revision -cnotmatch '^[0-9a-f]{40}$' -or !$RunId -or !$RunAttempt) {
         throw 'UI-scale collection requires exact candidate, run and attempt.'
     }
     $plan = Get-UiScalePlan
     $policy = Get-ApprovedTimingPolicy $ExpectedPolicyVersion
     $ceiling = if ($Worker -ceq 'prefix') { $policy.prefixSafetySeconds } else { $policy.tailSafetySeconds }
-    $declaredPolicy = if ($Report.PSObject.Properties['policyVersion']) { $Report.policyVersion } else { 'rich-scale-original-v1' }
+    $declaredPolicy = if (Test-UiScaleProperty $Report 'policyVersion') { $Report.policyVersion } else { 'rich-scale-original-v1' }
     if ($declaredPolicy -isnot [string] -or $declaredPolicy -cne $ExpectedPolicyVersion) { throw 'Rich runner policy differs from the trusted source policy.' }
     Assert-ScaleCleanupDisposition $Report $ExpectedPolicyVersion
     if ($CohortId -and ($CohortId -cne "$Revision-$RunId-$RunAttempt" -or $Sample -notin @(1, 2, 3, 4, 5) -or
@@ -130,6 +186,8 @@ function Read-UiScaleEvidence([string]$Run, [string]$Name, [string]$Revision,
 }
 
 function Assert-UiScaleEvidenceIdentity($Data, [string]$Revision, [string]$RunId, [string]$RunAttempt, $Binding) {
+    $Data = ConvertTo-UiScaleLookup $Data
+    if ($null -ne $Binding) { $Binding = ConvertTo-UiScaleLookup $Binding }
     if ($Data.revision -cne $Revision -or $Data.runId -cne $RunId -or $Data.runAttempt -cne $RunAttempt -or
         $Data.productExeSha256 -cnotmatch '^[0-9A-F]{64}$' -or $Data.productAssemblySha256 -cnotmatch '^[0-9A-F]{64}$' -or
         ($null -ne $Binding -and ($Data.productExeSha256 -cne $Binding.productFiles.'OrgExplorer.Desktop.exe' -or
@@ -146,7 +204,7 @@ function Assert-UiScaleUnion([string] $PrefixDirectory, [string] $TailDirectory,
     $prefix = Get-UiScaleWorkerResult $PrefixDirectory prefix $Revision $RunId $RunAttempt $CohortId $Sample $ExpectedPolicyVersion
     $tail = Get-UiScaleWorkerResult $TailDirectory tail $Revision $RunId $RunAttempt $CohortId $Sample $ExpectedPolicyVersion
     $handoffPath = Join-Path $prefix.run 'handoff\handoff.json'
-    $handoffHash = (Get-FileHash -LiteralPath $handoffPath -Algorithm SHA256).Hash
+    $handoffHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($handoffPath)))
     $handoff = Get-Content $handoffPath -Raw | ConvertFrom-Json
     $receipt = Get-Content (Join-Path $tail.run 'handoff-received.json') -Raw | ConvertFrom-Json
     foreach ($binding in @($handoff.binding, $receipt.binding)) {
@@ -190,8 +248,8 @@ function Assert-UiScaleUnion([string] $PrefixDirectory, [string] $TailDirectory,
         throw 'Logical snapshot identities must be GUIDs, never filesystem paths.'
     }
     if ($handoff.snapshotFile -cne "$($handoff.workspaceId)-$($handoff.head).oesnapshot" -or
-        (Get-FileHash (Join-Path $bundle $handoff.snapshotFile)).Hash -cne $handoff.snapshotSha256 -or
-        (Get-FileHash (Join-Path $bundle 'preferences.json')).Hash -cne $handoff.preferencesSha256) {
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $bundle $handoff.snapshotFile)))) -cne $handoff.snapshotSha256 -or
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $bundle 'preferences.json')))) -cne $handoff.preferencesSha256) {
         throw 'The actual logical snapshot/preferences bytes differ from the validated handoff.'
     }
     $evidence = @{}
@@ -209,6 +267,8 @@ function Assert-UiScaleRichEvidence($Evidence, $Handoff, [string] $Revision, [st
     [ValidateSet('complete', 'prefix', 'tail')][string]$Worker = 'complete',
     [ValidateSet('rich-note-original-v1', 'rich-note-continuous-v2')]
     [string] $ExpectedTypingVersion = 'rich-note-original-v1') {
+    $Evidence = ConvertTo-UiScaleLookup $Evidence
+    $Handoff = ConvertTo-UiScaleLookup $Handoff
     $policy = Get-ApprovedTimingPolicy $ExpectedPolicyVersion
     $typingEdits = if ($ExpectedTypingVersion -ceq 'rich-note-continuous-v2') { 12 } else { 6 }
     function Read-Evidence([string] $Name) {
@@ -217,18 +277,30 @@ function Assert-UiScaleRichEvidence($Evidence, $Handoff, [string] $Revision, [st
         return $data
     }
     function Assert-Samples($Samples, [int] $Count) {
-        if (@($Samples).Count -ne $Count -or @($Samples | Where-Object {
-            $_ -is [bool] -or $_ -isnot [ValueType] -or ![double]::IsFinite([double]$_) -or [double]$_ -lt 0 }).Count) {
+        if ($null -eq $Samples -or $Samples -isnot [Collections.IList] -or $Samples.Count -ne $Count) {
             throw 'Missing, nonnumeric or invalid original latency samples.'
         }
-        return @($Samples | Sort-Object)[[int][Math]::Ceiling($Count * .95) - 1]
+        $values = [double[]]::new($Count)
+        for ($i = 0; $i -lt $Count; $i++) {
+            $item = $Samples[$i]
+            if ($item -is [bool] -or $item -isnot [ValueType]) {
+                throw 'Missing, nonnumeric or invalid original latency samples.'
+            }
+            $d = [double]$item
+            if (![double]::IsFinite($d) -or $d -lt 0) {
+                throw 'Missing, nonnumeric or invalid original latency samples.'
+            }
+            $values[$i] = $d
+        }
+        [Array]::Sort($values)
+        return $values[[int][Math]::Ceiling($Count * .95) - 1]
     }
     foreach ($phase in $(if ($Worker -cne 'tail') { @('normal-executable', 'background-export') } else { @() })) {
         $note = Read-Evidence "note-$phase"
         $durability = $note.localDurability
-        $typingVersion = if ($durability.PSObject.Properties['typingWorkloadVersion']) { $durability.typingWorkloadVersion } else { 'rich-note-original-v1' }
+        $typingVersion = if (Test-UiScaleProperty $durability 'typingWorkloadVersion') { $durability.typingWorkloadVersion } else { 'rich-note-original-v1' }
         if ($typingVersion -cne $ExpectedTypingVersion) { throw 'Rich typing workload differs from its trusted source.' }
-        $declaredPolicy = if ($durability.PSObject.Properties['policyVersion']) { $durability.policyVersion } else { 'rich-scale-original-v1' }
+        $declaredPolicy = if (Test-UiScaleProperty $durability 'policyVersion') { $durability.policyVersion } else { 'rich-scale-original-v1' }
         if ($declaredPolicy -isnot [string] -or $declaredPolicy -cne $ExpectedPolicyVersion) { throw 'Raw rich-note policy differs from the trusted source policy.' }
         if ($ExpectedPolicyVersion -ceq 'ci-timing-v5') {
             $receipts = @($durability.acknowledgment.samples)
@@ -285,7 +357,7 @@ function Assert-UiScaleRichEvidence($Evidence, $Handoff, [string] $Revision, [st
         $profile = Read-Evidence "profile-$phase"
         $profileP95 = Assert-Samples $profile.samplesMs 21
         $null = Assert-Samples @($profile.p95Ms) 1
-        if ($profile.PSObject.Properties['policyVersion'] -and
+        if ((Test-UiScaleProperty $profile 'policyVersion') -and
             ($profile.policyVersion -isnot [string] -or $profile.policyVersion -cne $ExpectedPolicyVersion)) {
             throw 'Raw rich-profile policy differs from the trusted source policy.'
         }

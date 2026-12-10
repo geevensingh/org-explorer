@@ -14,12 +14,19 @@ public sealed partial class SqliteWorkspaceTests
     [InlineData(NoteScope.Person)]
     [InlineData(NoteScope.Team)]
     public async Task Exit_cancellation_finishes_within_one_second_across_a_completed_await_continuation_gap(NoteScope scope)
+        => await AssertExitCancellationFixture("exit-cancellation", scope);
+
+    [Fact]
+    public async Task Exit_cancellation_finishes_within_one_second_while_a_real_export_occupies_the_available_worker()
+        => await AssertExitCancellationFixture("exit-publication-cancellation", NoteScope.Person);
+
+    private async Task AssertExitCancellationFixture(string mode, NoteScope scope)
     {
         var start = new ProcessStartInfo("dotnet")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var argument in new[] { "exec", "--runtimeconfig",
             Path.ChangeExtension(typeof(SqliteWorkspaceTests).Assembly.Location, ".runtimeconfig.json"),
-            typeof(StorageCrash).Assembly.Location, "exit-cancellation", Workspace, scope.ToString() })
+            typeof(StorageCrash).Assembly.Location, mode, Workspace, scope.ToString() })
             start.ArgumentList.Add(argument);
         using var process = Process.Start(start) ??
             throw new InvalidOperationException("The owned exit-cancellation fixture process did not start.");
@@ -48,8 +55,12 @@ public sealed partial class SqliteWorkspaceTests
         Assert.Equal(process.Id, observation.RootElement.GetProperty("processId").GetInt32());
         Assert.True(observation.RootElement.GetProperty("completed").GetBoolean());
         Assert.True(observation.RootElement.GetProperty("cancelled").GetBoolean());
-        Assert.True(observation.RootElement.GetProperty("realCommitHeld").GetBoolean());
-        Assert.True(observation.RootElement.GetProperty("completedAwaitGap").GetBoolean());
+        if (mode == "exit-cancellation")
+        {
+            Assert.True(observation.RootElement.GetProperty("realCommitHeld").GetBoolean());
+            Assert.True(observation.RootElement.GetProperty("completedAwaitGap").GetBoolean());
+        }
+        else Assert.True(observation.RootElement.GetProperty("realPublicationHeld").GetBoolean());
     }
 
     [Theory]

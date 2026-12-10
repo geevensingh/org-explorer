@@ -1,3 +1,13 @@
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
+
 function Assert-ReleaseTrustJson([string]$TrustFile) {
     if ((Get-Item -LiteralPath $TrustFile).Length -gt 65536) { throw 'Trust configuration is too large.' }
     $options = [Text.Json.JsonDocumentOptions]::new()

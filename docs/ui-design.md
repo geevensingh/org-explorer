@@ -42,22 +42,28 @@ note text in a maximized window.
 
 ## Everyday chrome and Settings
 
-*December 5, 2026 amendment (approved design; implementation and hosted
-verification pending): removes the everyday toolbar's Workspace folder-name
-label, relocates the fixed-footprint local save-status icon beside `Settings`
-with hover tooltips on visible states, removes the visible `People` pane heading
-in wide and compact modes, and removes the compact overlay's `Close People`
-button.*
+*December 5, 2026 amendment (implemented): removes the everyday toolbar's
+Workspace folder-name label, relocates the fixed-footprint local save-status
+icon beside `Settings` with hover tooltips on visible states, removes the
+visible `People` pane heading in wide and compact modes, and removes the
+compact overlay's `Close People` button.*
+
+*December 7, 2026 amendment (approved design; implementation and hosted
+verification pending): places a second fixed-footprint, non-interactive
+Synchronization status icon immediately to the right of Local save (to the left
+of `Settings`) so waiting-to-publish, active syncing, and unconfigured
+local-only states remain visible before user actions or exit.*
 
 Keep the everyday toolbar focused on search and Settings. Omit the Workspace
 folder-name label from the everyday toolbar; full copyable path orientation
 (including `No Workspace open`) belongs in Settings. Search fills the remaining
-toolbar width (flush left in wide mode, immediately beside the `People` trigger
-in compact mode); Back/Forward Person navigation is deferred to a separate
-future feature. Immediately to the left of `Settings` sits a fixed-footprint,
-non-interactive local save-status icon that never shifts the toolbar or
-workspace layout and provides concise hover tooltips whenever an icon is visible
-(see the December 5, 2026 amendment in
+toolbar width after the small Back/Forward Person arrows (flush left in wide
+mode, immediately beside the `People` trigger in compact mode). Immediately
+to the left of `Settings` sit two adjacent
+fixed-footprint, non-interactive status icons (**Local save** and
+**Synchronization**) that never shift the toolbar or workspace layout and
+provide concise hover tooltips whenever an icon is visible (see the December 7,
+2026 amendment in
 [visual-refresh-design.md](visual-refresh-design.md#everyday-toolbar)).
 
 Display the full copyable current folder path in Settings. One **Open Workspace...**
@@ -128,7 +134,8 @@ Maintain comfortable reading line lengths; purposeful breathing room is allowed.
 
 When the wide arrangement no longer fits, replace persistent People navigation
 with a clearly labelled People control opening a temporary panel. Keep search,
-the fixed-footprint save-status icon, and Settings directly accessible.
+the fixed-footprint Local save and Synchronization status icons, and Settings
+directly accessible.
 
 Omit the visible `People` pane heading in both wide and compact modes while
 retaining the accessible `"People"` landmark name for screen readers: browsing
@@ -399,6 +406,59 @@ Profile and Preferred-name drafts still require their own Save or Cancel.
 Request/query/Workspace freshness and genuine unavailable or stale destination
 rejections remain; protected mutations, Workspace replacement and safe updater
 restart do not inherit this browse-only allowance.
+
+### Person navigation history
+
+Arrow and browser-style mouse navigation now share the existing guarded Person
+browsing commands. Mouse press/release is consumed before child controls in People,
+including note editors and unavailable endpoints, but not during modal interactions
+or on non-People screens. Deliver these design and glossary changes together with
+the full behavior; exact-candidate hosted mouse/focus evidence remains required.
+
+Person navigation history provides browser-style Back and Forward through
+successfully opened Person profiles. It is distinct from recorded Profile changes
+and from a permanent activity log.
+
+- Count every successful Person-opening path, including search activation,
+  reporting-tree and relationship navigation, Favorites and archived-people
+  browsing. Search highlighting, hovering, refreshes and edits do not count.
+  Opening the already-current Person does not add a consecutive duplicate;
+  returning to a Person after visiting another Person does add a visit.
+- Seed a new history with the Person actually displayed when the Workspace opens,
+  if any. Both commands are initially unavailable. Retain at most 100 visits;
+  adding beyond that limit drops the oldest visit.
+- Back and Forward move the current position without adding visits. Opening a
+  different Person after going Back discards the forward branch: A -> B -> C,
+  Back to B, then open D becomes A -> B -> D.
+- Place two small, always-visible Back and Forward arrows immediately beside the
+  People search field. Disable each when no eligible destination exists in its
+  direction. Provide accessible labels and keyboard-focusable controls.
+- Mouse Back and Forward buttons invoke the same commands throughout the main
+  People view, including over a note editor. Do not navigate behind dialogs or
+  while Import, Settings or another non-People screen is active. Consume these
+  mouse actions within the People view without invoking unrelated navigation.
+  No new keyboard shortcuts, history list or Clear History control are included.
+- Use ordinary Person-navigation behavior and existing pending-edit/profile
+  guards for both input methods. Preserve retained per-Person note drafts and
+  normal profile/view restoration. A canceled or failed navigation changes
+  neither the current Person nor the history position and preserves the existing
+  navigation failure feedback. Do not bypass Save/Cancel requirements.
+- Revisit the Person's current information, not a frozen snapshot of their data,
+  old search query, reporting-tree expansion or scroll position. History records
+  Person identity using the existing stable-email assumption, not display names.
+- Archived people remain eligible destinations, whether opened while already
+  archived or archived after an earlier visit. Reveal their ordinary archived
+  profile without reactivating them. Skip genuinely unavailable entries in the
+  requested direction; do not guess identity from a name or silently swallow
+  other navigation errors.
+- Preserve history across temporary non-People screens, successful Imports,
+  canceled/failed Imports and manual archive/reactivate changes. Returning to
+  People resumes the same history; if an Import genuinely changes the displayed
+  Person, count that accepted profile opening as a normal new visit.
+- Keep history only for the open Workspace browsing session. Reset it on app
+  restart or Workspace switch, including a later return to the same Workspace.
+  Do not persist or sync it, or reset it for changes to the current Person's data
+  or archival status.
 
 ## Ongoing notes and secondary notes
 

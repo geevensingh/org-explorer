@@ -31,10 +31,14 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. "$PSScriptRoot\FilesystemHealth.ps1"
-. "$PSScriptRoot\ReleaseGitHub.ps1"
-. "$PSScriptRoot\NonUiCohort.ps1"
-. "$PSScriptRoot\TimingPolicy.ps1"
+$_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+foreach ($_dep in @('FilesystemHealth.ps1', 'ReleaseGitHub.ps1', 'NonUiCohort.ps1', 'TimingPolicy.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($null -eq $_ol -or $_ol.Value[$_dep] -cne $_depPath) {
+        . $_depPath
+        $_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+    }
+}
 $ReleaseRepository = $FilesystemHealthRepository
 $isDiagnostic = -not [string]::IsNullOrEmpty($DiagnosticMode)
 if (!$isDiagnostic -and ($CiRunId -le 0 -or $CiRunAttempt -le 0)) {
@@ -93,7 +97,9 @@ $history = $null
 $historyError = $null
 if ($CheckHistory -or $ReadHistory -or $Publish -or $ApprovedPolicyVersion) {
     try {
-        . "$PSScriptRoot\LaneHealth.ps1"
+        $_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+        $_lhPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'LaneHealth.ps1'))
+        if ($null -eq $_ol -or $_ol.Value['LaneHealth.ps1'] -cne $_lhPath) { . $_lhPath }
         $recordTypes = Get-LaneHealthRecordTypes
         foreach ($type in (Get-NonUiCohortRecordTypes).GetEnumerator()) { $recordTypes[$type.Key] = $type.Value }
         $history = Open-HealthHistory (Join-Path $WorkingDirectory 'history.git') $HistoryRemote `

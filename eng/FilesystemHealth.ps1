@@ -1,10 +1,16 @@
-$_loadedScripts = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
-if ($null -ne $_loadedScripts -and $_loadedScripts.Value.ContainsKey($PSCommandPath)) { return }
-if ($null -eq $_loadedScripts) { $script:OrgExplorerLoadedScripts = @{} }
-$script:OrgExplorerLoadedScripts[$PSCommandPath] = $true
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
 $FilesystemHealthRepository = 'geevensingh/org-explorer'
 $FilesystemHealthBranch = 'ci-health-data'
+$HealthGitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 
 function Invoke-HealthApi([string]$Endpoint, [string[]]$Arguments = @()) {
     $text = & gh api "repos/$FilesystemHealthRepository/$Endpoint" @Arguments
@@ -271,11 +277,32 @@ function Read-FilesystemTests([string]$Directory) {
 
 function ConvertTo-HealthCanonicalValue($Value) {
     if ($Value -is [Collections.IDictionary]) {
+        $count = $Value.Keys.Count
         $ordered = [ordered]@{}
-        foreach ($key in @($Value.Keys | Sort-Object -CaseSensitive)) { $ordered[$key] = ConvertTo-HealthCanonicalValue $Value[$key] }
+        if ($count -eq 0) { return $ordered }
+        $keys = [string[]]::new($count)
+        $i = 0
+        foreach ($k in $Value.Keys) { $keys[$i++] = [string]$k }
+        if ($count -gt 1) { [Array]::Sort($keys, [StringComparer]::CurrentCulture) }
+        foreach ($key in $keys) {
+            $item = $Value[$key]
+            if ($item -is [Collections.IDictionary] -or $item -is [Collections.IList]) {
+                $ordered[$key] = ConvertTo-HealthCanonicalValue $item
+            } else { $ordered[$key] = $item }
+        }
         return $ordered
     }
-    if ($Value -is [Collections.IList]) { return ,@($Value | ForEach-Object { ConvertTo-HealthCanonicalValue $_ }) }
+    if ($Value -is [Collections.IList]) {
+        $count = $Value.Count
+        $arr = [object[]]::new($count)
+        for ($i = 0; $i -lt $count; $i++) {
+            $item = $Value[$i]
+            if ($item -is [Collections.IDictionary] -or $item -is [Collections.IList]) {
+                $arr[$i] = ConvertTo-HealthCanonicalValue $item
+            } else { $arr[$i] = $item }
+        }
+        return ,$arr
+    }
     return $Value
 }
 
@@ -428,18 +455,87 @@ public static class HealthHistoryJson {
     return @([HealthHistoryJson]::Split($Text))
 }
 
-function Read-HealthHistoryJson([string]$Directory, [string]$Tip, [string[]]$Paths) {
-    $records = @()
-    for ($offset = 0; $offset -lt $Paths.Count; $offset += 64) {
-        $last = [Math]::Min($offset + 63, $Paths.Count - 1)
-        $chunk = @($Paths[$offset..$last])
-        $objects = @($chunk | ForEach-Object { "${Tip}:$_" })
-        $text = Invoke-HealthGit $Directory (@('--no-pager', 'show') + $objects)
-        $json = @(Split-HealthHistoryJson $text)
-        if ($json.Count -ne $chunk.Count) { throw 'History blob/JSON cardinality disagrees.' }
-        foreach ($value in $json) { $records += ($value | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30) }
+function Read-HealthGitBlobs([string[]]$GitArgs, [string[]]$ObjectSpecs, [scriptblock]$OnBlob = $null) {
+    if (!$ObjectSpecs.Count) { return @() }
+    $psi = [Diagnostics.ProcessStartInfo]::new($HealthGitExe)
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    foreach ($a in $GitArgs) { $psi.ArgumentList.Add($a) }
+    $psi.ArgumentList.Add('cat-file')
+    $psi.ArgumentList.Add('--batch')
+    $process = [Diagnostics.Process]::Start($psi)
+    try {
+        $errTask = $process.StandardError.ReadToEndAsync()
+        $utf8 = [Text.UTF8Encoding]::new($false)
+        $inStream = $process.StandardInput.BaseStream
+        $outStream = [IO.BufferedStream]::new($process.StandardOutput.BaseStream, 65536)
+        $texts = $null
+        if ($null -eq $OnBlob) { $texts = [Collections.Generic.List[string]]::new($ObjectSpecs.Count) }
+        $headerBytes = [Collections.Generic.List[byte]]::new(128)
+        for ($offset = 0; $offset -lt $ObjectSpecs.Count; $offset += 16) {
+            $last = [Math]::Min($offset + 15, $ObjectSpecs.Count - 1)
+            $chunk = @($ObjectSpecs[$offset..$last])
+            $reqBytes = $utf8.GetBytes(($chunk -join "`n") + "`n")
+            $inStream.Write($reqBytes, 0, $reqBytes.Length)
+            $inStream.Flush()
+            for ($i = 0; $i -lt $chunk.Count; $i++) {
+                $headerBytes.Clear()
+                while ($true) {
+                    $b = $outStream.ReadByte()
+                    if ($b -lt 0) { throw "Unexpected EOF reading git cat-file header for $($chunk[$i])." }
+                    if ($b -eq 10) { break }
+                    if ($b -ne 13) { $headerBytes.Add([byte]$b) }
+                }
+                $header = [Text.Encoding]::ASCII.GetString($headerBytes.ToArray())
+                if ($header -cnotmatch '^[0-9a-f]{40} blob (?<size>0|[1-9][0-9]*)\z') {
+                    throw "History blob lookup failed ($($chunk[$i])): $header"
+                }
+                $size = [int]$Matches.size
+                $buf = [byte[]]::new($size)
+                $read = 0
+                while ($read -lt $size) {
+                    $n = $outStream.Read($buf, $read, $size - $read)
+                    if ($n -le 0) { throw "Unexpected EOF reading git cat-file body for $($chunk[$i])." }
+                    $read += $n
+                }
+                $lf = $outStream.ReadByte()
+                if ($lf -eq 13) { $lf = $outStream.ReadByte() }
+                if ($lf -ne 10) { throw "Malformed git cat-file delimiter after $($chunk[$i])." }
+                $text = $utf8.GetString($buf)
+                $buf = $null
+                if ($null -ne $OnBlob) {
+                    & $OnBlob $text
+                } else {
+                    $texts.Add($text)
+                }
+                $text = $null
+            }
+        }
+        $process.StandardInput.Close()
+        $process.WaitForExit()
+        $errText = $errTask.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { throw "Filesystem history Git operation failed (cat-file): $errText" }
+        if ($null -ne $OnBlob) { return }
+        return @($texts.ToArray())
+    } finally {
+        if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        $process.Dispose()
     }
-    return $records
+}
+
+function Read-HealthHistoryJson([string]$Directory, [string]$Tip, [string[]]$Paths) {
+    if (!$Paths.Count) { return @() }
+    $objects = @($Paths | ForEach-Object { "${Tip}:$_" })
+    $records = [Collections.Generic.List[object]]::new($Paths.Count)
+    Read-HealthGitBlobs @("--git-dir=$Directory") $objects {
+        param([string]$value)
+        $records.Add((ConvertFrom-Json -InputObject $value -AsHashtable -DateKind String -Depth 30))
+    }
+    if ($records.Count -ne $Paths.Count) { throw 'History blob/JSON cardinality disagrees.' }
+    return @($records.ToArray())
 }
 
 function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowLocalFixture,
@@ -452,23 +548,44 @@ function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowL
     }
     New-Item -ItemType Directory -Path $Directory -Force | Out-Null
     if ($Remote -cmatch '[\r\n]') { throw 'Invalid history remote URL.' }
-    $null = Invoke-HealthGit $Directory @('init', '--bare', '--quiet', '--template=')
+    $utf8NoBom = [Text.UTF8Encoding]::new($false)
     $escapedRemote = $Remote.Replace('\', '\\').Replace('"', '\"')
-    [IO.File]::AppendAllText((Join-Path $Directory 'config'),
-        "[remote `"origin`"]`n`turl = `"$escapedRemote`"`n`tfetch = +refs/heads/*:refs/remotes/origin/*`n",
-        [Text.UTF8Encoding]::new($false))
-    $hasLocalLooseRef = $AllowLocalFixture -and
-        (Test-Path -LiteralPath (Join-Path $Remote "refs\heads\$FilesystemHealthBranch") -PathType Leaf)
-    $isEmptyLocalFixture = $AllowLocalFixture -and !$hasLocalLooseRef -and
+    $fullRemote = if ($AllowLocalFixture) { [IO.Path]::GetFullPath($Remote) } else { $null }
+    $canDirectLocal = $AllowLocalFixture -and
+        $fullRemote -cnotmatch '["#\r\n]' -and
         (Test-Path -LiteralPath (Join-Path $Remote 'HEAD') -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path $Remote 'objects') -PathType Container) -and
-        !(Test-Path -LiteralPath (Join-Path $Remote 'packed-refs') -PathType Leaf) -and
         !(Test-Path -LiteralPath (Join-Path $Remote 'reftable') -PathType Container)
+    $hasLocalLooseRef = $canDirectLocal -and
+        (Test-Path -LiteralPath (Join-Path $Remote "refs\heads\$FilesystemHealthBranch") -PathType Leaf)
+    $directLocalTip = $null
     if ($hasLocalLooseRef) {
-        $exitCode = 0
-    } elseif ($isEmptyLocalFixture) {
-        $exitCode = 2
+        $candidateTip = ([IO.File]::ReadAllText((Join-Path $Remote "refs\heads\$FilesystemHealthBranch"))).Trim()
+        if ($candidateTip -cmatch '^[0-9a-f]{40}\z') { $directLocalTip = $candidateTip }
+    }
+    $isEmptyLocalFixture = $canDirectLocal -and !$hasLocalLooseRef -and
+        !(Test-Path -LiteralPath (Join-Path $Remote 'packed-refs') -PathType Leaf)
+    $usedDirectLocal = $false
+    if ($directLocalTip -or $isEmptyLocalFixture) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $Directory 'objects\info'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $Directory 'refs\heads'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $Directory 'refs\tags'))
+        [IO.File]::WriteAllText((Join-Path $Directory 'HEAD'), "ref: refs/heads/master`n", $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $Directory 'config'),
+            "[core]`n`trepositoryformatversion = 0`n`tfilemode = false`n`tbare = true`n`tsymlinks = false`n`tignorecase = true`n[remote `"origin`"]`n`turl = `"$escapedRemote`"`n`tfetch = +refs/heads/*:refs/remotes/origin/*`n",
+            $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $Directory 'objects\info\alternates'),
+            ($fullRemote.Replace('\', '/').TrimEnd('/') + "/objects`n"), $utf8NoBom)
+        if ($directLocalTip) {
+            [IO.File]::WriteAllText((Join-Path $Directory 'refs\heads\history'), "$directLocalTip`n", $utf8NoBom)
+            $exitCode = 0
+        } else { $exitCode = 2 }
+        $usedDirectLocal = $true
     } else {
+        $null = Invoke-HealthGit $Directory @('init', '--bare', '--quiet', '--template=')
+        [IO.File]::AppendAllText((Join-Path $Directory 'config'),
+            "[remote `"origin`"]`n`turl = `"$escapedRemote`"`n`tfetch = +refs/heads/*:refs/remotes/origin/*`n",
+            $utf8NoBom)
         $refs = & git "--git-dir=$Directory" -c credential.helper= -c 'credential.helper=!gh auth git-credential' `
             ls-remote --exit-code origin "refs/heads/$FilesystemHealthBranch" 2>&1
         $exitCode = $LASTEXITCODE
@@ -489,14 +606,18 @@ function Open-HealthHistory([string]$Directory, [string]$Remote, [switch]$AllowL
     }
     try {
         if ($exitCode -eq 0) {
-            $null = Invoke-HealthGit $Directory @('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
-                'fetch', '--quiet', 'origin', "refs/heads/${FilesystemHealthBranch}:refs/heads/history")
-            $historyRefPath = Join-Path $Directory 'refs\heads\history'
-            $tip = if (Test-Path -LiteralPath $historyRefPath -PathType Leaf) {
-                ([IO.File]::ReadAllText($historyRefPath)).Trim()
-            } else { $null }
-            if ($tip -cnotmatch '^[0-9a-f]{40}\z') {
-                $tip = Invoke-HealthGit $Directory @('rev-parse', 'refs/heads/history')
+            if ($usedDirectLocal -and $directLocalTip) {
+                $tip = $directLocalTip
+            } else {
+                $null = Invoke-HealthGit $Directory @('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
+                    'fetch', '--quiet', 'origin', "refs/heads/${FilesystemHealthBranch}:refs/heads/history")
+                $historyRefPath = Join-Path $Directory 'refs\heads\history'
+                $tip = if (Test-Path -LiteralPath $historyRefPath -PathType Leaf) {
+                    ([IO.File]::ReadAllText($historyRefPath)).Trim()
+                } else { $null }
+                if ($tip -cnotmatch '^[0-9a-f]{40}\z') {
+                    $tip = Invoke-HealthGit $Directory @('rev-parse', 'refs/heads/history')
+                }
             }
             $paths = @()
             foreach ($entry in @((Invoke-HealthGit $Directory @('ls-tree', '-r', $tip)) -split "`n")) {
@@ -553,6 +674,7 @@ function Publish-HealthRecords($History, $Records) {
         if ($pending.ContainsKey($path)) { throw 'Duplicate namespace/attempt in publication batch.' }
         $pending[$path] = $record
     }
+    $utf8NoBom = [Text.UTF8Encoding]::new($false)
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         if ($History.Contains('paths') -and $History.paths -is [Collections.Generic.HashSet[string]] -and
             $History.paths.Count -eq @($History.records).Count) {
@@ -569,37 +691,65 @@ function Publish-HealthRecords($History, $Records) {
             }
         }
         $directory = $History.directory
-        if ($History.tip) { $null = Invoke-HealthGit $directory @('read-tree', $History.tip) }
-        else { $null = Invoke-HealthGit $directory @('read-tree', '--empty') }
         $blobs = @{}
         $paths = @($pending.Keys | Sort-Object -CaseSensitive)
-        $inputDirectory = Join-Path $directory 'record-inputs'
-        New-Item -ItemType Directory -Path $inputDirectory -Force | Out-Null
-        $files = @()
+        $timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $commitMessage = "Record $($pending.Keys -join ', ')`n`nCo-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>"
+        $commitMsgBytes = $utf8NoBom.GetBytes($commitMessage)
+        $stream = [IO.MemoryStream]::new()
         try {
-            for ($index = 0; $index -lt $paths.Count; $index++) {
-                $file = Join-Path $inputDirectory "$index.json"
-                [IO.File]::WriteAllText($file, ($pending[$paths[$index]] | ConvertTo-Json -Depth 30) + [Environment]::NewLine,
-                    [Text.UTF8Encoding]::new($false))
-                $files += $file
+            if (!$History.tip) {
+                $resetBytes = $utf8NoBom.GetBytes("reset refs/heads/publish-stage`n")
+                $stream.Write($resetBytes, 0, $resetBytes.Length)
             }
-            $hashes = (Invoke-HealthGit $directory @('hash-object', '-w', '--stdin-paths') ($files -join "`n")) -split "`n"
-            if ($hashes.Count -ne $paths.Count -or @($hashes | Where-Object { $_ -cnotmatch '^[0-9a-f]{40}$' }).Count) {
-                throw 'History batch blob count/identity disagrees.'
+            $headText = "commit refs/heads/publish-stage`nmark :1`nauthor CI observation <ci-observation@users.noreply.github.com> $timestamp +0000`ncommitter CI observation <ci-observation@users.noreply.github.com> $timestamp +0000`ndata $($commitMsgBytes.Length)`n"
+            $headBytes = $utf8NoBom.GetBytes($headText)
+            $stream.Write($headBytes, 0, $headBytes.Length)
+            $stream.Write($commitMsgBytes, 0, $commitMsgBytes.Length)
+            $stream.WriteByte(10)
+            if ($History.tip) {
+                $fromBytes = $utf8NoBom.GetBytes("from $($History.tip)`n")
+                $stream.Write($fromBytes, 0, $fromBytes.Length)
             }
-            $update = @('update-index', '--add')
-            for ($index = 0; $index -lt $paths.Count; $index++) {
-                $blobs[$paths[$index]] = $hashes[$index]
-                $update += @('--cacheinfo', "100644,$($hashes[$index]),$($paths[$index])")
+            foreach ($path in $paths) {
+                $contentBytes = $utf8NoBom.GetBytes(($pending[$path] | ConvertTo-Json -Depth 30) + [Environment]::NewLine)
+                $blobHeader = [Text.Encoding]::ASCII.GetBytes("blob $($contentBytes.Length)`0")
+                $blobPayload = [byte[]]::new($blobHeader.Length + $contentBytes.Length)
+                [Buffer]::BlockCopy($blobHeader, 0, $blobPayload, 0, $blobHeader.Length)
+                [Buffer]::BlockCopy($contentBytes, 0, $blobPayload, $blobHeader.Length, $contentBytes.Length)
+                $blobs[$path] = [Convert]::ToHexStringLower([Security.Cryptography.SHA1]::HashData($blobPayload))
+                $entryHead = $utf8NoBom.GetBytes("M 100644 inline $path`ndata $($contentBytes.Length)`n")
+                $stream.Write($entryHead, 0, $entryHead.Length)
+                $stream.Write($contentBytes, 0, $contentBytes.Length)
+                $stream.WriteByte(10)
             }
-            $null = Invoke-HealthGit $directory $update
+            $tailBytes = $utf8NoBom.GetBytes("get-mark :1`ndone`n")
+            $stream.Write($tailBytes, 0, $tailBytes.Length)
+            $importBytes = $stream.ToArray()
+        } finally { $stream.Dispose() }
+        $psi = [Diagnostics.ProcessStartInfo]::new($HealthGitExe)
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        foreach ($a in @("--git-dir=$directory", 'fast-import', '--quiet', '--force', '--done')) { $psi.ArgumentList.Add($a) }
+        $fiProcess = [Diagnostics.Process]::Start($psi)
+        try {
+            $fiOutTask = $fiProcess.StandardOutput.ReadToEndAsync()
+            $fiErrTask = $fiProcess.StandardError.ReadToEndAsync()
+            $fiProcess.StandardInput.BaseStream.Write($importBytes, 0, $importBytes.Length)
+            $fiProcess.StandardInput.Close()
+            $fiProcess.WaitForExit()
+            $commit = $fiOutTask.GetAwaiter().GetResult().Trim()
+            $fiErr = $fiErrTask.GetAwaiter().GetResult()
+            if ($fiProcess.ExitCode -ne 0 -or $commit -cnotmatch '^[0-9a-f]{40}\z') {
+                throw "Filesystem history Git operation failed (fast-import): $fiErr"
+            }
         } finally {
-            foreach ($file in $files) { Remove-Item -LiteralPath $file -Force }
+            if (!$fiProcess.HasExited) { $fiProcess.Kill($true); $fiProcess.WaitForExit() }
+            $fiProcess.Dispose()
         }
-        $tree = Invoke-HealthGit $directory @('write-tree')
-        $arguments = @('-c', 'user.name=CI observation', '-c', 'user.email=ci-observation@users.noreply.github.com', 'commit-tree', $tree)
-        if ($History.tip) { $arguments += @('-p', $History.tip) }
-        $commit = Invoke-HealthGit $directory $arguments "Record $($pending.Keys -join ', ')`n`nCo-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>"
         try {
             $null = Invoke-HealthGit $directory @('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
                 'push', '--quiet', 'origin', "${commit}:refs/heads/$FilesystemHealthBranch")

@@ -1,40 +1,18 @@
-$_loadedScripts = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
-if ($null -ne $_loadedScripts -and $_loadedScripts.Value.ContainsKey($PSCommandPath)) { return }
-if ($null -eq $_loadedScripts) { $script:OrgExplorerLoadedScripts = @{} }
-$script:OrgExplorerLoadedScripts[$PSCommandPath] = $true
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
 $LowerTierCoreFilter = 'Category!=HigherTierGraph'
 $HigherTierGraphFilter = 'Category=HigherTierGraph'
 $HigherTierGraphTests = @(
     'OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap'
 )
-
-function Read-CiSourcePolicySnapshot([string]$GitDirectory, [string]$Revision) {
-    if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Source policy requires an exact authenticated revision.' }
-    $paths = @('eng/ci-acceptance-policy.json', 'eng/core-timing-policy.json',
-        'eng/desktop-timing-policy.json', 'eng/high-resolution-timing-policy.json')
-    $texts = @{}
-    foreach ($path in $paths) { $texts[$path] = $null }
-    $entries = @(git "--git-dir=$GitDirectory" ls-tree "${Revision}^{commit}" -- @paths 2>$null)
-    if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy revision is unavailable.' }
-    $present = [Collections.Generic.List[string]]::new()
-    foreach ($entry in $entries) {
-        if ($entry -cnotmatch '^100(644|755) blob [0-9a-f]{40}\t(?<path>.+)$' -or
-            !$texts.ContainsKey($Matches.path) -or $present.Contains($Matches.path)) {
-            throw 'Invalid source policy entry.'
-        }
-        $present.Add($Matches.path)
-    }
-    if ($present.Count) {
-        $objects = @($present | ForEach-Object { "${Revision}:$_" })
-        $raw = @(git "--git-dir=$GitDirectory" --no-pager show @objects 2>$null)
-        if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy cannot be read.' }
-        $values = @(Split-HealthHistoryJson ($raw -join "`n"))
-        if ($values.Count -ne $present.Count) { throw 'Source policy blob/JSON cardinality disagrees.' }
-        for ($index = 0; $index -lt $present.Count; $index++) { $texts[$present[$index]] = $values[$index] }
-    }
-    return @{ directory = $GitDirectory; revision = $Revision; texts = $texts }
-}
 
 function Get-SourcePolicyText {
     param(
@@ -46,43 +24,38 @@ function Get-SourcePolicyText {
         [string]$Repository = 'geevensingh/org-explorer'
     )
     if ($Revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Source policy requires an exact authenticated revision.' }
-    $snapshotVariable = Get-Variable -Name CiSourcePolicySnapshot -Scope Script -ErrorAction SilentlyContinue
-    if (!$ReadApi -and $null -ne $snapshotVariable -and $null -ne $snapshotVariable.Value) {
-        $snapshot = $snapshotVariable.Value
-        if ($snapshot.directory -ceq $GitDirectory -and $snapshot.revision -ceq $Revision -and
-            $snapshot.texts.ContainsKey($Path)) { return $snapshot.texts[$Path] }
-    }
-    $readContextVar = Get-Variable -Name HealthHistoryReadContext -Scope Script -ErrorAction SilentlyContinue
+    $readContextVar = Get-Variable -Name HealthHistoryReadContext -ErrorAction SilentlyContinue
     $readContext = if ($null -ne $readContextVar) { $readContextVar.Value } else { $null }
-    if ($ReadApi) {
-        if ($null -ne $readContext -and $readContext.useLocalGit -and $Repository -ceq 'geevensingh/org-explorer') {
-            $localDir = if ($GitDirectory) { $GitDirectory } else { $SourceDirectory }
-            $commitKey = "$localDir|$Revision"
-            $pathKey = "$commitKey|$Path"
-            if ($readContext.localPolicyText.ContainsKey($pathKey)) {
-                return $readContext.localPolicyText[$pathKey]
-            }
-            if (!$readContext.localCommitMissing.ContainsKey($commitKey)) {
-                [string[]]$localGitArgs = if ($GitDirectory) { @("--git-dir=$GitDirectory") } else { @('-C', $SourceDirectory) }
-                $entry = @(git @localGitArgs ls-tree "${Revision}^{commit}" -- $Path 2>$null)
-                if ($LASTEXITCODE -eq 0) {
-                    if (!$entry.Count) {
-                        $readContext.localPolicyText[$pathKey] = $null
-                        return $null
-                    }
-                    if ($entry.Count -ne 1 -or $entry[0] -cnotmatch '^100(644|755) blob [0-9a-f]{40}\t') {
-                        throw 'Invalid source policy entry.'
-                    }
-                    $text = git @localGitArgs show "${Revision}:$Path" 2>$null
-                    if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy cannot be read.' }
-                    $joined = ($text -join "`n")
-                    $readContext.localPolicyText[$pathKey] = $joined
-                    return $joined
-                }
-                $readContext.localCommitMissing[$commitKey] = $true
-                $global:LASTEXITCODE = 0
-            }
+    if ($null -ne $readContext -and $readContext.useLocalGit -and $Repository -ceq 'geevensingh/org-explorer') {
+        $localDir = if ($GitDirectory) { $GitDirectory } else { $SourceDirectory }
+        $commitKey = "$localDir|$Revision"
+        $pathKey = "$commitKey|$Path"
+        if ($readContext.localPolicyText.ContainsKey($pathKey)) {
+            return $readContext.localPolicyText[$pathKey]
         }
+        if (!$readContext.localCommitMissing.ContainsKey($commitKey)) {
+            [string[]]$localGitArgs = if ($GitDirectory) { @("--git-dir=$GitDirectory") } else { @('-C', $SourceDirectory) }
+            $entry = @(git @localGitArgs ls-tree "${Revision}^{commit}" -- $Path 2>$null)
+            if ($LASTEXITCODE -eq 0) {
+                if (!$entry.Count) {
+                    $readContext.localPolicyText[$pathKey] = $null
+                    return $null
+                }
+                if ($entry.Count -ne 1 -or $entry[0] -cnotmatch '^100(644|755) blob [0-9a-f]{40}\t') {
+                    throw 'Invalid source policy entry.'
+                }
+                $text = git @localGitArgs show "${Revision}:$Path" 2>$null
+                if ($LASTEXITCODE -ne 0) { throw 'Authenticated source policy cannot be read.' }
+                $joined = ($text -join "`n")
+                $readContext.localPolicyText[$pathKey] = $joined
+                return $joined
+            }
+            $readContext.localCommitMissing[$commitKey] = $true
+            $global:LASTEXITCODE = 0
+        }
+        if (!$ReadApi) { throw 'Authenticated source policy revision is unavailable.' }
+    }
+    if ($ReadApi) {
         $treeKey = "$Repository|$Revision"
         $tree = if ($null -ne $readContext -and $readContext.trees.ContainsKey($treeKey)) {
             $readContext.trees[$treeKey]

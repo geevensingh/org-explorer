@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     private bool CanEditCurrentWorkspace => workflow.CanEditLocalWorkspace && workflow.Compatibility.SupportsOrdinaryEdits;
     private readonly Func<Window, string?> chooseWorkspaceFolder;
     private readonly Action<string> writeClipboard;
+    private readonly TimeProvider synchronizationClock;
     private Guid? preview;
     private string? selectedEmail;
     private bool loading;
@@ -52,6 +53,7 @@ public partial class MainWindow : Window
     {
         this.chooseWorkspaceFolder = chooseWorkspaceFolder;
         this.writeClipboard = writeClipboard;
+        this.synchronizationClock = synchronizationClock;
         this.openingClock = openingClock;
         this.copyFeedbackClock = copyFeedbackClock;
         this.treeSizingClock = treeSizingClock;
@@ -139,10 +141,31 @@ public partial class MainWindow : Window
         ClearImportPreview();
         StatusText.Text = "Import file selection changed. Preview again before Apply. No data changes until Apply.";
     }
+    private void ShowImportPreviewValidating()
+    {
+        const string message = "Validating Import preview...";
+        ImportPreviewStatus.Text = message;
+        ImportPreviewStatus.Visibility = Visibility.Visible;
+        ImportDiagnostics.Text = "";
+        ImportDiagnostics.Visibility = ImportImpactText.Visibility = ImportActionsText.Visibility =
+            ImportObservationText.Visibility = Visibility.Collapsed;
+        System.Windows.Automation.AutomationProperties.SetName(ImportDiagnostics, "");
+        ImportImpactText.Text = ImportActionsText.Text = ImportObservationText.Text = "";
+        PreviewText.ItemsSource = Array.Empty<object>();
+        System.Windows.Automation.AutomationProperties.SetName(PreviewText, message);
+    }
+
+    private void ClearImportPreviewStatus()
+    {
+        ImportPreviewStatus.Text = "";
+        ImportPreviewStatus.Visibility = Visibility.Collapsed;
+    }
+
     private void ClearImportPreview()
     {
         preview = null;
         ApplyButton.IsEnabled = false;
+        ClearImportPreviewStatus();
         ImportDiagnostics.Text = "";
         ImportDiagnostics.Visibility = ImportImpactText.Visibility = ImportActionsText.Visibility =
             ImportObservationText.Visibility = Visibility.Collapsed;
@@ -157,6 +180,7 @@ public partial class MainWindow : Window
     {
         preview = null;
         ApplyButton.IsEnabled = false;
+        ClearImportPreviewStatus();
         ImportDiagnostics.Text = message;
         ImportDiagnostics.Visibility = Visibility.Visible;
         System.Windows.Automation.AutomationProperties.SetName(ImportDiagnostics, message);
@@ -184,6 +208,7 @@ public partial class MainWindow : Window
     {
         preview = null;
         ApplyButton.IsEnabled = false;
+        ClearImportPreviewStatus();
         ImportDiagnostics.Text = message;
         ImportDiagnostics.Visibility = Visibility.Visible;
         System.Windows.Automation.AutomationProperties.SetName(ImportDiagnostics, message);
@@ -305,17 +330,18 @@ public partial class MainWindow : Window
         ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
         preview = null;
         ApplyButton.IsEnabled = false;
+        ShowImportPreviewValidating();
         try
         {
             var path = ImportPath.Text;
             var result = await RunWorkflowCoreAsync(() => workflow.PreviewImportFile(path), "Validating Import preview…",
-                isImport: true, ordinarySave: false, browseSafeRecovery: false,
-                showsSaveSpinner: false, validatingWorkspace: false,
+                WorkflowSpinnerKind.ValidatingImportPreview, isImport: true,
                 beforeCompletionRefresh: previewResult =>
                 {
                     if (previewResult.IsFileReadError && workflow.OperationError is { } readError)
                         handledInlineImportReadError = (workflow.OperationErrorGeneration, readError);
                 });
+            ClearImportPreviewStatus();
             if (result.CanApply && (!workflow.IsWorkspaceCurrent || !CanEditCurrentWorkspace ||
                 !workflow.CanEnterImport || workflow.PendingImportPreviewId != result.Id))
             {
@@ -333,6 +359,10 @@ public partial class MainWindow : Window
         {
             ShowImportReadError("Import file could not be read: " + ex.Message);
             ShowOperationalNotice();
+        }
+        finally
+        {
+            ClearImportPreviewStatus();
         }
     }
     private async void ApplyImport(object sender, RoutedEventArgs e)

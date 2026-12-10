@@ -8,7 +8,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. "$PSScriptRoot\LaneHealth.ps1"
+$_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_lhPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'LaneHealth.ps1'))
+if ($null -eq $_ol -or $_ol.Value['LaneHealth.ps1'] -cne $_lhPath) { . $_lhPath }
 New-Item -ItemType Directory -Path $WorkingDirectory -Force | Out-Null
 $run = Invoke-HealthApi "actions/runs/$RunId/attempts/$RunAttempt"
 if ($run.id -ne $RunId -or $run.run_attempt -ne $RunAttempt -or

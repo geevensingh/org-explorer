@@ -1,4 +1,15 @@
-. "$PSScriptRoot\CiGate.ps1"
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
+
+$_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'CiGate.ps1'))
+if ($script:OrgExplorerLoadedScripts['CiGate.ps1'] -cne $_depPath) { . $_depPath }
 
 function Get-CiHealthSourceRevision($Run) {
     if ($Run.event -cne 'pull_request') { return $Run.head_sha }

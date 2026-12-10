@@ -1,13 +1,30 @@
-. "$PSScriptRoot\DesktopResults.ps1"
-. "$PSScriptRoot\UiScaleResults.ps1"
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
+
+foreach ($_dep in @('DesktopResults.ps1', 'UiScaleResults.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
+}
 
 $script:RichTypingVersions = @{}
 
 function Get-RichTypingVersion([string]$Revision) {
-    if (!$script:RichTypingVersions.ContainsKey($Revision)) {
-        $script:RichTypingVersions[$Revision] = Get-SourceTimingPolicyVersion $Revision -Hosted -NoteTyping
+    $rtvVar = Get-Variable -Name RichTypingVersions -ErrorAction SilentlyContinue
+    if ($null -eq $rtvVar -or $null -eq $rtvVar.Value) {
+        $script:RichTypingVersions = @{}
+        $cache = $script:RichTypingVersions
+    } else { $cache = $rtvVar.Value }
+    if (!$cache.ContainsKey($Revision)) {
+        $cache[$Revision] = Get-SourceTimingPolicyVersion $Revision -Hosted -NoteTyping
     }
-    return $script:RichTypingVersions[$Revision]
+    return $cache[$Revision]
 }
 
 function Read-RichCohortPhases([string[]]$Lines) {
@@ -211,8 +228,7 @@ function Assert-RichCohortSample($Sample, $Record, $Seen, [string]$ExpectedPolic
             throw 'A failed, diagnostic or over-budget rich worker cannot qualify.'
         }
         if ($Sample.validation -ceq 'success' -and $worker -ne 'union') {
-            $report = $part.report | ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth 20
-            $plan = Assert-UiScaleWorkerReport $report $worker $Record.revision $Record.cohortRunId $Record.cohortRunAttempt $Record.cohortId $Sample.number $ExpectedPolicyVersion
+            $plan = Assert-UiScaleWorkerReport $part.report $worker $Record.revision $Record.cohortRunId $Record.cohortRunAttempt $Record.cohortId $Sample.number $ExpectedPolicyVersion
             if ($part.report.Contains('cleanup') -and $part.report.cleanup.warning) {
                 $proof = $part.report.cleanup.proof | ConvertFrom-Json -AsHashtable -DateKind String -Depth 40
                 if ((ConvertTo-HealthCanonicalValue $part.phasesMs | ConvertTo-Json -Depth 30 -Compress) -cne
@@ -276,10 +292,6 @@ function Assert-RichCohortSample($Sample, $Record, $Seen, [string]$ExpectedPolic
             'profile-normal-executable' = $Sample.rich.tail.profile
             lifecycle = $Sample.rich.prefix.lifecycle
         }
-        foreach ($key in @($evidence.Keys)) {
-            $evidence[$key] = $evidence[$key] | ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth 20
-        }
-        $handoff = $handoff | ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth 20
         $typingVersion = Get-RichTypingVersion $Record.revision
         Assert-UiScaleRichEvidence $evidence $handoff $Record.revision $Record.cohortRunId $Record.cohortRunAttempt $ExpectedPolicyVersion -ExpectedTypingVersion $typingVersion
     }

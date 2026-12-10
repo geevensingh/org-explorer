@@ -7,6 +7,95 @@ namespace OrgExplorer.Storage.ProcessFixture;
 
 internal static class ExitCancellation
 {
+    internal static int RunHungExport(string workspace)
+    {
+        var path = Path.GetFullPath(workspace);
+        if (!path.Contains(Path.DirectorySeparatorChar + ".test-workspaces" + Path.DirectorySeparatorChar,
+            StringComparison.Ordinal)) return 3;
+        using var publisher = new PublicationGate();
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(filePublisher: publisher));
+        if (!app.OpenWorkspace(path) || !app.ApplyImport(app.PreviewImport("""
+            {"schemaVersion":1,"batchId":"93000000-0000-4000-8000-000000000098",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"owner@example.com","displayName":"Owner","managerEmail":null},
+             {"email":"other@example.com","displayName":"Other","managerEmail":"owner@example.com"}]}
+            """).Id) || !app.ConfigureSynchronizationFolder(path + "-sync") || !app.NavigatePerson("owner@example.com"))
+            throw new InvalidOperationException(app.Status);
+        ThreadPool.GetMinThreads(out var minWorker, out var minIo);
+        ThreadPool.GetMaxThreads(out var maxWorker, out var maxIo);
+        Task? closing = null;
+        var completed = false;
+        var cancelled = false;
+        try
+        {
+            if (!ThreadPool.SetMinThreads(1, minIo) || !ThreadPool.SetMaxThreads(1, maxIo))
+                throw new InvalidOperationException("The owned publication fixture could not constrain its worker.");
+            using var cancellation = new CancellationTokenSource();
+            closing = app.PrepareForExitAsync(cancellation.Token);
+            if (!publisher.Entered.Wait(TimeSpan.FromSeconds(5)))
+                throw new TimeoutException("The actual snapshot export did not reach publication.");
+            var selection = app.PeopleNavigation;
+            var status = app.ExitStatus;
+            if (status.HasUnsavedChanges || !status.HasUnpublishedChanges)
+                throw new InvalidOperationException("Held publication was confused with local data loss.");
+            var previousContext = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new CancellationContext());
+            try { cancellation.Cancel(); }
+            finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
+            completed = ((IAsyncResult)closing).AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(1));
+            if (completed)
+            {
+                try { closing.GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { cancelled = true; }
+            }
+            if (selection != app.PeopleNavigation || status != app.ExitStatus || publisher.Release.IsSet ||
+                !app.NavigatePerson("other@example.com"))
+                throw new InvalidOperationException("Cancellation changed publication state or blocked browsing.");
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                processId = Environment.ProcessId, completed, cancelled,
+                realPublicationHeld = publisher.Entered.IsSet && !publisher.Release.IsSet,
+                limitMs = 1000
+            }));
+        }
+        finally
+        {
+            var restoredMax = ThreadPool.SetMaxThreads(maxWorker, maxIo);
+            var restoredMin = ThreadPool.SetMinThreads(minWorker, minIo);
+            publisher.Release.Set();
+            if (closing is not null)
+            {
+                try { closing.GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { }
+            }
+            if (!SpinWait.SpinUntil(() => !app.IsSynchronizing, TimeSpan.FromSeconds(5)))
+                throw new TimeoutException("The released snapshot publication did not settle.");
+            if (!restoredMax || !restoredMin)
+                throw new InvalidOperationException("The owned publication fixture could not restore its managed workers.");
+        }
+        return completed && cancelled ? 0 : 1;
+    }
+
+    private sealed class PublicationGate : IWorkspaceFilePublisher, IDisposable
+    {
+        internal readonly ManualResetEventSlim Entered = new();
+        internal readonly ManualResetEventSlim Release = new();
+        public void Publish(string staged, string destination, string? backup,
+            WorkspaceFilePublicationMode mode = WorkspaceFilePublicationMode.Automatic)
+        {
+            if (destination.EndsWith(".oesnapshot", StringComparison.Ordinal))
+            {
+                Entered.Set();
+                if (!Release.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("The owned publication fixture did not release its export.");
+            }
+            new WorkspaceFilePublisher().Publish(staged, destination, backup, mode);
+        }
+        public void Dispose() { Release.Set(); Entered.Dispose(); Release.Dispose(); }
+    }
+
+    private sealed class CancellationContext : SynchronizationContext;
+
     internal static int Run(string workspace, NoteScope scope)
     {
         var path = Path.GetFullPath(workspace);

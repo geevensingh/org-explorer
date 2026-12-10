@@ -74,7 +74,7 @@ try {
     $prevGlobal = $env:GIT_CONFIG_GLOBAL
     $env:GIT_CONFIG_NOSYSTEM = '1'
     $env:GIT_CONFIG_GLOBAL = 'NUL'
-    $pool = [RunspaceFactory]::CreateRunspacePool(1, 2)
+    $pool = [RunspaceFactory]::CreateRunspacePool(1, [Math]::Min(2, [Environment]::ProcessorCount))
     $pool.Open()
     $jobs = [Collections.Generic.List[object]]::new()
     try {

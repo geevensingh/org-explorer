@@ -5,6 +5,7 @@ Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
 . "$root\eng\LaneHealth.ps1"
 . "$root\eng\TimingPolicy.ps1"
+. "$root\eng\ReleaseGitHub.ps1"
 $fixture = Join-Path $root ('.test-workspaces\cohort-' + [guid]::NewGuid().ToString('N'))
 $gitTemplate = Join-Path $fixture 'git-template'
 New-Item -ItemType Directory -Path $fixture, (Join-Path $gitTemplate 'hooks') -Force | Out-Null

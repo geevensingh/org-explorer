@@ -134,7 +134,9 @@ try {
         $admittedSeconds = if ($Lane -eq 'high-resolution') { 901 } else { 661 }
         $started = [DateTimeOffset]::UtcNow.AddSeconds(-$admittedSeconds)
         $previousSteps = $steps.Count
-        Invoke-BudgetedDotnet restore @('restore', (Join-Path $root 'tests\OrgExplorer.Core.Tests'), '--locked-mode')
+        $restoreArgs = @('restore', (Join-Path $root 'tests\OrgExplorer.Core.Tests'), '--locked-mode')
+        if ($Lane -eq 'high-resolution') { $restoreArgs += '--no-dependencies' }
+        Invoke-BudgetedDotnet restore $restoreArgs
         if (!(Test-Path -LiteralPath (Join-Path $artifactBuild 'obj\OrgExplorer.Core.Tests\project.assets.json')) -or
             $steps.Count -ne $previousSteps + 1 -or $steps[$previousSteps].name -ne 'restore') {
             throw 'CI restore did not retain the complete artifacts path containing spaces.'
@@ -147,7 +149,7 @@ try {
     . ([scriptblock]::Create($budgetAssignment.Extent.Text))
     $started = [DateTimeOffset]::UtcNow.AddSeconds(-901)
     $previousSteps = $steps.Count
-    Invoke-BudgetedDotnet restore @('restore', (Join-Path $root 'tests\OrgExplorer.Core.Tests'), '--locked-mode')
+    Invoke-BudgetedDotnet restore @('restore', (Join-Path $root 'tests\OrgExplorer.Core.Tests'), '--locked-mode', '--no-dependencies')
     if ($ceilingSeconds -ne 2000 -or $steps.Count -ne $previousSteps + 1 -or
         $steps[$previousSteps].status -cne 'Passed') {
         throw 'Reading could not continue beyond its former 900-second budget.'

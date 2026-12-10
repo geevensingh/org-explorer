@@ -18,7 +18,9 @@ if ($RepositoryRoot) {
 } else {
     $root = $scriptRepoRoot
 }
-. "$PSScriptRoot\Release.ps1"
+$_ol = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_relPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'Release.ps1'))
+if ($null -eq $_ol -or $_ol.Value['Release.ps1'] -cne $_relPath) { . $_relPath }
 Push-Location $root
 $fixture = Join-Path $root ('.test-workspaces\release-signing-' + [guid]::NewGuid().ToString('N'))
 $key = $null
@@ -42,7 +44,8 @@ try {
         -SourceDirectory $root
 
     $key = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
-    $version = (Get-ReleasePlan -Root $root -Candidate $Candidate).version
+    $plan = Get-ReleasePlan -Root $root -Candidate $Candidate
+    $version = $plan.version
     $installer = Join-Path $root ".artifacts\installer\$version"
 
     $trustFile = Join-Path $fixture 'public-trust.json'
@@ -55,7 +58,6 @@ try {
     & "$scriptRepoRoot\tests\Update.Trust.Tests.ps1" -Assembly (Join-Path $installer 'publish\OrgExplorer.Desktop.dll') -Configuration $trustFile
     $release = Join-Path $installer 'releases'
     $manifest = New-SignedReleaseManifest -ReleaseDirectory $release -Version $version -Key $signer -KeyId ephemeral-candidate-verification -Now ([DateTimeOffset]::UtcNow.AddDays(-8))
-    $plan = Get-ReleasePlan -Root $root -Candidate $Candidate
     New-ReleaseProvenance -Plan $plan -ReleaseDirectory $release -CiRunId $runId -VerificationRunId $rehearsalQual.validationRunId
     Assert-ReleaseInventory -ReleaseDirectory $release -Version $version -Key $signer -KeyId ephemeral-candidate-verification
     Assert-OriginalPackageTrust -PackagePath (Join-Path $release "geevensingh.OrgExplorer-$version-full.nupkg") -TrustFile $trustFile

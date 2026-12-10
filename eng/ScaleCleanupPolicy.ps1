@@ -1,10 +1,17 @@
-$_loadedScripts = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
-if ($null -ne $_loadedScripts -and $_loadedScripts.Value.ContainsKey($PSCommandPath)) { return }
-if ($null -eq $_loadedScripts) { $script:OrgExplorerLoadedScripts = @{} }
-$script:OrgExplorerLoadedScripts[$PSCommandPath] = $true
+$_loadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -ErrorAction SilentlyContinue
+$_loadedKey = [IO.Path]::GetFileName($PSCommandPath)
+$_loadedPath = [IO.Path]::GetFullPath($PSCommandPath)
+if ($null -ne $_loadedScriptsVar -and $_loadedScriptsVar.Value[$_loadedKey] -ceq $_loadedPath) { return }
+$_localLoadedScriptsVar = Get-Variable -Name OrgExplorerLoadedScripts -Scope Script -ErrorAction SilentlyContinue
+if ($null -eq $_localLoadedScriptsVar) {
+    $script:OrgExplorerLoadedScripts = if ($null -ne $_loadedScriptsVar) { $_loadedScriptsVar.Value.Clone() } else { @{} }
+}
+$script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
-. "$PSScriptRoot\FilesystemHealth.ps1"
-. "$PSScriptRoot\TimingPolicy.ps1"
+foreach ($_dep in @('FilesystemHealth.ps1', 'TimingPolicy.ps1')) {
+    $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
+    if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
+}
 
 function Get-ScaleBuildInventory([string]$Build) {
     $files = @()
@@ -62,7 +69,7 @@ function Get-ScaleProofFiles([string]$Run) {
             $relative -cin @('result.json', 'cleanup-proof.json', 'cleanup-attestation.json') -or
             $file.Extension -cnotin @('.json', '.log', '.trx', '.oesnapshot', '.png')) { continue }
         if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Cleanup proof cannot follow linked result files.' }
-        $files += @{ path = $relative; bytes = $file.Length; sha256 = (Get-FileHash -LiteralPath $file.FullName).Hash }
+        $files += @{ path = $relative; bytes = $file.Length; sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($file.FullName))) }
     }
     return @($files | Sort-Object path)
 }
@@ -97,21 +104,23 @@ function Read-ScaleCleanupRunContext([string]$RunId, [string]$RunAttempt) {
 
 function Assert-ScaleCleanupDisposition($Report, [string]$ExpectedPolicyVersion, [string]$Directory,
     [switch]$DuringExecution) {
-    $report = $Report | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable -Depth 40 -DateKind String
-    if ($report.ContainsKey('acceptancePolicyVersion') -and $report.acceptancePolicyVersion -cne $ExpectedPolicyVersion) {
+    $report = if ($Report -is [Collections.IDictionary]) { $Report } else {
+        $Report | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable -Depth 40 -DateKind String
+    }
+    if ($report.Contains('acceptancePolicyVersion') -and $report.acceptancePolicyVersion -cne $ExpectedPolicyVersion) {
         throw 'Cleanup acceptance policy differs from the independently expected source.'
     }
-    if ($report.ContainsKey('verificationMode')) {
+    if ($report.Contains('verificationMode')) {
         throw 'Worker cleanup validation cannot use a collection verification mode.'
     }
     if ($ExpectedPolicyVersion -cin @('ci-timing-v4', 'ci-timing-v5') -and $report.suite -cin @('non-ui-performance', 'ui-scale') -and
-        ($report.acceptancePolicyVersion -cne $ExpectedPolicyVersion -or !$report.ContainsKey('cleanup') -or
+        (!$report.Contains('acceptancePolicyVersion') -or $report.acceptancePolicyVersion -cne $ExpectedPolicyVersion -or !$report.Contains('cleanup') -or
             $report.cleanup.warning -isnot [bool] -or
             ($report.outcome -ceq 'success' -and ($report.verificationOutcome -cne 'success' -or
                 ($report.cleanup.outcome -cne 'success' -and !$report.cleanup.warning))))) {
         throw 'Current source requires explicit verification and honest housekeeping results.'
     }
-    if (!$report.ContainsKey('cleanup') -or (!$report.cleanup.warning -and !$DuringExecution)) { return }
+    if (!$report.Contains('cleanup') -or (!$report.cleanup.warning -and !$DuringExecution)) { return }
     foreach ($field in @('ceilingSeconds', 'observationSeconds', 'executionSeconds')) { Assert-HealthNumber $report[$field] $field }
     $policy = Get-ApprovedTimingPolicy $ExpectedPolicyVersion
     $ceiling = if ($report.suite -ceq 'ui-scale' -and $report.worker -ceq 'prefix') { $policy.prefixSafetySeconds } else { $policy.tailSafetySeconds }
@@ -141,7 +150,7 @@ function Assert-ScaleCleanupDisposition($Report, [string]$ExpectedPolicyVersion,
     $proof = $proofText | ConvertFrom-Json -AsHashtable -Depth 40 -DateKind String
     foreach ($field in @('revision', 'runId', 'runAttempt', 'runDirectory', 'suite', 'worker', 'cohortId', 'sample',
         'startedAt', 'acceptanceDeadlineAt', 'ceilingSeconds', 'acceptancePolicyVersion')) {
-        $actual = if ($report.ContainsKey($field)) { $report[$field] } else { $null }
+        $actual = if ($report.Contains($field)) { $report[$field] } else { $null }
         $different = if ($field -cin @('startedAt', 'acceptanceDeadlineAt')) {
             [DateTimeOffset]$proof[$field] -ne [DateTimeOffset]$actual
         } else { ($proof[$field] | ConvertTo-Json -Compress) -cne ($actual | ConvertTo-Json -Compress) }
