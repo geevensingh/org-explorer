@@ -141,13 +141,16 @@ function Get-RepoSnapshot([string]$Repository) {
     $worktree = (@($lines | Where-Object { !$_.StartsWith('#') }) -join "`n")
     return @{ oid = $oid; worktree = $worktree }
 }
-function Check([int]$Order, [string]$Name, [string[]]$Arguments, [string]$Failure = '', $Expected = $null, [string]$Repository, [switch]$WithoutFixtureOptIn) {
+function Check([int]$Order, [string]$Name, [string[]]$Arguments, [string]$Failure = '', $Expected = $null, [string]$Repository, [switch]$WithoutFixtureOptIn, [hashtable]$Environment = $null) {
     $before = Get-RepoSnapshot $Repository
     $start = [Diagnostics.ProcessStartInfo]::new($ctx.pwsh)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    if ($null -ne $Environment) {
+        foreach ($key in $Environment.Keys) { $start.Environment[$key] = $Environment[$key] }
+    }
     if (!$WithoutFixtureOptIn -and $Arguments -notcontains '-LocalBase') { $Arguments += '-AllowLocalFixture' }
     foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $ctx.scriptPath, '-RepositoryPath', $Repository) + $Arguments)) {
         $start.ArgumentList.Add($argument)
@@ -207,6 +210,47 @@ foreach ($key in @('http.extraheader', 'http.https://github.com/.extraheader', '
     $null = Invoke-RepoGit $repo @('config', '--local', '--unset-all', $key)
     $order++
 }
+$ghShimDir = Join-Path $ctx.root ('gh-shim-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$null = New-Item -ItemType Directory -Path $ghShimDir -Force
+$ghLog = Join-Path $ghShimDir 'gh-calls.log'
+$ghShimLines = @(
+    '@echo off'
+    'if defined GH_HOST if not "%GH_HOST%"=="" ('
+    '  echo GH_HOST leaked: %GH_HOST% 1>&2'
+    '  exit /b 9'
+    ')'
+    'if "%~1"=="auth" if "%~2"=="token" ('
+    '  if defined GH_TOKEN if not "%GH_TOKEN%"=="" ('
+    '    echo GH_TOKEN leaked 1>&2'
+    '    exit /b 10'
+    '  )'
+    "  echo auth-token-ok>>`"$ghLog`""
+    '  echo fixture-gh-token'
+    '  exit /b 0'
+    ')'
+    'if "%~1"=="api" if "%~2"=="user" ('
+    "  echo api-user-ok>>`"$ghLog`""
+    '  echo geevensingh'
+    '  exit /b 0'
+    ')'
+    'if "%~1"=="repo" if "%~2"=="view" ('
+    "  echo repo-view-ok>>`"$ghLog`""
+    '  echo geevensingh/org-explorer'
+    '  exit /b 0'
+    ')'
+    'if "%~1"=="auth" if "%~2"=="git-credential" ('
+    '  exit /b 0'
+    ')'
+    'echo Unexpected gh args: %* 1>&2'
+    'exit /b 11'
+)
+Set-Content -LiteralPath (Join-Path $ghShimDir 'gh.cmd') -Value ($ghShimLines -join "`r`n") -Encoding ascii
+$null = Invoke-RepoGit $repo @('config', '--local', 'http.proxy', 'http://127.0.0.1:1')
+$results.Add((Check 29 'clear GH_HOST before geevensingh baseline verification' @('-BaseBranch', 'main') 'Baseline Git command failed: git -c credential.helper=' -Repository $repo -WithoutFixtureOptIn `
+    -Environment @{ GH_HOST = 'msft.ghe.com'; GH_TOKEN = 'wrong-token'; GITHUB_TOKEN = 'wrong-token'; PATH = "$ghShimDir;$env:PATH" }))
+$recordedCalls = @(Get-Content -LiteralPath $ghLog -ErrorAction Stop)
+Assert (($recordedCalls -join ',') -ceq 'auth-token-ok,api-user-ok,repo-view-ok') "Expected all three gh verification calls with cleared GH_HOST, got: $($recordedCalls -join ',')"
+$null = Invoke-RepoGit $repo @('config', '--local', '--unset-all', 'http.proxy')
 return @($results.ToArray())
 '@,
         # Batch 3: stale local main, diverged work, fresh feature, ahead-only (checks 8, 9, 10, 11)
@@ -337,7 +381,7 @@ return @($results.ToArray())
         $pool.Dispose()
     }
     $ordered = @($allResults | Sort-Object { $_.order })
-    if ($ordered.Count -ne 28) { throw "Expected 28 implementation baseline checks, got $($ordered.Count)." }
+    if ($ordered.Count -ne 29) { throw "Expected 29 implementation baseline checks, got $($ordered.Count)." }
     foreach ($entry in $ordered) { Write-Host $entry.message }
     Write-Host "PASS: $($ordered.Count) implementation baseline checks using real local Git repositories and remotes; no network or desktop."
 } finally {

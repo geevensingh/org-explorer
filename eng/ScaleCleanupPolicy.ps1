@@ -93,8 +93,14 @@ function Copy-ScaleEvidenceDirectory([string]$Source, [string]$Destination) {
 }
 
 function Read-ScaleCleanupRunContext([string]$RunId, [string]$RunAttempt) {
-    $text = & gh api "repos/geevensingh/org-explorer/actions/runs/$RunId/attempts/$RunAttempt"
-    if ($LASTEXITCODE -ne 0) { throw 'Authenticated cleanup run context is unavailable.' }
+    $previousGhHost = $env:GH_HOST
+    try {
+        $env:GH_HOST = ''
+        $text = & gh api "repos/geevensingh/org-explorer/actions/runs/$RunId/attempts/$RunAttempt"
+        if ($LASTEXITCODE -ne 0) { throw 'Authenticated cleanup run context is unavailable.' }
+    } finally {
+        $env:GH_HOST = $previousGhHost
+    }
     $run = ($text -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String
     if ($run.id -ne [long]$RunId -or $run.run_attempt -ne [int]$RunAttempt -or
         $run.head_repository.full_name -cne 'geevensingh/org-explorer' -or
@@ -275,6 +281,7 @@ function Read-VerifiedScaleSignature(
     $temporary = Join-Path ([IO.Path]::GetTempPath()) ('org-explorer-cleanup-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temporary | Out-Null
     $process = $null
+    $previousGhHost = $env:GH_HOST
     try {
         $subject = Join-Path $temporary 'proof.json'
         $bundle = Join-Path $temporary 'bundle.json'
@@ -290,8 +297,10 @@ function Read-VerifiedScaleSignature(
         if ($seconds -le 0) { throw 'Cleanup authentication exhausted the original execution budget.' }
         $output = Join-Path $temporary 'verified.json'
         $errors = Join-Path $temporary 'verification-errors.log'
+        $env:GH_HOST = ''
         $process = Start-Process gh -ArgumentList @($arguments | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) `
             -PassThru -NoNewWindow -RedirectStandardOutput $output -RedirectStandardError $errors
+        $env:GH_HOST = $previousGhHost
         if (!$process.WaitForExit([int][Math]::Min([int]::MaxValue, $seconds * 1000))) {
             throw 'Cleanup signature verification did not complete within its budget.'
         }
@@ -332,6 +341,7 @@ function Read-VerifiedScaleSignature(
         }
         return $verified[0].verificationResult
     } finally {
+        $env:GH_HOST = $previousGhHost
         if ($process) {
             if (!$process.HasExited) {
                 $process.Kill($true)
