@@ -122,14 +122,18 @@ internal static partial class Program
 
     private static void DragDivider(AutomationElement window, string id, double targetX)
     {
-        var bounds = Find(window, id).Current.BoundingRectangle;
-        var viewport = Find(window, "ProfileScroll").Current.BoundingRectangle;
+        var prepared = PrepareDividerDrag(() =>
+        {
+            var controls = ControlObservation.Capture(window, id, "ProfileScroll", "AdaptiveWorkspace");
+            if (!controls.Contains(id) || !controls.Contains("ProfileScroll") || !controls.Contains("AdaptiveWorkspace"))
+                return null;
+            return new DividerDragObservation(controls.Bounds(id), controls.Bounds("ProfileScroll"),
+                controls.Bounds("AdaptiveWorkspace"), controls[id].Cached.IsEnabled, controls[id].Cached.IsOffscreen);
+        }, targetX, Await);
+        var bounds = prepared.Divider;
+        var viewport = prepared.Viewport;
         var x = (int)(bounds.Left + bounds.Width / 2);
         var y = (int)Math.Max(bounds.Top + 20, viewport.Top + 20);
-        var host = Find(window, "AdaptiveWorkspace").Current.BoundingRectangle;
-        if (bounds.Left < host.Left - 1 || bounds.Right > host.Right + 1 ||
-            y < bounds.Top || y >= bounds.Bottom || targetX < host.Left || targetX >= host.Right)
-            throw new InvalidOperationException($"Rendered People divider is not reachable inside its host: divider={bounds}, host={host}, start={x},{y}, targetX={targetX}.");
         if (!SetCursorPos(x, y))
             throw new InvalidOperationException("The hosted interactive desktop could not position the divider pointer.");
         mouse_event(2, 0, 0, 0, 0);
@@ -140,6 +144,34 @@ internal static partial class Program
             Thread.Sleep(100);
         }
         finally { mouse_event(4, 0, 0, 0, 0); }
+    }
+
+    private sealed record DividerDragObservation(Rect Divider, Rect Viewport, Rect Host, bool Enabled, bool Offscreen);
+
+    private static DividerDragObservation PrepareDividerDrag(Func<DividerDragObservation?> observe,
+        double targetX, Action<Func<bool>> awaitState)
+    {
+        DividerDragObservation? current = null;
+        try
+        {
+            awaitState(() =>
+            {
+                current = observe();
+                if (current is null) return false;
+                var bounds = current.Divider;
+                var y = (int)Math.Max(bounds.Top + 20, current.Viewport.Top + 20);
+                return current.Enabled && !current.Offscreen && !bounds.IsEmpty && bounds.Width > 0 &&
+                    !current.Viewport.IsEmpty && !current.Host.IsEmpty &&
+                    bounds.Left >= current.Host.Left - 1 && bounds.Right <= current.Host.Right + 1 &&
+                    y >= bounds.Top && y < bounds.Bottom && targetX >= current.Host.Left && targetX < current.Host.Right;
+            });
+        }
+        catch (TimeoutException error)
+        {
+            throw new TimeoutException("Rendered People divider did not become reachable within 20 seconds: " +
+                $"lastObservation={current?.ToString() ?? "missing actual UI controls"}; targetX={targetX}. No drag input was sent.", error);
+        }
+        return current!;
     }
 
     private static double AssertAdaptiveWorkspace(AutomationElement window)
