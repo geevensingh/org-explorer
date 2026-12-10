@@ -59,7 +59,7 @@ Repeat until `prepare-next` returns `claim.claimId == null` with no `retryAt`:
    - Valid `state` values: `"value"` (non-empty `value`), `"clear"` (`value: null`, source-backed removal), `"unknown"` (`value: null`, omitted from Import).
    - `reason` is **always a non-empty string** (never `null`), including when `state` is `"value"`.
    - Always include both `officeState` and `officeCountry`. Optional producer-managed fields: `officeBuilding`, `officeNumber`, `jobTitle`, `department`.
-   - On exit code 1 with partial failures, fix the failed item(s) and resubmit; retained successes stay persisted. For a failed item whose `directoryId` was invalid or missing, either keep it at its original index in the same batch file or resubmit only the failed item(s) carrying `"repairId": "<failedItem.inputFile>"`. On transient Windows file lock, wait 2s and retry once without re-calling WorkIQ.
+   - On exit code 1 with partial failures, fix the failed item(s) and resubmit; retained successes stay persisted. For any pre-binding failure (invalid/missing `directoryId` or capture/target mismatch), either keep the item at its original index in the same batch file or resubmit only the failed item(s) carrying `"repairId": "<failedItem.inputFile>"`. On transient Windows file lock, wait 2s and retry once without re-calling WorkIQ.
 
 ### Location evidence rules
 

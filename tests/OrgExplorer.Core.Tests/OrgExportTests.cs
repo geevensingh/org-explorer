@@ -2349,6 +2349,63 @@ public sealed partial class OrgExportTests : IDisposable
         Assert.True(File.Exists(Path.Combine(path, ".receipt-index.json")));
     }
 
+    [Fact]
+    public void Legacy_on_disk_16_person_job_files_are_validated_and_adopted_before_first_dispatch()
+    {
+        var path = ExportSession.Start("Fictitious legacy scale root", RootId, AccountId, 2, root).RunPath;
+        var peopleIds = Enumerable.Range(1, 505)
+            .Select(index => index == 1 ? RootId : $"60000000-0000-0000-0000-{index:000000000000}").ToArray();
+        var reports = new JsonArray(peopleIds.Skip(1).Select((id, index) =>
+        {
+            var user = User(id, $"Fictitious Legacy Person {index + 2}");
+            user["mail"] = $"legacy{index + 2}@example.test";
+            return (JsonNode?)user;
+        }).ToArray());
+        ExportSession.Person[] orderedPeople;
+        using (var seed = ExportSession.Open(path))
+        {
+            var rootUser = User(RootId, "Fictitious Legacy Scale Root");
+            rootUser["mail"] = "legacy1@example.test";
+            var directory = new List<(string Path, JsonObject Response)>
+            {
+                (ExportSession.UserPath(RootId), Ok(rootUser)),
+                (ExportSession.ManagerPath(RootId), Missing("Request_ResourceNotFound")),
+                (ExportSession.ReportsPath(RootId), Ok(new JsonObject { ["value"] = reports }))
+            };
+            directory.AddRange(peopleIds.Skip(1).Select(id => (ExportSession.ReportsPath(id), Empty())));
+            directory.AddRange(peopleIds.Select(id => (ExportSession.PhotoPath(id), Missing("ImageNotFound"))));
+            foreach (var batch in directory.Chunk(50))
+            {
+                var reqs = Path.Combine(root, Guid.NewGuid() + ".json");
+                var resp = Path.Combine(root, Guid.NewGuid() + ".json");
+                Save(reqs, batch.Select(v => v.Path).ToArray());
+                Save(resp, new JsonObject { ["results"] = new JsonArray(batch.Select(v => (JsonNode?)v.Response.DeepClone()).ToArray()) });
+                seed.Ingest(reqs, resp);
+                var claim = seed.ClaimSource("fixture", "structured", batch.Select(v => v.Path).ToArray());
+                var resultsFile = Path.Combine(root, Guid.NewGuid() + ".json");
+                Save(resultsFile, batch.Select(v => new ExportSession.SourceResult(v.Path, v.Response)).ToArray());
+                seed.FinishSource(claim.ClaimId!.Value, resultsFile);
+            }
+            orderedPeople = seed.Plan().People;
+        }
+        // Simulate an older helper's `plan` run that created immutable 16-person job files while CollectionJobs is still empty.
+        foreach (var group in orderedPeople.Chunk(16))
+        {
+            var file = Path.Combine(path, "workers", group[0].Id + ".json");
+            File.WriteAllText(file, JsonSerializer.Serialize(group, ExportSession.Json) + "\n");
+        }
+
+        using (var session = ExportSession.Open(path))
+        {
+            Assert.Empty(session.SourceStatus().CollectionJobs);
+            var planned = JsonSerializer.SerializeToNode(session.Jobs())!["jobFiles"]!.AsArray();
+            Assert.Equal(32, planned.Count);
+            var first = session.NextJob("w1").Job!;
+            Assert.Equal(16, first.People);
+            Assert.Equal(32, session.SourceStatus().CollectionJobs.Count);
+        }
+    }
+
     private string NewRun(string account = AccountId)
         => ExportSession.Create("Example Person", RootId, account, root);
     private string Seed(string office = "NORTH/001.2", string account = AccountId)

@@ -57,6 +57,7 @@ try {
     $trust = Join-Path $fixture 'fixture-root.json'
     function gh {
         $global:LASTEXITCODE = 0
+        if ($env:GH_HOST) { throw "GH_HOST leaked to gh api: $($env:GH_HOST)" }
         if ($args[0] -cne 'api') { throw 'Unexpected external GitHub operation.' }
         switch -Regex ($args[1]) {
             '/actions/runs/321/attempts/1$' {
@@ -83,6 +84,7 @@ try {
         param([string]$FilePath, [object[]]$ArgumentList, [switch]$PassThru, [switch]$NoNewWindow,
             [string]$RedirectStandardOutput, [string]$RedirectStandardError)
         if ($FilePath -ceq 'gh') {
+            if ($env:GH_HOST) { throw "GH_HOST leaked to gh process: $($env:GH_HOST)" }
             $ArgumentList += @('--custom-trusted-root', "`"$trust`"")
             $FilePath = $ghExecutable
         }

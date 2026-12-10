@@ -52,8 +52,26 @@ public sealed partial class ExportSession
         });
     }
 
+    private int ResolveJobBatchSize(Collection collection)
+    {
+        if (collection.People.Length > 0)
+        {
+            var firstFile = Within("workers\\" + collection.People[0].Id + ".json");
+            if (File.Exists(firstFile))
+            {
+                var existing = Read<Person[]>(firstFile);
+                if (existing.Length > 0 && existing.Length <= collection.People.Length
+                    && (existing.Length is 16 or 32 or 48 || existing.Length == collection.People.Length)
+                    && existing.Select(person => person.Id)
+                        .SequenceEqual(collection.People.Take(existing.Length).Select(person => person.Id)))
+                    return existing.Length;
+            }
+        }
+        return JobBatchSize(collection.People.Length);
+    }
+
     private CollectionJob[] CreateJobFiles(Collection collection)
-        => collection.People.Chunk(JobBatchSize(collection.People.Length)).Select(group =>
+        => collection.People.Chunk(ResolveJobBatchSize(collection)).Select(group =>
         {
             var relative = "workers\\" + group[0].Id + ".json";
             var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(group, Json) + "\n");
@@ -395,6 +413,7 @@ public sealed partial class ExportSession
                 var rawRepairId = rawObj is null ? null : OptionalJsonText(rawObj, "repairId");
                 var rawDirectoryId = rawObj is null ? null : OptionalJsonText(rawObj, "directoryId");
                 string? matchedId = null;
+                var bindingVerified = false;
                 var repairId = !string.IsNullOrWhiteSpace(rawRepairId)
                     ? rawRepairId.Trim()
                     : System.IO.Path.GetFullPath(batchDraftFile) + "#" + index;
@@ -407,7 +426,14 @@ public sealed partial class ExportSession
                     {
                         var candidateId = parsedId.ToString();
                         RequireObservationOwner(sources, worker, [candidateId]);
-                        if (people.TryGetValue(candidateId, out var ownedPerson)) matchedId = ownedPerson.Id;
+                        if (people.TryGetValue(candidateId, out var ownedPerson))
+                        {
+                            matchedId = ownedPerson.Id;
+                            var candidateSource = sources.Reads.SingleOrDefault(read => read.Kind == "profile" && read.Target == candidateId);
+                            if (candidateSource is not null && candidateSource.State == "completed"
+                                && candidateSource.Attempts[^1].ClaimId == ticket.Request.ClaimId)
+                                bindingVerified = true;
+                        }
                     }
                     var draft = rawObj.Deserialize<ProfileDraftBatchItem>(Json)
                         ?? throw new InvalidOperationException("A batch draft item cannot be null.");
@@ -418,9 +444,12 @@ public sealed partial class ExportSession
                     var source = sources.Reads.SingleOrDefault(read => read.Kind == "profile" && read.Target == normalizedId);
                     Require(source is not null && source.State == "completed" && source.Attempts[^1].ClaimId == ticket.Request.ClaimId,
                         "Record an observation only from that identity's latest completed profile lookup.");
-                    if (File.Exists(unidentifiedError))
+                    bindingVerified = true;
+                    var repairFailureFiles = new[] { unidentifiedError, System.IO.Path.Combine(errors, normalizedId + "-" + key + ".json") };
+                    foreach (var repairFile in repairFailureFiles)
                     {
-                        var previous = Read<ProfileFailure>(unidentifiedError);
+                        if (!File.Exists(repairFile)) continue;
+                        var previous = Read<ProfileFailure>(repairFile);
                         Require(previous.ObservedAt is null || observedAt >= previous.ObservedAt,
                             "An earlier successful observation cannot resolve a newer profile failure.");
                     }
@@ -429,7 +458,11 @@ public sealed partial class ExportSession
                     var input = System.IO.Path.Combine(directory, normalizedId + ".json");
                     Save(input, observation);
                     var outcome = RecordProfile(index, normalizedId, input, sources, worker);
-                    if (outcome.Recorded && File.Exists(unidentifiedError)) File.Delete(unidentifiedError);
+                    if (outcome.Recorded)
+                    {
+                        foreach (var repairFile in repairFailureFiles)
+                            if (File.Exists(repairFile)) File.Delete(repairFile);
+                    }
                     items[index] = !outcome.Recorded && File.Exists(unidentifiedError)
                         ? outcome with { InputFile = repairId }
                         : outcome;
@@ -439,13 +472,21 @@ public sealed partial class ExportSession
                 {
                     Local(errors);
                     Directory.CreateDirectory(errors);
-                    var failureFile = System.IO.Path.Combine(errors, (matchedId ?? "unidentified") + "-" + key + ".json");
-                    var failureObservedAt = observedAt;
-                    foreach (var existing in new[] { failureFile, unidentifiedError }.Distinct(StringComparer.OrdinalIgnoreCase))
-                        if (File.Exists(existing) && Read<ProfileFailure>(existing).ObservedAt is { } previous
-                            && previous > failureObservedAt) failureObservedAt = previous;
-                    Save(failureFile, new ProfileFailure(repairId, matchedId, failureObservedAt, error.Message));
-                    if (matchedId is not null && File.Exists(unidentifiedError)) File.Delete(unidentifiedError);
+                    var failureId = bindingVerified ? matchedId : null;
+                    var failureFile = System.IO.Path.Combine(errors, (failureId ?? "unidentified") + "-" + key + ".json");
+                    DateTimeOffset? failureObservedAt = bindingVerified ? observedAt : null;
+                    if (bindingVerified)
+                    {
+                        foreach (var existing in new[] { failureFile, unidentifiedError }.Distinct(StringComparer.OrdinalIgnoreCase))
+                            if (File.Exists(existing) && Read<ProfileFailure>(existing).ObservedAt is { } previous
+                                && (failureObservedAt is null || previous > failureObservedAt)) failureObservedAt = previous;
+                    }
+                    else if (File.Exists(failureFile) && Read<ProfileFailure>(failureFile).ObservedAt is { } previous)
+                    {
+                        failureObservedAt = previous;
+                    }
+                    Save(failureFile, new ProfileFailure(repairId, failureId, failureObservedAt, error.Message));
+                    if (bindingVerified && failureId is not null && File.Exists(unidentifiedError)) File.Delete(unidentifiedError);
                     items[index] = new ProfileOutcome(index, repairId, matchedId ?? rawDirectoryId, false, error.Message);
                 }
             }
@@ -498,53 +539,64 @@ public sealed partial class ExportSession
         SourceResult[]? suggestedOutcomes = null;
         var resultErrors = new List<object>();
 
-        var evaluatedResults = new List<(int Index, JsonObject Entry, bool IsEnvelope, string? Target,
+        var evaluatedResults = new List<(string Source, string ArrayName, int Index, JsonObject Entry, bool IsEnvelope,
+            int? ExplicitStatus, string? Target,
             (string? Error, bool Retryable, DateTimeOffset? RetryAt, bool Denied, bool Unclassified, bool NotFound, bool InvalidDelay) Outcome)>();
+        var containerNames = new[] { "results", "retrievalHits", "hits" };
         if (responseObj is not null)
         {
-            var resultsArray = (responseObj["results"] as JsonArray)
-                ?? ((responseObj["data"] as JsonObject)?["results"] as JsonArray);
+            var resultContainers = new List<(string Source, string ArrayName, JsonArray Array)>();
+            var roots = new List<(JsonObject Obj, string Prefix)> { (responseObj, "") };
+            if (responseObj["data"] is JsonObject dataObj) roots.Add((dataObj, "data."));
+            foreach (var (container, prefix) in roots)
+                foreach (var arrayName in containerNames)
+                    if (container[arrayName] is JsonArray array)
+                        resultContainers.Add((prefix + arrayName, arrayName, array));
+
             var claimedTargets = claimedReads.Select(read => read.Target).ToArray();
             var emailToTarget = byId is null
                 ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 : claimedTargets.Where(target => byId.ContainsKey(target))
                     .ToDictionary(target => byId[target].Email, target => target, StringComparer.OrdinalIgnoreCase);
 
-            var topWithoutResults = responseObj.DeepClone().AsObject();
-            topWithoutResults.Remove("results");
-            if (topWithoutResults["data"] is JsonObject dataWithoutResults)
-                dataWithoutResults.Remove("results");
-            var topOutcome = SourceOutcome(kind, probeTarget, NormalizeForSourceClassification(topWithoutResults, allowImplicit200: true));
+            var topWithoutContainers = responseObj.DeepClone().AsObject();
+            foreach (var arrayName in containerNames) topWithoutContainers.Remove(arrayName);
+            if (topWithoutContainers["data"] is JsonObject dataWithoutContainers)
+                foreach (var arrayName in containerNames) dataWithoutContainers.Remove(arrayName);
+            var topOutcome = SourceOutcome(kind, probeTarget, NormalizeForSourceClassification(topWithoutContainers, allowImplicit200: true));
             var wholeOutcome = SourceOutcome(kind, probeTarget, NormalizeForSourceClassification(responseObj, allowImplicit200: captured.ToolSucceeded));
 
-            var matchedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var canAutoMap = claimedTargets.Length > 0;
-            if (resultsArray is not null)
+            foreach (var (source, arrayName, array) in resultContainers)
             {
-                for (var index = 0; index < resultsArray.Count; index++)
+                for (var index = 0; index < array.Count; index++)
                 {
-                    if (resultsArray[index] is not JsonObject entry) continue;
-                    var isEnvelope = entry["statusCode"] is not null || entry["error"] is not null
+                    if (array[index] is not JsonObject entry) continue;
+                    var explicitStatus = SourceStatusCode(entry["statusCode"]);
+                    var isEnvelope = explicitStatus is not null || entry["error"] is not null
                         || entry["errorCode"] is not null
                         || string.Equals(OptionalJsonText(entry, "stoppedReason"), "error", StringComparison.OrdinalIgnoreCase);
                     var itemOutcome = SourceOutcome(kind, probeTarget, NormalizeForSourceClassification(entry, allowImplicit200: true));
                     var matchedTarget = MatchClaimedTarget(entry, claimedTargets, emailToTarget);
-                    if (matchedTarget is not null && !matchedTargets.Add(matchedTarget))
-                        canAutoMap = false;
-                    evaluatedResults.Add((index, entry, isEnvelope, matchedTarget, itemOutcome));
+                    evaluatedResults.Add((source, arrayName, index, entry, isEnvelope, explicitStatus, matchedTarget, itemOutcome));
                 }
             }
 
             // Positional fallback only applies to ordered structured batches; grounding profile queries require exact ID/email matches.
-            if (kind == "structured" && canAutoMap && evaluatedResults.Count == claimedTargets.Length
+            if (kind == "structured"
+                && resultContainers.Count == 1
+                && resultContainers[0].ArrayName == "results"
+                && evaluatedResults.Count == claimedTargets.Length
                 && evaluatedResults.All(item => item.IsEnvelope))
             {
+                var positionalMatched = new HashSet<string>(
+                    evaluatedResults.Where(item => item.Target is not null).Select(item => item.Target!),
+                    StringComparer.OrdinalIgnoreCase);
                 for (var index = 0; index < evaluatedResults.Count; index++)
                 {
                     var item = evaluatedResults[index];
                     if (item.Target is not null) continue;
                     var positionalTarget = claimedTargets[index];
-                    if (matchedTargets.Add(positionalTarget))
+                    if (positionalMatched.Add(positionalTarget))
                         evaluatedResults[index] = item with { Target = positionalTarget };
                 }
             }
@@ -554,8 +606,9 @@ public sealed partial class ExportSession
                 resultErrors.Add(new
                 {
                     index = item.Index,
+                    source = item.Source,
                     target = item.Target,
-                    statusCode = SourceStatusCode(item.Entry["statusCode"]),
+                    statusCode = item.ExplicitStatus,
                     denied = item.Outcome.Denied,
                     retryable = item.Outcome.Retryable,
                     retryAt = item.Outcome.RetryAt,
@@ -567,25 +620,57 @@ public sealed partial class ExportSession
             var hasTopLevelError = topOutcome.Error is not null;
             var succeededItems = evaluatedResults.Where(item => item.Outcome.Error is null).ToArray();
             var failedItems = evaluatedResults.Where(item => item.Outcome.Error is not null).ToArray();
+            var unmatchedErrors = failedItems.Where(item => item.Target is null).ToArray();
+            var byTarget = evaluatedResults
+                .Where(item => item.Target is not null)
+                .GroupBy(item => item.Target!, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+            var allTargetsConsistent = claimedTargets.Length > 0
+                && unmatchedErrors.Length == 0
+                && claimedTargets.All(target =>
+                {
+                    if (!byTarget.TryGetValue(target, out var entries) || entries.Length == 0) return false;
+                    var hasSuccess = entries.Any(entry => entry.Outcome.Error is null);
+                    var hasFailure = entries.Any(entry => entry.Outcome.Error is not null);
+                    return !(hasSuccess && hasFailure) && (!hasFailure || entries.Length == 1);
+                });
+            var allTargetsExplicitSuccess = !hasTopLevelError
+                && failedItems.Length == 0
+                && allTargetsConsistent
+                && claimedTargets.All(target => byTarget[target].All(item => item.ExplicitStatus == 200));
+
             hasMixedResults = !hasTopLevelError && succeededItems.Length > 0 && failedItems.Length > 0;
             denied = topOutcome.Denied || wholeOutcome.Denied || failedItems.Any(item => item.Outcome.Denied);
-            var isCallWideFailure = !hasMixedResults && (hasTopLevelError || wholeOutcome.Error is not null || failedItems.Length > 0);
+            var isCallWideFailure = !hasMixedResults && !allTargetsExplicitSuccess
+                && (hasTopLevelError || wholeOutcome.Error is not null || failedItems.Length > 0);
 
-            var allTargetsMapped = canAutoMap && claimedTargets.Length > 0
-                && evaluatedResults.Count == claimedTargets.Length
-                && evaluatedResults.All(item => item.Target is not null)
-                && matchedTargets.Count == claimedTargets.Length;
-            if (allTargetsMapped && (hasMixedResults || (!hasTopLevelError && failedItems.Length > 0)))
+            if (allTargetsConsistent && (hasMixedResults || (!hasTopLevelError && failedItems.Length > 0)
+                || (!captured.ToolSucceeded && allTargetsExplicitSuccess)))
             {
-                var byTarget = evaluatedResults.ToDictionary(item => item.Target!, StringComparer.OrdinalIgnoreCase);
                 suggestedOutcomes = claimedTargets.Select(target =>
                 {
-                    var item = byTarget[target];
-                    var itemResponse = item.Outcome.Error is null
-                        ? (item.Entry["statusCode"] is not null
-                            ? item.Entry.DeepClone().AsObject()
-                            : new JsonObject { ["statusCode"] = 200, ["data"] = item.Entry.DeepClone() })
-                        : NormalizeFailureOutcomeResponse(kind, target, item.Entry, item.Outcome.Error);
+                    var entries = byTarget[target];
+                    JsonObject itemResponse;
+                    if (entries[0].Outcome.Error is null)
+                    {
+                        if (entries.Length == 1)
+                            itemResponse = entries[0].Entry["statusCode"] is not null
+                                ? entries[0].Entry.DeepClone().AsObject()
+                                : new JsonObject { ["statusCode"] = 200, ["data"] = entries[0].Entry.DeepClone() };
+                        else
+                            itemResponse = new JsonObject
+                            {
+                                ["statusCode"] = 200,
+                                ["data"] = new JsonObject
+                                {
+                                    ["hits"] = new JsonArray(entries.Select(entry => (JsonNode?)entry.Entry.DeepClone()).ToArray())
+                                }
+                            };
+                    }
+                    else
+                    {
+                        itemResponse = NormalizeFailureOutcomeResponse(kind, target, entries[0].Entry, entries[0].Outcome.Error!);
+                    }
                     return new SourceResult(target, itemResponse);
                 }).ToArray();
             }
@@ -621,69 +706,11 @@ public sealed partial class ExportSession
         {
             var topMarkdown = OptionalJsonText(responseObj, "markdown")
                 ?? OptionalNestedText(responseObj, "data", "markdown");
-            var containers = new List<(JsonObject Container, string Prefix)> { (responseObj, "") };
-            if (responseObj["data"] is JsonObject dataObj) containers.Add((dataObj, "data."));
-            var arrays = new[] { "results", "retrievalHits", "hits" };
-            var seenArrays = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var (container, prefix) in containers)
+            foreach (var item in evaluatedResults.Where(item => item.Outcome.Error is null))
             {
-                foreach (var arrayName in arrays)
-                {
-                    if (container[arrayName] is not JsonArray array || !seenArrays.Add(arrayName)) continue;
-                    for (var index = 0; index < array.Count; index++)
-                    {
-                        if (array[index] is not JsonObject entry) continue;
-                        var entryOutcome = SourceOutcome(kind, probeTarget, NormalizeForSourceClassification(entry, allowImplicit200: true));
-                        if (entryOutcome.Error is not null)
-                        {
-                            if (arrayName != "results")
-                            {
-                                denied |= entryOutcome.Denied;
-                                resultErrors.Add(new
-                                {
-                                    index,
-                                    source = prefix + arrayName,
-                                    statusCode = SourceStatusCode(entry["statusCode"]),
-                                    denied = entryOutcome.Denied,
-                                    retryable = entryOutcome.Retryable,
-                                    retryAt = entryOutcome.RetryAt,
-                                    error = entryOutcome.Error,
-                                    response = NormalizeFailureOutcomeResponse(kind, probeTarget, entry, entryOutcome.Error)
-                                });
-                            }
-                            continue;
-                        }
-                        var hitObj = entry["statusCode"] is not null && entry["data"] is JsonObject wrapped ? wrapped : entry;
-                        var text = OptionalJsonText(hitObj, "markdown")
-                            ?? OptionalJsonText(hitObj, "extract")
-                            ?? OptionalJsonText(hitObj, "summary")
-                            ?? OptionalJsonText(hitObj, "content");
-                        var truncated = text is not null && text.Length > maxExcerptChars;
-                        var excerpt = truncated ? text![..maxExcerptChars] : text;
-                        var officeLocation = OptionalJsonText(hitObj, "officeLocation")
-                            ?? OptionalJsonText(hitObj, "office_location")
-                            ?? OptionalNestedText(hitObj, "current_position", "company", "office_location")
-                            ?? OptionalNestedText(hitObj, "current_position", "company", "officeLocation")
-                            ?? OptionalNestedText(hitObj, "currentPosition", "company", "officeLocation")
-                            ?? OptionalNestedText(hitObj, "currentPosition", "company", "office_location");
-                        var address = hitObj["address"]
-                            ?? OptionalNestedNode(hitObj, "current_position", "company", "address")
-                            ?? OptionalNestedNode(hitObj, "currentPosition", "company", "address");
-                        hits.Add(new
-                        {
-                            source = prefix + arrayName,
-                            id = OptionalJsonText(hitObj, "id") ?? OptionalJsonText(hitObj, "directoryId"),
-                            title = OptionalJsonText(hitObj, "title") ?? OptionalJsonText(hitObj, "displayName"),
-                            email = OptionalJsonText(hitObj, "email") ?? OptionalJsonText(hitObj, "mail") ?? OptionalJsonText(hitObj, "userPrincipalName"),
-                            url = OptionalJsonText(hitObj, "url") ?? OptionalJsonText(hitObj, "webUrl"),
-                            officeLocation,
-                            address,
-                            metadata = hitObj["metadata"],
-                            excerpt,
-                            truncated
-                        });
-                    }
-                }
+                AppendProjectedHits(item.Source, item.Entry, item.Target,
+                    fallbackId: null, fallbackTitle: null, fallbackEmail: null,
+                    hits, maxExcerptChars);
             }
             if (hits.Count == 0 && callError is null && !string.IsNullOrWhiteSpace(topMarkdown))
             {
@@ -691,6 +718,14 @@ public sealed partial class ExportSession
                 hits.Add(new
                 {
                     source = "markdown",
+                    target = (string?)null,
+                    id = (string?)null,
+                    title = (string?)null,
+                    email = (string?)null,
+                    url = (string?)null,
+                    officeLocation = (string?)null,
+                    address = (JsonNode?)null,
+                    metadata = (JsonNode?)null,
                     excerpt = truncated ? topMarkdown[..maxExcerptChars] : topMarkdown,
                     truncated
                 });
@@ -714,6 +749,70 @@ public sealed partial class ExportSession
             hitCount = hits.Count,
             hits
         };
+    }
+
+    private static void AppendProjectedHits(string source, JsonObject entry, string? fallbackTarget,
+        string? fallbackId, string? fallbackTitle, string? fallbackEmail, List<object> hits, int maxExcerptChars, int depth = 0)
+    {
+        var hitObj = entry["statusCode"] is not null && entry["data"] is JsonObject wrapped ? wrapped : entry;
+        var id = OptionalJsonText(hitObj, "id") ?? OptionalJsonText(hitObj, "directoryId")
+            ?? OptionalJsonText(entry, "id") ?? OptionalJsonText(entry, "directoryId") ?? fallbackId;
+        var title = OptionalJsonText(hitObj, "title") ?? OptionalJsonText(hitObj, "displayName")
+            ?? OptionalJsonText(entry, "title") ?? OptionalJsonText(entry, "displayName") ?? fallbackTitle;
+        var email = OptionalJsonText(hitObj, "email") ?? OptionalJsonText(hitObj, "mail") ?? OptionalJsonText(hitObj, "userPrincipalName")
+            ?? OptionalJsonText(entry, "email") ?? OptionalJsonText(entry, "mail") ?? OptionalJsonText(entry, "userPrincipalName") ?? fallbackEmail;
+
+        var text = OptionalJsonText(hitObj, "markdown")
+            ?? OptionalJsonText(hitObj, "extract")
+            ?? OptionalJsonText(hitObj, "summary")
+            ?? OptionalJsonText(hitObj, "content");
+        var officeLocation = OptionalJsonText(hitObj, "officeLocation")
+            ?? OptionalJsonText(hitObj, "office_location")
+            ?? OptionalNestedText(hitObj, "current_position", "company", "office_location")
+            ?? OptionalNestedText(hitObj, "current_position", "company", "officeLocation")
+            ?? OptionalNestedText(hitObj, "currentPosition", "company", "officeLocation")
+            ?? OptionalNestedText(hitObj, "currentPosition", "company", "office_location");
+        var address = hitObj["address"]
+            ?? OptionalNestedNode(hitObj, "current_position", "company", "address")
+            ?? OptionalNestedNode(hitObj, "currentPosition", "company", "address");
+        var url = OptionalJsonText(hitObj, "url") ?? OptionalJsonText(hitObj, "webUrl")
+            ?? OptionalNestedText(hitObj, "metadata", "url") ?? OptionalNestedText(hitObj, "metadata", "webUrl");
+        var metadata = hitObj["metadata"];
+        var hasDirectEvidence = !string.IsNullOrWhiteSpace(text) || !string.IsNullOrWhiteSpace(officeLocation)
+            || address is not null || !string.IsNullOrWhiteSpace(url) || metadata is not null;
+
+        var hasNestedContainer = false;
+        var beforeCount = hits.Count;
+        if (depth < 4)
+        {
+            foreach (var nestedName in new[] { "hits", "retrievalHits", "results" })
+            {
+                if (hitObj[nestedName] is not JsonArray nestedArray) continue;
+                hasNestedContainer = true;
+                foreach (var nestedItem in nestedArray.OfType<JsonObject>())
+                    AppendProjectedHits(source + "." + nestedName, nestedItem, fallbackTarget, id, title, email, hits, maxExcerptChars, depth + 1);
+            }
+        }
+
+        if (hasDirectEvidence || (!hasNestedContainer && hits.Count == beforeCount))
+        {
+            var truncated = text is not null && text.Length > maxExcerptChars;
+            var excerpt = truncated ? text![..maxExcerptChars] : text;
+            hits.Add(new
+            {
+                source,
+                target = fallbackTarget,
+                id,
+                title,
+                email,
+                url,
+                officeLocation,
+                address,
+                metadata,
+                excerpt,
+                truncated
+            });
+        }
     }
 
     private static JsonObject NormalizeForSourceClassification(JsonObject obj, bool allowImplicit200)

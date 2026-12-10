@@ -1036,6 +1036,144 @@ public sealed partial class OrgExportTests
                 Assert.NotNull(read.Attempts[^1].RetryAt);
             });
         }
+
+        // 8. Mixed HTTP 200 + HTTP 503 inside hits[] (and retrievalHits[]) preserves each target's own outcome.
+        var mixedHitsPath = SeedWorkflow(people: 2);
+        using (var mixedHitsSession = ExportSession.Open(mixedHitsPath))
+        {
+            var job = mixedHitsSession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-mixed-hits.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = mixedHitsSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-hits");
+            var payload = new JsonObject
+            {
+                ["hits"] = new JsonArray(
+                    new JsonObject { ["statusCode"] = 200, ["directoryId"] = people[0].Id, ["markdown"] = "Office: Bellevue, Washington, USA" },
+                    new JsonObject { ["statusCode"] = 503, ["directoryId"] = people[1].Id })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "mixed-hits", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-hits");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "mixed-hits", success = false,
+                result = new { content = payload } }, "agent-hits");
+            mixedHitsSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", mixedHitsPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
+            Assert.Null(summary["callError"]);
+            Assert.Null(summary["suggestedFailureOutcomes"]);
+            var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
+            Assert.Equal(people[0].Id, hit["target"]!.GetValue<string>());
+            Assert.Contains("Bellevue", hit["excerpt"]!.GetValue<string>());
+            var outcomesFile = Path.Combine(root, "summary-mixed-hits-outcomes.json");
+            File.WriteAllText(outcomesFile, summary["suggestedOutcomes"]!.ToJsonString());
+            var completion = mixedHitsSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
+            Assert.Equal("completed", completion.Reads.Single(r => r.Target == people[0].Id).State);
+            var failedRead = completion.Reads.Single(r => r.Target == people[1].Id);
+            Assert.Equal("failed", failedRead.State);
+            Assert.True(failedRead.RecoveryEligible);
+        }
+
+        // 9. toolSucceeded=false with fully mapped explicit HTTP 200 results completes both targets and traverses nested hits/retrievalHits.
+        var allOkOuterFalsePath = SeedWorkflow(people: 2);
+        using (var allOkSession = ExportSession.Open(allOkOuterFalsePath))
+        {
+            var job = allOkSession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-outer-false-all200.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = allOkSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-all200");
+            var payload = new JsonObject
+            {
+                ["results"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["statusCode"] = 200,
+                        ["data"] = new JsonObject
+                        {
+                            ["directoryId"] = people[0].Id,
+                            ["email"] = people[0].Email,
+                            ["hits"] = new JsonArray(new JsonObject
+                            {
+                                ["markdown"] = "Office: Austin, Texas, USA",
+                                ["url"] = "https://example.test/people/a"
+                            })
+                        }
+                    },
+                    new JsonObject
+                    {
+                        ["statusCode"] = 200,
+                        ["data"] = new JsonObject
+                        {
+                            ["directoryId"] = people[1].Id,
+                            ["email"] = people[1].Email,
+                            ["retrievalHits"] = new JsonArray(new JsonObject
+                            {
+                                ["current_position"] = new JsonObject
+                                {
+                                    ["company"] = new JsonObject { ["office_location"] = "TOWER 3/512" }
+                                },
+                                ["metadata"] = new JsonObject { ["url"] = "https://example.test/people/b" }
+                            })
+                        }
+                    })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "outer-false-200", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-all200");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "outer-false-200", success = false,
+                result = new { content = payload } }, "agent-all200");
+            allOkSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", allOkOuterFalsePath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.Null(summary["callError"]);
+            Assert.Null(summary["suggestedFailureOutcomes"]);
+            Assert.False(summary["hasMixedResults"]!.GetValue<bool>());
+            var hits = summary["hits"]!.AsArray();
+            Assert.Equal(2, hits.Count);
+            Assert.Equal(people[0].Id, hits[0]!["target"]!.GetValue<string>());
+            Assert.Equal(people[0].Id, hits[0]!["id"]!.GetValue<string>());
+            Assert.Equal("https://example.test/people/a", hits[0]!["url"]!.GetValue<string>());
+            Assert.Contains("Austin", hits[0]!["excerpt"]!.GetValue<string>());
+            Assert.Equal(people[1].Id, hits[1]!["target"]!.GetValue<string>());
+            Assert.Equal("TOWER 3/512", hits[1]!["officeLocation"]!.GetValue<string>());
+            Assert.Equal("https://example.test/people/b", hits[1]!["url"]!.GetValue<string>());
+
+            var outcomesFile = Path.Combine(root, "summary-outer-false-all200-outcomes.json");
+            File.WriteAllText(outcomesFile, summary["suggestedOutcomes"]!.ToJsonString());
+            var completion = allOkSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
+            Assert.All(completion.Reads, read => Assert.Equal("completed", read.State));
+        }
+
+        // 10. toolSucceeded=false with incomplete 200 results (only 1 of 2 claimed targets present) still fails closed.
+        var incompleteFalsePath = SeedWorkflow(people: 2);
+        using (var incompleteSession = ExportSession.Open(incompleteFalsePath))
+        {
+            var job = incompleteSession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-incomplete-false.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = incompleteSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-inc");
+            var payload = new JsonObject
+            {
+                ["results"] = new JsonArray(
+                    new JsonObject { ["statusCode"] = 200, ["data"] = new JsonObject { ["directoryId"] = people[0].Id } })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "inc-false", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-inc");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "inc-false", success = false,
+                result = new { content = payload } }, "agent-inc");
+            incompleteSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", incompleteFalsePath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.NotNull(summary["callError"]);
+            Assert.NotNull(summary["suggestedFailureOutcomes"]);
+        }
     }
 
     [Fact]
@@ -1176,6 +1314,71 @@ public sealed partial class OrgExportTests
         Assert.Equal(2, secondResult.Succeeded);
         Assert.Equal(0, secondResult.Failed);
         Assert.Empty(Directory.GetFiles(Path.Combine(path, "profile-errors"), "*.json"));
+        session.FinishJob("w1", job.JobId);
+        Assert.Equal("complete", session.SourceStatus().CollectionJobs.Single().State);
+    }
+
+    [Fact]
+    public async Task Cli_record_profile_batch_wrong_capture_binding_does_not_poison_target_timestamp()
+    {
+        var path = SeedWorkflow(people: 2);
+        using var session = ExportSession.Open(path);
+        var job = session.NextJob("w1").Job!;
+        var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+        var events = Path.Combine(root, "batch-wrong-capture.jsonl");
+        File.WriteAllText(events, "");
+
+        var targetsA = Path.Combine(root, "targets-a.json");
+        Save(targetsA, new[] { people[0].Id });
+        var preparedA = session.PrepareSource("w1", "profile", targetsA, "workiq-retrieve", events, "agent-bind");
+        var timeA = DateTimeOffset.UtcNow;
+        File.AppendAllText(events, JsonSerializer.Serialize(new
+        {
+            type = "tool.execution_start",
+            timestamp = timeA,
+            agentId = "agent-bind",
+            data = new { toolCallId = "call-a", toolName = preparedA.Request!.ToolName, arguments = preparedA.Request.Arguments }
+        }) + "\n");
+        AppendEvent(events, "tool.execution_complete", new { toolCallId = "call-a", success = true, result = new { content = "{\"hits\":[]}" } }, "agent-bind");
+        session.Capture(preparedA.TicketFile!);
+        FinishSource(session, preparedA.Claim, Ok(new JsonObject()));
+
+        var targetsB = Path.Combine(root, "targets-b.json");
+        Save(targetsB, new[] { people[1].Id });
+        var preparedB = session.PrepareSource("w1", "profile", targetsB, "workiq-retrieve", events, "agent-bind");
+        var timeB = timeA.AddMinutes(2);
+        File.AppendAllText(events, JsonSerializer.Serialize(new
+        {
+            type = "tool.execution_start",
+            timestamp = timeB,
+            agentId = "agent-bind",
+            data = new { toolCallId = "call-b", toolName = preparedB.Request!.ToolName, arguments = preparedB.Request.Arguments }
+        }) + "\n");
+        AppendEvent(events, "tool.execution_complete", new { toolCallId = "call-b", success = true, result = new { content = "{\"hits\":[]}" } }, "agent-bind");
+        session.Capture(preparedB.TicketFile!);
+        FinishSource(session, preparedB.Claim, Ok(new JsonObject()));
+
+        // Submit A's draft against B's LATER capture; must fail binding without attaching timeB to A.
+        var wrongDraft = Path.Combine(root, "wrong-capture-draft.json");
+        Save(wrongDraft, new[] { new ExportSession.ProfileDraftBatchItem(people[0].Id, UnknownFields()) });
+        var wrongRun = await RunCli("record-profile-batch", path, "w1", preparedB.CaptureFile!, wrongDraft);
+        Assert.Equal(1, wrongRun.ExitCode);
+        var wrongResult = JsonSerializer.Deserialize<ExportSession.ProfileBatchResult>(wrongRun.Output, ExportSession.Json)!;
+        var errorFile = Assert.Single(Directory.GetFiles(Path.Combine(path, "profile-errors"), "*.json"));
+        Assert.StartsWith("unidentified-", Path.GetFileName(errorFile), StringComparison.Ordinal);
+        Assert.Null(JsonNode.Parse(File.ReadAllText(errorFile))!["observedAt"]);
+
+        // Now submit A's draft against A's EARLIER capture using repairId, plus B's draft against B's capture.
+        var retryA = Path.Combine(root, "correct-capture-a.json");
+        Save(retryA, new[] { new ExportSession.ProfileDraftBatchItem(people[0].Id, UnknownFields(), RepairId: wrongResult.Items[0].InputFile) });
+        var okA = await RunCli("record-profile-batch", path, "w1", preparedA.CaptureFile!, retryA);
+        Assert.True(okA.ExitCode == 0, okA.Error);
+        Assert.Empty(Directory.GetFiles(Path.Combine(path, "profile-errors"), "*.json"));
+
+        var draftB = Path.Combine(root, "correct-capture-b.json");
+        Save(draftB, new[] { new ExportSession.ProfileDraftBatchItem(people[1].Id, UnknownFields()) });
+        var okB = await RunCli("record-profile-batch", path, "w1", preparedB.CaptureFile!, draftB);
+        Assert.True(okB.ExitCode == 0, okB.Error);
         session.FinishJob("w1", job.JobId);
         Assert.Equal("complete", session.SourceStatus().CollectionJobs.Single().State);
     }
