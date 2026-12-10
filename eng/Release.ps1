@@ -11,7 +11,7 @@ $script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 $ReleaseRepository = 'geevensingh/org-explorer'
 $ReleaseManifestName = 'org-explorer-update.win-x64.json'
 $ReleaseGitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
-foreach ($_dep in @('ReleaseSigning.ps1', 'ReleaseVersioning.ps1', 'ReleaseGates.ps1', 'ReleaseGitHub.ps1',
+foreach ($_dep in @('ReleaseSigning.ps1', 'ReleaseVersioning.ps1', 'CompatibilityContracts.ps1', 'ReleaseGates.ps1', 'ReleaseGitHub.ps1',
     'ReleaseArtifacts.ps1', 'ReleaseRenewal.ps1', 'MetadataRenewalContext.ps1')) {
     $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
     if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
@@ -35,7 +35,7 @@ function Get-NextReleaseVersion([string]$InitialVersion, [string]$LastVersion) {
 function Test-ProductImpact([string[]]$Paths, [string[]]$ShippedResources) {
     foreach ($path in $Paths) {
         if ($path -cin $ShippedResources -or
-            $path -cmatch '^(src/|assets/|schemas/|Directory\.(Build|Packages)\.|NuGet\.Config$|global\.json$|\.config/dotnet-tools\.json$|eng/(Package-Windows|Release[^/]*|Invoke-Release|MetadataRenewalContext|Invoke-MetadataRenewal)\.ps1$|\.github/workflows/release\.yml$)') { return $true }
+            $path -cmatch '^(src/|assets/|schemas/|Directory\.(Build|Packages)\.|NuGet\.Config$|global\.json$|\.config/dotnet-tools\.json$|eng/(Package-Windows|Release[^/]*|CompatibilityContracts|Invoke-Release|MetadataRenewalContext|Invoke-MetadataRenewal)\.ps1$|\.github/workflows/release\.yml$)') { return $true }
         if ($path -cmatch '^(docs/|tests/|eng/|\.github/)' -or
             $path -cmatch '(^|/)(README|AGENTS|CLAUDE|GLOSSARY|LICENSE)(\.[^/]*)?$' -or
             $path -cin @('.gitignore', '.gitattributes', '.editorconfig')) { continue }
@@ -213,9 +213,13 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
     $lastVersion = ''
     $resources = @(Get-ShippedResources $Root $Candidate)
     $addedIntents = @()
+    $changedContracts = @()
     if ($MainRevision) {
         $null = Assert-ReleaseMainlineOrder -Root $Root -Candidate $Candidate -MainRevision $MainRevision -LastRelease $LastRelease
     }
+    $candidateManifest = Read-CompatibilityContractsManifest -Root $Root -Revision $Candidate -AllowMissing
+    $hasCandidateManifest = ($null -ne $candidateManifest)
+    $knownContractIds = if ($hasCandidateManifest) { $candidateManifest.contractIds } else { $null }
     if ($null -ne $LastRelease) {
         $lastSource = [string]$LastRelease.sourceSha
         $lastTag = [string]$LastRelease.tag
@@ -239,7 +243,13 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
             $_.StartsWith('eng/release-intents/', [StringComparison]::Ordinal) -or
             $_.StartsWith('"eng/release-intents/', [StringComparison]::Ordinal)
         }).Count -gt 0) {
-            $addedIntents = @(Get-AddedReleaseIntents -Root $Root -BaseRevision $lastSource -HeadRevision $Candidate)
+            $addedIntentArgs = @{ Root = $Root; BaseRevision = $lastSource; HeadRevision = $Candidate }
+            if ($hasCandidateManifest) { $addedIntentArgs.KnownContractIds = $knownContractIds }
+            $addedIntents = @(Get-AddedReleaseIntents @addedIntentArgs)
+        }
+        if ($CompatibilityContractsManifestRelativePath -cin $paths) {
+            $changedContracts = @(Get-CompatibilityContractDiff -Root $Root -BaseRevision $lastSource -HeadRevision $Candidate)
+            Assert-CompatibilityContractCoverage -ChangedContracts $changedContracts -AddedIntents $addedIntents
         }
     } else {
         $paths = @(Invoke-ReleaseGit $Root @('ls-tree', '-r', '--name-only', $Candidate))
@@ -247,14 +257,16 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
             $_.StartsWith('eng/release-intents/', [StringComparison]::Ordinal) -or
             $_.StartsWith('"eng/release-intents/', [StringComparison]::Ordinal)
         }).Count -gt 0) {
-            $null = Assert-ReleaseIntentsInTree -Root $Root -Revision $Candidate
+            $treeIntentArgs = @{ Root = $Root; Revision = $Candidate }
+            if ($hasCandidateManifest) { $treeIntentArgs.KnownContractIds = $knownContractIds }
+            $null = Assert-ReleaseIntentsInTree @treeIntentArgs
         }
     }
     $hasProductImpact = Test-ProductImpact $paths $resources
     $hasBumpIntent = @($addedIntents | Where-Object { $_.kind -cin @('minor', 'breaking', 'major') }).Count -gt 0
     $publish = $hasProductImpact -or $hasBumpIntent
     $versionDecision = Resolve-ReleaseVersionDecision -InitialVersion $initial -LastVersion $lastVersion `
-        -Intents $addedIntents -ReservedVersions $ReservedVersions -ChangedContracts @()
+        -Intents $addedIntents -ReservedVersions $ReservedVersions -ChangedContracts $changedContracts
     $version = $versionDecision.resolvedVersion
     $reason = if ($hasProductImpact) {
         'Unpublished product effect since the last successful publication.'

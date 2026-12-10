@@ -76,6 +76,31 @@ foreach ($forbidden in @('Scale_fixtures_opt_out_of_production_updates', 'checkO
 }
 
 $ci = Get-Content "$root\.github\workflows\ci.yml" -Raw
+$ciCoreJob = [regex]::Match($ci, '(?ms)^  core:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+if (!$ciCoreJob -or
+    $ciCoreJob -notmatch '(?s)-\s+uses:\s+actions/checkout@v4\r?\n\s+with:\r?\n\s+fetch-depth:\s*0\b' -or
+    $ciCoreJob -notmatch '(?s)env:\r?\n\s+PR_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}\r?\n\s+run:\s*\.\\eng\\Run-CiLane\.ps1 core\b') {
+    throw 'ci.yml core job must checkout with fetch-depth: 0 and pass PR_BASE_SHA: ${{ github.event.pull_request.base.sha }} to .\eng\Run-CiLane.ps1 core.'
+}
+foreach ($requiredJobContract in @(
+    @{ id = 'core'; name = 'Core and view models' },
+    @{ id = 'filesystem'; name = 'Real filesystem persistence' },
+    @{ id = 'desktop'; name = 'Actual Windows desktop smoke (${{ matrix.partition }})'; partitions = 'partition: [people, workspace]' },
+    @{ id = 'high-resolution'; name = 'High-resolution Windows smoke (${{ matrix.partition }})'; partitions = 'partition: [reading, context]' },
+    @{ id = 'ci'; name = 'CI' }
+)) {
+    $jobBody = [regex]::Match($ci, "(?ms)^  $([regex]::Escape($requiredJobContract.id)):\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)").Groups['body'].Value
+    if (!$jobBody -or !$jobBody.Contains("name: $($requiredJobContract.name)")) {
+        throw "ci.yml required job '$($requiredJobContract.id)' must retain exact name '$($requiredJobContract.name)'."
+    }
+    if ($requiredJobContract.ContainsKey('partitions') -and !$jobBody.Contains($requiredJobContract.partitions)) {
+        throw "ci.yml required matrix job '$($requiredJobContract.id)' must retain '$($requiredJobContract.partitions)'."
+    }
+}
+if ($release -match '(?m)^\s+environment:' -or
+    $release -match '(?i)(OPENAI_API_KEY|ANTHROPIC_API_KEY|AZURE_OPENAI|COPILOT_TOKEN|models\.inference\.ai\.azure\.com|api\.openai\.com|api\.anthropic\.com|\bgh\s+models\b|manual[_ -]?approval)') {
+    throw 'release.yml must retain PR-authorized publication with zero post-merge approval pauses and zero LLM runtime dependencies.'
+}
 if (!$ci.Contains('inputs.run_scale_verification && !inputs.run_release_verification')) {
     throw 'Selecting both manual verification options must run scale only through release verification, without duplicate artifact names.'
 }
