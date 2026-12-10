@@ -307,6 +307,7 @@ function New-MetadataRenewalArtifacts(
     }
     $original = Get-Content (Join-Path $OriginalDirectory 'release-provenance.json') -Raw | ConvertFrom-Json
     if ((Get-FileHash (Join-Path $OriginalDirectory 'release-provenance.json')).Hash.ToLowerInvariant() -cne $Plan.originalProvenanceSha256) { throw 'Original provenance bytes changed.' }
+    Assert-ReleaseVersionDecisionProvenance $original
     Assert-RenewalOriginalQualificationProvenance -OriginalQualification $Plan.originalQualification -Product $original -AllowDiagnosticRehearsal:$AllowDiagnosticRehearsal
     New-Item $Destination -ItemType Directory | Out-Null
     foreach ($item in $original.artifacts) {
@@ -343,6 +344,7 @@ function Assert-RenewalArtifacts(
     $original = Get-Content $originalPath -Raw | ConvertFrom-Json
     if ($original.sourceSha -cne $Plan.sourceSha -or $original.tag -cne $Plan.tag -or
         $original.version -cne $Plan.version -or $original.ciRunId -ne $Plan.ciRunId) { throw 'Renewal cannot change original product identity/provenance.' }
+    Assert-ReleaseVersionDecisionProvenance $original
     foreach ($item in $original.artifacts) {
         if ($item.fileName -ceq 'org-explorer-update.win-x64.json') { continue }
         $origFile = Get-Item -LiteralPath (Join-Path $OriginalDirectory $item.fileName)
