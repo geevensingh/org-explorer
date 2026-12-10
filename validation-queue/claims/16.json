@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "recordType": "main-validation-queue-claim",
+  "queueVersion": "main-validation-queue-v1",
+  "repository": "geevensingh/org-explorer",
+  "authority": "trusted-main-push",
+  "claimSeq": 16,
+  "entryKind": "main-push",
+  "entryId": "67ed0ef20cd233683aa9255cafc45d30a2653e26-48666470783-1",
+  "enqueuePath": "validation-queue/enqueues/main-push/67ed0ef20cd233683aa9255cafc45d30a2653e26-48666470783-1.json",
+  "revision": "67ed0ef20cd233683aa9255cafc45d30a2653e26",
+  "sourceBranch": "main",
+  "ciRunId": "48666470783",
+  "ciRunAttempt": "1",
+  "validationRunId": "48668897292",
+  "validationRunAttempt": "1",
+  "validationEvent": "workflow_run",
+  "controllerRevision": "67ed0ef20cd233683aa9255cafc45d30a2653e26",
+  "claimedAt": "2026-12-10T23:05:25.6600723+00:00",
+  "staleAfterAt": "2026-12-11T03:05:25.6600723+00:00"
+}
