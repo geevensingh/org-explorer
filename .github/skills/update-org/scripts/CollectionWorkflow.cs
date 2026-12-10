@@ -376,8 +376,8 @@ public sealed partial class ExportSession
         RequireCaptureBinding(ticketFile, ticket, active: false);
         Require(ticket.Request.Arguments["strategy"]?.GetValue<string>() == "grounding",
             "A profile observation requires a grounding request.");
-        var drafts = Read<ProfileDraftBatchItem[]>(batchDraftFile);
-        if (drafts.Length == 0) return new ProfileBatchResult(0, 0, []);
+        var draftNodes = Read<JsonArray>(batchDraftFile);
+        if (draftNodes.Count == 0) return new ProfileBatchResult(0, 0, []);
         var started = Read<JsonObject>(captured.StartFile);
         var observedAt = DateTimeOffset.Parse(Text(started, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.None);
         WarmComplete();
@@ -388,20 +388,29 @@ public sealed partial class ExportSession
             var directory = Within("workers\\observations");
             Directory.CreateDirectory(directory);
             var errors = System.IO.Path.Combine(path, "profile-errors");
-            var items = new ProfileOutcome[drafts.Length];
-            for (var index = 0; index < drafts.Length; index++)
+            var items = new ProfileOutcome[draftNodes.Count];
+            for (var index = 0; index < draftNodes.Count; index++)
             {
-                var draft = drafts[index];
+                var rawObj = draftNodes[index] as JsonObject;
+                var rawRepairId = rawObj is null ? null : OptionalJsonText(rawObj, "repairId");
+                var rawDirectoryId = rawObj is null ? null : OptionalJsonText(rawObj, "directoryId");
                 string? matchedId = null;
-                var repairId = !string.IsNullOrWhiteSpace(draft?.RepairId)
-                    ? draft.RepairId.Trim()
+                var repairId = !string.IsNullOrWhiteSpace(rawRepairId)
+                    ? rawRepairId.Trim()
                     : System.IO.Path.GetFullPath(batchDraftFile) + "#" + index;
                 var key = Hash(Encoding.UTF8.GetBytes(repairId.ToUpperInvariant()));
                 var unidentifiedError = System.IO.Path.Combine(errors, "unidentified-" + key + ".json");
-                var input = System.IO.Path.Combine(directory, "batch-" + index + ".json");
                 try
                 {
-                    if (draft is null) throw new InvalidOperationException("A batch draft item cannot be null.");
+                    if (rawObj is null) throw new InvalidOperationException("A batch draft item must be a JSON object.");
+                    if (!string.IsNullOrWhiteSpace(rawDirectoryId) && Guid.TryParse(rawDirectoryId, out var parsedId))
+                    {
+                        var candidateId = parsedId.ToString();
+                        RequireObservationOwner(sources, worker, [candidateId]);
+                        if (people.TryGetValue(candidateId, out var ownedPerson)) matchedId = ownedPerson.Id;
+                    }
+                    var draft = rawObj.Deserialize<ProfileDraftBatchItem>(Json)
+                        ?? throw new InvalidOperationException("A batch draft item cannot be null.");
                     var normalizedId = SourceTarget("profile", draft.DirectoryId);
                     RequireObservationOwner(sources, worker, [normalizedId]);
                     Require(people.TryGetValue(normalizedId, out var person), "Assigned directory identity was not found.");
@@ -417,7 +426,7 @@ public sealed partial class ExportSession
                     }
                     var observation = new Observation(normalizedId, person.Email, draft.Fields,
                         [captured.ResponseFile, .. draft.EvidenceFiles ?? []], draft.Warnings ?? [], null, observedAt);
-                    input = System.IO.Path.Combine(directory, normalizedId + ".json");
+                    var input = System.IO.Path.Combine(directory, normalizedId + ".json");
                     Save(input, observation);
                     var outcome = RecordProfile(index, normalizedId, input, sources, worker);
                     if (outcome.Recorded && File.Exists(unidentifiedError)) File.Delete(unidentifiedError);
@@ -432,10 +441,12 @@ public sealed partial class ExportSession
                     Directory.CreateDirectory(errors);
                     var failureFile = System.IO.Path.Combine(errors, (matchedId ?? "unidentified") + "-" + key + ".json");
                     var failureObservedAt = observedAt;
-                    if (File.Exists(failureFile) && Read<ProfileFailure>(failureFile).ObservedAt is { } previous
-                        && previous > failureObservedAt) failureObservedAt = previous;
+                    foreach (var existing in new[] { failureFile, unidentifiedError }.Distinct(StringComparer.OrdinalIgnoreCase))
+                        if (File.Exists(existing) && Read<ProfileFailure>(existing).ObservedAt is { } previous
+                            && previous > failureObservedAt) failureObservedAt = previous;
                     Save(failureFile, new ProfileFailure(repairId, matchedId, failureObservedAt, error.Message));
-                    items[index] = new ProfileOutcome(index, repairId, matchedId ?? draft?.DirectoryId, false, error.Message);
+                    if (matchedId is not null && File.Exists(unidentifiedError)) File.Delete(unidentifiedError);
+                    items[index] = new ProfileOutcome(index, repairId, matchedId ?? rawDirectoryId, false, error.Message);
                 }
             }
             var succeeded = items.Count(item => item.Recorded);
@@ -473,7 +484,12 @@ public sealed partial class ExportSession
         }).ToArray();
 
         var responseNode = Read<JsonNode>(captured.ResponseFile);
-        var responseObj = responseNode as JsonObject;
+        var responseObj = responseNode switch
+        {
+            JsonObject obj => obj,
+            JsonArray array => new JsonObject { ["results"] = array.DeepClone() },
+            _ => null
+        };
         var probeTarget = claimedReads.FirstOrDefault()?.Target ?? "";
         string? callError = null;
         var denied = false;
@@ -519,8 +535,9 @@ public sealed partial class ExportSession
                 }
             }
 
-            // Positional fallback only applies to 1:1 status/error result envelopes, never free-form search hit lists.
-            if (canAutoMap && evaluatedResults.Count == claimedTargets.Length && evaluatedResults.All(item => item.IsEnvelope))
+            // Positional fallback only applies to ordered structured batches; grounding profile queries require exact ID/email matches.
+            if (kind == "structured" && canAutoMap && evaluatedResults.Count == claimedTargets.Length
+                && evaluatedResults.All(item => item.IsEnvelope))
             {
                 for (var index = 0; index < evaluatedResults.Count; index++)
                 {
@@ -543,7 +560,7 @@ public sealed partial class ExportSession
                     retryable = item.Outcome.Retryable,
                     retryAt = item.Outcome.RetryAt,
                     error = item.Outcome.Error,
-                    response = item.Entry.DeepClone()
+                    response = NormalizeFailureOutcomeResponse(kind, item.Target ?? probeTarget, item.Entry, item.Outcome.Error!)
                 });
             }
 
@@ -631,7 +648,7 @@ public sealed partial class ExportSession
                                     retryable = entryOutcome.Retryable,
                                     retryAt = entryOutcome.RetryAt,
                                     error = entryOutcome.Error,
-                                    response = entry.DeepClone()
+                                    response = NormalizeFailureOutcomeResponse(kind, probeTarget, entry, entryOutcome.Error)
                                 });
                             }
                             continue;
@@ -701,41 +718,68 @@ public sealed partial class ExportSession
 
     private static JsonObject NormalizeForSourceClassification(JsonObject obj, bool allowImplicit200)
     {
-        var stoppedError = string.Equals(OptionalJsonText(obj, "stoppedReason"), "error", StringComparison.OrdinalIgnoreCase);
-        var errorCode = OptionalJsonText(obj, "errorCode");
-        var hasExplicitStatus = SourceStatusCode(obj["statusCode"]) is not null;
-        var hasExplicitError = obj["error"] is not null || errorCode is not null || stoppedError;
-        if ((errorCode is not null || stoppedError) && obj["error"] is null)
-        {
-            var clone = obj.DeepClone().AsObject();
-            var code = errorCode ?? "SourceError";
-            clone["error"] = new JsonObject
-            {
-                ["code"] = code,
-                ["message"] = OptionalJsonText(obj, "message") ?? code
-            };
-            return clone;
-        }
+        var clone = obj.DeepClone().AsObject();
+        var normalizedAny = NormalizeNestedErrorsInPlace(clone, fallbackMessage: null);
+        var hasExplicitStatus = SourceStatusCode(clone["statusCode"]) is not null;
+        var hasExplicitError = normalizedAny || clone["error"] is not null;
         if (allowImplicit200 && !hasExplicitStatus && !hasExplicitError)
-            return new JsonObject { ["statusCode"] = 200, ["data"] = obj.DeepClone() };
-        return obj;
+            return new JsonObject { ["statusCode"] = 200, ["data"] = clone };
+        return clone;
     }
 
     private JsonObject NormalizeFailureOutcomeResponse(string kind, string target, JsonObject response, string fallbackError)
     {
         var clone = response.DeepClone().AsObject();
-        var stoppedError = string.Equals(OptionalJsonText(clone, "stoppedReason"), "error", StringComparison.OrdinalIgnoreCase);
-        var errorCode = OptionalJsonText(clone, "errorCode");
-        if (clone["error"] is null && (errorCode is not null || stoppedError
-            || SourceOutcome(kind, target, clone).Error is null))
+        NormalizeNestedErrorsInPlace(clone, fallbackMessage: null);
+        if (clone["error"] is null && SourceOutcome(kind, target, clone).Error is null)
         {
             clone["error"] = new JsonObject
             {
-                ["code"] = errorCode ?? "SourceError",
+                ["code"] = OptionalJsonText(clone, "errorCode") ?? "SourceError",
                 ["message"] = OptionalJsonText(clone, "message") ?? fallbackError
             };
         }
         return clone;
+    }
+
+    private static bool NormalizeNestedErrorsInPlace(JsonNode? node, string? fallbackMessage, int depth = 0)
+    {
+        if (node is null || depth >= 16) return false;
+        var changed = false;
+        if (node is JsonArray array)
+        {
+            foreach (var item in array) changed |= NormalizeNestedErrorsInPlace(item, fallbackMessage, depth + 1);
+            return changed;
+        }
+        if (node is not JsonObject obj) return false;
+        foreach (var pair in obj.ToArray())
+            changed |= NormalizeNestedErrorsInPlace(pair.Value, fallbackMessage, depth + 1);
+        var stoppedError = string.Equals(OptionalJsonText(obj, "stoppedReason"), "error", StringComparison.OrdinalIgnoreCase);
+        var errorCode = OptionalJsonText(obj, "errorCode");
+        if (errorCode is not null || stoppedError)
+        {
+            var code = errorCode ?? "SourceError";
+            if (obj["error"] is null)
+            {
+                obj["error"] = new JsonObject
+                {
+                    ["code"] = code,
+                    ["message"] = OptionalJsonText(obj, "message") ?? fallbackMessage ?? code
+                };
+                changed = true;
+            }
+            else if (obj["error"] is JsonObject existingError && existingError["code"] is null && errorCode is not null)
+            {
+                existingError["code"] = errorCode;
+                changed = true;
+            }
+            else if (obj["code"] is null && errorCode is not null)
+            {
+                obj["code"] = errorCode;
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     private static string? MatchClaimedTarget(JsonObject entry, string[] claimedTargets,

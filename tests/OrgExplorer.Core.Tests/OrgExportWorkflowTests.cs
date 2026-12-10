@@ -816,7 +816,7 @@ public sealed partial class OrgExportTests
                                 }
                             }
                         },
-                        new JsonObject { ["statusCode"] = 403 })
+                        new JsonObject { ["statusCode"] = 403, ["target"] = people[1].Id })
                 }
             }.ToJsonString();
             AppendEvent(events, "tool.execution_start", new { toolCallId = "nested-403", toolName = prepared.Request!.ToolName,
@@ -862,7 +862,7 @@ public sealed partial class OrgExportTests
                         ["statusCode"] = 200,
                         ["data"] = new JsonObject { ["directoryId"] = people[0].Id, ["hits"] = new JsonArray() }
                     },
-                    new JsonObject { ["statusCode"] = 503 })
+                    new JsonObject { ["statusCode"] = 503, ["target"] = people[1].Id })
             }.ToJsonString();
             AppendEvent(events, "tool.execution_start", new { toolCallId = "mixed-503", toolName = prepared.Request!.ToolName,
                 arguments = prepared.Request.Arguments }, "agent-mixed");
@@ -922,6 +922,120 @@ public sealed partial class OrgExportTests
             var hit = Assert.Single(JsonNode.Parse(run.Output)!["hits"]!.AsArray())!.AsObject();
             Assert.Equal("STUDIO B/214", hit["officeLocation"]!.GetValue<string>());
         }
+
+        // 5. Profile grounding must not positionally assign an unmatched identity (C) to claimed Person A.
+        var unmatchedPath = SeedWorkflow(people: 2);
+        using (var unmatchedSession = ExportSession.Open(unmatchedPath))
+        {
+            var job = unmatchedSession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-unmatched-pos.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = unmatchedSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-pos");
+            var payload = new JsonObject
+            {
+                ["results"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["statusCode"] = 200,
+                        ["data"] = new JsonObject { ["directoryId"] = AltId, ["email"] = "other@example.test" }
+                    },
+                    new JsonObject { ["statusCode"] = 503, ["target"] = people[1].Id })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "unmatched-pos", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-pos");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "unmatched-pos", success = false,
+                result = new { content = payload } }, "agent-pos");
+            unmatchedSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", unmatchedPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
+            Assert.Null(summary["suggestedOutcomes"]);
+            Assert.Null(summary["suggestedFailureOutcomes"]);
+            var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
+            Assert.Equal(AltId, hit["id"]!.GetValue<string>());
+            var resultError = Assert.Single(summary["resultErrors"]!.AsArray())!.AsObject();
+            Assert.Equal(people[1].Id, resultError["target"]!.GetValue<string>());
+        }
+
+        // 6. Top-level JSON array response must be normalized into hits instead of silently dropped.
+        var arrayPath = SeedWorkflow(people: 1);
+        using (var arraySession = ExportSession.Open(arrayPath))
+        {
+            var job = arraySession.NextJob("w1").Job!;
+            var person = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!.Single();
+            var events = Path.Combine(root, "summary-top-array.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = arraySession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-arr");
+            var payload = new JsonArray(new JsonObject
+            {
+                ["id"] = person.Id,
+                ["email"] = person.Email,
+                ["current_position"] = new JsonObject
+                {
+                    ["company"] = new JsonObject { ["office_location"] = "ARRAY-BLDG/9" }
+                }
+            }).ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "top-array", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-arr");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "top-array", success = true,
+                result = new { content = payload } }, "agent-arr");
+            arraySession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", arrayPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.Null(summary["callError"]);
+            Assert.Equal(1, summary["hitCount"]!.GetValue<int>());
+            var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
+            Assert.Equal(person.Id, hit["id"]!.GetValue<string>());
+            Assert.Equal("ARRAY-BLDG/9", hit["officeLocation"]!.GetValue<string>());
+        }
+
+        // 7. Nested errorCode AccessDenied in results[] must normalize in suggestedFailureOutcomes so FinishSource sets StopReason and preserves retryAfterSeconds.
+        var nestedCodePath = SeedWorkflow(people: 2);
+        using (var nestedCodeSession = ExportSession.Open(nestedCodePath))
+        {
+            nestedCodeSession.NextJob("w1");
+            var events = Path.Combine(root, "summary-nested-errorcode.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = nestedCodeSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-code");
+            var payload = new JsonObject
+            {
+                ["results"] = new JsonArray(new JsonObject
+                {
+                    ["errorCode"] = "AccessDenied",
+                    ["retryAfterSeconds"] = 120
+                })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "nested-code", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-code");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "nested-code", success = true,
+                result = new { content = payload } }, "agent-code");
+            nestedCodeSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", nestedCodePath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.True(summary["denied"]!.GetValue<bool>());
+            Assert.NotNull(summary["callError"]);
+            var suggested = summary["suggestedFailureOutcomes"]!.AsArray();
+            Assert.Equal(2, suggested.Count);
+            Assert.Equal("AccessDenied", suggested[0]!["response"]!["results"]![0]!["errorCode"]!.GetValue<string>());
+            Assert.Equal("AccessDenied", suggested[0]!["response"]!["results"]![0]!["error"]!["code"]!.GetValue<string>());
+            Assert.Equal(120, suggested[0]!["response"]!["results"]![0]!["retryAfterSeconds"]!.GetValue<int>());
+            var suggestedFile = Path.Combine(root, "summary-nested-errorcode-outcomes.json");
+            File.WriteAllText(suggestedFile, suggested.ToJsonString());
+            var completion = nestedCodeSession.FinishSource(prepared.Claim.ClaimId!.Value, suggestedFile);
+            Assert.NotNull(completion.StopReason);
+            Assert.All(completion.Reads, read =>
+            {
+                Assert.Equal("failed", read.State);
+                Assert.NotNull(read.Attempts[^1].RetryAt);
+            });
+        }
     }
 
     [Fact]
@@ -979,6 +1093,87 @@ public sealed partial class OrgExportTests
         Assert.True(secondRun.ExitCode == 0, secondRun.Error);
         var secondResult = JsonSerializer.Deserialize<ExportSession.ProfileBatchResult>(secondRun.Output, ExportSession.Json)!;
         Assert.Equal(1, secondResult.Succeeded);
+        Assert.Equal(0, secondResult.Failed);
+        Assert.Empty(Directory.GetFiles(Path.Combine(path, "profile-errors"), "*.json"));
+        session.FinishJob("w1", job.JobId);
+        Assert.Equal("complete", session.SourceStatus().CollectionJobs.Single().State);
+    }
+
+    [Fact]
+    public async Task Cli_record_profile_batch_isolates_malformed_json_items_and_retains_valid_siblings()
+    {
+        var path = SeedWorkflow(people: 3);
+        using var session = ExportSession.Open(path);
+        var job = session.NextJob("w1").Job!;
+        var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+        var events = Path.Combine(root, "batch-malformed.jsonl");
+        File.WriteAllText(events, "");
+        var prepared = session.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-mal");
+        AppendEvent(events, "tool.execution_start", new { toolCallId = "batch-mal", toolName = prepared.Request!.ToolName,
+            arguments = prepared.Request.Arguments }, "agent-mal");
+        AppendEvent(events, "tool.execution_complete", new { toolCallId = "batch-mal", success = true,
+            result = new { content = "{\"hits\":[]}" } }, "agent-mal");
+        session.Capture(prepared.TicketFile!);
+        var outcomesFile = Path.Combine(root, "batch-malformed-outcomes.json");
+        Save(outcomesFile, people.Select(p => new ExportSession.SourceResult(p.Id, Ok(new JsonObject()))).ToArray());
+        session.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
+
+        var rawBatch = new JsonArray(
+            new JsonObject
+            {
+                ["directoryId"] = people[0].Id,
+                ["fields"] = new JsonObject
+                {
+                    ["officeState"] = new JsonObject { ["state"] = "value", ["value"] = "Washington", ["reason"] = "Fictitious evidence." },
+                    ["officeCountry"] = new JsonObject { ["state"] = "value", ["value"] = "USA", ["reason"] = "Fictitious evidence." }
+                },
+                ["warnings"] = new JsonArray()
+            },
+            new JsonObject
+            {
+                ["directoryId"] = people[1].Id,
+                ["fields"] = new JsonObject
+                {
+                    ["officeState"] = new JsonObject { ["state"] = "value", ["value"] = "Oregon", ["reason"] = null },
+                    ["officeCountry"] = new JsonObject { ["state"] = "unknown", ["value"] = null, ["reason"] = "No country." }
+                }
+            },
+            new JsonObject
+            {
+                ["fields"] = new JsonObject
+                {
+                    ["officeState"] = new JsonObject { ["state"] = "unknown", ["value"] = null, ["reason"] = "No state." },
+                    ["officeCountry"] = new JsonObject { ["state"] = "unknown", ["value"] = null, ["reason"] = "No country." }
+                }
+            });
+        var batchFile = Path.Combine(root, "malformed-batch-drafts.json");
+        File.WriteAllText(batchFile, rawBatch.ToJsonString());
+
+        var firstRun = await RunCli("record-profile-batch", path, "w1", prepared.CaptureFile!, batchFile);
+        Assert.Equal(1, firstRun.ExitCode);
+        var firstResult = JsonSerializer.Deserialize<ExportSession.ProfileBatchResult>(firstRun.Output, ExportSession.Json)!;
+        Assert.Equal(1, firstResult.Succeeded);
+        Assert.Equal(2, firstResult.Failed);
+        Assert.True(firstResult.Items[0].Recorded);
+        Assert.False(firstResult.Items[1].Recorded);
+        Assert.Equal(people[1].Id, firstResult.Items[1].DirectoryId);
+        Assert.False(firstResult.Items[2].Recorded);
+        Assert.Null(firstResult.Items[2].DirectoryId);
+        Assert.EndsWith("#2", firstResult.Items[2].InputFile, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(path, "profiles", people[0].Id + ".json")));
+        Assert.Equal(2, Directory.GetFiles(Path.Combine(path, "profile-errors"), "*.json").Length);
+
+        // Retry only the two failed items in a new file: matched person clears by ID, missing-ID item clears by repairId.
+        var retryFile = Path.Combine(root, "malformed-batch-retry.json");
+        Save(retryFile, new[]
+        {
+            new ExportSession.ProfileDraftBatchItem(people[1].Id, UnknownFields()),
+            new ExportSession.ProfileDraftBatchItem(people[2].Id, UnknownFields(), RepairId: firstResult.Items[2].InputFile)
+        });
+        var secondRun = await RunCli("record-profile-batch", path, "w1", prepared.CaptureFile!, retryFile);
+        Assert.True(secondRun.ExitCode == 0, secondRun.Error);
+        var secondResult = JsonSerializer.Deserialize<ExportSession.ProfileBatchResult>(secondRun.Output, ExportSession.Json)!;
+        Assert.Equal(2, secondResult.Succeeded);
         Assert.Equal(0, secondResult.Failed);
         Assert.Empty(Directory.GetFiles(Path.Combine(path, "profile-errors"), "*.json"));
         session.FinishJob("w1", job.JobId);
