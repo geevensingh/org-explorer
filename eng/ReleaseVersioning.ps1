@@ -10,8 +10,620 @@ $script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
 $ReleaseIntentsDirectoryPrefix = 'eng/release-intents/'
 $ReleaseIntentAllowedKeys = @('schemaVersion', 'kind', 'summary', 'rationale', 'targetVersion', 'contracts')
+$ReleaseIntentRecordAllowedKeys = @('path', 'kind', 'summary', 'rationale', 'targetVersion', 'contracts')
 $ReleaseIntentAllowedKinds = @('minor', 'breaking', 'major', 'compatible-contract')
 $ReleaseIntentMaxBytes = 65536
+$script:ReleaseGitExecutable = $null
+
+function Test-ReleaseProperty($Object, [string]$Name) {
+    if ($null -eq $Object) { return $false }
+    if ($Object -is [Collections.IDictionary]) { return $Object.Contains($Name) }
+    return ($Object.PSObject.Properties.Name -ccontains $Name)
+}
+
+function Assert-ReleaseVersion([string]$Version) {
+    if ($Version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\z') {
+        throw 'Release versions must be canonical stable major.minor.patch, each component at most 999999999.'
+    }
+}
+
+function Get-ReleaseGitExecutable {
+    $gitExeVar = Get-Variable -Name ReleaseGitExe -ErrorAction SilentlyContinue
+    if ($null -ne $gitExeVar -and ![string]::IsNullOrEmpty([string]$gitExeVar.Value)) {
+        return [string]$gitExeVar.Value
+    }
+    if ([string]::IsNullOrEmpty($script:ReleaseGitExecutable)) {
+        $script:ReleaseGitExecutable = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+    }
+    return $script:ReleaseGitExecutable
+}
+
+function Invoke-ReleaseGitLines {
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [string]$FailureMessage = 'Cannot read release intent history from Git. Fetch full history and verify the requested revisions.'
+    )
+    $gitExe = Get-ReleaseGitExecutable
+    $start = [Diagnostics.ProcessStartInfo]::new($gitExe)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false, $true)
+    $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false, $true)
+    foreach ($argument in (@('-C', $Root, '-c', 'core.quotePath=false') + $Arguments)) {
+        $start.ArgumentList.Add($argument)
+    }
+    $process = [Diagnostics.Process]::Start($start)
+    $output = $process.StandardOutput.ReadToEndAsync()
+    $errors = $process.StandardError.ReadToEndAsync()
+    try {
+        $process.WaitForExit()
+        $global:LASTEXITCODE = $process.ExitCode
+        $result = $output.GetAwaiter().GetResult()
+        $errorOutput = $errors.GetAwaiter().GetResult()
+        if ($errorOutput) { [Console]::Error.Write($errorOutput) }
+        if ($process.ExitCode -ne 0) { throw $FailureMessage }
+        if ($result.Length) {
+            $lines = @($result -split '\r\n|\n|\r')
+            if ($lines[-1] -ceq '') { return $lines[0..($lines.Count - 2)] }
+            return $lines
+        }
+        return @()
+    } finally {
+        if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        $process.Dispose()
+    }
+}
+
+function Open-ReleaseGitBatchReader {
+    param(
+        [Parameter(Mandatory)][string]$Root
+    )
+    $gitExe = Get-ReleaseGitExecutable
+    $start = [Diagnostics.ProcessStartInfo]::new($gitExe)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false, $true)
+    foreach ($argument in @('-C', $Root, 'cat-file', '--batch')) {
+        $start.ArgumentList.Add($argument)
+    }
+    $process = [Diagnostics.Process]::Start($start)
+    return @{
+        process    = $process
+        stdin      = $process.StandardInput.BaseStream
+        stdout     = $process.StandardOutput.BaseStream
+        errors     = $process.StandardError.ReadToEndAsync()
+        utf8Strict = [Text.UTF8Encoding]::new($false, $true)
+        closed     = $false
+    }
+}
+
+function Close-ReleaseGitBatchReader {
+    param(
+        [AllowNull()]$Reader,
+        [switch]$ThrowOnNonZero,
+        [switch]$Abort,
+        [string]$FailureMessage = 'Cannot read Git objects.'
+    )
+    if ($null -eq $Reader -or $Reader.closed) { return }
+    $Reader.closed = $true
+    $process = $Reader.process
+    try {
+        if ($Abort) {
+            if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        } else {
+            try { $process.StandardInput.Close() } catch {}
+            if (!$process.WaitForExit(5000)) {
+                $process.Kill($true)
+                $process.WaitForExit()
+            }
+            $errorOutput = $Reader.errors.GetAwaiter().GetResult()
+            if ($errorOutput) { [Console]::Error.Write($errorOutput) }
+            if ($ThrowOnNonZero -and $process.ExitCode -ne 0) { throw $FailureMessage }
+        }
+    } finally {
+        if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        $process.Dispose()
+    }
+}
+
+function Read-ReleaseGitBatchObjects {
+    param(
+        [Parameter(Mandatory)]$Reader,
+        [Parameter(Mandatory)][string[]]$Specs,
+        [int]$MaxBytes = $ReleaseIntentMaxBytes,
+        [switch]$IncludeTreeEntries
+    )
+    $results = [Collections.Generic.List[object]]::new()
+    if ($Specs.Count -eq 0) { return ,@() }
+
+    $stdin = $Reader.stdin
+    $stdout = $Reader.stdout
+    $utf8Strict = $Reader.utf8Strict
+    $chunkSize = 50
+    for ($startIdx = 0; $startIdx -lt $Specs.Count; $startIdx += $chunkSize) {
+        $endIdx = [Math]::Min($startIdx + $chunkSize - 1, $Specs.Count - 1)
+        $batchSpecs = @($Specs[$startIdx..$endIdx])
+        # Write LF-delimited object specs explicitly in bounded chunks so Windows CRLF or pipe buffers never stall.
+        $specBytes = [Text.Encoding]::UTF8.GetBytes(($batchSpecs -join "`n") + "`n")
+        $stdin.Write($specBytes, 0, $specBytes.Length)
+        $stdin.Flush()
+
+        foreach ($spec in $batchSpecs) {
+            $headerBuf = [IO.MemoryStream]::new()
+            try {
+                while ($true) {
+                    $b = $stdout.ReadByte()
+                    if ($b -lt 0) { throw "Unexpected EOF reading Git object '$spec'." }
+                    if ($b -eq 10) { break }
+                    if ($b -ne 13) { $headerBuf.WriteByte([byte]$b) }
+                }
+                $header = [Text.Encoding]::ASCII.GetString($headerBuf.ToArray())
+            } finally { $headerBuf.Dispose() }
+
+            if ($header.EndsWith(' missing', [StringComparison]::Ordinal)) {
+                $results.Add([ordered]@{ spec = $spec; missing = $true; type = ''; sha = ''; text = $null; parents = [string[]]@(); entries = @() })
+                continue
+            }
+            if ($header -cnotmatch '^([0-9a-f]{40}) ([a-z]+) ([0-9]+)\z') {
+                throw "Unexpected Git cat-file header '$header' for '$spec'."
+            }
+            $objSha = $Matches[1]
+            $objType = $Matches[2]
+            $size = [long]$Matches[3]
+            if ($objType -ceq 'blob' -and $size -gt $MaxBytes) {
+                throw "Git blob '$spec' exceeds the $MaxBytes-byte size limit."
+            }
+            $objBytes = New-Object byte[] ([int]$size)
+            $offset = 0
+            while ($offset -lt $size) {
+                $read = $stdout.Read($objBytes, $offset, [int]($size - $offset))
+                if ($read -le 0) { throw "Unexpected EOF reading bytes of Git object '$spec'." }
+                $offset += $read
+            }
+            $lf = $stdout.ReadByte()
+            if ($lf -ne 10) { throw "Unexpected delimiter reading Git object '$spec'." }
+            $text = $null
+            $parents = [string[]]@()
+            $entries = @()
+            if ($objType -ceq 'blob') {
+                try { $text = $utf8Strict.GetString($objBytes) } catch {
+                    throw "Git blob '$spec' is not valid UTF-8: $($_.Exception.Message)"
+                }
+            } elseif ($objType -ceq 'commit') {
+                $parentList = [Collections.Generic.List[string]]::new()
+                $pos = 0
+                while ($pos -lt $objBytes.Length) {
+                    $nl = [Array]::IndexOf($objBytes, [byte]10, $pos)
+                    if ($nl -lt 0) { $nl = $objBytes.Length }
+                    $len = $nl - $pos
+                    if ($len -eq 0) { break }
+                    if ($len -eq 47 -and $objBytes[$pos] -eq 112) {
+                        $hdrLine = [Text.Encoding]::ASCII.GetString($objBytes, $pos, $len)
+                        if ($hdrLine.StartsWith('parent ', [StringComparison]::Ordinal)) {
+                            $parentList.Add($hdrLine.Substring(7))
+                        }
+                    }
+                    $pos = $nl + 1
+                }
+                $parents = [string[]]@($parentList.ToArray())
+            } elseif ($objType -ceq 'tree' -and $IncludeTreeEntries) {
+                $entryList = [Collections.Generic.List[object]]::new()
+                $pos = 0
+                while ($pos -lt $objBytes.Length) {
+                    $sp = [Array]::IndexOf($objBytes, [byte]32, $pos)
+                    if ($sp -lt 0) { throw "Malformed Git tree object '$spec'." }
+                    $mode = [Text.Encoding]::ASCII.GetString($objBytes, $pos, $sp - $pos)
+                    $nul = [Array]::IndexOf($objBytes, [byte]0, $sp + 1)
+                    if ($nul -lt 0 -or ($nul + 21) -gt $objBytes.Length) { throw "Malformed Git tree object '$spec'." }
+                    $name = [Text.Encoding]::UTF8.GetString($objBytes, $sp + 1, $nul - $sp - 1)
+                    $entrySha = [Convert]::ToHexString($objBytes, $nul + 1, 20).ToLowerInvariant()
+                    $pos = $nul + 21
+                    $entryList.Add([ordered]@{ mode = $mode; name = $name; sha = $entrySha })
+                }
+                $entries = @($entryList.ToArray())
+            }
+            $results.Add([ordered]@{ spec = $spec; missing = $false; type = $objType; sha = $objSha; text = $text; parents = $parents; entries = $entries })
+        }
+    }
+    return ,@($results.ToArray())
+}
+
+function Read-ReleaseGitTreePaths {
+    param(
+        [Parameter(Mandatory)]$Reader,
+        [Parameter(Mandatory)][string]$RootTreeSpec,
+        [AllowEmptyString()][string]$Prefix = '',
+        [switch]$AllowMissingRoot
+    )
+    $rootObjs = Read-ReleaseGitBatchObjects -Reader $Reader -Specs @($RootTreeSpec) -IncludeTreeEntries
+    $rootObj = $rootObjs[0]
+    if ($rootObj.missing) {
+        if ($AllowMissingRoot) { return ,[string[]]@() }
+        throw "Cannot read Git tree '$RootTreeSpec'."
+    }
+    if ($rootObj.type -cne 'tree') {
+        if ($AllowMissingRoot) { return ,[string[]]@() }
+        throw "Git object '$RootTreeSpec' is not a tree."
+    }
+    $paths = [Collections.Generic.List[string]]::new()
+    $queue = [Collections.Generic.List[object]]::new()
+    foreach ($entry in $rootObj.entries) {
+        $rel = if ([string]::IsNullOrEmpty($Prefix)) { $entry.name } else { "$Prefix/$($entry.name)" }
+        if ($entry.mode -ceq '40000' -or $entry.mode -ceq '040000') {
+            $queue.Add(@{ prefix = $rel; spec = $entry.sha })
+        } else {
+            $paths.Add($rel)
+        }
+    }
+    while ($queue.Count -gt 0) {
+        $level = @($queue.ToArray())
+        $queue.Clear()
+        $treeObjs = Read-ReleaseGitBatchObjects -Reader $Reader -Specs ([string[]]@($level | ForEach-Object { $_.spec })) -IncludeTreeEntries
+        for ($i = 0; $i -lt $level.Count; $i++) {
+            $dirPrefix = $level[$i].prefix
+            $obj = $treeObjs[$i]
+            if ($obj.missing -or $obj.type -cne 'tree') { throw "Cannot read Git subtree '$dirPrefix'." }
+            foreach ($entry in $obj.entries) {
+                $rel = "$dirPrefix/$($entry.name)"
+                if ($entry.mode -ceq '40000' -or $entry.mode -ceq '040000') {
+                    $queue.Add(@{ prefix = $rel; spec = $entry.sha })
+                } else {
+                    $paths.Add($rel)
+                }
+            }
+        }
+    }
+    $arr = [string[]]@($paths.ToArray())
+    [Array]::Sort($arr, [StringComparer]::Ordinal)
+    return ,$arr
+}
+
+function Compare-ReleaseGitTrees {
+    param(
+        [Parameter(Mandatory)]$Reader,
+        [Parameter(Mandatory)][string]$BaseTreeSpec,
+        [Parameter(Mandatory)][string]$HeadTreeSpec
+    )
+    $rootObjs = Read-ReleaseGitBatchObjects -Reader $Reader -Specs @($BaseTreeSpec, $HeadTreeSpec) -IncludeTreeEntries
+    if ($rootObjs[0].missing -or $rootObjs[0].type -cne 'tree') {
+        throw "Cannot read Git tree '$BaseTreeSpec'."
+    }
+    if ($rootObjs[1].missing -or $rootObjs[1].type -cne 'tree') {
+        throw "Cannot read Git tree '$HeadTreeSpec'."
+    }
+
+    $diffEntries = [Collections.Generic.List[object]]::new()
+    $headFiles = [Collections.Generic.List[string]]::new()
+    $baseFiles = [Collections.Generic.List[string]]::new()
+    $isTreeMode = { param([string]$m) $m -ceq '40000' -or $m -ceq '040000' }
+
+    # Queues for BFS: single-tree collection (shared / added-only / deleted-only) and paired-tree diffing.
+    $singleQueue = [Collections.Generic.List[object]]::new()
+    $pairQueue = [Collections.Generic.List[object]]::new()
+
+    $compareEntries = {
+        param([string]$Prefix, [object[]]$BaseList, [object[]]$HeadList)
+        $baseMap = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+        foreach ($e in $BaseList) { $baseMap[$e.name] = $e }
+        $headMap = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+        foreach ($e in $HeadList) { $headMap[$e.name] = $e }
+
+        foreach ($h in $HeadList) {
+            $rel = if ([string]::IsNullOrEmpty($Prefix)) { $h.name } else { "$Prefix/$($h.name)" }
+            $hIsTree = & $isTreeMode $h.mode
+            if (!$baseMap.ContainsKey($h.name)) {
+                if ($hIsTree) {
+                    $singleQueue.Add(@{ prefix = $rel; spec = $h.sha; kind = 'A' })
+                } else {
+                    $headFiles.Add($rel)
+                    $diffEntries.Add(@{ status = 'A'; path = $rel })
+                }
+            } else {
+                $b = $baseMap[$h.name]
+                $bIsTree = & $isTreeMode $b.mode
+                if ($bIsTree -and $hIsTree) {
+                    if ($b.sha -ceq $h.sha) {
+                        $singleQueue.Add(@{ prefix = $rel; spec = $h.sha; kind = 'S' })
+                    } else {
+                        $pairQueue.Add(@{ prefix = $rel; baseSpec = $b.sha; headSpec = $h.sha })
+                    }
+                } elseif ($bIsTree -and !$hIsTree) {
+                    $singleQueue.Add(@{ prefix = $rel; spec = $b.sha; kind = 'D' })
+                    $headFiles.Add($rel)
+                    $diffEntries.Add(@{ status = 'A'; path = $rel })
+                } elseif (!$bIsTree -and $hIsTree) {
+                    $baseFiles.Add($rel)
+                    $diffEntries.Add(@{ status = 'D'; path = $rel })
+                    $singleQueue.Add(@{ prefix = $rel; spec = $h.sha; kind = 'A' })
+                } else {
+                    $headFiles.Add($rel)
+                    $baseFiles.Add($rel)
+                    if ($b.sha -cne $h.sha -or $b.mode -cne $h.mode) {
+                        $isTypeChange = (($b.mode -ceq '120000') -ne ($h.mode -ceq '120000')) -or
+                            (($b.mode -ceq '160000') -ne ($h.mode -ceq '160000'))
+                        $diffEntries.Add(@{ status = $(if ($isTypeChange) { 'T' } else { 'M' }); path = $rel })
+                    }
+                }
+            }
+        }
+        foreach ($b in $BaseList) {
+            if ($headMap.ContainsKey($b.name)) { continue }
+            $rel = if ([string]::IsNullOrEmpty($Prefix)) { $b.name } else { "$Prefix/$($b.name)" }
+            if (& $isTreeMode $b.mode) {
+                $singleQueue.Add(@{ prefix = $rel; spec = $b.sha; kind = 'D' })
+            } else {
+                $baseFiles.Add($rel)
+                $diffEntries.Add(@{ status = 'D'; path = $rel })
+            }
+        }
+    }
+
+    if ($rootObjs[0].sha -ceq $rootObjs[1].sha) {
+        foreach ($e in $rootObjs[1].entries) {
+            if (& $isTreeMode $e.mode) {
+                $singleQueue.Add(@{ prefix = $e.name; spec = $e.sha; kind = 'S' })
+            } else {
+                $headFiles.Add($e.name)
+                $baseFiles.Add($e.name)
+            }
+        }
+    } else {
+        & $compareEntries '' $rootObjs[0].entries $rootObjs[1].entries
+    }
+
+    while ($pairQueue.Count -gt 0 -or $singleQueue.Count -gt 0) {
+        $pairs = @($pairQueue.ToArray()); $pairQueue.Clear()
+        $singles = @($singleQueue.ToArray()); $singleQueue.Clear()
+        $specs = [Collections.Generic.List[string]]::new()
+        foreach ($p in $pairs) { $specs.Add($p.baseSpec); $specs.Add($p.headSpec) }
+        foreach ($s in $singles) { $specs.Add($s.spec) }
+        $objs = Read-ReleaseGitBatchObjects -Reader $Reader -Specs @($specs.ToArray()) -IncludeTreeEntries
+        $idx = 0
+        foreach ($p in $pairs) {
+            $bObj = $objs[$idx]; $hObj = $objs[$idx + 1]; $idx += 2
+            if ($bObj.missing -or $bObj.type -cne 'tree' -or $hObj.missing -or $hObj.type -cne 'tree') {
+                throw "Cannot read Git subtree '$($p.prefix)'."
+            }
+            & $compareEntries $p.prefix $bObj.entries $hObj.entries
+        }
+        foreach ($s in $singles) {
+            $obj = $objs[$idx]; $idx++
+            if ($obj.missing -or $obj.type -cne 'tree') { throw "Cannot read Git subtree '$($s.prefix)'." }
+            $kind = $s.kind
+            foreach ($e in $obj.entries) {
+                $rel = "$($s.prefix)/$($e.name)"
+                if (& $isTreeMode $e.mode) {
+                    $singleQueue.Add(@{ prefix = $rel; spec = $e.sha; kind = $kind })
+                } elseif ($kind -ceq 'S') {
+                    $headFiles.Add($rel)
+                    $baseFiles.Add($rel)
+                } elseif ($kind -ceq 'A') {
+                    $headFiles.Add($rel)
+                    $diffEntries.Add(@{ status = 'A'; path = $rel })
+                } else {
+                    $baseFiles.Add($rel)
+                    $diffEntries.Add(@{ status = 'D'; path = $rel })
+                }
+            }
+        }
+    }
+
+    $sortedDiff = @($diffEntries.ToArray())
+    if ($sortedDiff.Count -gt 1) {
+        [Array]::Sort($sortedDiff, [Comparison[object]]{
+            param($a, $b) [StringComparer]::Ordinal.Compare($a.path, $b.path)
+        })
+    }
+    $headArr = [string[]]@($headFiles.ToArray()); [Array]::Sort($headArr, [StringComparer]::Ordinal)
+    $baseArr = [string[]]@($baseFiles.ToArray()); [Array]::Sort($baseArr, [StringComparer]::Ordinal)
+    return [ordered]@{
+        diffEntries = $sortedDiff
+        headFiles   = $headArr
+        baseFiles   = $baseArr
+    }
+}
+
+function Read-ReleaseGitBatch {
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][string[]]$Specs,
+        [int]$MaxBytes = $ReleaseIntentMaxBytes,
+        [string]$FailureMessage = 'Cannot read Git objects.'
+    )
+    if ($Specs.Count -eq 0) { return @() }
+    $reader = Open-ReleaseGitBatchReader -Root $Root
+    $completed = $false
+    try {
+        $entries = Read-ReleaseGitBatchObjects -Reader $reader -Specs $Specs -MaxBytes $MaxBytes
+        $completed = $true
+        Close-ReleaseGitBatchReader -Reader $reader -ThrowOnNonZero -FailureMessage $FailureMessage
+        return @($entries)
+    } finally {
+        if (!$completed) { Close-ReleaseGitBatchReader -Reader $reader -Abort }
+    }
+}
+
+function Assert-ReleaseContractIdList {
+    param(
+        [AllowNull()][AllowEmptyCollection()]$Value,
+        [Parameter(Mandatory)][string]$Context,
+        [switch]$RequireNonEmpty,
+        [AllowEmptyCollection()][string[]]$KnownContractIds
+    )
+    if ($null -eq $Value -or !($Value -is [Collections.IList])) {
+        throw "$Context must be a JSON array of strings."
+    }
+    $knownSet = $null
+    if ($PSBoundParameters.ContainsKey('KnownContractIds') -and $null -ne $KnownContractIds) {
+        $knownSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($id in $KnownContractIds) {
+            if (![string]::IsNullOrEmpty($id)) { $null = $knownSet.Add($id) }
+        }
+    }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $result = [Collections.Generic.List[string]]::new()
+    foreach ($entry in $Value) {
+        if ($entry -isnot [string]) {
+            throw "$Context must contain only strings."
+        }
+        if ([string]::IsNullOrWhiteSpace($entry) -or
+            $entry -cne $entry.Trim() -or
+            $entry -match '[\p{Cc}\u0085\u2028\u2029]') {
+            throw "$Context contains a blank or untrimmed contract ID."
+        }
+        if (!$seen.Add($entry)) {
+            throw "$Context contains duplicate contract ID '$entry'."
+        }
+        if ($null -ne $knownSet -and !$knownSet.Contains($entry)) {
+            throw "$Context references unrecognized contract ID '$entry'."
+        }
+        $result.Add($entry)
+    }
+    if ($RequireNonEmpty -and $result.Count -eq 0) {
+        throw "$Context must be a non-empty array when present; omit 'contracts' when none apply."
+    }
+    return ,[string[]]@($result.ToArray())
+}
+
+function Assert-ReleaseIntentKnownContracts {
+    param(
+        [Parameter(Mandatory)]$Intent,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$KnownContractIds
+    )
+    if (!(Test-ReleaseProperty $Intent 'contracts') -or $null -eq $Intent.contracts) { return }
+    $intentPath = if (Test-ReleaseProperty $Intent 'path') { [string]$Intent.path } else { '<inline>' }
+    $null = Assert-ReleaseContractIdList -Value $Intent.contracts `
+        -Context "Release intent '$intentPath' field 'contracts'" -RequireNonEmpty -KnownContractIds $KnownContractIds
+}
+
+function Assert-ReleaseIntentRecord {
+    param(
+        [AllowNull()]$Intent,
+        [int]$PreviousMajor = -1,
+        [string]$ExpectedResolvedVersion = '',
+        [AllowEmptyCollection()][string[]]$KnownContractIds
+    )
+    if ($null -eq $Intent -or $Intent -is [string] -or $Intent -is [Collections.IList] -or
+        !($Intent -is [Collections.IDictionary] -or $Intent -is [PSCustomObject])) {
+        throw 'Release intent entry must be an object.'
+    }
+    $intentProps = if ($Intent -is [Collections.IDictionary]) { @($Intent.Keys) }
+        else { @($Intent.PSObject.Properties.Name) }
+    foreach ($propName in $intentProps) {
+        if ($propName -cnotin $ReleaseIntentRecordAllowedKeys) {
+            throw "Release intent contains unsupported field '$propName'."
+        }
+    }
+    foreach ($reqProp in @('path', 'kind', 'rationale')) {
+        if ($reqProp -cnotin $intentProps) {
+            throw "Release intent is missing required field '$reqProp'."
+        }
+    }
+    if ($Intent.path -isnot [string] -or $Intent.kind -isnot [string] -or $Intent.rationale -isnot [string]) {
+        throw 'Release intent path, kind, and rationale must be strings.'
+    }
+    Assert-ReleaseIntentRelativePath -RelativePath $Intent.path
+    $displayPath = $Intent.path
+    $kind = $Intent.kind
+    if ($kind -cnotin $ReleaseIntentAllowedKinds) {
+        throw "Release intent '$displayPath' has invalid kind '$kind'; expected one of: $($ReleaseIntentAllowedKinds -join ', ')."
+    }
+    $rationale = $Intent.rationale
+    if ([string]::IsNullOrWhiteSpace($rationale) -or
+        $rationale -cne $rationale.Trim() -or
+        $rationale -match '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F\u2028\u2029]') {
+        throw "Release intent '$displayPath' must provide a non-blank trimmed 'rationale' without control characters."
+    }
+
+    $hasSummary = $intentProps -ccontains 'summary'
+    $summary = ''
+    if ($kind -ceq 'compatible-contract') {
+        if ($hasSummary) {
+            throw "Release intent '$displayPath' with kind 'compatible-contract' must not declare 'summary'."
+        }
+    } else {
+        if (!$hasSummary -or $Intent.summary -isnot [string] -or
+            [string]::IsNullOrWhiteSpace($Intent.summary) -or
+            $Intent.summary -cne $Intent.summary.Trim() -or
+            $Intent.summary -match '[\p{Cc}\u0085\u2028\u2029]') {
+            throw "Release intent '$displayPath' must provide a non-blank single-line trimmed 'summary'."
+        }
+        $summary = $Intent.summary
+    }
+
+    $hasTarget = $intentProps -ccontains 'targetVersion'
+    $targetVersion = ''
+    if ($kind -cin @('minor', 'compatible-contract')) {
+        if ($hasTarget) {
+            throw "Release intent '$displayPath' with kind '$kind' must not declare 'targetVersion'."
+        }
+    } elseif ($kind -ceq 'major') {
+        if (!$hasTarget -or $Intent.targetVersion -isnot [string] -or
+            $Intent.targetVersion -cnotmatch '^[1-9][0-9]{0,8}\.0\.0\z') {
+            throw "Release intent '$displayPath' with kind 'major' requires a canonical 'targetVersion' string ('X.0.0')."
+        }
+        $targetVersion = $Intent.targetVersion
+        if ($ExpectedResolvedVersion -and $targetVersion -cne $ExpectedResolvedVersion) {
+            throw "Release intent '$displayPath' targetVersion '$targetVersion' does not match resolved version '$ExpectedResolvedVersion'."
+        }
+    } elseif ($kind -ceq 'breaking') {
+        if ($PreviousMajor -eq 0) {
+            if ($hasTarget) {
+                throw "Pre-1.0 Release intent '$displayPath' with kind 'breaking' must not declare 'targetVersion'."
+            }
+        } elseif ($PreviousMajor -gt 0) {
+            if (!$hasTarget -or $Intent.targetVersion -isnot [string] -or
+                $Intent.targetVersion -cnotmatch '^[1-9][0-9]{0,8}\.0\.0\z' -or
+                $Intent.targetVersion -ceq '1.0.0') {
+                throw "Post-1.0 Release intent '$displayPath' with kind 'breaking' requires canonical targetVersion >= 2.0.0."
+            }
+            $targetVersion = $Intent.targetVersion
+            if ($ExpectedResolvedVersion -and $targetVersion -cne $ExpectedResolvedVersion) {
+                throw "Release intent '$displayPath' targetVersion '$targetVersion' does not match resolved version '$ExpectedResolvedVersion'."
+            }
+        } elseif ($hasTarget) {
+            if ($Intent.targetVersion -isnot [string] -or
+                $Intent.targetVersion -cnotmatch '^[1-9][0-9]{0,8}\.0\.0\z' -or
+                $Intent.targetVersion -ceq '1.0.0') {
+                throw "Release intent '$displayPath' with kind 'breaking' declares invalid targetVersion."
+            }
+            $targetVersion = $Intent.targetVersion
+        }
+    }
+
+    $hasContracts = $intentProps -ccontains 'contracts'
+    $contracts = $null
+    if ($kind -ceq 'compatible-contract' -and !$hasContracts) {
+        throw "Release intent '$displayPath' with kind 'compatible-contract' requires a non-empty 'contracts' array."
+    }
+    if ($hasContracts) {
+        $contractArgs = @{
+            Value           = $Intent.contracts
+            Context         = "Release intent '$displayPath' field 'contracts'"
+            RequireNonEmpty = $true
+        }
+        if ($PSBoundParameters.ContainsKey('KnownContractIds') -and $null -ne $KnownContractIds) {
+            $contractArgs.KnownContractIds = $KnownContractIds
+        }
+        $contracts = Assert-ReleaseContractIdList @contractArgs
+    }
+
+    $normalized = [ordered]@{
+        path = $displayPath
+        kind = $kind
+    }
+    if ($hasSummary) { $normalized.summary = $summary }
+    $normalized.rationale = $rationale
+    if ($hasTarget) { $normalized.targetVersion = $targetVersion }
+    if ($hasContracts) { $normalized.contracts = $contracts }
+    return $normalized
+}
 
 function Test-ReleaseIntentFilename {
     param(
@@ -242,8 +854,8 @@ function Read-ReleaseIntent {
                 }
                 $contracts.Add($contractId)
             }
-            if ($kind -ceq 'compatible-contract' -and $contracts.Count -eq 0) {
-                throw "Release intent '$displayPath' with kind 'compatible-contract' requires at least one contract ID in 'contracts'."
+            if ($contracts.Count -eq 0) {
+                throw "Release intent '$displayPath' field 'contracts' must be a non-empty array when present; omit 'contracts' when none apply."
             }
         }
 
@@ -262,50 +874,6 @@ function Read-ReleaseIntent {
     }
 }
 
-function Invoke-ReleaseVersioningGitLines {
-    param(
-        [Parameter(Mandatory)][string]$Root,
-        [Parameter(Mandatory)][string[]]$Arguments
-    )
-    $gitExeVar = Get-Variable -Name ReleaseGitExe -ErrorAction SilentlyContinue
-    $gitExe = if ($null -ne $gitExeVar -and ![string]::IsNullOrEmpty([string]$gitExeVar.Value)) {
-        [string]$gitExeVar.Value
-    } else {
-        (Get-Command git -CommandType Application | Select-Object -First 1).Source
-    }
-    $start = [Diagnostics.ProcessStartInfo]::new($gitExe)
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false, $true)
-    $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false, $true)
-    foreach ($argument in (@('-C', $Root, '-c', 'core.quotePath=false') + $Arguments)) {
-        $start.ArgumentList.Add($argument)
-    }
-    $process = [Diagnostics.Process]::Start($start)
-    $output = $process.StandardOutput.ReadToEndAsync()
-    $errors = $process.StandardError.ReadToEndAsync()
-    try {
-        $process.WaitForExit()
-        $result = $output.GetAwaiter().GetResult()
-        $errorOutput = $errors.GetAwaiter().GetResult()
-        if ($errorOutput) { [Console]::Error.Write($errorOutput) }
-        if ($process.ExitCode -ne 0) {
-            throw 'Cannot read release intent history from Git. Fetch full history and verify the requested revisions.'
-        }
-        if ($result.Length) {
-            $lines = @($result -split '\r\n|\n|\r')
-            if ($lines[-1] -ceq '') { return $lines[0..($lines.Count - 2)] }
-            return $lines
-        }
-        return @()
-    } finally {
-        if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-        $process.Dispose()
-    }
-}
-
 function Read-ReleaseGitBlobTexts {
     param(
         [Parameter(Mandatory)][string]$Root,
@@ -315,83 +883,16 @@ function Read-ReleaseGitBlobTexts {
     $texts = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
     if ($RelativePaths.Count -eq 0) { return $texts }
 
-    $gitExeVar = Get-Variable -Name ReleaseGitExe -ErrorAction SilentlyContinue
-    $gitExe = if ($null -ne $gitExeVar -and ![string]::IsNullOrEmpty([string]$gitExeVar.Value)) {
-        [string]$gitExeVar.Value
-    } else {
-        (Get-Command git -CommandType Application | Select-Object -First 1).Source
-    }
-    $utf8Strict = [Text.UTF8Encoding]::new($false, $true)
-    $chunkSize = 25
-    for ($startIdx = 0; $startIdx -lt $RelativePaths.Count; $startIdx += $chunkSize) {
-        $endIdx = [Math]::Min($startIdx + $chunkSize - 1, $RelativePaths.Count - 1)
-        $batchPaths = @($RelativePaths[$startIdx..$endIdx])
-        $start = [Diagnostics.ProcessStartInfo]::new($gitExe)
-        $start.UseShellExecute = $false
-        $start.CreateNoWindow = $true
-        $start.RedirectStandardInput = $true
-        $start.RedirectStandardOutput = $true
-        $start.RedirectStandardError = $true
-        $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false, $true)
-        foreach ($argument in @('-C', $Root, 'cat-file', '--batch')) {
-            $start.ArgumentList.Add($argument)
+    $specs = [string[]]@($RelativePaths | ForEach-Object { "${Revision}:$_" })
+    $entries = @(Read-ReleaseGitBatch -Root $Root -Specs $specs -MaxBytes $ReleaseIntentMaxBytes `
+        -FailureMessage "Cannot read Release intents at revision '$Revision'.")
+    for ($i = 0; $i -lt $RelativePaths.Count; $i++) {
+        $relPath = $RelativePaths[$i]
+        $entry = $entries[$i]
+        if ($entry.missing -or $entry.type -cne 'blob') {
+            throw "Cannot read Release intent '$relPath' at revision '$Revision'."
         }
-        $process = [Diagnostics.Process]::Start($start)
-        $errors = $process.StandardError.ReadToEndAsync()
-        try {
-            # Write LF-delimited object specs explicitly in bounded chunks so Windows CRLF or pipe buffers never stall.
-            $specLines = ($batchPaths | ForEach-Object { "${Revision}:$_" }) -join "`n"
-            $specBytes = [Text.Encoding]::UTF8.GetBytes($specLines + "`n")
-            $process.StandardInput.BaseStream.Write($specBytes, 0, $specBytes.Length)
-            $process.StandardInput.BaseStream.Flush()
-            $process.StandardInput.Close()
-
-            $stdout = $process.StandardOutput.BaseStream
-            foreach ($relPath in $batchPaths) {
-                $headerBuf = [IO.MemoryStream]::new()
-                try {
-                    while ($true) {
-                        $b = $stdout.ReadByte()
-                        if ($b -lt 0) { throw "Unexpected EOF reading Release intent '$relPath' at revision '$Revision'." }
-                        if ($b -eq 10) { break }
-                        if ($b -ne 13) { $headerBuf.WriteByte([byte]$b) }
-                    }
-                    $header = [Text.Encoding]::ASCII.GetString($headerBuf.ToArray())
-                } finally { $headerBuf.Dispose() }
-
-                if ($header -cnotmatch '^[0-9a-f]{40} blob ([0-9]+)\z') {
-                    throw "Cannot read Release intent '$relPath' at revision '$Revision'."
-                }
-                $size = [long]$Matches[1]
-                if ($size -gt $ReleaseIntentMaxBytes) {
-                    if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-                    throw "Release intent '$relPath' exceeds the $ReleaseIntentMaxBytes-byte size limit."
-                }
-                $blobBytes = New-Object byte[] ([int]$size)
-                $offset = 0
-                while ($offset -lt $size) {
-                    $read = $stdout.Read($blobBytes, $offset, [int]($size - $offset))
-                    if ($read -le 0) { throw "Unexpected EOF reading bytes of Release intent '$relPath' at revision '$Revision'." }
-                    $offset += $read
-                }
-                $lf = $stdout.ReadByte()
-                if ($lf -ne 10) { throw "Unexpected delimiter reading Release intent '$relPath' at revision '$Revision'." }
-                try {
-                    $texts[$relPath] = $utf8Strict.GetString($blobBytes)
-                } catch {
-                    throw "Release intent '$relPath' at revision '$Revision' is not valid UTF-8: $($_.Exception.Message)"
-                }
-            }
-            $process.WaitForExit()
-            $errorOutput = $errors.GetAwaiter().GetResult()
-            if ($errorOutput) { [Console]::Error.Write($errorOutput) }
-            if ($process.ExitCode -ne 0) {
-                throw "Cannot read Release intents at revision '$Revision'."
-            }
-        } finally {
-            if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-            $process.Dispose()
-        }
+        $texts[$relPath] = $entry.text
     }
     return $texts
 }
@@ -406,18 +907,35 @@ function Assert-ReleaseIntentsInTree {
     $intents = [Collections.Generic.List[object]]::new()
 
     if (![string]::IsNullOrEmpty($Revision)) {
-        $paths = @(Invoke-ReleaseVersioningGitLines -Root $Root -Arguments @('ls-tree', '-r', '--name-only', $Revision, '--', $ReleaseIntentsDirectoryPrefix))
-        $sortedPaths = @($paths | Where-Object { ![string]::IsNullOrEmpty($_) })
-        [Array]::Sort($sortedPaths, [StringComparer]::Ordinal)
-        foreach ($relPath in $sortedPaths) {
-            Assert-ReleaseIntentRelativePath -RelativePath $relPath
-        }
-        if ($sortedPaths.Count -eq 0) { return @() }
-        $blobTexts = Read-ReleaseGitBlobTexts -Root $Root -Revision $Revision -RelativePaths $sortedPaths
-        foreach ($relPath in $sortedPaths) {
-            $readArgs = @{ Json = $blobTexts[$relPath]; RelativePath = $relPath }
-            if ($hasKnown) { $readArgs.KnownContractIds = $KnownContractIds }
-            $intents.Add((Read-ReleaseIntent @readArgs))
+        $reader = Open-ReleaseGitBatchReader -Root $Root
+        $completed = $false
+        try {
+            $revObjs = Read-ReleaseGitBatchObjects -Reader $reader -Specs @("${Revision}^{commit}")
+            if ($revObjs[0].missing -or $revObjs[0].type -cne 'commit') {
+                throw 'Cannot read release intent history from Git. Fetch full history and verify the requested revisions.'
+            }
+            $sortedPaths = Read-ReleaseGitTreePaths -Reader $reader -RootTreeSpec "${Revision}:eng/release-intents" -Prefix 'eng/release-intents' -AllowMissingRoot
+            foreach ($relPath in $sortedPaths) {
+                Assert-ReleaseIntentRelativePath -RelativePath $relPath
+            }
+            if ($sortedPaths.Count -gt 0) {
+                $blobSpecs = [string[]]@($sortedPaths | ForEach-Object { "${Revision}:$_" })
+                $blobObjs = Read-ReleaseGitBatchObjects -Reader $reader -Specs $blobSpecs -MaxBytes $ReleaseIntentMaxBytes
+                for ($i = 0; $i -lt $sortedPaths.Count; $i++) {
+                    $relPath = $sortedPaths[$i]
+                    $entry = $blobObjs[$i]
+                    if ($entry.missing -or $entry.type -cne 'blob') {
+                        throw "Cannot read Release intent '$relPath' at revision '$Revision'."
+                    }
+                    $readArgs = @{ Json = $entry.text; RelativePath = $relPath }
+                    if ($hasKnown) { $readArgs.KnownContractIds = $KnownContractIds }
+                    $intents.Add((Read-ReleaseIntent @readArgs))
+                }
+            }
+            $completed = $true
+            Close-ReleaseGitBatchReader -Reader $reader -ThrowOnNonZero -FailureMessage "Cannot read Release intents at revision '$Revision'."
+        } finally {
+            if (!$completed) { Close-ReleaseGitBatchReader -Reader $reader -Abort }
         }
         return @($intents.ToArray())
     }
@@ -456,7 +974,7 @@ function Get-AddedReleaseIntents {
         [AllowEmptyCollection()][string[]]$KnownContractIds
     )
     $hasKnown = $PSBoundParameters.ContainsKey('KnownContractIds') -and $null -ne $KnownContractIds
-    $paths = @(Invoke-ReleaseVersioningGitLines -Root $Root -Arguments @(
+    $paths = @(Invoke-ReleaseGitLines -Root $Root -Arguments @(
         'diff', '--name-only', '--diff-filter=A', '--no-renames', $BaseRevision, $HeadRevision, '--', $ReleaseIntentsDirectoryPrefix
     ))
     $sortedPaths = @($paths | Where-Object { ![string]::IsNullOrEmpty($_) })
@@ -475,20 +993,8 @@ function Get-AddedReleaseIntents {
     return @($intents.ToArray())
 }
 
-function Test-ReleaseIntentProperty($Object, [string]$Name) {
-    if ($null -eq $Object) { return $false }
-    if ($Object -is [Collections.IDictionary]) { return $Object.Contains($Name) }
-    return ($Object.PSObject.Properties.Name -ccontains $Name)
-}
-
-function Assert-CanonicalReleaseVersion([string]$Version) {
-    if ($Version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\z') {
-        throw 'Release versions must be canonical stable major.minor.patch, each component at most 999999999.'
-    }
-}
-
 function Step-ReleasePatchVersion([string]$Version) {
-    Assert-CanonicalReleaseVersion $Version
+    Assert-ReleaseVersion $Version
     $parts = $Version.Split('.')
     if ([int]$parts[2] -eq 999999999) {
         throw 'Patch version space exhausted; an owner-reviewed version policy change is required.'
@@ -504,7 +1010,7 @@ function Resolve-ReleaseVersionDecision {
         [AllowEmptyCollection()][string[]]$ReservedVersions = @(),
         [AllowEmptyCollection()][string[]]$ChangedContracts = @()
     )
-    Assert-CanonicalReleaseVersion $InitialVersion
+    Assert-ReleaseVersion $InitialVersion
     $normalizedContracts = [string[]]@($ChangedContracts | Where-Object { $null -ne $_ })
 
     if ([string]::IsNullOrEmpty($LastVersion)) {
@@ -521,7 +1027,7 @@ function Resolve-ReleaseVersionDecision {
         }
     }
 
-    Assert-CanonicalReleaseVersion $LastVersion
+    Assert-ReleaseVersion $LastVersion
     $parts = $LastVersion.Split('.')
     $major = [int]$parts[0]
     $minor = [int]$parts[1]
@@ -534,20 +1040,27 @@ function Resolve-ReleaseVersionDecision {
 
     foreach ($intent in @($Intents)) {
         if ($null -eq $intent) { throw 'Release intent entry cannot be null.' }
-        if (!(Test-ReleaseIntentProperty $intent 'kind') -or !(Test-ReleaseIntentProperty $intent 'rationale')) {
+        if (!(Test-ReleaseProperty $intent 'kind') -or !(Test-ReleaseProperty $intent 'rationale')) {
             throw 'Release intent entry is missing required fields.'
         }
-        $intentPath = if (Test-ReleaseIntentProperty $intent 'path') { [string]$intent.path } else { '' }
+        $intentPath = if (Test-ReleaseProperty $intent 'path') { [string]$intent.path } else { '' }
         $kind = [string]$intent.kind
         $rationale = [string]$intent.rationale
         if ($kind -cnotin $ReleaseIntentAllowedKinds) {
             throw "Release intent '$intentPath' has unsupported kind '$kind'."
         }
 
-        $hasSummary = (Test-ReleaseIntentProperty $intent 'summary') -and $null -ne $intent.summary
-        $hasTarget = (Test-ReleaseIntentProperty $intent 'targetVersion') -and $null -ne $intent.targetVersion
-        $hasContracts = (Test-ReleaseIntentProperty $intent 'contracts') -and $null -ne $intent.contracts
+        $hasSummary = (Test-ReleaseProperty $intent 'summary') -and $null -ne $intent.summary
+        $hasTarget = (Test-ReleaseProperty $intent 'targetVersion') -and $null -ne $intent.targetVersion
+        $hasContracts = Test-ReleaseProperty $intent 'contracts'
         $targetVersion = if ($hasTarget) { [string]$intent.targetVersion } else { '' }
+        $contracts = $null
+        if ($hasContracts) {
+            $contracts = Assert-ReleaseContractIdList -Value $intent.contracts `
+                -Context "Release intent '$intentPath' field 'contracts'" -RequireNonEmpty
+        } elseif ($kind -ceq 'compatible-contract') {
+            throw "Release intent '$intentPath' with kind 'compatible-contract' requires a non-empty 'contracts' array."
+        }
 
         if ($kind -ceq 'compatible-contract') {
             if ($hasTarget) {
@@ -586,7 +1099,7 @@ function Resolve-ReleaseVersionDecision {
         if ($hasSummary) { $record.summary = [string]$intent.summary }
         $record.rationale = $rationale
         if ($hasTarget) { $record.targetVersion = $targetVersion }
-        if ($hasContracts) { $record.contracts = [string[]]@($intent.contracts) }
+        if ($hasContracts) { $record.contracts = $contracts }
         $decisionIntents.Add($record)
     }
 

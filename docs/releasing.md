@@ -139,8 +139,7 @@ update workflow.
 
 ### Release versioning and compatibility contracts
 
-*(Approved design; implementation pending; see [ADR 0009](adr/0009-release-versioning-intents.md)
-and [agent versioning rubric](agents/versioning.md).)*
+*(See [ADR 0009](adr/0009-release-versioning-intents.md) and [agent versioning rubric](agents/versioning.md).)*
 
 The Release version remains a canonical three-part `major.minor.patch` string:
 

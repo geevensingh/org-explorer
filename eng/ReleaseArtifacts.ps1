@@ -8,6 +8,9 @@ if ($null -eq $_localLoadedScriptsVar) {
 }
 $script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
+$_verPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'ReleaseVersioning.ps1'))
+if ($script:OrgExplorerLoadedScripts['ReleaseVersioning.ps1'] -cne $_verPath) { . $_verPath }
+
 function Assert-ReleasePayload([string]$ArchivePath) {
     $archive = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
     try {
@@ -226,20 +229,9 @@ function Assert-ReleaseVersionDecisionFields {
     if ($null -eq $Record.intents -or !($Record.intents -is [Collections.IList])) {
         throw $ErrorMessage
     }
-    if ($null -eq $Record.changedContracts -or !($Record.changedContracts -is [Collections.IList])) {
-        throw $ErrorMessage
-    }
-
-    $changedContracts = [Collections.Generic.List[string]]::new()
-    $seenChanged = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($contractId in $Record.changedContracts) {
-        if ($contractId -isnot [string] -or [string]::IsNullOrWhiteSpace($contractId) -or
-            $contractId -cne $contractId.Trim() -or $contractId -match '[\p{Cc}\u0085\u2028\u2029]' -or
-            !$seenChanged.Add($contractId)) {
-            throw $ErrorMessage
-        }
-        $changedContracts.Add($contractId)
-    }
+    try {
+        $changedContracts = Assert-ReleaseContractIdList -Value $Record.changedContracts -Context 'changedContracts'
+    } catch { throw $ErrorMessage }
 
     if ($bump -ceq 'initial') {
         if ($previousVersion -cne '' -or $Record.intents.Count -ne 0 -or $changedContracts.Count -ne 0) {
@@ -261,87 +253,18 @@ function Assert-ReleaseVersionDecisionFields {
         if ($resMajor -ne ($prevMajor + 1) -or $resMinor -ne 0 -or $resPatch -ne 0) { throw $ErrorMessage }
     }
 
-    $allowedIntentProps = @('path', 'kind', 'summary', 'rationale', 'targetVersion', 'contracts')
     $seenPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $coveredContracts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $expectedRank = 1
     foreach ($intent in $Record.intents) {
-        if ($null -eq $intent -or $intent -is [string] -or $intent -is [Collections.IList] -or
-            !($intent -is [Collections.IDictionary] -or $intent -is [PSCustomObject])) {
-            throw $ErrorMessage
+        try {
+            $validated = Assert-ReleaseIntentRecord -Intent $intent -PreviousMajor $prevMajor -ExpectedResolvedVersion $resolvedVersion
+        } catch { throw $ErrorMessage }
+        if (!$seenPaths.Add($validated.path)) { throw $ErrorMessage }
+        $kind = $validated.kind
+        if ($validated.Contains('contracts') -and $kind -cin @('breaking', 'major', 'compatible-contract')) {
+            foreach ($cid in $validated.contracts) { $null = $coveredContracts.Add($cid) }
         }
-        $intentProps = if ($intent -is [Collections.IDictionary]) { @($intent.Keys) }
-            else { @($intent.PSObject.Properties.Name) }
-        foreach ($propName in $intentProps) {
-            if ($propName -cnotin $allowedIntentProps) { throw $ErrorMessage }
-        }
-        foreach ($reqProp in @('path', 'kind', 'rationale')) {
-            if ($reqProp -cnotin $intentProps) { throw $ErrorMessage }
-        }
-        if ($intent.path -isnot [string] -or $intent.kind -isnot [string] -or $intent.rationale -isnot [string]) {
-            throw $ErrorMessage
-        }
-        try { Assert-ReleaseIntentRelativePath -RelativePath $intent.path } catch { throw $ErrorMessage }
-        if (!$seenPaths.Add($intent.path)) { throw $ErrorMessage }
-        $kind = $intent.kind
-        if ($kind -cnotin @('minor', 'breaking', 'major', 'compatible-contract')) { throw $ErrorMessage }
-        $rationale = $intent.rationale
-        if ([string]::IsNullOrWhiteSpace($rationale) -or $rationale -cne $rationale.Trim() -or
-            $rationale -match '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F\u2028\u2029]') {
-            throw $ErrorMessage
-        }
-
-        $hasSummary = $intentProps -ccontains 'summary'
-        if ($kind -ceq 'compatible-contract') {
-            if ($hasSummary) { throw $ErrorMessage }
-        } else {
-            if (!$hasSummary -or $intent.summary -isnot [string] -or
-                [string]::IsNullOrWhiteSpace($intent.summary) -or $intent.summary -cne $intent.summary.Trim() -or
-                $intent.summary -match '[\p{Cc}\u0085\u2028\u2029]') {
-                throw $ErrorMessage
-            }
-        }
-
-        $hasTarget = $intentProps -ccontains 'targetVersion'
-        if ($kind -cin @('minor', 'compatible-contract')) {
-            if ($hasTarget) { throw $ErrorMessage }
-        } elseif ($kind -ceq 'major') {
-            if (!$hasTarget -or $intent.targetVersion -isnot [string] -or
-                $intent.targetVersion -cnotmatch '^[1-9][0-9]{0,8}\.0\.0\z' -or
-                $intent.targetVersion -cne $resolvedVersion) {
-                throw $ErrorMessage
-            }
-        } elseif ($kind -ceq 'breaking') {
-            if ($prevMajor -eq 0) {
-                if ($hasTarget) { throw $ErrorMessage }
-            } else {
-                if (!$hasTarget -or $intent.targetVersion -isnot [string] -or
-                    $intent.targetVersion -cnotmatch '^[1-9][0-9]{0,8}\.0\.0\z' -or
-                    $intent.targetVersion -ceq '1.0.0' -or
-                    $intent.targetVersion -cne $resolvedVersion) {
-                    throw $ErrorMessage
-                }
-            }
-        }
-
-        $hasContracts = $intentProps -ccontains 'contracts'
-        if ($kind -ceq 'compatible-contract' -and !$hasContracts) { throw $ErrorMessage }
-        if ($hasContracts) {
-            if ($null -eq $intent.contracts -or !($intent.contracts -is [Collections.IList])) { throw $ErrorMessage }
-            $seenIntentContracts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-            foreach ($cid in $intent.contracts) {
-                if ($cid -isnot [string] -or [string]::IsNullOrWhiteSpace($cid) -or
-                    $cid -cne $cid.Trim() -or $cid -match '[\p{Cc}\u0085\u2028\u2029]' -or
-                    !$seenIntentContracts.Add($cid)) {
-                    throw $ErrorMessage
-                }
-                if ($kind -cin @('breaking', 'major', 'compatible-contract')) {
-                    $null = $coveredContracts.Add($cid)
-                }
-            }
-            if ($kind -ceq 'compatible-contract' -and $seenIntentContracts.Count -eq 0) { throw $ErrorMessage }
-        }
-
         if ($kind -ceq 'minor') {
             if ($expectedRank -lt 2) { $expectedRank = 2 }
         } elseif ($kind -ceq 'breaking') {
@@ -367,12 +290,8 @@ function Assert-ReleaseVersionDecisionFields {
 }
 
 function Assert-ReleaseVersionDecisionProvenance($Provenance) {
-    $hasVd = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('versionDecision') }
-        else { $Provenance.PSObject.Properties.Name -ccontains 'versionDecision' }
-    if (!$hasVd) { return }
-    $hasKind = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('kind') }
-        else { $Provenance.PSObject.Properties.Name -ccontains 'kind' }
-    if ($hasKind -and $Provenance.kind -ceq 'metadata-renewal') {
+    if (!(Test-ReleaseProperty $Provenance 'versionDecision')) { return }
+    if ((Test-ReleaseProperty $Provenance 'kind') -and $Provenance.kind -ceq 'metadata-renewal') {
         throw 'Metadata renewal provenance must not record versionDecision.'
     }
     $vd = $Provenance.versionDecision
@@ -382,13 +301,9 @@ function Assert-ReleaseVersionDecisionProvenance($Provenance) {
         ExpectedResolvedVersion = [string]$Provenance.version
         ErrorMessage = 'Version decision in release-provenance.json is invalid or tampered.'
     }
-    $hasLastTag = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('lastTag') }
-        else { $Provenance.PSObject.Properties.Name -ccontains 'lastTag' }
-    if ($hasLastTag) {
+    if (Test-ReleaseProperty $Provenance 'lastTag') {
         $lastTagVal = if ($null -eq $Provenance.lastTag) { '' } else { [string]$Provenance.lastTag }
-        $hasLastSource = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('lastSourceSha') }
-            else { $Provenance.PSObject.Properties.Name -ccontains 'lastSourceSha' }
-        if ($hasLastSource) {
+        if (Test-ReleaseProperty $Provenance 'lastSourceSha') {
             $lastSourceVal = if ($null -eq $Provenance.lastSourceSha) { '' } else { [string]$Provenance.lastSourceSha }
             if ([string]::IsNullOrEmpty($lastSourceVal) -ne [string]::IsNullOrEmpty($lastTagVal)) {
                 throw 'Release provenance lastSourceSha and lastTag are inconsistent.'

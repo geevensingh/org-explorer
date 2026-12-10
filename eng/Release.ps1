@@ -17,12 +17,6 @@ foreach ($_dep in @('ReleaseSigning.ps1', 'ReleaseVersioning.ps1', 'Compatibilit
     if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
 }
 
-function Assert-ReleaseVersion([string]$Version) {
-    if ($Version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\z') {
-        throw 'Release versions must be canonical stable major.minor.patch, each component at most 999999999.'
-    }
-}
-
 function Get-NextReleaseVersion([string]$InitialVersion, [string]$LastVersion) {
     Assert-ReleaseVersion $InitialVersion
     if (!$LastVersion) { return $InitialVersion }
@@ -47,41 +41,13 @@ function Test-ProductImpact([string[]]$Paths, [string[]]$ShippedResources) {
 }
 
 function Invoke-ReleaseGit([string]$Root, [string[]]$Arguments) {
-    $start = [Diagnostics.ProcessStartInfo]::new($ReleaseGitExe)
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false, $true)
-    $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false, $true)
-    foreach ($argument in @('-C', $Root) + $Arguments) { $start.ArgumentList.Add($argument) }
-    $process = [Diagnostics.Process]::Start($start)
-    $output = $process.StandardOutput.ReadToEndAsync()
-    $errors = $process.StandardError.ReadToEndAsync()
-    try {
-        $process.WaitForExit()
-        $global:LASTEXITCODE = $process.ExitCode
-        $result = $output.GetAwaiter().GetResult()
-        $errorOutput = $errors.GetAwaiter().GetResult()
-        if ($errorOutput) { [Console]::Error.Write($errorOutput) }
-        if ($process.ExitCode -ne 0) {
-            throw 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
-        }
-        if ($result.Length) {
-            $lines = @($result -split '\r\n|\n|\r')
-            if ($lines[-1] -ceq '') { return $lines[0..($lines.Count - 2)] }
-            return $lines
-        }
-    } finally {
-        if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-        $process.Dispose()
-    }
+    return Invoke-ReleaseGitLines -Root $Root -Arguments $Arguments `
+        -FailureMessage 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
 }
 
-function Get-ShippedResources([string]$Root, [string]$Revision) {
-    $files = @(Invoke-ReleaseGit $Root @('ls-tree', '-r', '--name-only', $Revision))
-    foreach ($projectPath in @($files | Where-Object { $_ -cmatch '^src/.+\.csproj$' })) {
-        [xml]$project = (Invoke-ReleaseGit $Root @('show', "${Revision}:$projectPath")) -join "`n"
+function Resolve-ShippedResourcesFromTree([string]$Root, [string[]]$Files, [Collections.IDictionary]$ProjectTexts) {
+    foreach ($projectPath in @($Files | Where-Object { $_ -cmatch '^src/.+\.csproj$' })) {
+        [xml]$project = [string]$ProjectTexts[$projectPath]
         $projectDirectory = [IO.Path]::GetDirectoryName((Join-Path $Root $projectPath))
         $properties = @{ MSBuildProjectDirectory = $projectDirectory; MSBuildThisFileDirectory = $projectDirectory + '\' }
         foreach ($property in $project.SelectNodes('//PropertyGroup/*')) { $properties[$property.LocalName] = $property.InnerText }
@@ -106,12 +72,29 @@ function Get-ShippedResources([string]$Root, [string]$Revision) {
                 $absolute = [IO.Path]::GetFullPath($part, $projectDirectory)
                 $relative = [IO.Path]::GetRelativePath($Root, $absolute).Replace('\', '/')
                 if ($relative.StartsWith('../')) { throw 'Shipped resources outside the checkout cannot be classified reproducibly.' }
-                foreach ($file in $files) {
+                foreach ($file in $Files) {
                     if ($file -clike $relative) { $file }
                 }
             }
         }
     }
+}
+
+function Get-ShippedResources([string]$Root, [string]$Revision) {
+    $files = @(Invoke-ReleaseGit $Root @('ls-tree', '-r', '--name-only', $Revision))
+    $projectPaths = @($files | Where-Object { $_ -cmatch '^src/.+\.csproj$' })
+    if ($projectPaths.Count -eq 0) { return @() }
+    $specs = [string[]]@($projectPaths | ForEach-Object { "${Revision}:$_" })
+    $entries = @(Read-ReleaseGitBatch -Root $Root -Specs $specs -MaxBytes 1048576 `
+        -FailureMessage 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.')
+    $projectTexts = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    for ($i = 0; $i -lt $projectPaths.Count; $i++) {
+        if ($entries[$i].missing -or $entries[$i].type -cne 'blob') {
+            throw 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
+        }
+        $projectTexts[$projectPaths[$i]] = $entries[$i].text
+    }
+    return @(Resolve-ShippedResourcesFromTree $Root $files $projectTexts)
 }
 
 function Test-ReleaseGitCommit([string]$Root, [string]$Revision) {
@@ -206,60 +189,251 @@ function Assert-ReleaseMainlineOrder([string]$Root, [string]$Candidate, [string]
 
 function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null, [string[]]$ReservedVersions = @(), [string]$MainRevision = '') {
     if ($Candidate -cnotmatch '^[0-9a-f]{40}$') { throw 'A release candidate must be an exact full source SHA.' }
-    [xml]$project = (Invoke-ReleaseGit $Root @('show', "${Candidate}:src/OrgExplorer.Desktop/OrgExplorer.Desktop.csproj")) -join "`n"
-    $initial = [string]$project.Project.PropertyGroup.Version
+    $desktopProjectRel = 'src/OrgExplorer.Desktop/OrgExplorer.Desktop.csproj'
     $lastSource = ''
     $lastTag = ''
     $lastVersion = ''
-    $resources = @(Get-ShippedResources $Root $Candidate)
     $addedIntents = @()
     $changedContracts = @()
     if ($MainRevision) {
         $null = Assert-ReleaseMainlineOrder -Root $Root -Candidate $Candidate -MainRevision $MainRevision -LastRelease $LastRelease
     }
-    $candidateManifest = Read-CompatibilityContractsManifest -Root $Root -Revision $Candidate -AllowMissing
-    $hasCandidateManifest = ($null -ne $candidateManifest)
-    $knownContractIds = if ($hasCandidateManifest) { $candidateManifest.contractIds } else { $null }
+
     if ($null -ne $LastRelease) {
         $lastSource = [string]$LastRelease.sourceSha
         $lastTag = [string]$LastRelease.tag
         $lastVersion = [string]$LastRelease.version
         if ($lastSource -cnotmatch '^[0-9a-f]{40}$' -or $lastTag -cne "v$lastVersion") { throw 'Last publication has invalid source/version provenance.' }
-        if (!$MainRevision) {
-            if ($Candidate -ceq $lastSource) {
-                throw "Refusing to replace already-published product release $lastTag ($lastSource) with the same candidate $Candidate; candidate must be strictly ahead on first-parent mainline."
+        if (!$MainRevision -and $Candidate -ceq $lastSource) {
+            throw "Refusing to replace already-published product release $lastTag ($lastSource) with the same candidate $Candidate; candidate must be strictly ahead on first-parent mainline."
+        }
+
+        $reader = Open-ReleaseGitBatchReader -Root $Root
+        $readerCompleted = $false
+        try {
+            $commitObjs = Read-ReleaseGitBatchObjects -Reader $reader -Specs @("${Candidate}^{commit}", "${lastSource}^{commit}")
+            $candCommitObj = $commitObjs[0]
+            $lastCommitObj = $commitObjs[1]
+            if ($candCommitObj.missing -or $candCommitObj.type -cne 'commit') {
+                throw 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
             }
-            $candidateMainline = @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', $Candidate, '--'))
-            if ($lastSource -cnotin $candidateMainline) {
-                if ((Test-ReleaseGitCommit $Root $lastSource) -and ($Candidate -cin @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', $lastSource, '--')))) {
-                    throw "Refusing to roll back already-published newer product release $lastTag ($lastSource) with older candidate $Candidate."
+            if ($lastCommitObj.missing -or $lastCommitObj.type -cne 'commit') {
+                if (!$MainRevision) {
+                    throw "Last published app release $lastTag ($lastSource) is not a first-parent mainline ancestor of candidate $Candidate."
                 }
-                throw "Last published app release $lastTag ($lastSource) is not a first-parent mainline ancestor of candidate $Candidate."
+                throw 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
+            }
+
+            if (!$MainRevision) {
+                $foundFirstParent = $false
+                $curObj = $candCommitObj
+                for ($hop = 0; $hop -lt 64; $hop++) {
+                    if (@($curObj.parents).Count -eq 0) { break }
+                    $firstParent = $curObj.parents[0]
+                    if ($firstParent -ceq $lastSource) { $foundFirstParent = $true; break }
+                    $curObj = (Read-ReleaseGitBatchObjects -Reader $reader -Specs @($firstParent))[0]
+                    if ($curObj.missing -or $curObj.type -cne 'commit') { break }
+                }
+                if (!$foundFirstParent) {
+                    $candidateMainline = @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', $Candidate, '--'))
+                    if ($lastSource -cnotin $candidateMainline) {
+                        if ($Candidate -cin @(Invoke-ReleaseGit $Root @('rev-list', '--first-parent', $lastSource, '--'))) {
+                            throw "Refusing to roll back already-published newer product release $lastTag ($lastSource) with older candidate $Candidate."
+                        }
+                        throw "Last published app release $lastTag ($lastSource) is not a first-parent mainline ancestor of candidate $Candidate."
+                    }
+                }
+            }
+
+            $treeDiff = Compare-ReleaseGitTrees -Reader $reader -BaseTreeSpec "${lastSource}^{tree}" -HeadTreeSpec "${Candidate}^{tree}"
+            $pathList = [Collections.Generic.List[string]]::new()
+            $pathSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $addedIntentPathList = [Collections.Generic.List[string]]::new()
+            $manifestTouched = $false
+            foreach ($entry in $treeDiff.diffEntries) {
+                $relPath = $entry.path
+                $pathList.Add($relPath)
+                $null = $pathSet.Add($relPath)
+                if ($entry.status -ceq 'A' -and $relPath.StartsWith($ReleaseIntentsDirectoryPrefix, [StringComparison]::Ordinal)) {
+                    $addedIntentPathList.Add($relPath)
+                }
+                if ($relPath -ceq $CompatibilityContractsManifestRelativePath) {
+                    $manifestTouched = $true
+                }
+            }
+            $paths = [string[]]@($pathList.ToArray())
+            $candidateFiles = $treeDiff.headFiles
+            $lastFiles = $treeDiff.baseFiles
+
+            $candCsprojs = @($candidateFiles | Where-Object { $_ -cmatch '^src/.+\.csproj$' })
+            $lastCsprojs = @($lastFiles | Where-Object { $_ -cmatch '^src/.+\.csproj$' })
+            $lastDiffCsprojs = @($lastCsprojs | Where-Object { $pathSet.Contains($_) })
+            $sortedAddedIntents = [string[]]@($addedIntentPathList.ToArray())
+            [Array]::Sort($sortedAddedIntents, [StringComparer]::Ordinal)
+            foreach ($relPath in $sortedAddedIntents) {
+                Assert-ReleaseIntentRelativePath -RelativePath $relPath
+            }
+
+            $hasCandManifestFile = $CompatibilityContractsManifestRelativePath -cin $candidateFiles
+            $hasLastManifestFile = $CompatibilityContractsManifestRelativePath -cin $lastFiles
+            $needLastManifest = $hasLastManifestFile -and ($manifestTouched -or $sortedAddedIntents.Count -gt 0)
+
+            $batchSpecs = [Collections.Generic.List[string]]::new()
+            $specIndex = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+            $addSpec = {
+                param([string]$Spec)
+                if (!$specIndex.ContainsKey($Spec)) {
+                    $specIndex[$Spec] = $batchSpecs.Count
+                    $batchSpecs.Add($Spec)
+                }
+            }
+            & $addSpec "${Candidate}:$desktopProjectRel"
+            foreach ($p in $candCsprojs) { & $addSpec "${Candidate}:$p" }
+            foreach ($p in $lastDiffCsprojs) { & $addSpec "${lastSource}:$p" }
+            if ($hasCandManifestFile) { & $addSpec "${Candidate}:$CompatibilityContractsManifestRelativePath" }
+            if ($needLastManifest) { & $addSpec "${lastSource}:$CompatibilityContractsManifestRelativePath" }
+            foreach ($p in $sortedAddedIntents) { & $addSpec "${Candidate}:$p" }
+
+            $batch = Read-ReleaseGitBatchObjects -Reader $reader -Specs @($batchSpecs.ToArray()) -MaxBytes 1048576
+            $readerCompleted = $true
+            Close-ReleaseGitBatchReader -Reader $reader -ThrowOnNonZero `
+                -FailureMessage 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
+        } finally {
+            if (!$readerCompleted) { Close-ReleaseGitBatchReader -Reader $reader -Abort }
+        }
+        $desktopEntry = $batch[$specIndex["${Candidate}:$desktopProjectRel"]]
+        if ($desktopEntry.missing -or $desktopEntry.type -cne 'blob') {
+            throw 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
+        }
+        [xml]$project = $desktopEntry.text
+        $initial = [string]$project.Project.PropertyGroup.Version
+
+        $candProjMap = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+        foreach ($p in $candCsprojs) {
+            $e = $batch[$specIndex["${Candidate}:$p"]]
+            if ($e.missing -or $e.type -cne 'blob') {
+                throw 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
+            }
+            $candProjMap[$p] = $e.text
+        }
+        $lastProjMap = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+        foreach ($p in $lastCsprojs) {
+            if ($pathSet.Contains($p)) {
+                $e = $batch[$specIndex["${lastSource}:$p"]]
+                if ($e.missing -or $e.type -cne 'blob') {
+                    throw 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
+                }
+                $lastProjMap[$p] = $e.text
+            } else {
+                $lastProjMap[$p] = $candProjMap[$p]
             }
         }
-        $paths = @(Invoke-ReleaseGit $Root @('diff', '--name-only', '--no-renames', $lastSource, $Candidate))
-        $resources += @(Get-ShippedResources $Root $lastSource)
-        if (@($paths | Where-Object {
-            $_.StartsWith('eng/release-intents/', [StringComparison]::Ordinal) -or
-            $_.StartsWith('"eng/release-intents/', [StringComparison]::Ordinal)
-        }).Count -gt 0) {
-            $addedIntentArgs = @{ Root = $Root; BaseRevision = $lastSource; HeadRevision = $Candidate }
-            if ($hasCandidateManifest) { $addedIntentArgs.KnownContractIds = $knownContractIds }
-            $addedIntents = @(Get-AddedReleaseIntents @addedIntentArgs)
+        $resources = @(Resolve-ShippedResourcesFromTree $Root $candidateFiles $candProjMap) +
+            @(Resolve-ShippedResourcesFromTree $Root $lastFiles $lastProjMap)
+
+        $candidateManifest = $null
+        if ($hasCandManifestFile) {
+            $candManEntry = $batch[$specIndex["${Candidate}:$CompatibilityContractsManifestRelativePath"]]
+            if ($candManEntry.missing -or $candManEntry.type -cne 'blob') {
+                throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$Candidate'."
+            }
+            $candidateManifest = Read-CompatibilityContractsManifest -Json $candManEntry.text
         }
-        if ($CompatibilityContractsManifestRelativePath -cin $paths) {
-            $changedContracts = @(Get-CompatibilityContractDiff -Root $Root -BaseRevision $lastSource -HeadRevision $Candidate)
+        $baseManifest = $null
+        if ($needLastManifest) {
+            $baseManEntry = $batch[$specIndex["${lastSource}:$CompatibilityContractsManifestRelativePath"]]
+            if ($baseManEntry.missing -or $baseManEntry.type -cne 'blob') {
+                throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$lastSource'."
+            }
+            $baseManifest = Read-CompatibilityContractsManifest -Json $baseManEntry.text
+        }
+
+        if ($sortedAddedIntents.Count -gt 0) {
+            $allowedContractIds = Get-AllowedCompatibilityContractIds -BaseManifest $baseManifest -HeadManifest $candidateManifest
+            $parsedAdded = [Collections.Generic.List[object]]::new()
+            foreach ($relPath in $sortedAddedIntents) {
+                $e = $batch[$specIndex["${Candidate}:$relPath"]]
+                if ($e.missing -or $e.type -cne 'blob') {
+                    throw "Cannot read Release intent '$relPath' at revision '$Candidate'."
+                }
+                $readArgs = @{ Json = $e.text; RelativePath = $relPath }
+                if ($null -ne $allowedContractIds) { $readArgs.KnownContractIds = $allowedContractIds }
+                $parsedAdded.Add((Read-ReleaseIntent @readArgs))
+            }
+            $addedIntents = @($parsedAdded.ToArray())
+        }
+        if ($manifestTouched) {
+            $changedContracts = @(Compare-CompatibilityContractsManifests -BaseManifest $baseManifest -HeadManifest $candidateManifest `
+                -BaseLabel $lastSource -HeadLabel $Candidate)
             Assert-CompatibilityContractCoverage -ChangedContracts $changedContracts -AddedIntents $addedIntents
         }
     } else {
-        $paths = @(Invoke-ReleaseGit $Root @('ls-tree', '-r', '--name-only', $Candidate))
-        if (@($paths | Where-Object {
-            $_.StartsWith('eng/release-intents/', [StringComparison]::Ordinal) -or
-            $_.StartsWith('"eng/release-intents/', [StringComparison]::Ordinal)
-        }).Count -gt 0) {
-            $treeIntentArgs = @{ Root = $Root; Revision = $Candidate }
-            if ($hasCandidateManifest) { $treeIntentArgs.KnownContractIds = $knownContractIds }
-            $null = Assert-ReleaseIntentsInTree @treeIntentArgs
+        $reader = Open-ReleaseGitBatchReader -Root $Root
+        $readerCompleted = $false
+        try {
+            $paths = Read-ReleaseGitTreePaths -Reader $reader -RootTreeSpec "${Candidate}^{tree}"
+            $candCsprojs = @($paths | Where-Object { $_ -cmatch '^src/.+\.csproj$' })
+            $hasCandManifestFile = $CompatibilityContractsManifestRelativePath -cin $paths
+            $treeIntentPaths = @($paths | Where-Object { $_.StartsWith($ReleaseIntentsDirectoryPrefix, [StringComparison]::Ordinal) })
+            [Array]::Sort($treeIntentPaths, [StringComparer]::Ordinal)
+            foreach ($relPath in $treeIntentPaths) {
+                Assert-ReleaseIntentRelativePath -RelativePath $relPath
+            }
+
+            $batchSpecs = [Collections.Generic.List[string]]::new()
+            $specIndex = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+            $addSpec = {
+                param([string]$Spec)
+                if (!$specIndex.ContainsKey($Spec)) {
+                    $specIndex[$Spec] = $batchSpecs.Count
+                    $batchSpecs.Add($Spec)
+                }
+            }
+            & $addSpec "${Candidate}:$desktopProjectRel"
+            foreach ($p in $candCsprojs) { & $addSpec "${Candidate}:$p" }
+            if ($hasCandManifestFile) { & $addSpec "${Candidate}:$CompatibilityContractsManifestRelativePath" }
+            foreach ($p in $treeIntentPaths) { & $addSpec "${Candidate}:$p" }
+
+            $batch = Read-ReleaseGitBatchObjects -Reader $reader -Specs @($batchSpecs.ToArray()) -MaxBytes 1048576
+            $readerCompleted = $true
+            Close-ReleaseGitBatchReader -Reader $reader -ThrowOnNonZero `
+                -FailureMessage 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
+        } finally {
+            if (!$readerCompleted) { Close-ReleaseGitBatchReader -Reader $reader -Abort }
+        }
+        $desktopEntry = $batch[$specIndex["${Candidate}:$desktopProjectRel"]]
+        if ($desktopEntry.missing -or $desktopEntry.type -cne 'blob') {
+            throw 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
+        }
+        [xml]$project = $desktopEntry.text
+        $initial = [string]$project.Project.PropertyGroup.Version
+
+        $candProjMap = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+        foreach ($p in $candCsprojs) {
+            $e = $batch[$specIndex["${Candidate}:$p"]]
+            if ($e.missing -or $e.type -cne 'blob') {
+                throw 'Cannot establish release source history. Fetch full history and tags; do not guess a comparison baseline.'
+            }
+            $candProjMap[$p] = $e.text
+        }
+        $resources = @(Resolve-ShippedResourcesFromTree $Root $paths $candProjMap)
+
+        $candidateManifest = $null
+        if ($hasCandManifestFile) {
+            $candManEntry = $batch[$specIndex["${Candidate}:$CompatibilityContractsManifestRelativePath"]]
+            if ($candManEntry.missing -or $candManEntry.type -cne 'blob') {
+                throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$Candidate'."
+            }
+            $candidateManifest = Read-CompatibilityContractsManifest -Json $candManEntry.text
+        }
+        foreach ($relPath in $treeIntentPaths) {
+            $e = $batch[$specIndex["${Candidate}:$relPath"]]
+            if ($e.missing -or $e.type -cne 'blob') {
+                throw "Cannot read Release intent '$relPath' at revision '$Candidate'."
+            }
+            $readArgs = @{ Json = $e.text; RelativePath = $relPath }
+            if ($null -ne $candidateManifest) { $readArgs.KnownContractIds = $candidateManifest.contractIds }
+            $null = Read-ReleaseIntent @readArgs
         }
     }
     $hasProductImpact = Test-ProductImpact $paths $resources
@@ -291,7 +465,7 @@ function Write-ReleasePlanSummary(
     $repositoryUrl = "https://github.com/$ReleaseRepository"
     $hasVersionDecision = $Plan.Contains('versionDecision') -and $null -ne $Plan.versionDecision
     $versionDecision = if ($hasVersionDecision) { $Plan.versionDecision } else { $null }
-    $decisionIntents = @(if ($hasVersionDecision -and (Test-ReleaseIntentProperty $versionDecision 'intents') -and $null -ne $versionDecision.intents) {
+    $decisionIntents = @(if ($hasVersionDecision -and (Test-ReleaseProperty $versionDecision 'intents') -and $null -ne $versionDecision.intents) {
         $versionDecision.intents
     })
     $summary = @(
@@ -350,18 +524,18 @@ function Write-ReleasePlanSummary(
             foreach ($intent in $decisionIntents) {
                 $parts = [Collections.Generic.List[string]]::new()
                 $header = "$([string]$intent.path) [$([string]$intent.kind)]"
-                if ((Test-ReleaseIntentProperty $intent 'targetVersion') -and ![string]::IsNullOrEmpty([string]$intent.targetVersion)) {
+                if ((Test-ReleaseProperty $intent 'targetVersion') -and ![string]::IsNullOrEmpty([string]$intent.targetVersion)) {
                     $header += " target=$([string]$intent.targetVersion)"
                 }
                 $parts.Add($header)
-                if ((Test-ReleaseIntentProperty $intent 'summary') -and ![string]::IsNullOrEmpty([string]$intent.summary)) {
+                if ((Test-ReleaseProperty $intent 'summary') -and ![string]::IsNullOrEmpty([string]$intent.summary)) {
                     $parts.Add("summary: $([string]$intent.summary)")
                 }
-                if ((Test-ReleaseIntentProperty $intent 'rationale') -and ![string]::IsNullOrEmpty([string]$intent.rationale)) {
+                if ((Test-ReleaseProperty $intent 'rationale') -and ![string]::IsNullOrEmpty([string]$intent.rationale)) {
                     $singleLineRationale = ([string]$intent.rationale) -replace '\r\n|\r|\n', ' '
                     $parts.Add("rationale: $singleLineRationale")
                 }
-                if ((Test-ReleaseIntentProperty $intent 'contracts') -and @($intent.contracts).Count -gt 0) {
+                if ((Test-ReleaseProperty $intent 'contracts') -and @($intent.contracts).Count -gt 0) {
                     $parts.Add("contracts: $(@($intent.contracts) -join ', ')")
                 }
                 "<pre><code>$([System.Net.WebUtility]::HtmlEncode(($parts -join ' | ')))</code></pre>"

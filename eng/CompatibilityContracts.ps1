@@ -8,138 +8,11 @@ if ($null -eq $_localLoadedScriptsVar) {
 }
 $script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
+$_verPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'ReleaseVersioning.ps1'))
+if ($script:OrgExplorerLoadedScripts['ReleaseVersioning.ps1'] -cne $_verPath) { . $_verPath }
+
 $CompatibilityContractsManifestRelativePath = 'eng/compatibility-contracts.json'
 $CompatibilityContractsManifestMaxBytes = 65536
-
-function Get-CompatibilityContractsGitExe {
-    $gitExeVar = Get-Variable -Name ReleaseGitExe -ErrorAction SilentlyContinue
-    if ($null -ne $gitExeVar -and ![string]::IsNullOrEmpty([string]$gitExeVar.Value)) {
-        return [string]$gitExeVar.Value
-    }
-    return (Get-Command git -CommandType Application | Select-Object -First 1).Source
-}
-
-function Invoke-CompatibilityContractsGitLines {
-    param(
-        [Parameter(Mandatory)][string]$Root,
-        [Parameter(Mandatory)][string[]]$Arguments,
-        [string]$FailureMessage = 'Cannot inspect repository history for compatibility contracts.'
-    )
-    $gitExe = Get-CompatibilityContractsGitExe
-    $start = [Diagnostics.ProcessStartInfo]::new($gitExe)
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false, $true)
-    $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false, $true)
-    foreach ($argument in (@('-C', $Root, '-c', 'core.quotePath=false') + $Arguments)) {
-        $start.ArgumentList.Add($argument)
-    }
-    $process = [Diagnostics.Process]::Start($start)
-    $output = $process.StandardOutput.ReadToEndAsync()
-    $errors = $process.StandardError.ReadToEndAsync()
-    try {
-        $process.WaitForExit()
-        $result = $output.GetAwaiter().GetResult()
-        $errorOutput = $errors.GetAwaiter().GetResult()
-        if ($errorOutput) { [Console]::Error.Write($errorOutput) }
-        if ($process.ExitCode -ne 0) { throw $FailureMessage }
-        if ($result.Length) {
-            $lines = @($result -split '\r\n|\n|\r')
-            if ($lines[-1] -ceq '') { return $lines[0..($lines.Count - 2)] }
-            return $lines
-        }
-        return @()
-    } finally {
-        if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-        $process.Dispose()
-    }
-}
-
-function Read-CompatibilityContractsGitBatch {
-    param(
-        [Parameter(Mandatory)][string]$Root,
-        [Parameter(Mandatory)][string[]]$Specs
-    )
-    $results = [Collections.Generic.List[object]]::new()
-    if ($Specs.Count -eq 0) { return @() }
-
-    $gitExe = Get-CompatibilityContractsGitExe
-    $utf8Strict = [Text.UTF8Encoding]::new($false, $true)
-    $start = [Diagnostics.ProcessStartInfo]::new($gitExe)
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardInput = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false, $true)
-    foreach ($argument in @('-C', $Root, 'cat-file', '--batch')) {
-        $start.ArgumentList.Add($argument)
-    }
-    $process = [Diagnostics.Process]::Start($start)
-    $errors = $process.StandardError.ReadToEndAsync()
-    try {
-        $specBytes = [Text.Encoding]::UTF8.GetBytes(($Specs -join "`n") + "`n")
-        $process.StandardInput.BaseStream.Write($specBytes, 0, $specBytes.Length)
-        $process.StandardInput.BaseStream.Flush()
-        $process.StandardInput.Close()
-
-        $stdout = $process.StandardOutput.BaseStream
-        foreach ($spec in $Specs) {
-            $headerBuf = [IO.MemoryStream]::new()
-            try {
-                while ($true) {
-                    $b = $stdout.ReadByte()
-                    if ($b -lt 0) { throw "Unexpected EOF reading Git object '$spec'." }
-                    if ($b -eq 10) { break }
-                    if ($b -ne 13) { $headerBuf.WriteByte([byte]$b) }
-                }
-                $header = [Text.Encoding]::ASCII.GetString($headerBuf.ToArray())
-            } finally { $headerBuf.Dispose() }
-
-            if ($header.EndsWith(' missing', [StringComparison]::Ordinal)) {
-                $results.Add([ordered]@{ spec = $spec; missing = $true; type = ''; sha = ''; text = $null })
-                continue
-            }
-            if ($header -cnotmatch '^([0-9a-f]{40}) ([a-z]+) ([0-9]+)\z') {
-                throw "Unexpected Git cat-file header '$header' for '$spec'."
-            }
-            $objSha = $Matches[1]
-            $objType = $Matches[2]
-            $size = [long]$Matches[3]
-            if ($objType -ceq 'blob' -and $size -gt $CompatibilityContractsManifestMaxBytes) {
-                if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-                throw "Git blob '$spec' exceeds the $CompatibilityContractsManifestMaxBytes-byte size limit."
-            }
-            $objBytes = New-Object byte[] ([int]$size)
-            $offset = 0
-            while ($offset -lt $size) {
-                $read = $stdout.Read($objBytes, $offset, [int]($size - $offset))
-                if ($read -le 0) { throw "Unexpected EOF reading bytes of Git object '$spec'." }
-                $offset += $read
-            }
-            $lf = $stdout.ReadByte()
-            if ($lf -ne 10) { throw "Unexpected delimiter reading Git object '$spec'." }
-            $text = if ($objType -ceq 'blob') {
-                try { $utf8Strict.GetString($objBytes) } catch {
-                    throw "Git blob '$spec' is not valid UTF-8: $($_.Exception.Message)"
-                }
-            } else { $null }
-            $results.Add([ordered]@{ spec = $spec; missing = $false; type = $objType; sha = $objSha; text = $text })
-        }
-        $process.WaitForExit()
-        $errorOutput = $errors.GetAwaiter().GetResult()
-        if ($errorOutput) { [Console]::Error.Write($errorOutput) }
-        if ($process.ExitCode -ne 0) {
-            throw 'Cannot read Git objects for compatibility contracts.'
-        }
-        return @($results.ToArray())
-    } finally {
-        if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-        $process.Dispose()
-    }
-}
 
 function Read-CompatibilityContractsGitBlob {
     param(
@@ -148,10 +21,11 @@ function Read-CompatibilityContractsGitBlob {
         [Parameter(Mandatory)][string]$RelativePath,
         [switch]$AllowMissing
     )
-    $entries = @(Read-CompatibilityContractsGitBatch -Root $Root -Specs @(
+    $entries = @(Read-ReleaseGitBatch -Root $Root -Specs @(
         "${Revision}^{commit}",
         "${Revision}:${RelativePath}"
-    ))
+    ) -MaxBytes $CompatibilityContractsManifestMaxBytes `
+      -FailureMessage 'Cannot read Git objects for compatibility contracts.')
     if ($entries[0].missing -or $entries[0].type -cne 'commit') {
         throw "Cannot resolve Git commit '$Revision' while reading '$RelativePath'. Fetch full history (fetch-depth: 0)."
     }
@@ -881,18 +755,65 @@ function Assert-CompatibilityContracts {
     return $manifest
 }
 
+function Compare-CompatibilityContractsManifests {
+    param(
+        [AllowNull()]$BaseManifest,
+        [AllowNull()]$HeadManifest,
+        [string]$BaseLabel = 'base',
+        [string]$HeadLabel = 'head'
+    )
+    if ($null -eq $BaseManifest) { return [string[]]@() }
+    if ($null -eq $HeadManifest) {
+        throw "Compatibility contract manifest '$CompatibilityContractsManifestRelativePath' was removed between '$BaseLabel' and '$HeadLabel'."
+    }
+    $allIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($id in $BaseManifest.contractIds) { $null = $allIds.Add($id) }
+    foreach ($id in $HeadManifest.contractIds) { $null = $allIds.Add($id) }
+    $sortedAll = [string[]]@($allIds)
+    [Array]::Sort($sortedAll, [StringComparer]::Ordinal)
+
+    $changed = [Collections.Generic.List[string]]::new()
+    foreach ($id in $sortedAll) {
+        $inBase = $BaseManifest.canonical.Contains($id)
+        $inHead = $HeadManifest.canonical.Contains($id)
+        if (!$inBase -or !$inHead -or ($BaseManifest.canonical[$id] -cne $HeadManifest.canonical[$id])) {
+            $changed.Add($id)
+        }
+    }
+    return [string[]]@($changed.ToArray())
+}
+
+function Get-AllowedCompatibilityContractIds {
+    param(
+        [AllowNull()]$BaseManifest,
+        [AllowNull()]$HeadManifest
+    )
+    if ($null -eq $BaseManifest -and $null -eq $HeadManifest) { return $null }
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    if ($null -ne $BaseManifest) {
+        foreach ($id in $BaseManifest.contractIds) { $null = $ids.Add($id) }
+    }
+    if ($null -ne $HeadManifest) {
+        foreach ($id in $HeadManifest.contractIds) { $null = $ids.Add($id) }
+    }
+    $sorted = [string[]]@($ids)
+    [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    return ,$sorted
+}
+
 function Get-CompatibilityContractDiff {
     param(
         [Parameter(Mandatory)][string]$Root,
         [Parameter(Mandatory)][string]$BaseRevision,
         [Parameter(Mandatory)][string]$HeadRevision
     )
-    $batch = @(Read-CompatibilityContractsGitBatch -Root $Root -Specs @(
+    $batch = @(Read-ReleaseGitBatch -Root $Root -Specs @(
         "${BaseRevision}^{commit}",
         "${HeadRevision}^{commit}",
         "${BaseRevision}:${CompatibilityContractsManifestRelativePath}",
         "${HeadRevision}:${CompatibilityContractsManifestRelativePath}"
-    ))
+    ) -MaxBytes $CompatibilityContractsManifestMaxBytes `
+      -FailureMessage 'Cannot read Git objects for compatibility contracts.')
     if ($batch[0].missing -or $batch[0].type -cne 'commit') {
         throw "Cannot resolve Git commit '$BaseRevision' for compatibility contract diff. Fetch full history (fetch-depth: 0)."
     }
@@ -913,22 +834,8 @@ function Get-CompatibilityContractDiff {
     }
     $baseManifest = Read-CompatibilityContractsManifest -Json $batch[2].text
     $headManifest = Read-CompatibilityContractsManifest -Json $batch[3].text
-
-    $allIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($id in $baseManifest.contractIds) { $null = $allIds.Add($id) }
-    foreach ($id in $headManifest.contractIds) { $null = $allIds.Add($id) }
-    $sortedAll = [string[]]@($allIds)
-    [Array]::Sort($sortedAll, [StringComparer]::Ordinal)
-
-    $changed = [Collections.Generic.List[string]]::new()
-    foreach ($id in $sortedAll) {
-        $inBase = $baseManifest.canonical.Contains($id)
-        $inHead = $headManifest.canonical.Contains($id)
-        if (!$inBase -or !$inHead -or ($baseManifest.canonical[$id] -cne $headManifest.canonical[$id])) {
-            $changed.Add($id)
-        }
-    }
-    return [string[]]@($changed.ToArray())
+    return Compare-CompatibilityContractsManifests -BaseManifest $baseManifest -HeadManifest $headManifest `
+        -BaseLabel $BaseRevision -HeadLabel $HeadRevision
 }
 
 function Assert-CompatibilityContractCoverage {
@@ -942,7 +849,7 @@ function Assert-CompatibilityContractCoverage {
         if ($null -eq $intent) { continue }
         $kind = [string]$intent.kind
         if ($kind -cnotin @('breaking', 'major', 'compatible-contract')) { continue }
-        if ((Test-ReleaseIntentProperty $intent 'contracts') -and $null -ne $intent.contracts) {
+        if ((Test-ReleaseProperty $intent 'contracts') -and $null -ne $intent.contracts) {
             foreach ($contractId in @($intent.contracts)) {
                 if (![string]::IsNullOrEmpty($contractId)) { $null = $covered.Add([string]$contractId) }
             }
@@ -958,8 +865,31 @@ function Get-PublishedReleaseTagState {
     param(
         [Parameter(Mandatory)][string]$Root
     )
-    $tagLines = @(Invoke-CompatibilityContractsGitLines -Root $Root -Arguments @('tag', '-l', 'v*') `
-        -FailureMessage 'Cannot inspect local Git release tags.')
+    $dotGit = Join-Path $Root '.git'
+    if ((Test-Path -LiteralPath $dotGit -PathType Container) -and
+        !(Test-Path -LiteralPath (Join-Path $dotGit 'reftable'))) {
+        $tagSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $refsTagsDir = Join-Path $dotGit 'refs\tags'
+        if (Test-Path -LiteralPath $refsTagsDir -PathType Container) {
+            foreach ($filePath in [IO.Directory]::EnumerateFiles($refsTagsDir, '*', [IO.SearchOption]::AllDirectories)) {
+                $rel = [IO.Path]::GetRelativePath($refsTagsDir, $filePath).Replace('\', '/')
+                if ($rel.StartsWith('v', [StringComparison]::Ordinal)) { $null = $tagSet.Add($rel) }
+            }
+        }
+        $packedRefs = Join-Path $dotGit 'packed-refs'
+        if (Test-Path -LiteralPath $packedRefs -PathType Leaf) {
+            foreach ($line in [IO.File]::ReadLines($packedRefs)) {
+                if ($line.Length -ge 52 -and $line[40] -eq ' ' -and
+                    $line.Substring(41).StartsWith('refs/tags/v', [StringComparison]::Ordinal)) {
+                    $null = $tagSet.Add($line.Substring(51))
+                }
+            }
+        }
+        $tagLines = @($tagSet)
+    } else {
+        $tagLines = @(Invoke-ReleaseGitLines -Root $Root -Arguments @('tag', '-l', 'v*') `
+            -FailureMessage 'Cannot inspect local Git release tags.')
+    }
     $reserved = [Collections.Generic.List[string]]::new()
     $highestVersion = ''
     $bestMajor = -1
@@ -1007,29 +937,53 @@ function Assert-ReleasePrGuardrail {
         }
     }
 
-    $headCommit = ''
-    if ([string]::IsNullOrEmpty($HeadRevision)) {
-        $manifest = Assert-CompatibilityContracts -Root $Root
-        $treeIntents = @(Assert-ReleaseIntentsInTree -Root $Root -KnownContractIds $manifest.contractIds)
-    } else {
-        $headLines = @(Invoke-CompatibilityContractsGitLines -Root $Root -Arguments @('rev-parse', '--verify', "${HeadRevision}^{commit}") `
-            -FailureMessage "Cannot resolve head revision '$HeadRevision' for release PR guardrail.")
-        $headCommit = $headLines[0]
-        $currentHead = ''
-        try {
-            $curLines = @(Invoke-CompatibilityContractsGitLines -Root $Root -Arguments @('rev-parse', '--verify', 'HEAD^{commit}') `
-                -FailureMessage 'No HEAD commit.')
-            if ($curLines.Count -eq 1) { $currentHead = $curLines[0] }
-        } catch { $currentHead = '' }
-        if ($headCommit -ceq $currentHead) {
-            $manifest = Assert-CompatibilityContracts -Root $Root
-        } else {
-            $manifest = Read-CompatibilityContractsManifest -Root $Root -Revision $headCommit
-        }
-        $treeIntents = @(Assert-ReleaseIntentsInTree -Root $Root -Revision $headCommit -KnownContractIds $manifest.contractIds)
-    }
-
+    $isWorkingTreeHead = [string]::IsNullOrEmpty($HeadRevision)
     if ([string]::IsNullOrEmpty($effectiveBaseInput)) {
+        if ($isWorkingTreeHead) {
+            $manifest = Assert-CompatibilityContracts -Root $Root
+            $treeIntents = @(Assert-ReleaseIntentsInTree -Root $Root)
+        } else {
+            $reader = Open-ReleaseGitBatchReader -Root $Root
+            $completed = $false
+            try {
+                $headBatch = Read-ReleaseGitBatchObjects -Reader $reader -Specs @(
+                    "${HeadRevision}^{commit}",
+                    "${HeadRevision}:${CompatibilityContractsManifestRelativePath}"
+                ) -MaxBytes $CompatibilityContractsManifestMaxBytes
+                if ($headBatch[0].missing -or $headBatch[0].type -cne 'commit') {
+                    throw "Cannot resolve head revision '$HeadRevision' for release PR guardrail."
+                }
+                if ($headBatch[1].missing) {
+                    throw "Required file '$CompatibilityContractsManifestRelativePath' is missing at revision '$($headBatch[0].sha)'."
+                }
+                if ($headBatch[1].type -cne 'blob') {
+                    throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$($headBatch[0].sha)'."
+                }
+                $manifest = Read-CompatibilityContractsManifest -Json $headBatch[1].text
+                $headCommit = $headBatch[0].sha
+                $treePaths = Read-ReleaseGitTreePaths -Reader $reader -RootTreeSpec "${headCommit}:eng/release-intents" -Prefix 'eng/release-intents' -AllowMissingRoot
+                foreach ($relPath in $treePaths) { Assert-ReleaseIntentRelativePath -RelativePath $relPath }
+                $treeIntentList = [Collections.Generic.List[object]]::new()
+                if ($treePaths.Count -gt 0) {
+                    $intentBlobs = Read-ReleaseGitBatchObjects -Reader $reader `
+                        -Specs ([string[]]@($treePaths | ForEach-Object { "${headCommit}:$_" })) `
+                        -MaxBytes $ReleaseIntentMaxBytes
+                    for ($i = 0; $i -lt $treePaths.Count; $i++) {
+                        $relPath = $treePaths[$i]
+                        $entry = $intentBlobs[$i]
+                        if ($entry.missing -or $entry.type -cne 'blob') {
+                            throw "Cannot read Release intent '$relPath' at revision '$headCommit'."
+                        }
+                        $treeIntentList.Add((Read-ReleaseIntent -Json $entry.text -RelativePath $relPath))
+                    }
+                }
+                $treeIntents = @($treeIntentList.ToArray())
+                $completed = $true
+                Close-ReleaseGitBatchReader -Reader $reader -ThrowOnNonZero -FailureMessage "Cannot read Git objects at revision '$HeadRevision'."
+            } finally {
+                if (!$completed) { Close-ReleaseGitBatchReader -Reader $reader -Abort }
+            }
+        }
         return [ordered]@{
             contractIds      = $manifest.contractIds
             treeIntentCount  = $treeIntents.Count
@@ -1039,71 +993,212 @@ function Assert-ReleasePrGuardrail {
         }
     }
 
-    $headSpec = if ([string]::IsNullOrEmpty($headCommit)) { 'HEAD' } else { $headCommit }
-    $commitBatch = @(Read-CompatibilityContractsGitBatch -Root $Root -Specs @(
-        "${effectiveBaseInput}^{commit}",
-        "${headSpec}^{commit}"
-    ))
-    if ($commitBatch[0].missing -or $commitBatch[0].type -cne 'commit') {
-        throw "Cannot resolve PR base revision '$effectiveBaseInput'; fetch full history (fetch-depth: 0)."
-    }
-    if ($commitBatch[1].missing -or $commitBatch[1].type -cne 'commit') {
-        throw "Cannot resolve head revision '$headSpec' for release PR guardrail."
-    }
-    $baseCommit = $commitBatch[0].sha
-    $headCommit = $commitBatch[1].sha
-    if ($baseCommit -ceq $headCommit) {
-        $effectiveBase = $baseCommit
-    } else {
-        $mergeBaseLines = @(Invoke-CompatibilityContractsGitLines -Root $Root -Arguments @('merge-base', $baseCommit, $headCommit) `
-            -FailureMessage "Cannot find common ancestor between PR base '$baseCommit' and head '$headCommit'; fetch full history (fetch-depth: 0).")
-        $effectiveBase = $mergeBaseLines[0]
-    }
+    $headSpec = if ($isWorkingTreeHead) { 'HEAD' } else { $HeadRevision }
+    $reader = Open-ReleaseGitBatchReader -Root $Root
+    $readerCompleted = $false
+    try {
+        $commitSpecs = if ($isWorkingTreeHead) {
+            @("${effectiveBaseInput}^{commit}", "${headSpec}^{commit}")
+        } else {
+            @("${effectiveBaseInput}^{commit}", "${headSpec}^{commit}", "${headSpec}:${CompatibilityContractsManifestRelativePath}")
+        }
+        $commitBatch = Read-ReleaseGitBatchObjects -Reader $reader -Specs $commitSpecs `
+            -MaxBytes $CompatibilityContractsManifestMaxBytes
+        if ($commitBatch[0].missing -or $commitBatch[0].type -cne 'commit') {
+            throw "Cannot resolve PR base revision '$effectiveBaseInput'; fetch full history (fetch-depth: 0)."
+        }
+        if ($commitBatch[1].missing -or $commitBatch[1].type -cne 'commit') {
+            throw "Cannot resolve head revision '$headSpec' for release PR guardrail."
+        }
+        $baseCommit = $commitBatch[0].sha
+        $headCommit = $commitBatch[1].sha
 
-    $diffLines = @(Invoke-CompatibilityContractsGitLines -Root $Root -Arguments @(
-        'diff', '--name-status', '-M', $effectiveBase, $headCommit, '--', $ReleaseIntentsDirectoryPrefix, $CompatibilityContractsManifestRelativePath
-    ) -FailureMessage 'Cannot diff release intents and compatibility contract manifest between PR base and head.')
-    $addedIntentPathList = [Collections.Generic.List[string]]::new()
-    $manifestTouched = $false
-    foreach ($line in $diffLines) {
-        if ([string]::IsNullOrEmpty($line)) { continue }
-        $cols = $line.Split("`t")
-        $status = $cols[0]
-        $path1 = if ($cols.Count -ge 2) { $cols[1] } else { '' }
-        $path2 = if ($cols.Count -ge 3) { $cols[2] } else { '' }
-        if ($path1 -ceq $CompatibilityContractsManifestRelativePath -or $path2 -ceq $CompatibilityContractsManifestRelativePath) {
-            $manifestTouched = $true
-        }
-        $touchesIntents = $path1.StartsWith($ReleaseIntentsDirectoryPrefix, [StringComparison]::Ordinal) -or
-            $path2.StartsWith($ReleaseIntentsDirectoryPrefix, [StringComparison]::Ordinal)
-        if ($touchesIntents) {
-            if ($status -cnotin @('A', 'D')) {
-                throw "Release intents under '$ReleaseIntentsDirectoryPrefix' are immutable once merged; disallowed change '$line'."
+        if ($isWorkingTreeHead) {
+            $manifest = Assert-CompatibilityContracts -Root $Root
+        } else {
+            if ($commitBatch[2].missing) {
+                throw "Required file '$CompatibilityContractsManifestRelativePath' is missing at revision '$headCommit'."
             }
-            if ($status -ceq 'A') {
-                $addedIntentPathList.Add($path1)
+            if ($commitBatch[2].type -cne 'blob') {
+                throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$headCommit'."
             }
+            $manifest = Read-CompatibilityContractsManifest -Json $commitBatch[2].text
         }
-    }
 
-    $addedIntents = @()
-    if ($addedIntentPathList.Count -gt 0) {
-        $sortedAdded = [string[]]@($addedIntentPathList.ToArray())
-        [Array]::Sort($sortedAdded, [StringComparer]::Ordinal)
-        foreach ($relPath in $sortedAdded) {
-            Assert-ReleaseIntentRelativePath -RelativePath $relPath
+        $effectiveBase = ''
+        if ($baseCommit -ceq $headCommit) {
+            $effectiveBase = $baseCommit
+        } else {
+            # Fast-path: bounded BFS over commit parents in the already-open cat-file --batch stream.
+            $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $null = $visited.Add($headCommit)
+            $frontier = [Collections.Generic.List[string]]::new()
+            foreach ($p in @($commitBatch[1].parents)) {
+                if ($p -ceq $baseCommit) { $effectiveBase = $baseCommit; break }
+                if ($visited.Add($p)) { $frontier.Add($p) }
+            }
+            while ([string]::IsNullOrEmpty($effectiveBase) -and $frontier.Count -gt 0 -and $visited.Count -le 32) {
+                $layer = [string[]]@($frontier.ToArray())
+                $frontier.Clear()
+                $parentObjs = Read-ReleaseGitBatchObjects -Reader $reader -Specs $layer
+                foreach ($po in $parentObjs) {
+                    if ($po.missing -or $po.type -cne 'commit') { continue }
+                    foreach ($p in @($po.parents)) {
+                        if ($p -ceq $baseCommit) { $effectiveBase = $baseCommit; break }
+                        if ($visited.Add($p)) { $frontier.Add($p) }
+                    }
+                    if (![string]::IsNullOrEmpty($effectiveBase)) { break }
+                }
+            }
+            if ([string]::IsNullOrEmpty($effectiveBase)) {
+                $mergeBaseLines = @(Invoke-ReleaseGitLines -Root $Root -Arguments @('merge-base', $baseCommit, $headCommit) `
+                    -FailureMessage "Cannot find common ancestor between PR base '$baseCommit' and head '$headCommit'; fetch full history (fetch-depth: 0).")
+                $effectiveBase = $mergeBaseLines[0]
+            }
         }
-        $blobTexts = Read-ReleaseGitBlobTexts -Root $Root -Revision $headCommit -RelativePaths $sortedAdded
-        $parsedAdded = [Collections.Generic.List[object]]::new()
-        foreach ($relPath in $sortedAdded) {
-            $parsedAdded.Add((Read-ReleaseIntent -Json $blobTexts[$relPath] -RelativePath $relPath -KnownContractIds $manifest.contractIds))
+
+        $diffLines = @(Invoke-ReleaseGitLines -Root $Root -Arguments @(
+            'diff', '--name-status', '-M100%', $effectiveBase, $headCommit, '--', $ReleaseIntentsDirectoryPrefix, $CompatibilityContractsManifestRelativePath
+        ) -FailureMessage 'Cannot diff release intents and compatibility contract manifest between PR base and head.')
+        $addedIntentPathList = [Collections.Generic.List[string]]::new()
+        $manifestTouched = $false
+        foreach ($line in $diffLines) {
+            if ([string]::IsNullOrEmpty($line)) { continue }
+            $cols = $line.Split("`t")
+            $status = $cols[0]
+            $path1 = if ($cols.Count -ge 2) { $cols[1] } else { '' }
+            $path2 = if ($cols.Count -ge 3) { $cols[2] } else { '' }
+            if ($path1 -ceq $CompatibilityContractsManifestRelativePath -or $path2 -ceq $CompatibilityContractsManifestRelativePath) {
+                $manifestTouched = $true
+            }
+            $touchesIntents = $path1.StartsWith($ReleaseIntentsDirectoryPrefix, [StringComparison]::Ordinal) -or
+                $path2.StartsWith($ReleaseIntentsDirectoryPrefix, [StringComparison]::Ordinal)
+            if ($touchesIntents) {
+                if ($status -cnotin @('A', 'D')) {
+                    throw "Release intents under '$ReleaseIntentsDirectoryPrefix' are immutable once merged; disallowed change '$line'."
+                }
+                if ($status -ceq 'A') {
+                    $addedIntentPathList.Add($path1)
+                }
+            }
         }
-        $addedIntents = @($parsedAdded.ToArray())
+
+        $needBaseManifest = $manifestTouched -or $addedIntentPathList.Count -gt 0
+        $baseManifest = $null
+        $headCommitManifest = $manifest
+        $addedIntents = @()
+
+        if ($isWorkingTreeHead) {
+            $treeIntents = @(Assert-ReleaseIntentsInTree -Root $Root)
+            if ($needBaseManifest) {
+                $sortedAdded = [string[]]@($addedIntentPathList.ToArray())
+                [Array]::Sort($sortedAdded, [StringComparer]::Ordinal)
+                foreach ($relPath in $sortedAdded) {
+                    Assert-ReleaseIntentRelativePath -RelativePath $relPath
+                }
+                $extraSpecs = [Collections.Generic.List[string]]::new()
+                $extraSpecs.Add("${effectiveBase}:${CompatibilityContractsManifestRelativePath}")
+                if ($manifestTouched) { $extraSpecs.Add("${headCommit}:${CompatibilityContractsManifestRelativePath}") }
+                foreach ($relPath in $sortedAdded) { $extraSpecs.Add("${headCommit}:$relPath") }
+                $extraBatch = Read-ReleaseGitBatchObjects -Reader $reader -Specs @($extraSpecs.ToArray()) `
+                    -MaxBytes $CompatibilityContractsManifestMaxBytes
+                $cursor = 0
+                $baseEntry = $extraBatch[$cursor]; $cursor++
+                if (!$baseEntry.missing) {
+                    if ($baseEntry.type -cne 'blob') {
+                        throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$effectiveBase'."
+                    }
+                    $baseManifest = Read-CompatibilityContractsManifest -Json $baseEntry.text
+                }
+                if ($manifestTouched) {
+                    $headEntry = $extraBatch[$cursor]; $cursor++
+                    if ($headEntry.missing) {
+                        $headCommitManifest = $null
+                    } elseif ($headEntry.type -cne 'blob') {
+                        throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$headCommit'."
+                    } else {
+                        $headCommitManifest = Read-CompatibilityContractsManifest -Json $headEntry.text
+                    }
+                }
+                $allowedContractIds = Get-AllowedCompatibilityContractIds -BaseManifest $baseManifest -HeadManifest $headCommitManifest
+                if ($sortedAdded.Count -gt 0) {
+                    $parsedAdded = [Collections.Generic.List[object]]::new()
+                    for ($i = 0; $i -lt $sortedAdded.Count; $i++) {
+                        $relPath = $sortedAdded[$i]
+                        $intentEntry = $extraBatch[$cursor + $i]
+                        if ($intentEntry.missing -or $intentEntry.type -cne 'blob') {
+                            throw "Cannot read Release intent '$relPath' at revision '$headCommit'."
+                        }
+                        $readArgs = @{ Json = $intentEntry.text; RelativePath = $relPath }
+                        if ($null -ne $allowedContractIds) { $readArgs.KnownContractIds = $allowedContractIds }
+                        $parsedAdded.Add((Read-ReleaseIntent @readArgs))
+                    }
+                    $addedIntents = @($parsedAdded.ToArray())
+                }
+            }
+        } else {
+            $treePaths = Read-ReleaseGitTreePaths -Reader $reader -RootTreeSpec "${headCommit}:eng/release-intents" -Prefix 'eng/release-intents' -AllowMissingRoot
+            foreach ($relPath in $treePaths) {
+                Assert-ReleaseIntentRelativePath -RelativePath $relPath
+            }
+            $batchSpecs = [Collections.Generic.List[string]]::new()
+            foreach ($relPath in $treePaths) { $batchSpecs.Add("${headCommit}:$relPath") }
+            if ($needBaseManifest) { $batchSpecs.Add("${effectiveBase}:${CompatibilityContractsManifestRelativePath}") }
+            $batch = if ($batchSpecs.Count -gt 0) {
+                Read-ReleaseGitBatchObjects -Reader $reader -Specs @($batchSpecs.ToArray()) `
+                    -MaxBytes $CompatibilityContractsManifestMaxBytes
+            } else { @() }
+            $treeIntentList = [Collections.Generic.List[object]]::new()
+            $treeIntentByPath = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+            for ($i = 0; $i -lt $treePaths.Count; $i++) {
+                $relPath = $treePaths[$i]
+                $entry = $batch[$i]
+                if ($entry.missing -or $entry.type -cne 'blob') {
+                    throw "Cannot read Release intent '$relPath' at revision '$headCommit'."
+                }
+                $parsed = Read-ReleaseIntent -Json $entry.text -RelativePath $relPath
+                $treeIntentList.Add($parsed)
+                $treeIntentByPath[$relPath] = $parsed
+            }
+            $treeIntents = @($treeIntentList.ToArray())
+            if ($needBaseManifest) {
+                $baseEntry = $batch[$treePaths.Count]
+                if (!$baseEntry.missing) {
+                    if ($baseEntry.type -cne 'blob') {
+                        throw "Cannot read '$CompatibilityContractsManifestRelativePath' as a blob at revision '$effectiveBase'."
+                    }
+                    $baseManifest = Read-CompatibilityContractsManifest -Json $baseEntry.text
+                }
+                $allowedContractIds = Get-AllowedCompatibilityContractIds -BaseManifest $baseManifest -HeadManifest $headCommitManifest
+                if ($addedIntentPathList.Count -gt 0) {
+                    $sortedAdded = [string[]]@($addedIntentPathList.ToArray())
+                    [Array]::Sort($sortedAdded, [StringComparer]::Ordinal)
+                    $parsedAdded = [Collections.Generic.List[object]]::new()
+                    foreach ($relPath in $sortedAdded) {
+                        Assert-ReleaseIntentRelativePath -RelativePath $relPath
+                        if (!$treeIntentByPath.ContainsKey($relPath)) {
+                            throw "Cannot read Release intent '$relPath' at revision '$headCommit'."
+                        }
+                        $intent = $treeIntentByPath[$relPath]
+                        if ($null -ne $allowedContractIds) {
+                            Assert-ReleaseIntentKnownContracts -Intent $intent -KnownContractIds $allowedContractIds
+                        }
+                        $parsedAdded.Add($intent)
+                    }
+                    $addedIntents = @($parsedAdded.ToArray())
+                }
+            }
+        }
+        $readerCompleted = $true
+        Close-ReleaseGitBatchReader -Reader $reader -ThrowOnNonZero -FailureMessage 'Cannot read Git objects for release PR guardrail.'
+    } finally {
+        if (!$readerCompleted) { Close-ReleaseGitBatchReader -Reader $reader -Abort }
     }
 
     $changedContracts = [string[]]@()
     if ($manifestTouched) {
-        $changedContracts = [string[]]@(Get-CompatibilityContractDiff -Root $Root -BaseRevision $effectiveBase -HeadRevision $headCommit)
+        $changedContracts = [string[]]@(Compare-CompatibilityContractsManifests -BaseManifest $baseManifest -HeadManifest $headCommitManifest `
+            -BaseLabel $effectiveBase -HeadLabel $headCommit)
     }
     Assert-CompatibilityContractCoverage -ChangedContracts $changedContracts -AddedIntents $addedIntents
 

@@ -1,6 +1,6 @@
 # Git-tracked release intents and compatibility contracts
 
-**Status:** Proposed (approved design; implementation pending).
+**Status:** Implemented (#242-#246).
 
 Decide `major` and `minor` **Release version** increments through sparse,
 Git-tracked **Release intent** files under `eng/release-intents/`, a tracked

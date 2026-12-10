@@ -1087,6 +1087,8 @@ try {
             @{ name = 'compat-with-summary'; edit = { param($p) $p.versionDecision.intents[2] | Add-Member -NotePropertyName summary -NotePropertyValue 'Forbidden' } },
             @{ name = 'minor-with-targetVersion'; edit = { param($p) $p.versionDecision.intents[0] | Add-Member -NotePropertyName targetVersion -NotePropertyValue '1.0.0' } },
             @{ name = 'pre1-breaking-with-targetVersion'; edit = { param($p) $p.versionDecision.intents[1] | Add-Member -NotePropertyName targetVersion -NotePropertyValue '2.0.0' } },
+            @{ name = 'minor-empty-contracts'; edit = { param($p) $p.versionDecision.intents[0] | Add-Member -NotePropertyName contracts -NotePropertyValue @() } },
+            @{ name = 'breaking-empty-contracts'; edit = { param($p) $p.versionDecision.intents[1].contracts = @() } },
             @{ name = 'multiline-summary'; edit = { param($p) $p.versionDecision.intents[0].summary = "Line 1`nLine 2" } },
             @{ name = 'extra-intent-field'; edit = { param($p) $p.versionDecision.intents[0] | Add-Member -NotePropertyName extra -NotePropertyValue 'x' } }
         )) {
@@ -1094,6 +1096,22 @@ try {
             & $tamperCase.edit $tp
             $tp | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $vdDir 'release-provenance.json') -Encoding utf8NoBOM
             Rejects { Assert-ReleaseInventory -ReleaseDirectory $vdDir -Version '0.2.0' -Key $key -KeyId test-active } "tampered versionDecision ($($tamperCase.name))"
+        }
+        foreach ($emptyContractKind in @(
+            @{ name = 'minor'; version = '0.2.0'; bump = 'minor'; intent = [ordered]@{ path = 'eng/release-intents/2026-12-09-empty-minor.json'; kind = 'minor'; summary = 'Feature'; rationale = 'Reason.'; contracts = @() } },
+            @{ name = 'breaking'; version = '0.2.0'; bump = 'minor'; intent = [ordered]@{ path = 'eng/release-intents/2026-12-09-empty-breaking.json'; kind = 'breaking'; summary = 'Break'; rationale = 'Reason.'; contracts = @() } },
+            @{ name = 'major'; version = '1.0.0'; bump = 'major'; intent = [ordered]@{ path = 'eng/release-intents/2026-12-09-empty-major.json'; kind = 'major'; summary = 'Graduate'; rationale = 'Reason.'; targetVersion = '1.0.0'; contracts = @() } }
+        )) {
+            $emptyContractsVd = [ordered]@{
+                previousVersion  = '0.1.9'
+                resolvedVersion  = $emptyContractKind.version
+                bump             = $emptyContractKind.bump
+                intents          = @($emptyContractKind.intent)
+                changedContracts = @()
+            }
+            Rejects {
+                Assert-ReleaseVersionDecisionFields -Record $emptyContractsVd -ExpectedResolvedVersion $emptyContractKind.version -ExpectedLastTag 'v0.1.9'
+            } "Assert-ReleaseVersionDecisionFields empty contracts on $($emptyContractKind.name)"
         }
         $savedVdProvText | Set-Content (Join-Path $vdDir 'release-provenance.json') -NoNewline -Encoding utf8NoBOM
 
