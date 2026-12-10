@@ -1472,6 +1472,81 @@ public sealed partial class OrgExportTests
             Assert.Equal("failed", failedB.State);
             Assert.False(failedB.RecoveryEligible);
         }
+
+        // 18. Children and nested wrappers supplying their own unrelated email/ID must never inherit parent identity fields.
+        var noLeakPath = SeedWorkflow(people: 1);
+        using (var noLeakSession = ExportSession.Open(noLeakPath))
+        {
+            var job = noLeakSession.NextJob("w1").Job!;
+            var person = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!.Single();
+            var events = Path.Combine(root, "summary-no-id-leak.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = noLeakSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-leak");
+            var payload = new JsonObject
+            {
+                ["statusCode"] = 200,
+                ["data"] = new JsonObject
+                {
+                    ["directoryId"] = person.Id,
+                    ["email"] = person.Email,
+                    ["displayName"] = person.Name,
+                    ["hits"] = new JsonArray(
+                        new JsonObject
+                        {
+                            ["email"] = "unrelated-c@example.test",
+                            ["officeLocation"] = "UNRELATED-C/101"
+                        },
+                        new JsonObject
+                        {
+                            ["id"] = AltId,
+                            ["officeLocation"] = "UNRELATED-ID/202"
+                        },
+                        new JsonObject
+                        {
+                            ["email"] = "wrapper-c@example.test",
+                            ["officeLocation"] = "WRAPPER-C/303",
+                            ["hits"] = new JsonArray(new JsonObject
+                            {
+                                ["markdown"] = "Nested note under unrelated wrapper C."
+                            })
+                        })
+                }
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "no-id-leak", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-leak");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "no-id-leak", success = true,
+                result = new { content = payload } }, "agent-leak");
+            noLeakSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", noLeakPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var hits = JsonNode.Parse(run.Output)!["hits"]!.AsArray();
+            Assert.Equal(4, hits.Count);
+
+            var wrapperHit = hits.Single(h => h!["officeLocation"]?.GetValue<string>() == "WRAPPER-C/303")!.AsObject();
+            Assert.Null(wrapperHit["target"]);
+            Assert.Null(wrapperHit["id"]);
+            Assert.Null(wrapperHit["title"]);
+            Assert.Equal("wrapper-c@example.test", wrapperHit["email"]!.GetValue<string>());
+
+            var nestedUnderWrapper = hits.Single(h => h!["excerpt"]?.GetValue<string>()?.Contains("unrelated wrapper C") == true)!.AsObject();
+            Assert.Null(nestedUnderWrapper["target"]);
+            Assert.Null(nestedUnderWrapper["id"]);
+            Assert.Null(nestedUnderWrapper["title"]);
+            Assert.Equal("wrapper-c@example.test", nestedUnderWrapper["email"]!.GetValue<string>());
+
+            var emailOnlyLeaf = hits.Single(h => h!["officeLocation"]?.GetValue<string>() == "UNRELATED-C/101")!.AsObject();
+            Assert.Null(emailOnlyLeaf["target"]);
+            Assert.Null(emailOnlyLeaf["id"]);
+            Assert.Null(emailOnlyLeaf["title"]);
+            Assert.Equal("unrelated-c@example.test", emailOnlyLeaf["email"]!.GetValue<string>());
+
+            var idOnlyLeaf = hits.Single(h => h!["officeLocation"]?.GetValue<string>() == "UNRELATED-ID/202")!.AsObject();
+            Assert.Null(idOnlyLeaf["target"]);
+            Assert.Equal(AltId, idOnlyLeaf["id"]!.GetValue<string>());
+            Assert.Null(idOnlyLeaf["title"]);
+            Assert.Null(idOnlyLeaf["email"]);
+        }
     }
 
     [Fact]

@@ -832,15 +832,19 @@ public sealed partial class ExportSession
             var stripped = hasNestedObjects ? StripChildContainers(entry, containerNames) : entry;
             var ownOutcome = SourceOutcome(kind, probeTarget, NormalizeForSourceClassification(stripped, allowImplicit200: true));
             var hasOwnIdentity = HasIdentityFields(stripped);
+            var inheritIdentity = !hasOwnIdentity;
+            var inheritedId = inheritIdentity ? fallbackId : null;
+            var inheritedTitle = inheritIdentity ? fallbackTitle : null;
+            var inheritedEmail = inheritIdentity ? fallbackEmail : null;
             var matchedTarget = MatchClaimedTarget(stripped, claimedTargets, emailToTarget)
-                ?? (hasOwnIdentity ? null : fallbackTarget);
+                ?? (inheritIdentity ? fallbackTarget : null);
             var unwrapped = UnwrapHitObject(stripped);
             var entryId = OptionalJsonText(unwrapped, "id") ?? OptionalJsonText(unwrapped, "directoryId")
-                ?? OptionalJsonText(stripped, "id") ?? OptionalJsonText(stripped, "directoryId") ?? fallbackId;
+                ?? OptionalJsonText(stripped, "id") ?? OptionalJsonText(stripped, "directoryId") ?? inheritedId;
             var entryTitle = OptionalJsonText(unwrapped, "title") ?? OptionalJsonText(unwrapped, "displayName")
-                ?? OptionalJsonText(stripped, "title") ?? OptionalJsonText(stripped, "displayName") ?? fallbackTitle;
+                ?? OptionalJsonText(stripped, "title") ?? OptionalJsonText(stripped, "displayName") ?? inheritedTitle;
             var entryEmail = OptionalJsonText(unwrapped, "email") ?? OptionalJsonText(unwrapped, "mail") ?? OptionalJsonText(unwrapped, "userPrincipalName")
-                ?? OptionalJsonText(stripped, "email") ?? OptionalJsonText(stripped, "mail") ?? OptionalJsonText(stripped, "userPrincipalName") ?? fallbackEmail;
+                ?? OptionalJsonText(stripped, "email") ?? OptionalJsonText(stripped, "mail") ?? OptionalJsonText(stripped, "userPrincipalName") ?? inheritedEmail;
 
             if (hasNestedObjects && ownOutcome.Error is null)
             {
@@ -871,7 +875,7 @@ public sealed partial class ExportSession
                 || string.Equals(OptionalJsonText(entry, "stoppedReason"), "error", StringComparison.OrdinalIgnoreCase);
             var explicitStatus = ownStatus ?? (ownOutcome.Error is null ? fallbackExplicitStatus : null);
             evaluatedResults.Add((source, index, entry, isEnvelope, explicitStatus, matchedTarget,
-                fallbackId, fallbackTitle, fallbackEmail, ownOutcome));
+                inheritedId, inheritedTitle, inheritedEmail, ownOutcome));
         }
     }
 
@@ -968,12 +972,13 @@ public sealed partial class ExportSession
         int maxExcerptChars, int maxStructuredFieldChars, bool requireDirectEvidence)
     {
         var hitObj = UnwrapHitObject(entry);
+        var inheritIdentity = !HasIdentityFields(entry);
         var id = OptionalJsonText(hitObj, "id") ?? OptionalJsonText(hitObj, "directoryId")
-            ?? OptionalJsonText(entry, "id") ?? OptionalJsonText(entry, "directoryId") ?? fallbackId;
+            ?? OptionalJsonText(entry, "id") ?? OptionalJsonText(entry, "directoryId") ?? (inheritIdentity ? fallbackId : null);
         var title = OptionalJsonText(hitObj, "title") ?? OptionalJsonText(hitObj, "displayName")
-            ?? OptionalJsonText(entry, "title") ?? OptionalJsonText(entry, "displayName") ?? fallbackTitle;
+            ?? OptionalJsonText(entry, "title") ?? OptionalJsonText(entry, "displayName") ?? (inheritIdentity ? fallbackTitle : null);
         var email = OptionalJsonText(hitObj, "email") ?? OptionalJsonText(hitObj, "mail") ?? OptionalJsonText(hitObj, "userPrincipalName")
-            ?? OptionalJsonText(entry, "email") ?? OptionalJsonText(entry, "mail") ?? OptionalJsonText(entry, "userPrincipalName") ?? fallbackEmail;
+            ?? OptionalJsonText(entry, "email") ?? OptionalJsonText(entry, "mail") ?? OptionalJsonText(entry, "userPrincipalName") ?? (inheritIdentity ? fallbackEmail : null);
 
         var text = OptionalJsonText(hitObj, "markdown")
             ?? OptionalJsonText(hitObj, "extract")
