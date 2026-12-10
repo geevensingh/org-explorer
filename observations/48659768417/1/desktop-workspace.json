@@ -1,0 +1,444 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "desktop-workspace",
+  "revision": "b1759bc06467844d538b1b28207b302250b0d281",
+  "controllerRevision": "b1759bc06467844d538b1b28207b302250b0d281",
+  "runId": "48659768417",
+  "runAttempt": "1",
+  "writerRevision": "3665663c576a1c0b4c5b759f6564903517b3baab",
+  "writerRunId": "48662682036",
+  "writerScope": "workflow controller",
+  "candidateState": "validated-runner-binding",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevens-adaptive-tree-width",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 149557246250,
+  "jobName": "Actual Windows desktop smoke (workspace)",
+  "jobOutcome": "success",
+  "observedAt": "2026-12-10T22:30:22.2475645+00:00",
+  "hosted": {
+    "clockValid": true,
+    "finishedAt": "2026-12-10T22:21:56Z",
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "seconds": 594.0,
+    "startedAt": "2026-12-10T22:12:02Z",
+    "steps": [
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-10T22:12:04Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-10T22:12:03Z",
+        "name": "Set up job"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-10T22:12:04Z",
+        "seconds": 0.0,
+        "startedAt": "2026-12-10T22:12:04Z",
+        "name": "Start execution budget before setup"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-10T22:12:10Z",
+        "seconds": 6.0,
+        "startedAt": "2026-12-10T22:12:04Z",
+        "name": "Run actions/checkout@v4"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-10T22:12:45Z",
+        "seconds": 35.0,
+        "startedAt": "2026-12-10T22:12:10Z",
+        "name": "Run actions/setup-dotnet@v4"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-10T22:21:49Z",
+        "seconds": 544.0,
+        "startedAt": "2026-12-10T22:12:45Z",
+        "name": "Run .\\eng\\Run-CiLane.ps1 desktop -DesktopPartition workspace"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-10T22:21:51Z",
+        "seconds": 2.0,
+        "startedAt": "2026-12-10T22:21:49Z",
+        "name": "Run actions/upload-artifact@v4"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-10T22:21:52Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-10T22:21:51Z",
+        "name": "Publish successful execution receipt"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-10T22:21:52Z",
+        "seconds": 0.0,
+        "startedAt": "2026-12-10T22:21:52Z",
+        "name": "Post Run actions/setup-dotnet@v4"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-10T22:21:54Z",
+        "seconds": 2.0,
+        "startedAt": "2026-12-10T22:21:52Z",
+        "name": "Post Run actions/checkout@v4"
+      },
+      {
+        "clockValid": true,
+        "outcome": "success",
+        "finishedAt": "2026-12-10T22:21:54Z",
+        "seconds": 0.0,
+        "startedAt": "2026-12-10T22:21:54Z",
+        "name": "Complete job"
+      }
+    ]
+  },
+  "measuredAt": "2026-12-10T22:21:48.9775718+00:00",
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "desktop-reading-safety-v2",
+  "effectivePolicyVersion": "ci-timing-v5",
+  "sourcePolicyRevision": "b1759bc06467844d538b1b28207b302250b0d281",
+  "seriesKey": "b334ea121baa015c02d08f8703d5ce2dcdab0d6a74d525b4f369043be4e147d2",
+  "configuration": {
+    "runtimes": [
+      "Microsoft.AspNetCore.App 8.0.6",
+      "Microsoft.AspNetCore.App 8.0.22",
+      "Microsoft.AspNetCore.App 8.0.34",
+      "Microsoft.AspNetCore.App 9.0.6",
+      "Microsoft.AspNetCore.App 9.0.23",
+      "Microsoft.AspNetCore.App 10.0.8",
+      "Microsoft.AspNetCore.App 10.0.11",
+      "Microsoft.AspNetCore.App 10.0.15",
+      "Microsoft.AspNetCore.App 10.0.16",
+      "Microsoft.AspNetCore.App 11.0.0",
+      "Microsoft.NETCore.App 8.0.6",
+      "Microsoft.NETCore.App 8.0.22",
+      "Microsoft.NETCore.App 8.0.34",
+      "Microsoft.NETCore.App 9.0.6",
+      "Microsoft.NETCore.App 9.0.23",
+      "Microsoft.NETCore.App 10.0.8",
+      "Microsoft.NETCore.App 10.0.11",
+      "Microsoft.NETCore.App 10.0.15",
+      "Microsoft.NETCore.App 10.0.16",
+      "Microsoft.NETCore.App 11.0.0",
+      "Microsoft.WindowsDesktop.App 8.0.6",
+      "Microsoft.WindowsDesktop.App 8.0.22",
+      "Microsoft.WindowsDesktop.App 8.0.34",
+      "Microsoft.WindowsDesktop.App 9.0.6",
+      "Microsoft.WindowsDesktop.App 9.0.23",
+      "Microsoft.WindowsDesktop.App 10.0.8",
+      "Microsoft.WindowsDesktop.App 10.0.11",
+      "Microsoft.WindowsDesktop.App 10.0.15",
+      "Microsoft.WindowsDesktop.App 10.0.16",
+      "Microsoft.WindowsDesktop.App 11.0.0"
+    ],
+    "display": {
+      "schemaVersion": 1,
+      "command": "--verify-standard-display",
+      "state": {
+        "Device": "\\\\.\\DISPLAY1",
+        "Mode": {
+          "Width": 1024,
+          "Height": 768,
+          "BitsPerPixel": 32,
+          "Frequency": 64
+        },
+        "MonitorWidth": 1024,
+        "MonitorHeight": 768,
+        "WorkWidth": 1024,
+        "WorkHeight": 720,
+        "Dpi": 96,
+        "MaximumTrackWidth": 1044,
+        "MaximumTrackHeight": 788
+      }
+    },
+    "workload": "OrgExplorer.Desktop.Smoke",
+    "fixtureTree": "236b6f4d953c317347a6935ec8681317e9cb4636",
+    "os": "Microsoft Windows 10.0.26100",
+    "controlledEffects": "ephemeral-update-fixture",
+    "testTree": "4283f16743eb60375df9f1d4877075fdd8c3c66c",
+    "powershell": "7.6.10",
+    "processors": 4,
+    "imageVersion": "20261129.326.1",
+    "sdk": "10.0.405",
+    "setup": "locked-restore;isolated-build;setup-and-cleanup-included",
+    "architecture": "X64",
+    "image": "win25-vs2026"
+  },
+  "nativeBinding": null,
+  "selector": "archival-navigation;compatibility-settings;update-settings;external-refresh",
+  "validation": "success",
+  "verificationScope": "runner",
+  "diagnostics": [],
+  "measurements": {
+    "headroomSeconds": 315.896118,
+    "ceilingSeconds": 900,
+    "executionSeconds": 584.103882,
+    "metrics": [],
+    "steps": [
+      {
+        "outcome": "success",
+        "status": "Passed",
+        "name": "restore-app",
+        "startedAt": "2026-12-10T22:12:45.9383788+00:00",
+        "finishedAt": "2026-12-10T22:12:54.4470858+00:00",
+        "seconds": 8.5063279
+      },
+      {
+        "outcome": "success",
+        "status": "Passed",
+        "name": "restore-tests",
+        "startedAt": "2026-12-10T22:12:54.4508107+00:00",
+        "finishedAt": "2026-12-10T22:12:55.6323589+00:00",
+        "seconds": 1.1814873
+      },
+      {
+        "outcome": "success",
+        "status": "Passed",
+        "name": "build-app",
+        "startedAt": "2026-12-10T22:12:55.6332216+00:00",
+        "finishedAt": "2026-12-10T22:13:04.1135924+00:00",
+        "seconds": 8.480151
+      },
+      {
+        "outcome": "success",
+        "status": "Passed",
+        "name": "display-prerequisite",
+        "startedAt": "2026-12-10T22:13:04.1138887+00:00",
+        "finishedAt": "2026-12-10T22:13:17.0116993+00:00",
+        "seconds": 12.8975116
+      },
+      {
+        "outcome": "success",
+        "status": "Passed",
+        "name": "desktop-flows",
+        "startedAt": "2026-12-10T22:13:17.0132088+00:00",
+        "finishedAt": "2026-12-10T22:20:14.0105367+00:00",
+        "seconds": 416.990085
+      },
+      {
+        "outcome": "success",
+        "status": "Passed",
+        "name": "profile-note-refresh",
+        "startedAt": "2026-12-10T22:20:14.0114451+00:00",
+        "finishedAt": "2026-12-10T22:21:30.9284267+00:00",
+        "seconds": 76.9154735
+      },
+      {
+        "outcome": "success",
+        "status": "Passed",
+        "name": "update-yield",
+        "startedAt": "2026-12-10T22:21:30.9289339+00:00",
+        "finishedAt": "2026-12-10T22:21:40.0306351+00:00",
+        "seconds": 9.1014542
+      },
+      {
+        "outcome": "success",
+        "status": "Passed",
+        "name": "release-isolation",
+        "startedAt": "2026-12-10T22:21:40.0546191+00:00",
+        "finishedAt": "2026-12-10T22:21:43.4924305+00:00",
+        "seconds": 3.4377129
+      },
+      {
+        "finishedAt": "2026-12-10T22:21:43.5436380+00:00",
+        "name": "Update.Trust.Tests.ps1",
+        "startedAt": "2026-12-10T22:21:43.4954815+00:00",
+        "status": "Passed",
+        "seconds": 0.048134
+      },
+      {
+        "finishedAt": "2026-12-10T22:21:48.4086024+00:00",
+        "name": "ApplicationIcon.Tests.ps1",
+        "startedAt": "2026-12-10T22:21:43.5438012+00:00",
+        "status": "Passed",
+        "seconds": 4.8647053
+      },
+      {
+        "finishedAt": "2026-12-10T22:21:48.4250447+00:00",
+        "name": "product-output-isolation",
+        "startedAt": "2026-12-10T22:21:48.4088046+00:00",
+        "status": "Passed",
+        "seconds": 0.0162195
+      },
+      {
+        "name": "archival-navigation",
+        "scope": "native scenario",
+        "seconds": 66.9421807,
+        "status": "Passed"
+      },
+      {
+        "name": "compatibility-settings",
+        "scope": "native scenario",
+        "seconds": 285.7254827,
+        "status": "Passed"
+      },
+      {
+        "name": "update-settings",
+        "scope": "native scenario",
+        "seconds": 39.2530973,
+        "status": "Passed"
+      },
+      {
+        "name": "external-refresh",
+        "scope": "native scenario",
+        "seconds": 23.9282189,
+        "status": "Passed"
+      }
+    ]
+  },
+  "tests": null,
+  "runnerOutcome": "success",
+  "runnerComplete": true,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "success",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 128,
+    "success": 81,
+    "failure": 16,
+    "incomplete": 29,
+    "cancelled": 2,
+    "skipped": 0,
+    "failureRatePercent": 12.5
+  },
+  "recent": [
+    {
+      "revision": "6120505718c901cf63ce27b21bd9cbf274fa454a",
+      "executionSeconds": 721.8492935,
+      "runId": "48657167397",
+      "validation": "success",
+      "runAttempt": "1"
+    },
+    {
+      "revision": "0b561d442035a2211491fe1bd1a06c9d691416de",
+      "executionSeconds": 616.4362617,
+      "runId": "48649355596",
+      "validation": "success",
+      "runAttempt": "1"
+    },
+    {
+      "revision": "cba88e5c13f0bc42156c05eeaef390e9d92633cd",
+      "executionSeconds": 720.511391,
+      "runId": "48643652542",
+      "validation": "success",
+      "runAttempt": "1"
+    },
+    {
+      "revision": "f4379323b5b98f090ea222b9b32cfb16157725c2",
+      "executionSeconds": 475.4554874,
+      "runId": "48638672662",
+      "validation": "success",
+      "runAttempt": "1"
+    },
+    {
+      "revision": "3665663c576a1c0b4c5b759f6564903517b3baab",
+      "executionSeconds": 520.7912561,
+      "runId": "48638581170",
+      "validation": "success",
+      "runAttempt": "1"
+    },
+    {
+      "revision": "6689ba91ca393c0cf5bd432fcb717f88161e1b09",
+      "executionSeconds": 736.4827762,
+      "runId": "48617885793",
+      "validation": "success",
+      "runAttempt": "1"
+    },
+    {
+      "revision": "b8bd40aa48e7113904ea347ee9169c31fce24de6",
+      "executionSeconds": 822.7822761,
+      "runId": "48617561557",
+      "validation": "success",
+      "runAttempt": "1"
+    },
+    {
+      "revision": "9f1f3d129d29d05612b1a4faa851ff16db1b2b92",
+      "executionSeconds": 745.8966822,
+      "runId": "48612157905",
+      "validation": "success",
+      "runAttempt": "1"
+    },
+    {
+      "revision": "8bfc0d7e41fbdc0688afe4b741e49979223adf53",
+      "executionSeconds": 862.7943185,
+      "runId": "48604321075",
+      "validation": "success",
+      "runAttempt": "1"
+    },
+    {
+      "revision": "a6b411461da64e172f4b6ff10261c370c3df3369",
+      "executionSeconds": 590.2953312,
+      "runId": "48604120429",
+      "validation": "success",
+      "runAttempt": "1"
+    }
+  ],
+  "historySnapshot": "4071b336ea0521a530529af8c2188d4ca4c7c691",
+  "evidence": {
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/48659768417/attempts/1",
+    "digest": "sha256:f4860fa19367c12f48f7afa598702b3a413506a3cfafb7365d7b59ffc21aa4af",
+    "artifactName": "desktop-workspace-attempt-1",
+    "artifactId": 16461484863,
+    "expiresAt": "2027-01-09T22:21:49Z",
+    "state": "available"
+  },
+  "executionOrigin": {
+    "selectionArtifactId": "16464506320",
+    "contractVersion": "ci-two-tier-v2",
+    "state": "new",
+    "producerAttempt": "1"
+  },
+  "timingEvaluation": {
+    "health": "unbaselined",
+    "version": "ci-timing-v5",
+    "additionalSamples": [],
+    "metrics": {
+      "executionSeconds": {
+        "health": "unbaselined",
+        "headroom": 315.896118,
+        "count": 1,
+        "reason": "A single lane execution is not an independent three-to-five reference cohort.",
+        "limit": 900,
+        "reference": null,
+        "median": 584.103882,
+        "range": null
+      }
+    },
+    "promotion": "external; never a release prerequisite",
+    "practicalFloors": {
+      "durationIncreaseSeconds": 30,
+      "medianIncreasePercent": 20,
+      "productLatencyIncreaseMs": 100
+    },
+    "currentValidation": "success",
+    "approval": "approved",
+    "mode": "enforced",
+    "validationBlocking": false,
+    "historySnapshot": "",
+    "prefixWatchdogMinutes": 30,
+    "blocking": false,
+    "eligibility": "eligible",
+    "prefixSafetySeconds": 900
+  }
+}
