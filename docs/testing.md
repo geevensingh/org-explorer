@@ -136,8 +136,6 @@ credentials. Keep fixtures/results out of product output. Dispose workflows,
 watchers, streams and application processes before cleanup. Preserve version,
 data, error and rejected-save semantics while relocating tests.
 
-Test migration neither repairs nor waives the separately parked rare
-note-publication failure. If observed, report the exact failure rather than
-masking it with retries. Installer verification, owner signing/trust provisioning and release operating
+Installer verification, owner signing/trust provisioning and release operating
 prerequisites remain separate evidence; test reorganization is not v1 acceptance
 or permission to publish.
