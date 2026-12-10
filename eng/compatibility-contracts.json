@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "contracts": {
+    "import.schema": {
+      "schemaPath": "schemas/import-v1.schema.json",
+      "schemaVersion": 1,
+      "sha256": "ae6e4bebc73493765deb7e2234de81331e99dfa12792fe25f1f6d7b9ee024d14"
+    },
+    "packaging.identity": {
+      "appId": "geevensingh.OrgExplorer",
+      "channel": "win",
+      "minimumWindowsBuild": 22000,
+      "platform": "win-x64"
+    },
+    "update.protocol": {
+      "protocolVersion": 1
+    },
+    "update.settings": {
+      "schemaVersion": 1
+    },
+    "update.trust": {
+      "keys": [
+        {
+          "algorithm": "ES256",
+          "keyId": "org-explorer-2026-11",
+          "publicKeySha256": "a577f1bb4d8f607b81de93e208c4913fd2777eb2e87660cae3c33b2da0104043"
+        }
+      ],
+      "manifestUrl": "https://github.com/geevensingh/org-explorer/releases/latest/download/org-explorer-update.win-x64.json",
+      "schemaVersion": 1
+    },
+    "workspace.favorites": {
+      "formatVersion": 1
+    },
+    "workspace.note": {
+      "schemaVersion": 1
+    },
+    "workspace.settings": {
+      "schemaVersion": 1
+    },
+    "workspace.snapshot": {
+      "supportedVersions": [
+        1,
+        2
+      ]
+    },
+    "workspace.sqlite": {
+      "formatVersion": 3,
+      "supportedWorkspaceVersion": 3
+    }
+  }
+}

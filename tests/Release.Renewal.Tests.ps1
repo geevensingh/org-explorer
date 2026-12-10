@@ -515,6 +515,174 @@ try {
         Assert ($null -ne $unrelatedErr -and $unrelatedErr -cne 'Diagnostic rehearsal qualification cannot authorize production metadata renewal.') `
             "Expected distinct unrelated exception message, got: $unrelatedErr"
         Rejects { Publish-MetadataRenewal -Plan $diagPlan -OriginalDirectory $origPostDir -RenewalDirectory $outDiagDir -ControllerCiRunId 777 -Key $renKey -KeyId 'ren-key' } 'diagnostic-rehearsal renewal published to production'
+
+        # --- Slice 3: Metadata-only renewal isolation from newer Release intents & versionDecision compatibility (#246) ---
+        $isoRepo = Join-Path $qualFixture 'iso-intents'
+        $isoRemote = Join-Path $qualFixture 'iso-q.git'
+        $origMinorDir = Join-Path $renWork 'orig-minor'
+        $outMinorDir = Join-Path $renWork 'out-minor'
+        New-Item -ItemType Directory -Path (Join-Path $isoRepo 'src\OrgExplorer.Desktop'), $origMinorDir -Force | Out-Null
+        & git init --bare --quiet -b main $isoRemote
+        & git -C $isoRepo init --quiet -b main
+        Write-TwoTierSourcePolicies $isoRepo
+        @{ schemaVersion = 1; manifestUrl = 'https://github.com/geevensingh/org-explorer/releases/latest/download/org-explorer-update.win-x64.json'
+            keys = @(@{ keyId = 'ren-key'; algorithm = 'ES256'; publicKey = [Convert]::ToBase64String($renKey.ExportSubjectPublicKeyInfo()) }) } |
+            ConvertTo-Json -Depth 5 | Set-Content (Join-Path $isoRepo 'src\OrgExplorer.Desktop\update-trust.json') -Encoding utf8NoBOM
+        'product v0.2.0' | Set-Content (Join-Path $isoRepo 'app.txt') -Encoding utf8NoBOM
+        & git -C $isoRepo add --all
+        & git -C $isoRepo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Product v0.2.0'
+        $revMinorP = (& git -C $isoRepo rev-parse HEAD).Trim()
+
+        # Commit newer Release intents (minor + major 1.0.0) on main AFTER the published v0.2.0 product release!
+        New-Item -ItemType Directory -Path (Join-Path $isoRepo 'eng\release-intents') -Force | Out-Null
+        '{"schemaVersion":1,"kind":"minor","summary":"Future minor on main","rationale":"Must not affect metadata-only renewal."}' |
+            Set-Content (Join-Path $isoRepo 'eng\release-intents\2026-12-10-future-minor.json') -Encoding utf8NoBOM
+        '{"schemaVersion":1,"kind":"major","summary":"Future 1.0.0 graduation on main","rationale":"Must not affect metadata-only renewal.","targetVersion":"1.0.0"}' |
+            Set-Content (Join-Path $isoRepo 'eng\release-intents\2026-12-11-future-major.json') -Encoding utf8NoBOM
+        & git -C $isoRepo add --all
+        & git -C $isoRepo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Add newer Release intents on main'
+        $revMainIntents = (& git -C $isoRepo rev-parse HEAD).Trim()
+
+        $qualMinor = Add-ReleaseQualificationToHistory -WorkRoot $qualFixture -HistoryRemote $isoRemote -Revision $revMinorP `
+            -BootstrapRevision $revMinorP -MainRevision $revMainIntents -ControllerHeadSha $revMainIntents `
+            -CiRunId 430 -CiConsumingAttempt 1 -WorkerProducerAttempts @(1, 1, 1, 1, 1, 1) `
+            -ValidationRunId 910 -ValidationRunAttempt 1
+
+        # Build original v0.2.0 product artifacts WITH full minor versionDecision in release-provenance.json.
+        foreach ($name in @('geevensingh.OrgExplorer-win-Setup.exe', 'geevensingh.OrgExplorer-0.2.0-full.nupkg', 'geevensingh.OrgExplorer-win-Portable.zip')) {
+            [IO.File]::WriteAllBytes((Join-Path $origMinorDir $name), [Text.Encoding]::UTF8.GetBytes('v020'))
+        }
+        $minorPkg = Get-Item (Join-Path $origMinorDir 'geevensingh.OrgExplorer-0.2.0-full.nupkg')
+        $minorSha256 = (Get-FileHash $minorPkg.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $minorSha1 = (Get-FileHash $minorPkg.FullName -Algorithm SHA1).Hash
+        @{ Assets = @(@{ PackageId = 'geevensingh.OrgExplorer'; Version = '0.2.0'; Type = 'Full'; FileName = $minorPkg.Name; SHA1 = $minorSha1; SHA256 = $minorSha256; Size = $minorPkg.Length }) } |
+            ConvertTo-Json -Depth 5 | Set-Content (Join-Path $origMinorDir 'releases.win.json') -Encoding utf8NoBOM
+        @(
+            @{ Type = 'Installer'; RelativeFileName = 'geevensingh.OrgExplorer-win-Setup.exe' },
+            @{ Type = 'Full'; RelativeFileName = $minorPkg.Name },
+            @{ Type = 'Portable'; RelativeFileName = 'geevensingh.OrgExplorer-win-Portable.zip' }
+        ) | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $origMinorDir 'assets.win.json') -Encoding utf8NoBOM
+        "$minorSha1 $($minorPkg.Name) $($minorPkg.Length)" | Set-Content (Join-Path $origMinorDir 'RELEASES') -Encoding utf8NoBOM
+        @{ schemaVersion = 1; appId = 'geevensingh.OrgExplorer'; version = '0.2.0'; platform = 'win-x64'; channel = 'win'
+           artifacts = @(Get-ReleaseInventory $origMinorDir) } |
+            ConvertTo-Json -Depth 6 | Set-Content (Join-Path $origMinorDir 'package-metadata.json') -Encoding utf8NoBOM
+        $null = New-SignedReleaseManifest -ReleaseDirectory $origMinorDir -Version '0.2.0' -Key $renKey -KeyId 'ren-key' -Now ([DateTimeOffset]::UtcNow.AddDays(-8))
+        $minorProdQual = [ordered]@{
+            qualification = $qualMinor.qualificationRecord; candidate = $revMinorP; ciRunId = 430; ciRunAttempt = 1
+            validationRunId = 910; validationRunAttempt = 1
+            qualificationPath = $qualMinor.qualificationPath; qualificationCommit = $qualMinor.qualificationCommit
+            qualificationPayloadSha256 = $qualMinor.qualificationRecord.evidenceDigests.qualificationPayloadSha256
+        }
+        $minorProdPlan = [ordered]@{
+            sourceSha = $revMinorP; version = '0.2.0'; tag = 'v0.2.0'; lastSourceSha = ('1' * 40); lastTag = 'v0.1.9'
+            versionDecision = [ordered]@{
+                previousVersion = '0.1.9'; resolvedVersion = '0.2.0'; bump = 'minor'
+                intents = @([ordered]@{
+                    path = 'eng/release-intents/2026-12-08-shipped-minor.json'
+                    kind = 'minor'; summary = 'Shipped minor capability'; rationale = 'Shipped feature.'
+                })
+                changedContracts = @()
+            }
+        }
+        New-ReleaseProvenance -Plan $minorProdPlan -ReleaseDirectory $origMinorDir -CiRunId 430 -VerificationRunId 910 -Qualification $minorProdQual
+        Assert-ReleaseInventory -ReleaseDirectory $origMinorDir -Version '0.2.0' -Key $renKey -KeyId 'ren-key'
+
+        $isoProvText = Get-Content (Join-Path $origMinorDir 'release-provenance.json') -Raw
+        $isoManifestText = Get-Content (Join-Path $origMinorDir 'org-explorer-update.win-x64.json') -Raw
+        $isoRelAssets = @(Get-ReleaseInventory $origMinorDir | ForEach-Object {
+            @{ id = if ($_.fileName -ceq 'release-provenance.json') { 81 } elseif ($_.fileName -ceq 'org-explorer-update.win-x64.json') { 82 } else { 83 }
+               name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
+        })
+        $isoProductRel = @{ id = 80; draft = $false; prerelease = $false; published_at = '2026-12-08T00:00:00Z'; tag_name = 'v0.2.0'; assets = $isoRelAssets }
+        $isoPublishedList = @($isoProductRel)
+        $isoLatestRel = $isoProductRel
+        $isoRenewedProvText = $null
+        $isoCtrlJobs = @('Core and view models', 'Real filesystem persistence',
+            'Actual Windows desktop smoke (people)', 'Actual Windows desktop smoke (workspace)',
+            'High-resolution Windows smoke (reading)', 'High-resolution Windows smoke (context)', 'CI' |
+            ForEach-Object { @{ name = $_; status = 'completed'; conclusion = 'success' } })
+        $isoCtrlRun = @{
+            id = 888; event = 'push'; head_branch = 'main'; head_sha = $revMainIntents; conclusion = 'success'; status = 'completed'
+            path = '.github/workflows/ci.yml'; head_repository = @{ full_name = 'geevensingh/org-explorer' }
+        }
+        function gh {
+            $global:LASTEXITCODE = 0
+            if ($args[0] -cne 'api') { throw 'Unexpected gh command in renewal isolation fixture.' }
+            switch -Regex ($args[1]) {
+                '/releases$' { ConvertTo-Json -InputObject @(@($script:isoPublishedList)) -Depth 15 -Compress; return }
+                '/releases/latest$' { $script:isoLatestRel | ConvertTo-Json -Depth 15 -Compress; return }
+                '/releases/assets/81$' { $script:isoProvText; return }
+                '/releases/assets/82$' { $script:isoManifestText; return }
+                '/releases/assets/91$' { $script:isoRenewedProvText; return }
+                '/git/ref/heads/main$' { @{ object = @{ sha = $script:revMainIntents } } | ConvertTo-Json -Compress; return }
+                '/git/ref/tags/(v0\.2\.0|metadata-v0\.2\.0-510-1)$' { @{ object = @{ sha = $script:revMinorP; type = 'commit' } } | ConvertTo-Json -Compress; return }
+                '/actions/workflows/ci\.yml/runs\?' { @{ workflow_runs = @($script:isoCtrlRun) } | ConvertTo-Json -Depth 10 -Compress; return }
+                '/actions/runs/888$' { $script:isoCtrlRun | ConvertTo-Json -Depth 10 -Compress; return }
+                '/actions/runs/888/jobs\?per_page=100$' { ConvertTo-Json -InputObject @(@{ jobs = $script:isoCtrlJobs }) -Depth 10 -Compress; return }
+                default { throw "Unexpected renewal isolation endpoint: $($args[1])" }
+            }
+        }
+        try {
+            $isoCtx = Get-MetadataRenewalContext -Root $isoRepo -ControllerRevision $revMainIntents -RunId 510 -Attempt 1 `
+                -HistoryRemote $isoRemote -AllowLocalFixture
+            Assert ($isoCtx.plan.publish -and $isoCtx.plan.version -ceq '0.2.0' -and $isoCtx.plan.tag -ceq 'v0.2.0' -and
+                $isoCtx.plan.sourceSha -ceq $revMinorP -and $isoCtx.plan.controllerSha -ceq $revMainIntents -and
+                $isoCtx.plan.publicationTag -ceq 'metadata-v0.2.0-510-1' -and
+                $isoCtx.state.product.versionDecision.bump -ceq 'minor' -and
+                $isoCtx.state.product.versionDecision.resolvedVersion -ceq '0.2.0') `
+                'Metadata-only renewal must preserve original v0.2.0 Release version and sourceSha without evaluating newer minor/major Release intents on main.'
+
+            New-MetadataRenewalArtifacts -OriginalDirectory $origMinorDir -Destination $outMinorDir -Plan $isoCtx.plan -Key $renKey -KeyId 'ren-key' `
+                -VerificationRunId 510 -ControllerCiRunId 888
+            $isoRenProv = Get-Content (Join-Path $outMinorDir 'release-provenance.json') -Raw | ConvertFrom-Json
+            $isoRenEnv = Get-Content (Join-Path $outMinorDir 'org-explorer-update.win-x64.json') -Raw | ConvertFrom-Json
+            $isoRenPayload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($isoRenEnv.payload)) | ConvertFrom-Json
+            Assert ($isoRenProv.kind -ceq 'metadata-renewal' -and $isoRenProv.version -ceq '0.2.0' -and
+                $isoRenProv.tag -ceq 'v0.2.0' -and $isoRenProv.sourceSha -ceq $revMinorP -and
+                !($isoRenProv.PSObject.Properties.Name -ccontains 'versionDecision') -and
+                $isoRenPayload.version -ceq '0.2.0' -and $isoRenPayload.releaseTag -ceq 'v0.2.0' -and
+                $isoRenPayload.assets[0].url -ceq 'https://github.com/geevensingh/org-explorer/releases/download/v0.2.0/geevensingh.OrgExplorer-0.2.0-full.nupkg') `
+                'Renewed metadata artifacts must preserve exact original v0.2.0 app version/package URL and omit versionDecision.'
+
+            # Get-ReleasePublicationState / Get-LastSuccessfulRelease reading both v0.2.0 (with versionDecision) and its renewal returns v0.2.0 cleanly.
+            $isoRenewedProvText = Get-Content (Join-Path $outMinorDir 'release-provenance.json') -Raw
+            $isoRenAssets = @(Get-ReleaseInventory $outMinorDir | ForEach-Object {
+                @{ id = if ($_.fileName -ceq 'release-provenance.json') { 91 } else { 92 }; name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
+            })
+            $isoRenewedRel = @{ id = 85; draft = $false; prerelease = $false; published_at = '2026-12-12T00:00:00Z'; tag_name = 'metadata-v0.2.0-510-1'; assets = $isoRenAssets }
+            $isoPublishedList = @($isoProductRel, $isoRenewedRel); $isoLatestRel = $isoRenewedRel
+            $afterRenState = Get-ReleasePublicationState
+            Assert ($afterRenState.product.version -ceq '0.2.0' -and $afterRenState.product.versionDecision.bump -ceq 'minor' -and
+                $afterRenState.publication.kind -ceq 'metadata-renewal' -and
+                $afterRenState.publicationRelease.tag_name -ceq 'metadata-v0.2.0-510-1') `
+                'Get-ReleasePublicationState must read a renewed product release carrying versionDecision cleanly.'
+
+            # Smuggling versionDecision onto a metadata-renewal provenance must fail closed in Assert-RenewalArtifacts AND Get-PublishedReleaseProvenance!
+            $smuggledRen = $isoRenProv | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            $smuggledRen | Add-Member -NotePropertyName versionDecision -NotePropertyValue $minorProdPlan.versionDecision
+            $smuggledRenText = $smuggledRen | ConvertTo-Json -Depth 12
+            $smuggledRenText | Set-Content (Join-Path $outMinorDir 'release-provenance.json') -Encoding utf8NoBOM
+            Rejects { Assert-RenewalArtifacts -OriginalDirectory $origMinorDir -RenewalDirectory $outMinorDir -Plan $isoCtx.plan -Key $renKey -KeyId 'ren-key' } 'metadata-renewal provenance carrying versionDecision'
+            $isoRenewedProvText = $smuggledRenText
+            Rejects { Get-ReleasePublicationState } 'published metadata-renewal provenance carrying versionDecision'
+            $isoRenProv | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $outMinorDir 'release-provenance.json') -Encoding utf8NoBOM
+
+            # Tampered versionDecision on original product provenance must be rejected even when originalProvenanceSha256 matches on direct Assert-RenewalArtifacts!
+            $tamperedOrigDir = Join-Path $renWork 'orig-minor-tampered'
+            Copy-Item -Path $origMinorDir -Destination $tamperedOrigDir -Recurse -Force
+            $badOrigProv = $isoProvText | ConvertFrom-Json
+            $badOrigProv.versionDecision.bump = 'invalid'
+            $badOrigProv | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $tamperedOrigDir 'release-provenance.json') -Encoding utf8NoBOM
+            $tamperedPlan = [ordered]@{}
+            foreach ($k in $isoCtx.plan.Keys) { $tamperedPlan[$k] = $isoCtx.plan[$k] }
+            $tamperedPlan.originalProvenanceSha256 = (Get-FileHash (Join-Path $tamperedOrigDir 'release-provenance.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+            $tamperedOutDir = Join-Path $renWork 'out-minor-tampered'
+            Copy-Item -Path $outMinorDir -Destination $tamperedOutDir -Recurse -Force
+            $tamperedOutProv = Get-Content (Join-Path $tamperedOutDir 'release-provenance.json') -Raw | ConvertFrom-Json
+            $tamperedOutProv.originalProvenanceSha256 = $tamperedPlan.originalProvenanceSha256
+            $tamperedOutProv | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $tamperedOutDir 'release-provenance.json') -Encoding utf8NoBOM
+            Rejects { Assert-RenewalArtifacts -OriginalDirectory $tamperedOrigDir -RenewalDirectory $tamperedOutDir -Plan $tamperedPlan -Key $renKey -KeyId 'ren-key' } 'original product provenance with tampered versionDecision in Assert-RenewalArtifacts'
+        } finally { Remove-Item Function:\gh }
     } finally { $renKey.Dispose() }
 } finally {
     if (Test-Path -LiteralPath $qualFixture) { Remove-Item -LiteralPath $qualFixture -Recurse -Force }

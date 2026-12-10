@@ -8,6 +8,9 @@ if ($null -eq $_localLoadedScriptsVar) {
 }
 $script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
+$_verPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'ReleaseVersioning.ps1'))
+if ($script:OrgExplorerLoadedScripts['ReleaseVersioning.ps1'] -cne $_verPath) { . $_verPath }
+
 function Assert-ReleasePayload([string]$ArchivePath) {
     $archive = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
     try {
@@ -180,6 +183,137 @@ function Assert-ReleaseUpstreamQualificationProvenance($Provenance) {
         -ErrorMessage 'Upstream Main validation qualification provenance in release-provenance.json is invalid or tampered.'
 }
 
+function Assert-ReleaseVersionDecisionFields {
+    param(
+        $Record,
+        [string]$ExpectedResolvedVersion = '',
+        [AllowEmptyString()][string]$ExpectedLastTag,
+        [string]$ErrorMessage = 'Version decision in release-provenance.json is invalid or tampered.'
+    )
+    if ($null -eq $Record -or $Record -is [string] -or $Record -is [Collections.IList] -or
+        !($Record -is [Collections.IDictionary] -or $Record -is [PSCustomObject])) {
+        throw $ErrorMessage
+    }
+    $actualProps = if ($Record -is [Collections.IDictionary]) { @($Record.Keys) }
+        else { @($Record.PSObject.Properties.Name) }
+    $requiredProps = @('previousVersion', 'resolvedVersion', 'bump', 'intents', 'changedContracts')
+    if ($actualProps.Count -ne $requiredProps.Count -or
+        (Compare-Object @($requiredProps | Sort-Object) @($actualProps | Sort-Object) -CaseSensitive)) {
+        throw $ErrorMessage
+    }
+    if ($Record.previousVersion -isnot [string] -or
+        $Record.resolvedVersion -isnot [string] -or
+        $Record.bump -isnot [string]) {
+        throw $ErrorMessage
+    }
+    $previousVersion = $Record.previousVersion
+    $resolvedVersion = $Record.resolvedVersion
+    $bump = $Record.bump
+    if ($bump -cnotin @('initial', 'patch', 'minor', 'major')) {
+        throw $ErrorMessage
+    }
+    try { Assert-ReleaseVersion $resolvedVersion } catch { throw $ErrorMessage }
+    if ($ExpectedResolvedVersion -and $resolvedVersion -cne $ExpectedResolvedVersion) {
+        throw $ErrorMessage
+    }
+    if ($PSBoundParameters.ContainsKey('ExpectedLastTag')) {
+        if ([string]::IsNullOrEmpty($ExpectedLastTag)) {
+            if ($previousVersion -cne '' -or $bump -cne 'initial') { throw $ErrorMessage }
+        } else {
+            if ($ExpectedLastTag -cnotmatch '^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\z' -or
+                "v$previousVersion" -cne $ExpectedLastTag -or $bump -ceq 'initial') {
+                throw $ErrorMessage
+            }
+        }
+    }
+    if ($null -eq $Record.intents -or !($Record.intents -is [Collections.IList])) {
+        throw $ErrorMessage
+    }
+    try {
+        $changedContracts = Assert-ReleaseContractIdList -Value $Record.changedContracts -Context 'changedContracts'
+    } catch { throw $ErrorMessage }
+
+    if ($bump -ceq 'initial') {
+        if ($previousVersion -cne '' -or $Record.intents.Count -ne 0 -or $changedContracts.Count -ne 0) {
+            throw $ErrorMessage
+        }
+        return
+    }
+
+    try { Assert-ReleaseVersion $previousVersion } catch { throw $ErrorMessage }
+    $prevParts = $previousVersion.Split('.')
+    $resParts = $resolvedVersion.Split('.')
+    $prevMajor = [int]$prevParts[0]; $prevMinor = [int]$prevParts[1]; $prevPatch = [int]$prevParts[2]
+    $resMajor = [int]$resParts[0]; $resMinor = [int]$resParts[1]; $resPatch = [int]$resParts[2]
+    if ($bump -ceq 'patch') {
+        if ($resMajor -ne $prevMajor -or $resMinor -ne $prevMinor -or $resPatch -le $prevPatch) { throw $ErrorMessage }
+    } elseif ($bump -ceq 'minor') {
+        if ($resMajor -ne $prevMajor -or $resMinor -ne ($prevMinor + 1) -or $resPatch -lt 0) { throw $ErrorMessage }
+    } elseif ($bump -ceq 'major') {
+        if ($resMajor -ne ($prevMajor + 1) -or $resMinor -ne 0 -or $resPatch -ne 0) { throw $ErrorMessage }
+    }
+
+    $seenPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $coveredContracts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $expectedRank = 1
+    foreach ($intent in $Record.intents) {
+        try {
+            $validated = Assert-ReleaseIntentRecord -Intent $intent -PreviousMajor $prevMajor -ExpectedResolvedVersion $resolvedVersion
+        } catch { throw $ErrorMessage }
+        if (!$seenPaths.Add($validated.path)) { throw $ErrorMessage }
+        $kind = $validated.kind
+        if ($validated.Contains('contracts') -and $kind -cin @('breaking', 'major', 'compatible-contract')) {
+            foreach ($cid in $validated.contracts) { $null = $coveredContracts.Add($cid) }
+        }
+        if ($kind -ceq 'minor') {
+            if ($expectedRank -lt 2) { $expectedRank = 2 }
+        } elseif ($kind -ceq 'breaking') {
+            if ($prevMajor -eq 0) {
+                if ($expectedRank -lt 2) { $expectedRank = 2 }
+            } else {
+                $expectedRank = 3
+            }
+        } elseif ($kind -ceq 'major') {
+            $expectedRank = 3
+        }
+    }
+
+    $derivedBump = switch ($expectedRank) {
+        3 { 'major' }
+        2 { 'minor' }
+        default { 'patch' }
+    }
+    if ($bump -cne $derivedBump) { throw $ErrorMessage }
+    foreach ($contractId in $changedContracts) {
+        if (!$coveredContracts.Contains($contractId)) { throw $ErrorMessage }
+    }
+}
+
+function Assert-ReleaseVersionDecisionProvenance($Provenance) {
+    if (!(Test-ReleaseProperty $Provenance 'versionDecision')) { return }
+    if ((Test-ReleaseProperty $Provenance 'kind') -and $Provenance.kind -ceq 'metadata-renewal') {
+        throw 'Metadata renewal provenance must not record versionDecision.'
+    }
+    $vd = $Provenance.versionDecision
+    if ($null -eq $vd) { throw 'Version decision in release-provenance.json cannot be null.' }
+    $vdArgs = @{
+        Record = $vd
+        ExpectedResolvedVersion = [string]$Provenance.version
+        ErrorMessage = 'Version decision in release-provenance.json is invalid or tampered.'
+    }
+    if (Test-ReleaseProperty $Provenance 'lastTag') {
+        $lastTagVal = if ($null -eq $Provenance.lastTag) { '' } else { [string]$Provenance.lastTag }
+        if (Test-ReleaseProperty $Provenance 'lastSourceSha') {
+            $lastSourceVal = if ($null -eq $Provenance.lastSourceSha) { '' } else { [string]$Provenance.lastSourceSha }
+            if ([string]::IsNullOrEmpty($lastSourceVal) -ne [string]::IsNullOrEmpty($lastTagVal)) {
+                throw 'Release provenance lastSourceSha and lastTag are inconsistent.'
+            }
+        }
+        $vdArgs.ExpectedLastTag = $lastTagVal
+    }
+    Assert-ReleaseVersionDecisionFields @vdArgs
+}
+
 function New-ReleaseProvenance($Plan, [string]$ReleaseDirectory, [long]$CiRunId, [long]$VerificationRunId, [Collections.IDictionary]$Qualification = $null, [Collections.IDictionary]$ManualCiDispatch = $null) {
     if ($CiRunId -le 0 -or $VerificationRunId -le 0) { throw 'Both trusted CI and verification execution IDs are required.' }
     if ($null -ne $Qualification -and $null -ne $ManualCiDispatch) {
@@ -221,6 +355,44 @@ function New-ReleaseProvenance($Plan, [string]$ReleaseDirectory, [long]$CiRunId,
     $record.lastTag = $Plan.lastTag
     $record.ciRunId = $CiRunId
     $record.verificationRunId = $VerificationRunId
+    $hasVersionDecision = if ($Plan -is [Collections.IDictionary]) { $Plan.Contains('versionDecision') }
+        else { $Plan.PSObject.Properties.Name -ccontains 'versionDecision' }
+    if ($hasVersionDecision) {
+        $vd = $Plan.versionDecision
+        if ($null -eq $vd) {
+            throw 'Version decision passed to New-ReleaseProvenance cannot be null.'
+        }
+        $lastSourceVal = if ($null -eq $Plan.lastSourceSha) { '' } else { [string]$Plan.lastSourceSha }
+        $lastTagVal = if ($null -eq $Plan.lastTag) { '' } else { [string]$Plan.lastTag }
+        if ([string]::IsNullOrEmpty($lastSourceVal) -ne [string]::IsNullOrEmpty($lastTagVal)) {
+            throw 'Release plan lastSourceSha and lastTag are inconsistent.'
+        }
+        Assert-ReleaseVersionDecisionFields -Record $vd `
+            -ExpectedResolvedVersion ([string]$Plan.version) `
+            -ExpectedLastTag $lastTagVal `
+            -ErrorMessage 'Version decision passed to New-ReleaseProvenance is invalid or mismatched to the release plan.'
+        $normalizedIntents = [Collections.Generic.List[object]]::new()
+        foreach ($intent in $vd.intents) {
+            $intentProps = if ($intent -is [Collections.IDictionary]) { @($intent.Keys) }
+                else { @($intent.PSObject.Properties.Name) }
+            $item = [ordered]@{
+                path = [string]$intent.path
+                kind = [string]$intent.kind
+            }
+            if ($intentProps -ccontains 'summary') { $item.summary = [string]$intent.summary }
+            $item.rationale = [string]$intent.rationale
+            if ($intentProps -ccontains 'targetVersion') { $item.targetVersion = [string]$intent.targetVersion }
+            if ($intentProps -ccontains 'contracts') { $item.contracts = [string[]]@($intent.contracts) }
+            $normalizedIntents.Add($item)
+        }
+        $record.versionDecision = [ordered]@{
+            previousVersion  = [string]$vd.previousVersion
+            resolvedVersion  = [string]$vd.resolvedVersion
+            bump             = [string]$vd.bump
+            intents          = @($normalizedIntents.ToArray())
+            changedContracts = [string[]]@($vd.changedContracts)
+        }
+    }
     if ($null -ne $Qualification) {
         $q = $Qualification.qualification
         $record.upstreamQualification = [ordered]@{
@@ -287,6 +459,7 @@ function Assert-ReleaseInventory([string]$ReleaseDirectory, [string]$Version, [S
     $metadata = Get-Content (Join-Path $ReleaseDirectory 'package-metadata.json') -Raw | ConvertFrom-Json
     if ($provenance.schemaVersion -ne 1 -or $provenance.version -cne $Version -or $provenance.tag -cne "v$Version") { throw 'Artifact provenance does not match the candidate version.' }
     Assert-ReleaseUpstreamQualificationProvenance $provenance
+    Assert-ReleaseVersionDecisionProvenance $provenance
     if ($metadata.schemaVersion -ne 1 -or $metadata.appId -cne 'geevensingh.OrgExplorer' -or
         $metadata.version -cne $Version -or $metadata.platform -cne 'win-x64' -or $metadata.channel -cne 'win') { throw 'Package inventory identity differs from signed app identity.' }
     foreach ($inventorySource in @(
