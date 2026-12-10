@@ -7,10 +7,12 @@ namespace OrgExplorer.OrgExport;
 
 public sealed partial class ExportSession
 {
+    private const int PrefixChunkBytes = 1024 * 1024;
     public sealed record CaptureRequest(string ToolName, JsonObject Arguments,
         string? AgentId = null, string? ParentToolCallId = null, Guid? ClaimId = null);
     private sealed record CaptureTicket(Guid BatchId, string EventsFile, long Offset, string PrefixSha256,
-        CaptureRequest Request);
+        CaptureRequest Request, int? PrefixChunkSize = null);
+    private sealed record PrefixCheckpoint(Guid BatchId, string EventsFile, int ChunkBytes, string[] ChunkHashes);
     public sealed record CapturedResult(string ToolCallId, bool ToolSucceeded, int ResultCount, int? NonSuccessResults,
         string ResponseFile, string? RequestsFile, string StartFile, string CompletionFile, string[] SavedFiles);
 
@@ -23,6 +25,14 @@ public sealed partial class ExportSession
         Require(request.AgentId is null || request.ParentToolCallId is null, "Choose one native worker scope.");
         Require(request.ClaimId is not null || SourceStatus().BestEffortEnrichment is null,
             "Best-effort collection requires claimId in every capture descriptor.");
+        var ticketFile = CreateCaptureTicket(eventsFile, request);
+        if (request.ClaimId is { } claimId)
+            WithSources(ledger => BindCaptureTicketInLedger(ledger, claimId, request, ticketFile));
+        return ticketFile;
+    }
+
+    private string CreateCaptureTicket(string eventsFile, CaptureRequest request)
+    {
         using var events = OpenEvents(eventsFile);
         var offset = events.Length;
         if (offset > 0)
@@ -30,32 +40,34 @@ public sealed partial class ExportSession
             events.Position = offset - 1;
             Require(events.ReadByte() == '\n', "The session event stream has an incomplete last event; wait before capture-start.");
         }
-        var ticket = new CaptureTicket(run.BatchId, eventsFile, offset, PrefixHash(events, offset), request);
+        var ticket = new CaptureTicket(run.BatchId, eventsFile, offset,
+            ComputePrefixHash(events, eventsFile, offset, PrefixChunkBytes, allowCheckpoint: true),
+            request, PrefixChunkBytes);
         var directory = Within("captures\\" + Guid.NewGuid());
         Directory.CreateDirectory(directory);
         var ticketFile = System.IO.Path.Combine(directory, "ticket.json");
         Save(ticketFile, ticket);
         File.WriteAllBytes(System.IO.Path.Combine(directory, ".lock"), []);
-        if (request.ClaimId is { } claimId)
-            WithSources(ledger =>
-            {
-                var active = ledger.Reads.Where(read => read.State == "active" && read.Attempts[^1].ClaimId == claimId).ToArray();
-                Require(active.Length > 0 && active.All(read => read.Attempts[^1].CaptureTicket is null),
-                    "Bind one capture ticket to an active source claim.");
-                if (active[0].Kind == "structured")
-                    Require(request.Arguments["entityUrls"] is JsonArray urls
-                        && urls.Select(url => url!.GetValue<string>()).SequenceEqual(active.Select(read => read.Target)),
-                        "Capture requests must match the granted structured targets in order.");
-                else if (active[0].Kind == "photo")
-                    Require(request.Arguments["path"]?.GetValue<string>() == active.Single().Target,
-                        "Capture path must match the granted photo target.");
-                var relative = System.IO.Path.GetRelativePath(path, ticketFile);
-                var hash = Hash(File.ReadAllBytes(ticketFile));
-                foreach (var read in active)
-                    read.Attempts[^1] = read.Attempts[^1] with { CaptureTicket = relative, CaptureTicketSha256 = hash };
-                return claimId;
-            });
         return ticketFile;
+    }
+
+    private Guid BindCaptureTicketInLedger(SourceLedger ledger, Guid claimId, CaptureRequest request, string ticketFile)
+    {
+        var active = ledger.Reads.Where(read => read.State == "active" && read.Attempts[^1].ClaimId == claimId).ToArray();
+        Require(active.Length > 0 && active.All(read => read.Attempts[^1].CaptureTicket is null),
+            "Bind one capture ticket to an active source claim.");
+        if (active[0].Kind == "structured")
+            Require(request.Arguments["entityUrls"] is JsonArray urls
+                && urls.Select(url => url!.GetValue<string>()).SequenceEqual(active.Select(read => read.Target)),
+                "Capture requests must match the granted structured targets in order.");
+        else if (active[0].Kind == "photo")
+            Require(request.Arguments["path"]?.GetValue<string>() == active.Single().Target,
+                "Capture path must match the granted photo target.");
+        var relative = System.IO.Path.GetRelativePath(path, ticketFile);
+        var hash = Hash(File.ReadAllBytes(ticketFile));
+        foreach (var read in active)
+            read.Attempts[^1] = read.Attempts[^1] with { CaptureTicket = relative, CaptureTicketSha256 = hash };
+        return claimId;
     }
 
     public CapturedResult Capture(string ticketFile)
@@ -70,7 +82,12 @@ public sealed partial class ExportSession
         using var captureLock = new FileStream(System.IO.Path.Combine(directory, ".lock"), FileMode.Open,
             FileAccess.ReadWrite, FileShare.None);
         using var events = OpenEvents(ticket.EventsFile);
-        Require(events.Length >= ticket.Offset && PrefixHash(events, ticket.Offset) == ticket.PrefixSha256,
+        Require(events.Length >= ticket.Offset,
+            "The original session event stream changed; capture cannot establish request identity.");
+        var actualPrefix = ticket.PrefixChunkSize is { } chunkSize
+            ? ComputePrefixHash(events, ticket.EventsFile, ticket.Offset, chunkSize, allowCheckpoint: false)
+            : LegacyPrefixHash(events, ticket.Offset);
+        Require(actualPrefix == ticket.PrefixSha256,
             "The original session event stream changed; capture cannot establish request identity.");
         events.Position = ticket.Offset;
         var starts = new List<(string Id, string Line, long Position)>();
@@ -402,11 +419,65 @@ public sealed partial class ExportSession
         }
     }
 
-    private static string PrefixHash(FileStream stream, long length)
+    private string ComputePrefixHash(FileStream stream, string eventsFile, long length, int chunkBytes, bool allowCheckpoint)
     {
-        stream.Position = 0;
+        Require(chunkBytes > 0, "Invalid event-stream prefix chunk size.");
+        var fullChunks = checked((int)(length / chunkBytes));
+        var chunkHashes = new List<string>(fullChunks);
+        var checkpointFile = System.IO.Path.Combine(path, ".events-prefix-checkpoint.json");
+        var normalizedEvents = System.IO.Path.GetFullPath(eventsFile);
+        if (allowCheckpoint && fullChunks > 0 && File.Exists(checkpointFile))
+        {
+            try
+            {
+                Local(checkpointFile);
+                var cached = JsonSerializer.Deserialize<PrefixCheckpoint>(File.ReadAllText(checkpointFile), CompactJson);
+                if (cached is not null && cached.BatchId == run.BatchId
+                    && cached.ChunkBytes == chunkBytes
+                    && string.Equals(cached.EventsFile, normalizedEvents, StringComparison.OrdinalIgnoreCase)
+                    && cached.ChunkHashes.Length > 0 && cached.ChunkHashes.Length <= fullChunks)
+                    chunkHashes.AddRange(cached.ChunkHashes);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+            {
+            }
+        }
+        var cachedCount = chunkHashes.Count;
+        stream.Position = (long)cachedCount * chunkBytes;
+        var buffer = new byte[Math.Min(chunkBytes, 1024 * 1024)];
+        for (var index = cachedCount; index < fullChunks; index++)
+            chunkHashes.Add(HashStreamSegment(stream, chunkBytes, buffer));
+        var tailLength = length - (long)fullChunks * chunkBytes;
+        var tailHash = tailLength == 0 ? "" : HashStreamSegment(stream, tailLength, buffer);
+        if (allowCheckpoint && fullChunks > cachedCount)
+        {
+            var temp = System.IO.Path.Combine(path, ".events-prefix-checkpoint." + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                Local(temp);
+                File.WriteAllText(temp, JsonSerializer.Serialize(
+                    new PrefixCheckpoint(run.BatchId, normalizedEvents, chunkBytes, chunkHashes.ToArray()), CompactJson), Encoding.UTF8);
+                File.Move(temp, checkpointFile, overwrite: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+            }
+            finally
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); }
+                catch (IOException) { }
+            }
+        }
+        var summary = new StringBuilder(64 + fullChunks * 65);
+        summary.Append("chunked-v1\n").Append(chunkBytes).Append('\n').Append(length).Append('\n');
+        foreach (var chunk in chunkHashes) summary.Append(chunk).Append('\n');
+        summary.Append(tailHash);
+        return Hash(Encoding.UTF8.GetBytes(summary.ToString()));
+    }
+
+    private static string HashStreamSegment(FileStream stream, long length, byte[] buffer)
+    {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = new byte[81920];
         while (length > 0)
         {
             var count = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, length));
@@ -415,5 +486,11 @@ public sealed partial class ExportSession
             length -= count;
         }
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    private static string LegacyPrefixHash(FileStream stream, long length)
+    {
+        stream.Position = 0;
+        return HashStreamSegment(stream, length, new byte[1024 * 1024]);
     }
 }

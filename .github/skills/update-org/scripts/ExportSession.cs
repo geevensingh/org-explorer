@@ -18,6 +18,8 @@ public sealed partial class ExportSession : IDisposable
         RespectRequiredConstructorParameters = true,
         RespectNullableAnnotations = true
     };
+    private static readonly JsonSerializerOptions CompactJson = new(Json) { WriteIndented = false };
+    private sealed record ReceiptIndex(Guid BatchId, string ManifestSha256, Dictionary<string, Receipt> Latest);
     private const string Fields = "id,displayName,mail,userPrincipalName,jobTitle,department,officeLocation,city,state,country";
     private static readonly HashSet<string> EnrichedFields = new(StringComparer.Ordinal)
         { "jobTitle", "department", "officeBuilding", "officeNumber", "officeState", "officeCountry" };
@@ -105,12 +107,11 @@ public sealed partial class ExportSession : IDisposable
         return new { saved = requests.Length };
     }
 
-    public Collection Plan()
+    public Collection Plan() => Plan(bypassCache: false);
+
+    private Collection Plan(bool bypassCache)
     {
-        var receipts = Directory.GetFiles(System.IO.Path.Combine(path, "receipts"), "*.json")
-            .Select(Read<Receipt>).OrderBy(r => r.ObservedAt).ToArray();
-        Require(receipts.All(r => r.ObservedAt >= run.StartedAt), "Old receipts cannot establish fresh collection.");
-        var latest = receipts.GroupBy(r => r.Path, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Last());
+        var latest = LoadLatestReceipts(bypassCache);
         var pending = new HashSet<string>(StringComparer.Ordinal);
         var errors = new List<string>();
         var users = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
@@ -272,14 +273,17 @@ public sealed partial class ExportSession : IDisposable
         if (collection.Pending.Length == 0 && collection.Errors.Length == 0
             && sources.StopReason is null && (sources.BestEffortEnrichment is not null
                 || sources.Reads.All(read => read.State != "failed" || read.AccountedFor)))
-            jobs.AddRange(CreateJobFiles(collection).Select(job => Within(job.JobFile)));
+            jobs.AddRange((sources.CollectionJobs.Count > 0 ? sources.CollectionJobs.ToArray() : CreateJobFiles(collection))
+                .Select(job => Within(job.JobFile)));
         return new { people = collection.People.Length, collection.SubtreeCount, collection.Pending,
             collection.Errors, collection.ReviewFlags, collection.ManagerRefreshes, sources, jobFiles = jobs,
             photoMetadataPaths = jobs.Count == 0 ? [] : collection.People.Select(p => PhotoPath(p.Id)).ToArray() };
     }
 
     public ProfileBatchResult Profiles(string inputsFile, string? worker = null)
-        => WithSources(sources =>
+    {
+        WarmComplete();
+        return WithSources(sources =>
         {
             RequireObservationOwner(sources, worker, []);
             var inputs = Read<string[]>(inputsFile);
@@ -289,6 +293,7 @@ public sealed partial class ExportSession : IDisposable
             var succeeded = items.Count(item => item.Recorded);
             return new ProfileBatchResult(succeeded, items.Length - succeeded, items);
         });
+    }
 
     public object CachedPhotos(string idsFile)
     {
@@ -302,11 +307,14 @@ public sealed partial class ExportSession : IDisposable
         .Select(input => Photo(input.DirectoryId, input.ResponseFile)).ToArray();
 
     public object Profile(string id, string input, string? worker = null)
-        => WithSources(sources =>
+    {
+        WarmComplete();
+        return WithSources(sources =>
         {
             RequireObservationOwner(sources, worker, [id]);
             return Profile(id, input, sources, worker);
         });
+    }
 
     private object Profile(string id, string input, SourceLedger sources, string? worker)
     {
@@ -496,7 +504,7 @@ public sealed partial class ExportSession : IDisposable
     public object Publish()
     {
         var sources = RequireSourcesComplete();
-        var collection = Complete();
+        var collection = Complete(bypassCache: true);
         foreach (var receipt in collection.Receipts.Values)
             if (!sources.Reads.Any(read => read.Kind == "structured" && read.Target == receipt.Path && IsEnrichmentUnavailable(read)))
                 RequireCompletedSource(sources, "structured", receipt.Path);
@@ -629,6 +637,11 @@ public sealed partial class ExportSession : IDisposable
         var rootName = collection.People.Single(p => p.Id == run.RootId).Name;
         var slug = new string(rootName.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-').Take(48).ToArray());
         var destination = System.IO.Path.Combine(ImportsRoot(), $"Org-{slug}-{run.StartedAt:yyyyMMdd-HHmmss}-{run.BatchId:N}");
+        foreach (var transient in new[] { ".receipt-index.json", ".events-prefix-checkpoint.json" })
+        {
+            var cacheFile = System.IO.Path.Combine(path, transient);
+            if (File.Exists(cacheFile)) File.Delete(cacheFile);
+        }
         Save(System.IO.Path.Combine(path, ".sealed"), new { importSha256 = hash });
         File.Move(candidate, System.IO.Path.Combine(path, "updates.json"));
         Dispose();
@@ -645,12 +658,72 @@ public sealed partial class ExportSession : IDisposable
     public static string PhotoPath(string id) => $"/users/{id}/photo?$select=id,width,height";
     public static bool Alternate(string name) => name.Contains("(NON EA SC ALT)", StringComparison.OrdinalIgnoreCase);
 
-    private Collection Complete()
+    private void WarmComplete()
     {
-        var collection = complete ?? Plan();
+        if (complete is not null) return;
+        var plan = Plan();
+        if (plan.Pending.Length == 0 && plan.Errors.Length == 0) complete = plan;
+    }
+
+    private Collection Complete(bool bypassCache = false)
+    {
+        var collection = !bypassCache && complete is not null ? complete : Plan(bypassCache);
         Require(collection.Pending.Length == 0 && collection.Errors.Length == 0,
             "Directory collection is incomplete: " + JsonSerializer.Serialize(new { collection.Pending, collection.Errors }));
         return complete = collection;
+    }
+
+    private Dictionary<string, Receipt> LoadLatestReceipts(bool bypassCache)
+    {
+        var receiptsDirectory = System.IO.Path.Combine(path, "receipts");
+        var files = new DirectoryInfo(receiptsDirectory).GetFiles("*.json");
+        Array.Sort(files, static (left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
+        var indexFile = System.IO.Path.Combine(path, ".receipt-index.json");
+        string? manifest = null;
+        if (!bypassCache && files.Length > 0)
+        {
+            var builder = new StringBuilder(files.Length * 48);
+            foreach (var file in files)
+                builder.Append(file.Name).Append('\t').Append(file.Length).Append('\t').Append(file.LastWriteTimeUtc.Ticks).Append('\n');
+            manifest = Hash(Encoding.UTF8.GetBytes(builder.ToString()));
+            if (File.Exists(indexFile))
+            {
+                try
+                {
+                    Local(indexFile);
+                    var cached = JsonSerializer.Deserialize<ReceiptIndex>(File.ReadAllText(indexFile), CompactJson);
+                    if (cached is not null && cached.BatchId == run.BatchId
+                        && string.Equals(cached.ManifestSha256, manifest, StringComparison.Ordinal)
+                        && cached.Latest.Values.All(r => r.ObservedAt >= run.StartedAt))
+                        return new Dictionary<string, Receipt>(cached.Latest, StringComparer.Ordinal);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+                {
+                }
+            }
+        }
+        var receipts = files.Select(file => Read<Receipt>(file.FullName)).OrderBy(r => r.ObservedAt).ToArray();
+        Require(receipts.All(r => r.ObservedAt >= run.StartedAt), "Old receipts cannot establish fresh collection.");
+        var latest = receipts.GroupBy(r => r.Path, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Last());
+        if (!bypassCache && manifest is not null)
+        {
+            var temp = System.IO.Path.Combine(path, ".receipt-index." + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                Local(temp);
+                File.WriteAllText(temp, JsonSerializer.Serialize(new ReceiptIndex(run.BatchId, manifest, latest), CompactJson), Encoding.UTF8);
+                File.Move(temp, indexFile, overwrite: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+            }
+            finally
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); }
+                catch (IOException) { }
+            }
+        }
+        return latest;
     }
 
     private JsonObject PhotoMetadata(string id)

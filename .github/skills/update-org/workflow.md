@@ -79,13 +79,11 @@ Profile retrieval additionally needs semantic association to each identity:
 
 ```powershell
 dotnet $tool capture $run $ticketFile
+dotnet $tool capture-summary $run $captureFile
 dotnet $tool source-finish $run $claimId $completeOriginalOutcomesFile
 ```
 
-Parse captured results locally into the documented complete per-target outcomes;
-keep every status/error and mixed success. The low-level `ingest` and
-`photo`/`photos` remain available for retained-result repair. Neither tool display text nor a host temporary path substitutes
-for original evidence.
+`capture-summary` prints bounded target/hit snippets and per-result error summaries, while persisting full `suggestedOutcomesFile`, `suggestedFailureOutcomesFile`, and `resultErrorsFile` locally so workers avoid `grep`ing raw `response.json` files or truncating stdout. Use exact `source-finish` and draft JSON shapes from [worker.md](worker.md). For manual unprepared capture or legacy strict-run commands, see [legacy-strict.md](legacy-strict.md). Neither tool display text nor a host temporary path substitutes for original evidence.
 
 If event flushing is late, wait briefly and recapture the **same ticket**, bounded
 by the [capture contract](collection.md#recover-an-unverifiable-capture).
@@ -107,22 +105,28 @@ supply its actual runtime agent ID. A null job is not permission to launch
 another worker. Assignments persist across coordinator restarts, honor one
 job per worker and the run's one/two-worker limit, and never expire by timeout.
 
-Workers use `prepare-next` for source work. After each successful exact-identity
-profile lookup, write only its interpreted fields/reasons to a local draft:
+Workers follow [worker.md](worker.md) directly. After each successful exact-identity
+profile lookup, record all succeeded identities in the batch with one call using
+`record-profile-batch` (or per person with `record-profile`):
 
 ```json
-{
-  "fields": {
-    "officeState": {"state":"unknown","value":null,"reason":"Successful bounded evidence did not establish work state."},
-    "officeCountry": {"state":"unknown","value":null,"reason":"Successful bounded evidence did not establish work country."}
-  },
-  "warnings": []
-}
+[
+  {
+    "directoryId": "<exact-directory-guid>",
+    "fields": {
+      "officeState":   {"state":"value",   "value":"Washington", "reason":"Matched email; current_position.company.address.state in cited People evidence."},
+      "officeCountry": {"state":"unknown", "value":null,         "reason":"Successful bounded evidence did not establish work country."}
+    },
+    "warnings": []
+  }
+]
 ```
 
-Then call:
+Valid field states are `"value"`, `"clear"`, and `"unknown"`; `reason` is always a non-empty string.
 
 ```powershell
+dotnet $tool record-profile-batch $run $worker $captureJsonFile $batchDraftsFile
+# Single-person alternative:
 dotnet $tool record-profile $run $worker $directoryId $captureJsonFile $draftFile
 ```
 

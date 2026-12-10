@@ -72,48 +72,50 @@ public sealed partial class ExportSession
         Require(targets.Length > 0 && targets.Length <= maximum, $"A {kind} call supports 1-{maximum} targets.");
         targets = targets.Select(target => SourceTarget(kind, target)).ToArray();
         Require(targets.Distinct(StringComparer.Ordinal).Count() == targets.Length, "Duplicate source targets.");
-        return WithSources(ledger =>
+        return WithSources(ledger => ClaimSourceInLedger(ledger, worker, kind, targets));
+    }
+
+    private SourceClaim ClaimSourceInLedger(SourceLedger ledger, string worker, string kind, string[] targets)
+    {
+        if (ledger.CollectionJobs.Count > 0) RequireJobSource(ledger, worker, kind, targets);
+        foreach (var target in targets)
+            if (!ledger.Reads.Any(read => read.Kind == kind && read.Target == target))
+                ledger.Reads.Add(new(kind, target, "deferred", []));
+        var pending = ledger.Reads.Where(read => read.Kind == kind && targets.Contains(read.Target)
+            && !read.AccountedFor).ToArray();
+        var now = sourceClock.GetUtcNow();
+        var retryAt = ledger.Reads.SelectMany(SourceAttempts).Max(attempt => attempt.RetryAt);
+        SourceClaim Blocked(string reason) => new(null, kind, worker, pending.Select(read => read.Target).ToArray(),
+            reason, retryAt > now ? retryAt : null);
+        if (ledger.StopReason is not null) return Blocked(ledger.StopReason);
+        if (pending.Length == 0) return Blocked("These source reads are already completed or explicitly accounted for.");
+        var active = ledger.Reads.Where(read => read.State == "active").ToArray();
+        if (active.Any(read => read.Attempts[^1].Worker == worker) || pending.Any(read => read.State == "active"))
+            return Blocked("A requested read or this worker already has an active claim.");
+        if (ledger.BestEffortEnrichment is not null)
         {
-            if (ledger.CollectionJobs.Count > 0) RequireJobSource(ledger, worker, kind, targets);
-            foreach (var target in targets)
-                if (!ledger.Reads.Any(read => read.Kind == kind && read.Target == target))
-                    ledger.Reads.Add(new(kind, target, "deferred", []));
-            var pending = ledger.Reads.Where(read => read.Kind == kind && targets.Contains(read.Target)
-                && !read.AccountedFor).ToArray();
-            var now = sourceClock.GetUtcNow();
-            var retryAt = ledger.Reads.SelectMany(SourceAttempts).Max(attempt => attempt.RetryAt);
-            SourceClaim Blocked(string reason) => new(null, kind, worker, pending.Select(read => read.Target).ToArray(),
-                reason, retryAt > now ? retryAt : null);
-            if (ledger.StopReason is not null) return Blocked(ledger.StopReason);
-            if (pending.Length == 0) return Blocked("These source reads are already completed or explicitly accounted for.");
-            var active = ledger.Reads.Where(read => read.State == "active").ToArray();
-            if (active.Any(read => read.Attempts[^1].Worker == worker) || pending.Any(read => read.State == "active"))
-                return Blocked("A requested read or this worker already has an active claim.");
-            if (ledger.BestEffortEnrichment is not null)
-            {
-                if (pending.Any(read => read.Attempts.Count >= 2
-                    || read.State == "failed" && !read.RecoveryEligible))
-                    return Blocked("A requested read is exhausted or not eligible for recovery; unrelated reads may continue.");
-            }
-            else if (ledger.Reads.Any(read => !read.AccountedFor && (read.State == "failed" || read.RecoveryEligible)))
-            {
-                if (!ledger.RecoveryConsumed)
-                    return Blocked("Source reads are paused for the coordinator's invocation-wide recovery decision.");
-                if (pending.Any(read => read.State != "failed" || !read.RecoveryEligible || read.Attempts.Count != 1))
-                    return Blocked("Unresolved source failures block dispatch; the shared recovery allowance cannot reset.");
-            }
-            if (retryAt > now) return Blocked("Wait for the invocation-wide returned source retry delay.");
-            if (active.Select(read => read.Attempts[^1].ClaimId).Distinct().Count() >= 2)
-                return Blocked("Both invocation-wide source slots are active; defer these first reads.");
-            var claimId = Guid.NewGuid();
-            foreach (var read in pending)
-            {
-                var index = ledger.Reads.IndexOf(read);
-                ledger.Reads[index] = read with { State = "active" };
-                read.Attempts.Add(new(claimId, worker, now, null, null, false, null));
-            }
-            return new SourceClaim(claimId, kind, worker, pending.Select(read => read.Target).ToArray(), null);
-        });
+            if (pending.Any(read => read.Attempts.Count >= 2
+                || read.State == "failed" && !read.RecoveryEligible))
+                return Blocked("A requested read is exhausted or not eligible for recovery; unrelated reads may continue.");
+        }
+        else if (ledger.Reads.Any(read => !read.AccountedFor && (read.State == "failed" || read.RecoveryEligible)))
+        {
+            if (!ledger.RecoveryConsumed)
+                return Blocked("Source reads are paused for the coordinator's invocation-wide recovery decision.");
+            if (pending.Any(read => read.State != "failed" || !read.RecoveryEligible || read.Attempts.Count != 1))
+                return Blocked("Unresolved source failures block dispatch; the shared recovery allowance cannot reset.");
+        }
+        if (retryAt > now) return Blocked("Wait for the invocation-wide returned source retry delay.");
+        if (active.Select(read => read.Attempts[^1].ClaimId).Distinct().Count() >= 2)
+            return Blocked("Both invocation-wide source slots are active; defer these first reads.");
+        var claimId = Guid.NewGuid();
+        foreach (var read in pending)
+        {
+            var index = ledger.Reads.IndexOf(read);
+            ledger.Reads[index] = read with { State = "active" };
+            read.Attempts.Add(new(claimId, worker, now, null, null, false, null));
+        }
+        return new SourceClaim(claimId, kind, worker, pending.Select(read => read.Target).ToArray(), null);
     }
 
     public SourceObservationRefresh RefreshManagerConfirmation(string id, string reason)
@@ -632,7 +634,7 @@ public sealed partial class ExportSession
                 gate = new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 break;
             }
-            catch (IOException error) when ((error.HResult & 0xFFFF) is 32 or 33 && wait.Elapsed < TimeSpan.FromSeconds(5))
+            catch (IOException error) when ((error.HResult & 0xFFFF) is 32 or 33 && wait.Elapsed < TimeSpan.FromSeconds(30))
             {
                 Thread.Sleep(20);
             }
@@ -640,12 +642,13 @@ public sealed partial class ExportSession
         using (gate)
         {
             Require(File.Exists(file), "The shared source record is missing. Start a fresh invocation; do not reset its recovery allowance.");
-            var document = Read<JsonObject>(file);
-            RequireVersion(StoredVersion(document));
-            var ledger = document.Deserialize<SourceLedger>(Json) ?? throw new InvalidOperationException("The source ledger is missing.");
+            Local(file);
+            var bytes = File.ReadAllBytes(file);
+            RequireVersion(StoredVersion(bytes));
+            var ledger = JsonSerializer.Deserialize<SourceLedger>(bytes, Json) ?? throw new InvalidOperationException("The source ledger is missing.");
             Require(ledger.BatchId == run.BatchId, "Source coordination belongs to another invocation.");
             var result = action(ledger);
-            if (save) Save(file, ledger);
+            if (save) SaveBytes(file, System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(ledger, CompactJson) + "\n"));
             return result;
         }
     }

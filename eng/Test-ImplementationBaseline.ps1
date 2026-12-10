@@ -59,10 +59,12 @@ if ($LocalBase) {
             }
         }
     }
+    $previousGhHost = $env:GH_HOST
     $previousGhToken = $env:GH_TOKEN
     $previousGithubToken = $env:GITHUB_TOKEN
     try {
         if ($github) {
+            $env:GH_HOST = ''
             $env:GH_TOKEN = ''
             $env:GITHUB_TOKEN = ''
             $token = & gh auth token --user geevensingh
@@ -79,6 +81,7 @@ if ($LocalBase) {
         $null = Invoke-BaselineGit $fetchArguments
         $baseSha = Invoke-BaselineGit @('rev-parse', '--verify', "$baseRef^{commit}")
     } finally {
+        $env:GH_HOST = $previousGhHost
         $env:GH_TOKEN = $previousGhToken
         $env:GITHUB_TOKEN = $previousGithubToken
     }

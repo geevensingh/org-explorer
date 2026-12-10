@@ -71,6 +71,26 @@ public sealed partial class ExportSession
     private static int StoredVersion(JsonObject value)
         => value["stateVersion"] is null ? 0 : value["stateVersion"]!.GetValue<int>();
 
+    private static int StoredVersion(ReadOnlySpan<byte> utf8Json)
+    {
+        if (utf8Json.Length >= 3 && utf8Json[0] == 0xEF && utf8Json[1] == 0xBB && utf8Json[2] == 0xBF)
+            utf8Json = utf8Json[3..];
+        var reader = new Utf8JsonReader(utf8Json);
+        Require(reader.Read() && reader.TokenType == JsonTokenType.StartObject, "Expected a JSON object.");
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject) return 0;
+            if (reader.TokenType != JsonTokenType.PropertyName) continue;
+            var isStateVersion = reader.ValueTextEquals("stateVersion"u8);
+            Require(reader.Read(), "Unexpected end of JSON object.");
+            if (isStateVersion)
+                return reader.TokenType == JsonTokenType.Null ? 0 : reader.GetInt32();
+            if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+                reader.Skip();
+        }
+        return 0;
+    }
+
     private static void RequireVersion(int version, bool allowLegacy = false)
     {
         Require(version >= 0, "Invalid collector state version.");

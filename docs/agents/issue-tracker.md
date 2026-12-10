@@ -4,7 +4,7 @@ Issues and specs live in GitHub Issues for `geevensingh/org-explorer`. Use the `
 
 ## Account and repository routing
 
-Run commands from this clone. Before GitHub operations, clear `GH_TOKEN` and `GITHUB_TOKEN`, then obtain the account-specific token with `gh auth token --user geevensingh` and set it as `GH_TOKEN` for that process only. Never print the token. Verify `gh api user --jq .login` returns `geevensingh` and `gh repo view --json nameWithOwner` returns `geevensingh/org-explorer`; stop if either differs.
+Run commands from this clone. Before GitHub operations, clear `GH_HOST`, `GH_TOKEN`, and `GITHUB_TOKEN`, then obtain the account-specific token with `gh auth token --user geevensingh` and set it as `GH_TOKEN` for that process only. Never print the token. Verify `gh api user --jq .login` returns `geevensingh` and `gh repo view --json nameWithOwner` returns `geevensingh/org-explorer`; stop if either differs.
 
 Pass `--repo geevensingh/org-explorer` to issue and label commands. File issues only in this repository, not the upstream skills repository.
 
