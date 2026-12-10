@@ -1547,6 +1547,198 @@ public sealed partial class OrgExportTests
             Assert.Null(idOnlyLeaf["title"]);
             Assert.Null(idOnlyLeaf["email"]);
         }
+
+        // 19. Root/data 200 identifying A with direct location evidence + hits:[{statusCode:503, target:B}] completes A and retries only B.
+        var rootDirectMixedPath = SeedWorkflow(people: 2);
+        using (var rootDirectSession = ExportSession.Open(rootDirectMixedPath))
+        {
+            var job = rootDirectSession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-root-direct-mixed.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = rootDirectSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-rdm");
+            var payload = new JsonObject
+            {
+                ["statusCode"] = 200,
+                ["data"] = new JsonObject
+                {
+                    ["directoryId"] = people[0].Id,
+                    ["email"] = people[0].Email,
+                    ["current_position"] = new JsonObject
+                    {
+                        ["company"] = new JsonObject { ["office_location"] = "ROOT-A/101" }
+                    },
+                    ["hits"] = new JsonArray(new JsonObject
+                    {
+                        ["statusCode"] = 503,
+                        ["target"] = people[1].Id
+                    })
+                }
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "root-direct-mixed", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-rdm");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "root-direct-mixed", success = false,
+                result = new { content = payload } }, "agent-rdm");
+            rootDirectSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", rootDirectMixedPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
+            Assert.Null(summary["callError"]);
+            Assert.Null(summary["suggestedFailureOutcomesFile"]);
+            var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
+            Assert.Equal("root", hit["source"]!.GetValue<string>());
+            Assert.Equal(people[0].Id, hit["target"]!.GetValue<string>());
+            Assert.Equal("ROOT-A/101", hit["officeLocation"]!.GetValue<string>());
+            var errItem = Assert.Single(summary["resultErrors"]!.AsArray())!.AsObject();
+            Assert.Equal(people[1].Id, errItem["target"]!.GetValue<string>());
+            Assert.Equal(503, errItem["statusCode"]!.GetValue<int>());
+
+            var outcomesFile = summary["suggestedOutcomesFile"]!.GetValue<string>();
+            var completion = rootDirectSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
+            Assert.Null(completion.StopReason);
+            Assert.Equal("completed", completion.Reads.Single(r => r.Target == people[0].Id).State);
+            var failedB = completion.Reads.Single(r => r.Target == people[1].Id);
+            Assert.Equal("failed", failedB.State);
+            Assert.True(failedB.RecoveryEligible);
+        }
+
+        // 20. Wrapper 200 inside results[] identifying A with direct location evidence + hits:[{statusCode:503, target:B}] completes A and retries only B.
+        var wrapperDirectMixedPath = SeedWorkflow(people: 2);
+        using (var wrapperDirectSession = ExportSession.Open(wrapperDirectMixedPath))
+        {
+            var job = wrapperDirectSession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-wrapper-direct-mixed.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = wrapperDirectSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-wdm");
+            var payload = new JsonObject
+            {
+                ["results"] = new JsonArray(new JsonObject
+                {
+                    ["statusCode"] = 200,
+                    ["data"] = new JsonObject
+                    {
+                        ["directoryId"] = people[0].Id,
+                        ["email"] = people[0].Email,
+                        ["current_position"] = new JsonObject
+                        {
+                            ["company"] = new JsonObject { ["office_location"] = "WRAPPER-A/202" }
+                        },
+                        ["hits"] = new JsonArray(new JsonObject
+                        {
+                            ["statusCode"] = 503,
+                            ["target"] = people[1].Id
+                        })
+                    }
+                })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "wrapper-direct-mixed", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-wdm");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "wrapper-direct-mixed", success = false,
+                result = new { content = payload } }, "agent-wdm");
+            wrapperDirectSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", wrapperDirectMixedPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
+            Assert.Null(summary["callError"]);
+            Assert.Null(summary["suggestedFailureOutcomesFile"]);
+            var hit = Assert.Single(summary["hits"]!.AsArray())!.AsObject();
+            Assert.Equal("results", hit["source"]!.GetValue<string>());
+            Assert.Equal(people[0].Id, hit["target"]!.GetValue<string>());
+            Assert.Equal("WRAPPER-A/202", hit["officeLocation"]!.GetValue<string>());
+
+            var outcomesFile = summary["suggestedOutcomesFile"]!.GetValue<string>();
+            var completion = wrapperDirectSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
+            Assert.Null(completion.StopReason);
+            Assert.Equal("completed", completion.Reads.Single(r => r.Target == people[0].Id).State);
+            var failedB = completion.Reads.Single(r => r.Target == people[1].Id);
+            Assert.Equal("failed", failedB.State);
+            Assert.True(failedB.RecoveryEligible);
+        }
+
+        // 21. data envelopes whose payload supplies an unrelated or conflicting identity must not match or inherit the outer envelope's identity.
+        var dataConflictPath = SeedWorkflow(people: 2);
+        using (var dataConflictSession = ExportSession.Open(dataConflictPath))
+        {
+            var job = dataConflictSession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-data-conflict.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = dataConflictSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-dc");
+            var payload = new JsonObject
+            {
+                ["results"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["statusCode"] = 200,
+                        ["directoryId"] = people[0].Id,
+                        ["displayName"] = people[0].Name,
+                        ["data"] = new JsonObject
+                        {
+                            ["email"] = "unrelated@example.test",
+                            ["officeLocation"] = "OTHER/101"
+                        }
+                    },
+                    new JsonObject
+                    {
+                        ["statusCode"] = 200,
+                        ["email"] = people[0].Email,
+                        ["displayName"] = people[0].Name,
+                        ["data"] = new JsonObject
+                        {
+                            ["id"] = AltId,
+                            ["officeLocation"] = "OTHER/202"
+                        }
+                    },
+                    new JsonObject
+                    {
+                        ["statusCode"] = 200,
+                        ["directoryId"] = people[0].Id,
+                        ["data"] = new JsonObject
+                        {
+                            ["directoryId"] = people[1].Id,
+                            ["email"] = people[1].Email,
+                            ["officeLocation"] = "CONFLICT-B/303"
+                        }
+                    },
+                    new JsonObject { ["statusCode"] = 503, ["target"] = people[1].Id })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "data-conflict", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-dc");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "data-conflict", success = false,
+                result = new { content = payload } }, "agent-dc");
+            dataConflictSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", dataConflictPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
+            Assert.Null(summary["suggestedOutcomesFile"]);
+            Assert.Null(summary["suggestedFailureOutcomesFile"]);
+            var hits = summary["hits"]!.AsArray();
+            Assert.Equal(3, hits.Count);
+
+            var unrelatedEmailHit = hits.Single(h => h!["officeLocation"]?.GetValue<string>() == "OTHER/101")!.AsObject();
+            Assert.Null(unrelatedEmailHit["target"]);
+            Assert.Null(unrelatedEmailHit["id"]);
+            Assert.Null(unrelatedEmailHit["title"]);
+            Assert.Equal("unrelated@example.test", unrelatedEmailHit["email"]!.GetValue<string>());
+
+            var unrelatedIdHit = hits.Single(h => h!["officeLocation"]?.GetValue<string>() == "OTHER/202")!.AsObject();
+            Assert.Null(unrelatedIdHit["target"]);
+            Assert.Equal(AltId, unrelatedIdHit["id"]!.GetValue<string>());
+            Assert.Null(unrelatedIdHit["title"]);
+            Assert.Null(unrelatedIdHit["email"]);
+
+            var conflictingTargetHit = hits.Single(h => h!["officeLocation"]?.GetValue<string>() == "CONFLICT-B/303")!.AsObject();
+            Assert.Null(conflictingTargetHit["target"]);
+            Assert.Equal(people[1].Id, conflictingTargetHit["id"]!.GetValue<string>());
+            Assert.Equal(people[1].Email, conflictingTargetHit["email"]!.GetValue<string>());
+        }
     }
 
     [Fact]

@@ -555,10 +555,19 @@ public sealed partial class ExportSession
         var hasAnyContainer = false;
         var singleRootTarget = (string?)null;
         var claimedTargets = claimedReads.Select(read => read.Target).ToArray();
-        var emailToTarget = byId is null
-            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            : claimedTargets.Where(target => byId.ContainsKey(target))
-                .ToDictionary(target => byId[target].Email, target => target, StringComparer.OrdinalIgnoreCase);
+        var emailToTarget = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (byId is not null)
+        {
+            foreach (var target in claimedTargets)
+            {
+                if (!byId.TryGetValue(target, out var person)) continue;
+                if (!string.IsNullOrWhiteSpace(person.Email)) emailToTarget[person.Email] = target;
+                var mail = Text(person.Directory, "mail");
+                if (mail.Length > 0) emailToTarget[mail] = target;
+                var upn = Text(person.Directory, "userPrincipalName");
+                if (upn.Length > 0) emailToTarget[upn] = target;
+            }
+        }
 
         if (responseObj is not null)
         {
@@ -572,17 +581,22 @@ public sealed partial class ExportSession
             var rootTarget = MatchClaimedTarget(topWithoutContainers, claimedTargets, emailToTarget);
             singleRootTarget = rootTarget;
             var rootUnwrapped = UnwrapHitObject(topWithoutContainers);
-            var rootId = OptionalJsonText(rootUnwrapped, "id") ?? OptionalJsonText(rootUnwrapped, "directoryId")
-                ?? OptionalJsonText(topWithoutContainers, "id") ?? OptionalJsonText(topWithoutContainers, "directoryId");
-            var rootTitle = OptionalJsonText(rootUnwrapped, "title") ?? OptionalJsonText(rootUnwrapped, "displayName")
-                ?? OptionalJsonText(topWithoutContainers, "title") ?? OptionalJsonText(topWithoutContainers, "displayName");
-            var rootEmail = OptionalJsonText(rootUnwrapped, "email") ?? OptionalJsonText(rootUnwrapped, "mail") ?? OptionalJsonText(rootUnwrapped, "userPrincipalName")
-                ?? OptionalJsonText(topWithoutContainers, "email") ?? OptionalJsonText(topWithoutContainers, "mail") ?? OptionalJsonText(topWithoutContainers, "userPrincipalName");
+            var (rootId, rootTitle, rootEmail) = ExtractEffectiveIdentity(topWithoutContainers, null, null, null);
             var rootStatus = SourceStatusCode(responseObj["statusCode"]);
             var rootRetryMetadata = ExtractRetryMetadata(topWithoutContainers);
 
             if (hasAnyContainer && topOutcome.Error is null && HasDirectHitEvidence(rootUnwrapped))
-                rootDirectHit = ("root", topWithoutContainers, rootTarget, rootId, rootTitle, rootEmail, rootStatus);
+            {
+                if (rootTarget is not null)
+                {
+                    evaluatedResults.Add(("root", 0, topWithoutContainers, rootStatus is not null, rootStatus,
+                        rootTarget, null, null, null, topOutcome));
+                }
+                else
+                {
+                    rootDirectHit = ("root", topWithoutContainers, rootTarget, rootId, rootTitle, rootEmail, rootStatus);
+                }
+            }
 
             foreach (var (source, array) in resultContainers)
             {
@@ -839,18 +853,23 @@ public sealed partial class ExportSession
             var matchedTarget = MatchClaimedTarget(stripped, claimedTargets, emailToTarget)
                 ?? (inheritIdentity ? fallbackTarget : null);
             var unwrapped = UnwrapHitObject(stripped);
-            var entryId = OptionalJsonText(unwrapped, "id") ?? OptionalJsonText(unwrapped, "directoryId")
-                ?? OptionalJsonText(stripped, "id") ?? OptionalJsonText(stripped, "directoryId") ?? inheritedId;
-            var entryTitle = OptionalJsonText(unwrapped, "title") ?? OptionalJsonText(unwrapped, "displayName")
-                ?? OptionalJsonText(stripped, "title") ?? OptionalJsonText(stripped, "displayName") ?? inheritedTitle;
-            var entryEmail = OptionalJsonText(unwrapped, "email") ?? OptionalJsonText(unwrapped, "mail") ?? OptionalJsonText(unwrapped, "userPrincipalName")
-                ?? OptionalJsonText(stripped, "email") ?? OptionalJsonText(stripped, "mail") ?? OptionalJsonText(stripped, "userPrincipalName") ?? inheritedEmail;
+            var (entryId, entryTitle, entryEmail) = ExtractEffectiveIdentity(stripped, inheritedId, inheritedTitle, inheritedEmail);
 
             if (hasNestedObjects && ownOutcome.Error is null)
             {
-                if (HasDirectHitEvidence(unwrapped))
-                    wrapperDirectHits.Add((source, stripped, matchedTarget, entryId, entryTitle, entryEmail));
                 var inheritedStatus = ownStatus ?? fallbackExplicitStatus;
+                if (HasDirectHitEvidence(unwrapped))
+                {
+                    if (matchedTarget is not null)
+                    {
+                        evaluatedResults.Add((source, index, stripped, ownStatus is not null, inheritedStatus, matchedTarget,
+                            inheritedId, inheritedTitle, inheritedEmail, ownOutcome));
+                    }
+                    else
+                    {
+                        wrapperDirectHits.Add((source, stripped, matchedTarget, entryId, entryTitle, entryEmail));
+                    }
+                }
                 var wrapperRetryMetadata = ExtractRetryMetadata(stripped);
                 var childRetryMetadata = wrapperRetryMetadata.Length == 0
                     ? inheritedRetryMetadata
@@ -932,15 +951,53 @@ public sealed partial class ExportSession
         => entry["data"] is JsonObject wrapped && (entry["statusCode"] is not null || !HasDirectHitEvidence(entry))
             ? wrapped : entry;
 
-    private static bool HasIdentityFields(JsonObject entry)
+    private static bool HasDirectIdentityFields(JsonObject obj)
     {
-        foreach (var candidate in new[] { entry, entry["data"] as JsonObject })
-        {
-            if (candidate is null) continue;
-            foreach (var key in new[] { "target", "directoryId", "id", "email", "mail", "userPrincipalName" })
-                if (!string.IsNullOrWhiteSpace(OptionalJsonText(candidate, key))) return true;
-        }
+        foreach (var key in new[] { "target", "directoryId", "id", "email", "mail", "userPrincipalName" })
+            if (!string.IsNullOrWhiteSpace(OptionalJsonText(obj, key))) return true;
         return false;
+    }
+
+    private static bool HasIdentityFields(JsonObject entry)
+        => HasDirectIdentityFields(entry)
+            || entry["data"] is JsonObject data && HasDirectIdentityFields(data);
+
+    private static (string? Id, string? Title, string? Email) ExtractEffectiveIdentity(
+        JsonObject entry, string? fallbackId, string? fallbackTitle, string? fallbackEmail)
+    {
+        var hitObj = UnwrapHitObject(entry);
+        if (!ReferenceEquals(hitObj, entry))
+        {
+            if (HasDirectIdentityFields(hitObj))
+            {
+                var id = OptionalJsonText(hitObj, "id") ?? OptionalJsonText(hitObj, "directoryId");
+                var title = OptionalJsonText(hitObj, "title") ?? OptionalJsonText(hitObj, "displayName");
+                var email = OptionalJsonText(hitObj, "email") ?? OptionalJsonText(hitObj, "mail") ?? OptionalJsonText(hitObj, "userPrincipalName");
+                return (id, title, email);
+            }
+            if (HasDirectIdentityFields(entry))
+            {
+                var id = OptionalJsonText(entry, "id") ?? OptionalJsonText(entry, "directoryId");
+                var title = OptionalJsonText(hitObj, "title") ?? OptionalJsonText(hitObj, "displayName")
+                    ?? OptionalJsonText(entry, "title") ?? OptionalJsonText(entry, "displayName");
+                var email = OptionalJsonText(entry, "email") ?? OptionalJsonText(entry, "mail") ?? OptionalJsonText(entry, "userPrincipalName");
+                return (id, title, email);
+            }
+            var inheritedTitle = OptionalJsonText(hitObj, "title") ?? OptionalJsonText(hitObj, "displayName")
+                ?? OptionalJsonText(entry, "title") ?? OptionalJsonText(entry, "displayName") ?? fallbackTitle;
+            return (fallbackId, inheritedTitle, fallbackEmail);
+        }
+
+        if (HasDirectIdentityFields(entry))
+        {
+            var id = OptionalJsonText(entry, "id") ?? OptionalJsonText(entry, "directoryId");
+            var title = OptionalJsonText(entry, "title") ?? OptionalJsonText(entry, "displayName");
+            var email = OptionalJsonText(entry, "email") ?? OptionalJsonText(entry, "mail") ?? OptionalJsonText(entry, "userPrincipalName");
+            return (id, title, email);
+        }
+
+        var ownTitle = OptionalJsonText(entry, "title") ?? OptionalJsonText(entry, "displayName") ?? fallbackTitle;
+        return (fallbackId, ownTitle, fallbackEmail);
     }
 
     private static bool HasDirectHitEvidence(JsonObject hitObj)
@@ -972,13 +1029,7 @@ public sealed partial class ExportSession
         int maxExcerptChars, int maxStructuredFieldChars, bool requireDirectEvidence)
     {
         var hitObj = UnwrapHitObject(entry);
-        var inheritIdentity = !HasIdentityFields(entry);
-        var id = OptionalJsonText(hitObj, "id") ?? OptionalJsonText(hitObj, "directoryId")
-            ?? OptionalJsonText(entry, "id") ?? OptionalJsonText(entry, "directoryId") ?? (inheritIdentity ? fallbackId : null);
-        var title = OptionalJsonText(hitObj, "title") ?? OptionalJsonText(hitObj, "displayName")
-            ?? OptionalJsonText(entry, "title") ?? OptionalJsonText(entry, "displayName") ?? (inheritIdentity ? fallbackTitle : null);
-        var email = OptionalJsonText(hitObj, "email") ?? OptionalJsonText(hitObj, "mail") ?? OptionalJsonText(hitObj, "userPrincipalName")
-            ?? OptionalJsonText(entry, "email") ?? OptionalJsonText(entry, "mail") ?? OptionalJsonText(entry, "userPrincipalName") ?? (inheritIdentity ? fallbackEmail : null);
+        var (id, title, email) = ExtractEffectiveIdentity(entry, fallbackId, fallbackTitle, fallbackEmail);
 
         var text = OptionalJsonText(hitObj, "markdown")
             ?? OptionalJsonText(hitObj, "extract")
@@ -1096,25 +1147,67 @@ public sealed partial class ExportSession
     private static string? MatchClaimedTarget(JsonObject entry, string[] claimedTargets,
         Dictionary<string, string> emailToTarget)
     {
-        var candidates = new[] { entry, entry["data"] as JsonObject };
-        foreach (var candidate in candidates)
+        var unwrapped = UnwrapHitObject(entry);
+        if (!ReferenceEquals(unwrapped, entry))
         {
-            if (candidate is null) continue;
-            foreach (var key in new[] { "target", "directoryId", "id" })
+            var payloadHasIdentity = HasDirectIdentityFields(unwrapped);
+            var envelopeHasIdentity = HasDirectIdentityFields(entry);
+            if (payloadHasIdentity)
             {
-                var value = OptionalJsonText(candidate, key);
-                if (string.IsNullOrWhiteSpace(value)) continue;
-                var match = claimedTargets.FirstOrDefault(target => target.Equals(value, StringComparison.OrdinalIgnoreCase));
-                if (match is not null) return match;
+                var payloadMatch = MatchObjectTarget(unwrapped, claimedTargets, emailToTarget);
+                if (envelopeHasIdentity)
+                {
+                    var envelopeMatch = MatchObjectTarget(entry, claimedTargets, emailToTarget);
+                    if (payloadMatch is null || envelopeMatch is null
+                        || !payloadMatch.Equals(envelopeMatch, StringComparison.OrdinalIgnoreCase))
+                        return null;
+                }
+                return payloadMatch;
             }
-            foreach (var key in new[] { "email", "mail", "userPrincipalName" })
+            return envelopeHasIdentity ? MatchObjectTarget(entry, claimedTargets, emailToTarget) : null;
+        }
+        return MatchObjectTarget(entry, claimedTargets, emailToTarget);
+    }
+
+    private static string? MatchObjectTarget(JsonObject obj, string[] claimedTargets,
+        Dictionary<string, string> emailToTarget)
+    {
+        string? idMatch = null;
+        foreach (var key in new[] { "target", "directoryId", "id" })
+        {
+            var value = OptionalJsonText(obj, key);
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            var match = claimedTargets.FirstOrDefault(target => target.Equals(value, StringComparison.OrdinalIgnoreCase));
+            if (match is not null)
             {
-                var value = OptionalJsonText(candidate, key);
-                if (!string.IsNullOrWhiteSpace(value) && emailToTarget.TryGetValue(value, out var match))
-                    return match;
+                if (idMatch is not null && !idMatch.Equals(match, StringComparison.OrdinalIgnoreCase)) return null;
+                idMatch = match;
+            }
+            else if (key is "target" or "directoryId" || Guid.TryParse(value, out _))
+            {
+                return null;
             }
         }
-        return null;
+
+        string? emailMatch = null;
+        var hasEmailField = false;
+        foreach (var key in new[] { "email", "mail", "userPrincipalName" })
+        {
+            var value = OptionalJsonText(obj, key);
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            hasEmailField = true;
+            if (emailToTarget.TryGetValue(value, out var match))
+            {
+                if (emailMatch is not null && !emailMatch.Equals(match, StringComparison.OrdinalIgnoreCase)) return null;
+                emailMatch = match;
+            }
+        }
+
+        if (idMatch is not null && emailMatch is not null && !idMatch.Equals(emailMatch, StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (idMatch is not null && hasEmailField && emailMatch is null)
+            return null;
+        return idMatch ?? emailMatch;
     }
 
     private static string? OptionalJsonText(JsonObject obj, string name)
