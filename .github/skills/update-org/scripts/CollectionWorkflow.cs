@@ -540,6 +540,7 @@ public sealed partial class ExportSession
         var resultErrors = new List<object>();
         var fullResultErrors = new List<object>();
         var wrapperDirectHits = new List<(string Source, JsonObject Entry, string? Target, string? Id, string? Title, string? Email)>();
+        (string Source, JsonObject Entry, string? Target, string? Id, string? Title, string? Email, int? Status)? rootDirectHit = null;
 
         const int maxExcerptChars = 2400;
         const int maxErrorChars = 600;
@@ -578,12 +579,17 @@ public sealed partial class ExportSession
             var rootEmail = OptionalJsonText(rootUnwrapped, "email") ?? OptionalJsonText(rootUnwrapped, "mail") ?? OptionalJsonText(rootUnwrapped, "userPrincipalName")
                 ?? OptionalJsonText(topWithoutContainers, "email") ?? OptionalJsonText(topWithoutContainers, "mail") ?? OptionalJsonText(topWithoutContainers, "userPrincipalName");
             var rootStatus = SourceStatusCode(responseObj["statusCode"]);
+            var rootRetryMetadata = ExtractRetryMetadata(topWithoutContainers);
+
+            if (hasAnyContainer && topOutcome.Error is null && HasDirectHitEvidence(rootUnwrapped))
+                rootDirectHit = ("root", topWithoutContainers, rootTarget, rootId, rootTitle, rootEmail, rootStatus);
 
             foreach (var (source, array) in resultContainers)
             {
                 CollectEvaluatedResults(kind, probeTarget, source, array, claimedTargets, emailToTarget, containerNames,
                     fallbackTarget: rootTarget, fallbackId: rootId, fallbackTitle: rootTitle, fallbackEmail: rootEmail,
                     fallbackExplicitStatus: topOutcome.Error is null ? rootStatus : null,
+                    inheritedRetryMetadata: rootRetryMetadata,
                     evaluatedResults, wrapperDirectHits, depth: 0);
             }
 
@@ -753,6 +759,12 @@ public sealed partial class ExportSession
         var allProjectedHits = new List<object>();
         if (responseObj is not null)
         {
+            if (rootDirectHit is { } rootHit && (callError is null || rootHit.Status == 200))
+            {
+                var projected = ProjectSingleHit(rootHit.Source, rootHit.Entry, rootHit.Target,
+                    rootHit.Id, rootHit.Title, rootHit.Email, maxExcerptChars, maxStructuredFieldChars, requireDirectEvidence: true);
+                if (projected is not null) allProjectedHits.Add(projected);
+            }
             foreach (var wrapper in wrapperDirectHits)
             {
                 var projected = ProjectSingleHit(wrapper.Source, wrapper.Entry, wrapper.Target,
@@ -804,6 +816,7 @@ public sealed partial class ExportSession
         string kind, string probeTarget, string source, JsonArray array, string[] claimedTargets,
         Dictionary<string, string> emailToTarget, string[] containerNames,
         string? fallbackTarget, string? fallbackId, string? fallbackTitle, string? fallbackEmail, int? fallbackExplicitStatus,
+        (string Name, JsonNode? Value)[] inheritedRetryMetadata,
         List<(string Source, int Index, JsonObject Entry, bool IsEnvelope, int? ExplicitStatus, string? Target,
             string? FallbackId, string? FallbackTitle, string? FallbackEmail,
             (string? Error, bool Retryable, DateTimeOffset? RetryAt, bool Denied, bool Unclassified, bool NotFound, bool InvalidDelay) Outcome)> evaluatedResults,
@@ -834,13 +847,23 @@ public sealed partial class ExportSession
                 if (HasDirectHitEvidence(unwrapped))
                     wrapperDirectHits.Add((source, stripped, matchedTarget, entryId, entryTitle, entryEmail));
                 var inheritedStatus = ownStatus ?? fallbackExplicitStatus;
+                var wrapperRetryMetadata = ExtractRetryMetadata(stripped);
+                var childRetryMetadata = wrapperRetryMetadata.Length == 0
+                    ? inheritedRetryMetadata
+                    : [.. inheritedRetryMetadata, .. wrapperRetryMetadata];
                 foreach (var (nestedSource, nestedArray) in nestedContainers)
                 {
                     CollectEvaluatedResults(kind, probeTarget, nestedSource, nestedArray, claimedTargets, emailToTarget,
                         containerNames, matchedTarget, entryId, entryTitle, entryEmail, inheritedStatus,
-                        evaluatedResults, wrapperDirectHits, depth + 1);
+                        childRetryMetadata, evaluatedResults, wrapperDirectHits, depth + 1);
                 }
                 continue;
+            }
+
+            if (ownOutcome.Error is not null && inheritedRetryMetadata.Length > 0)
+            {
+                entry = AttachInheritedRetryMetadata(entry, inheritedRetryMetadata);
+                ownOutcome = SourceOutcome(kind, probeTarget, NormalizeForSourceClassification(entry, allowImplicit200: true));
             }
 
             var isEnvelope = ownStatus is not null || entry["error"] is not null
@@ -850,6 +873,33 @@ public sealed partial class ExportSession
             evaluatedResults.Add((source, index, entry, isEnvelope, explicitStatus, matchedTarget,
                 fallbackId, fallbackTitle, fallbackEmail, ownOutcome));
         }
+    }
+
+    private static bool IsRetryDelayProperty(string name)
+        => name.Equals("Retry-After", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("retryAfterMilliseconds", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("x-ms-retry-after-ms", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("retryAfterSeconds", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("retryAfter", StringComparison.OrdinalIgnoreCase);
+
+    private static (string Name, JsonNode? Value)[] ExtractRetryMetadata(JsonObject node)
+    {
+        var items = new List<(string Name, JsonNode? Value)>();
+        foreach (var obj in SourceObjects(node))
+            foreach (var (name, value) in obj)
+                if (IsRetryDelayProperty(name))
+                    items.Add((name, value?.DeepClone()));
+        return items.ToArray();
+    }
+
+    private static JsonObject AttachInheritedRetryMetadata(JsonObject entry, (string Name, JsonNode? Value)[] inheritedRetryMetadata)
+    {
+        var clone = entry.DeepClone().AsObject();
+        var inherited = clone["inheritedRetryMetadata"] as JsonArray ?? new JsonArray();
+        foreach (var (name, value) in inheritedRetryMetadata)
+            inherited.Add(new JsonObject { [name] = value?.DeepClone() });
+        clone["inheritedRetryMetadata"] = inherited;
+        return clone;
     }
 
     private static List<(string Source, JsonArray Array)> GetChildContainers(JsonObject obj, string prefix, string[] containerNames)

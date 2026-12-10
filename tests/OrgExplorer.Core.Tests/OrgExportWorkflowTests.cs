@@ -1342,6 +1342,136 @@ public sealed partial class OrgExportTests
             var completion = bigFailSession.FinishSource(prepared.Claim.ClaimId!.Value, failureFile);
             Assert.All(completion.Reads, read => Assert.Equal("failed", read.State));
         }
+
+        // 15. Root/data profile with direct current_position.company.office_location AND nonempty hits projects both root and child hits.
+        var rootAndHitsPath = SeedWorkflow(people: 1);
+        using (var rootAndHitsSession = ExportSession.Open(rootAndHitsPath))
+        {
+            var job = rootAndHitsSession.NextJob("w1").Job!;
+            var person = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!.Single();
+            var events = Path.Combine(root, "summary-root-and-hits.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = rootAndHitsSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-rh");
+            var payload = new JsonObject
+            {
+                ["statusCode"] = 200,
+                ["data"] = new JsonObject
+                {
+                    ["directoryId"] = person.Id,
+                    ["email"] = person.Email,
+                    ["current_position"] = new JsonObject
+                    {
+                        ["company"] = new JsonObject { ["office_location"] = "BLDG 88/3010" }
+                    },
+                    ["hits"] = new JsonArray(new JsonObject
+                    {
+                        ["markdown"] = "Supplemental work-profile citation.",
+                        ["url"] = "https://example.test/people/rh"
+                    })
+                }
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "root-and-hits", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-rh");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "root-and-hits", success = true,
+                result = new { content = payload } }, "agent-rh");
+            rootAndHitsSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", rootAndHitsPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.Null(summary["callError"]);
+            var hits = summary["hits"]!.AsArray();
+            Assert.Equal(2, hits.Count);
+            Assert.Equal("root", hits[0]!["source"]!.GetValue<string>());
+            Assert.Equal(person.Id, hits[0]!["target"]!.GetValue<string>());
+            Assert.Equal("BLDG 88/3010", hits[0]!["officeLocation"]!.GetValue<string>());
+            Assert.Equal("data.hits", hits[1]!["source"]!.GetValue<string>());
+            Assert.Equal(person.Id, hits[1]!["target"]!.GetValue<string>());
+            Assert.Equal("https://example.test/people/rh", hits[1]!["url"]!.GetValue<string>());
+            Assert.Contains("Supplemental work-profile citation.", hits[1]!["excerpt"]!.GetValue<string>());
+        }
+
+        // 16. Mixed response with envelope-level retryAfterSeconds:120 preserves backoff on failed target B while completing A.
+        var mixedRetryPath = SeedWorkflow(people: 2);
+        using (var mixedRetrySession = ExportSession.Open(mixedRetryPath))
+        {
+            var job = mixedRetrySession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-mixed-retry.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = mixedRetrySession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-mr");
+            var payload = new JsonObject
+            {
+                ["retryAfterSeconds"] = 120,
+                ["results"] = new JsonArray(
+                    new JsonObject { ["statusCode"] = 200, ["data"] = new JsonObject { ["directoryId"] = people[0].Id } },
+                    new JsonObject { ["statusCode"] = 429, ["target"] = people[1].Id })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "mixed-retry", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-mr");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "mixed-retry", success = false,
+                result = new { content = payload } }, "agent-mr");
+            mixedRetrySession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", mixedRetryPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            Assert.True(summary["hasMixedResults"]!.GetValue<bool>());
+            var errItem = Assert.Single(summary["resultErrors"]!.AsArray())!.AsObject();
+            Assert.Equal(people[1].Id, errItem["target"]!.GetValue<string>());
+            Assert.True(errItem["retryable"]!.GetValue<bool>());
+            Assert.NotNull(errItem["retryAt"]);
+            var outcomesFile = summary["suggestedOutcomesFile"]!.GetValue<string>();
+            var beforeFinish = DateTimeOffset.UtcNow;
+            var completion = mixedRetrySession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
+            Assert.Null(completion.StopReason);
+            Assert.Equal("completed", completion.Reads.Single(r => r.Target == people[0].Id).State);
+            var failedB = completion.Reads.Single(r => r.Target == people[1].Id);
+            Assert.Equal("failed", failedB.State);
+            Assert.True(failedB.RecoveryEligible);
+            Assert.NotNull(failedB.Attempts[^1].RetryAt);
+            Assert.True(failedB.Attempts[^1].RetryAt!.Value >= beforeFinish.AddSeconds(110));
+            var blockedRetry = mixedRetrySession.ClaimSource("w1", "profile", [people[1].Id]);
+            Assert.Null(blockedRetry.ClaimId);
+            Assert.NotNull(blockedRetry.RetryAt);
+        }
+
+        // 17. Mixed response with invalid envelope-level retryAfterSeconds stops dispatch on FinishSource.
+        var mixedInvalidRetryPath = SeedWorkflow(people: 2);
+        using (var mixedInvalidSession = ExportSession.Open(mixedInvalidRetryPath))
+        {
+            var job = mixedInvalidSession.NextJob("w1").Job!;
+            var people = JsonSerializer.Deserialize<ExportSession.Person[]>(File.ReadAllText(job.JobFile), ExportSession.Json)!;
+            var events = Path.Combine(root, "summary-mixed-invalid-retry.jsonl");
+            File.WriteAllText(events, "");
+            var prepared = mixedInvalidSession.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-mir");
+            var payload = new JsonObject
+            {
+                ["retryAfterSeconds"] = "not-a-number",
+                ["results"] = new JsonArray(
+                    new JsonObject { ["statusCode"] = 200, ["data"] = new JsonObject { ["directoryId"] = people[0].Id } },
+                    new JsonObject { ["statusCode"] = 429, ["target"] = people[1].Id })
+            }.ToJsonString();
+            AppendEvent(events, "tool.execution_start", new { toolCallId = "mixed-invalid-retry", toolName = prepared.Request!.ToolName,
+                arguments = prepared.Request.Arguments }, "agent-mir");
+            AppendEvent(events, "tool.execution_complete", new { toolCallId = "mixed-invalid-retry", success = false,
+                result = new { content = payload } }, "agent-mir");
+            mixedInvalidSession.Capture(prepared.TicketFile!);
+
+            var run = await RunCli("capture-summary", mixedInvalidRetryPath, prepared.CaptureFile!);
+            Assert.True(run.ExitCode == 0, run.Error);
+            var summary = JsonNode.Parse(run.Output)!;
+            var errItem = Assert.Single(summary["resultErrors"]!.AsArray())!.AsObject();
+            Assert.False(errItem["retryable"]!.GetValue<bool>());
+            Assert.Contains("Invalid returned retry delay", errItem["error"]!.GetValue<string>(), StringComparison.Ordinal);
+            var outcomesFile = summary["suggestedOutcomesFile"]!.GetValue<string>();
+            var completion = mixedInvalidSession.FinishSource(prepared.Claim.ClaimId!.Value, outcomesFile);
+            Assert.NotNull(completion.StopReason);
+            Assert.Equal("completed", completion.Reads.Single(r => r.Target == people[0].Id).State);
+            var failedB = completion.Reads.Single(r => r.Target == people[1].Id);
+            Assert.Equal("failed", failedB.State);
+            Assert.False(failedB.RecoveryEligible);
+        }
     }
 
     [Fact]
