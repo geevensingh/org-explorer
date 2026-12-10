@@ -13,8 +13,14 @@ $FilesystemHealthBranch = 'ci-health-data'
 $HealthGitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 
 function Invoke-HealthApi([string]$Endpoint, [string[]]$Arguments = @()) {
-    $text = & gh api "repos/$FilesystemHealthRepository/$Endpoint" @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "Filesystem observation GitHub read failed: $Endpoint" }
+    $previousGhHost = $env:GH_HOST
+    try {
+        $env:GH_HOST = ''
+        $text = & gh api "repos/$FilesystemHealthRepository/$Endpoint" @Arguments
+        if ($LASTEXITCODE -ne 0) { throw "Filesystem observation GitHub read failed: $Endpoint" }
+    } finally {
+        $env:GH_HOST = $previousGhHost
+    }
     return (($text -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String -Depth 30)
 }
 

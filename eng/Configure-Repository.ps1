@@ -1,7 +1,9 @@
 $ErrorActionPreference = 'Stop'
+$originalGhHost = $env:GH_HOST
 $originalGhToken = $env:GH_TOKEN
 $originalGithubToken = $env:GITHUB_TOKEN
 try {
+    $env:GH_HOST = ''
     $env:GH_TOKEN = ''
     $env:GITHUB_TOKEN = ''
     $env:GH_TOKEN = gh auth token --user geevensingh
@@ -51,6 +53,7 @@ try {
     Write-Host "Verified active main ruleset $($live.id), no bypass actors, required GitHub Actions CI, squash-only merges."
 }
 finally {
+    $env:GH_HOST = $originalGhHost
     $env:GH_TOKEN = $originalGhToken
     $env:GITHUB_TOKEN = $originalGithubToken
 }
