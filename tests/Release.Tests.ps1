@@ -277,6 +277,510 @@ try {
         '{"schemaVersion":1,"manifestUrl":"https://example.invalid","keys":[]}' | Set-Content $trustFile
         Rejects { Open-ReleaseSigningKey -TrustFile $trustFile -KeyId test-active -PrivateKeyBase64 $private } 'Empty production trust must fail closed.'
     } finally { $key.Dispose(); $wrongKey.Dispose(); $private = $null }
+
+    # Release intent filename and strict schemaVersion: 1 validation.
+    foreach ($validName in @(
+        '2026-12-09-add-navigation-history.json',
+        '2028-02-29-leap-day-v2.json',
+        '2026-01-01-a.json',
+        '2026-12-31-123-abc-456.json'
+    )) {
+        Assert (Test-ReleaseIntentFilename -FileName $validName) "Valid Release intent filename rejected: $validName"
+    }
+    foreach ($invalidName in @(
+        '',
+        '2026-12-09-Upper.json',
+        '2026-12-09-under_score.json',
+        '2026-12-09-.json',
+        '2026-12-09--double.json',
+        '2026-12-09-trailing-.json',
+        '2026-12-09-foo.JSON',
+        '2026-12-09-foo.txt',
+        '2026-02-29-non-leap.json',
+        '2026-04-31-invalid-day.json',
+        '2026-13-01-invalid-month.json',
+        '2026-00-10-zero-month.json',
+        '0000-01-01-zero-year.json',
+        '2026-12-9-short-day.json',
+        '2026-12-09-café.json',
+        "2026-12-09-newline.json`n",
+        'eng/release-intents/2026-12-09-with-dir.json',
+        '../2026-12-09-escape.json',
+        '٢٠٢٦-12-09-arabic-digits.json'
+    )) {
+        Assert (!(Test-ReleaseIntentFilename -FileName $invalidName)) "Invalid Release intent filename accepted: $invalidName"
+    }
+
+    $minorIntent = Read-ReleaseIntent -Json '{"schemaVersion":1,"kind":"minor","summary":"Add Back/Forward navigation","rationale":"User-visible browsing capability."}' `
+        -RelativePath 'eng/release-intents/2026-12-09-add-navigation.json'
+    Assert ($minorIntent.schemaVersion -eq 1 -and
+        $minorIntent.path -ceq 'eng/release-intents/2026-12-09-add-navigation.json' -and
+        $minorIntent.kind -ceq 'minor' -and
+        $minorIntent.summary -ceq 'Add Back/Forward navigation' -and
+        $minorIntent.rationale -ceq 'User-visible browsing capability.' -and
+        !$minorIntent.Contains('targetVersion') -and
+        !$minorIntent.Contains('contracts')) 'Valid minor Release intent must parse into a normalized ordered record.'
+
+    $breakingPreOne = Read-ReleaseIntent -Json '{"schemaVersion":1,"kind":"breaking","summary":"Require workspace format v2","rationale":"Incompatible SQLite schema change.","contracts":["workspace.sqlite"]}' `
+        -RelativePath 'eng/release-intents/2026-12-09-workspace-v2.json' `
+        -KnownContractIds @('workspace.sqlite', 'import.schema')
+    Assert ($breakingPreOne.kind -ceq 'breaking' -and !$breakingPreOne.Contains('targetVersion') -and
+        @($breakingPreOne.contracts).Count -eq 1 -and $breakingPreOne.contracts[0] -ceq 'workspace.sqlite') 'Pre-1.0 breaking Release intent without targetVersion must parse cleanly.'
+
+    $breakingPostOne = Read-ReleaseIntent -Json '{"schemaVersion":1,"kind":"breaking","summary":"Drop v1 update protocol","rationale":"Breaking update trust break.","targetVersion":"2.0.0","contracts":["update.protocol","update.trust"]}' `
+        -RelativePath 'eng/release-intents/2026-12-09-update-v2.json' `
+        -KnownContractIds @('update.protocol', 'update.trust')
+    Assert ($breakingPostOne.kind -ceq 'breaking' -and $breakingPostOne.targetVersion -ceq '2.0.0' -and
+        @($breakingPostOne.contracts).Count -eq 2) 'Post-1.0 breaking Release intent with canonical targetVersion >= 2.0.0 must parse cleanly.'
+
+    $majorIntent = Read-ReleaseIntent -Json '{"schemaVersion":1,"kind":"major","summary":"Graduate Org explorer to 1.0.0","rationale":"Owner-approved v1.0 milestone.","targetVersion":"1.0.0"}' `
+        -RelativePath 'eng/release-intents/2026-12-09-graduate-v1.json'
+    Assert ($majorIntent.kind -ceq 'major' -and $majorIntent.targetVersion -ceq '1.0.0' -and !$majorIntent.Contains('contracts')) 'Major Release intent must require and retain canonical targetVersion.'
+
+    $compatIntent = Read-ReleaseIntent -Json '{"schemaVersion":1,"kind":"compatible-contract","rationale":"Additive second ES256 bridge signing key.","contracts":["update.trust"]}' `
+        -RelativePath 'eng/release-intents/2026-12-09-bridge-key.json' `
+        -KnownContractIds @('update.trust')
+    Assert ($compatIntent.kind -ceq 'compatible-contract' -and !$compatIntent.Contains('summary') -and
+        !$compatIntent.Contains('targetVersion') -and @($compatIntent.contracts).Count -eq 1 -and
+        $compatIntent.contracts[0] -ceq 'update.trust') 'compatible-contract intent must omit summary/targetVersion and keep non-empty contracts.'
+
+    # Disk file reading via -Path with strict UTF-8 decoding.
+    $intentFile = Join-Path $fixture '2026-12-09-disk-intent.json'
+    '{"schemaVersion":1,"kind":"minor","summary":"Disk intent","rationale":"Loaded from file."}' | Set-Content -LiteralPath $intentFile -Encoding utf8NoBOM
+    $diskIntent = Read-ReleaseIntent -Path $intentFile -RelativePath 'eng/release-intents/2026-12-09-disk-intent.json'
+    Assert ($diskIntent.kind -ceq 'minor' -and $diskIntent.summary -ceq 'Disk intent') 'Read-ReleaseIntent -Path must load UTF-8 intent files.'
+    $badUtf8File = Join-Path $fixture '2026-12-09-bad-utf8.json'
+    [IO.File]::WriteAllBytes($badUtf8File, [byte[]]@(0x7B, 0xFF, 0xFE, 0x7D))
+    Rejects { Read-ReleaseIntent -Path $badUtf8File -RelativePath 'eng/release-intents/2026-12-09-bad-utf8.json' } 'Invalid UTF-8 bytes in Release intent file must be rejected.'
+
+    # Strict schema rejections.
+    foreach ($badJson in @(
+        '',
+        '[]',
+        'null',
+        '{"schemaVersion":2,"kind":"minor","summary":"A","rationale":"B"}',
+        '{"schemaVersion":"1","kind":"minor","summary":"A","rationale":"B"}',
+        '{"schemaVersion":1.0,"kind":"minor","summary":"A","rationale":"B"}',
+        '{"kind":"minor","summary":"A","rationale":"B"}',
+        '{"schemaVersion":1,"kind":"patch","summary":"A","rationale":"B"}',
+        '{"schemaVersion":1,"kind":"Minor","summary":"A","rationale":"B"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"A","rationale":"B","unknown":true}',
+        '{"schemaVersion":1,"kind":"minor","Kind":"minor","summary":"A","rationale":"B"}',
+        '{"schemaVersion":1,"kind":"minor","kind":"minor","summary":"A","rationale":"B"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"A","rationale":"B",}',
+        '{"schemaVersion":1,"kind":"minor","rationale":"Missing summary"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"","rationale":"Blank summary"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"   ","rationale":"Whitespace summary"}',
+        '{"schemaVersion":1,"kind":"minor","summary":" Leading space","rationale":"Untrimmed summary"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"Trailing space ","rationale":"Untrimmed summary"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"Line 1\nLine 2","rationale":"Multiline summary"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"Line 1\rLine 2","rationale":"CR in summary"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"Tab\there","rationale":"Control char in summary"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"Has summary"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"A","rationale":""}',
+        '{"schemaVersion":1,"kind":"minor","summary":"A","rationale":"   "}',
+        '{"schemaVersion":1,"kind":"minor","summary":"A","rationale":" Untrimmed"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"A","rationale":"B","targetVersion":"1.0.0"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"A","rationale":"B","targetVersion":null}',
+        '{"schemaVersion":1,"kind":"major","summary":"A","rationale":"B"}',
+        '{"schemaVersion":1,"kind":"major","summary":"A","rationale":"B","targetVersion":"0.0.0"}',
+        '{"schemaVersion":1,"kind":"major","summary":"A","rationale":"B","targetVersion":"1.1.0"}',
+        '{"schemaVersion":1,"kind":"major","summary":"A","rationale":"B","targetVersion":"1.0.1"}',
+        '{"schemaVersion":1,"kind":"major","summary":"A","rationale":"B","targetVersion":"01.0.0"}',
+        '{"schemaVersion":1,"kind":"major","summary":"A","rationale":"B","targetVersion":"v1.0.0"}',
+        '{"schemaVersion":1,"kind":"major","summary":"A","rationale":"B","targetVersion":"1000000000.0.0"}',
+        '{"schemaVersion":1,"kind":"breaking","summary":"A","rationale":"B","targetVersion":"1.0.0"}',
+        '{"schemaVersion":1,"kind":"breaking","summary":"A","rationale":"B","targetVersion":"2.1.0"}',
+        '{"schemaVersion":1,"kind":"compatible-contract","summary":"Forbidden","rationale":"B","contracts":["update.trust"]}',
+        '{"schemaVersion":1,"kind":"compatible-contract","summary":null,"rationale":"B","contracts":["update.trust"]}',
+        '{"schemaVersion":1,"kind":"compatible-contract","rationale":"B","targetVersion":"1.0.0","contracts":["update.trust"]}',
+        '{"schemaVersion":1,"kind":"compatible-contract","rationale":"B"}',
+        '{"schemaVersion":1,"kind":"compatible-contract","rationale":"B","contracts":[]}',
+        '{"schemaVersion":1,"kind":"compatible-contract","rationale":"B","contracts":[""]}',
+        '{"schemaVersion":1,"kind":"compatible-contract","rationale":"B","contracts":[" update.trust"]}',
+        '{"schemaVersion":1,"kind":"compatible-contract","rationale":"B","contracts":["update.trust","update.trust"]}',
+        '{"schemaVersion":1,"kind":"compatible-contract","rationale":"B","contracts":"update.trust"}',
+        '{"schemaVersion":1,"kind":"minor","summary":"A","rationale":"B","contracts":[123]}',
+        '{"schemaVersion":1,"kind":"minor","summary":"A","rationale":"B","contracts":null}'
+    )) {
+        Rejects { Read-ReleaseIntent -Json $badJson -RelativePath 'eng/release-intents/2026-12-09-bad.json' } "Invalid Release intent JSON must fail closed: $badJson"
+    }
+    Rejects {
+        Read-ReleaseIntent -Json '{"schemaVersion":1,"kind":"compatible-contract","rationale":"B","contracts":["unknown.contract"]}' `
+            -RelativePath 'eng/release-intents/2026-12-09-unknown-contract.json' `
+            -KnownContractIds @('workspace.sqlite', 'update.trust')
+    } 'Unrecognized contract ID must fail closed when KnownContractIds is supplied.'
+    Rejects {
+        Read-ReleaseIntent -Json '{"schemaVersion":1,"kind":"minor","summary":"A","rationale":"B"}' `
+            -RelativePath 'eng/release-intents/nested/2026-12-09-nested.json'
+    } 'Nested subdirectory path under eng/release-intents/ must fail closed.'
+
+    # Assert-ReleaseIntentsInTree and Get-AddedReleaseIntents (working tree + Git revisions).
+    $treeFixture = Join-Path $root ('.test-workspaces\release-intents-tree-' + [guid]::NewGuid().ToString('N'))
+    New-Item "$treeFixture\src\OrgExplorer.Desktop" -ItemType Directory -Force | Out-Null
+    try {
+        git -C $treeFixture init --quiet
+        '<Project><PropertyGroup><Version>0.1.0</Version></PropertyGroup></Project>' |
+            Set-Content "$treeFixture\src\OrgExplorer.Desktop\OrgExplorer.Desktop.csproj" -Encoding utf8NoBOM
+        git -C $treeFixture add --all
+        git -C $treeFixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Base without intents'
+        $treeBase = (git -C $treeFixture rev-parse HEAD).Trim()
+
+        Assert (@(Assert-ReleaseIntentsInTree -Root $treeFixture -Revision $treeBase).Count -eq 0) 'Tree without eng/release-intents/ must return empty list.'
+        Assert (@(Assert-ReleaseIntentsInTree -Root $treeFixture).Count -eq 0) 'Working tree without eng/release-intents/ must return empty list.'
+
+        New-Item "$treeFixture\eng\release-intents" -ItemType Directory -Force | Out-Null
+        '{"schemaVersion":1,"kind":"minor","summary":"Second alphabetically","rationale":"Feature B."}' |
+            Set-Content "$treeFixture\eng\release-intents\2026-12-09-b-feature.json" -Encoding utf8NoBOM
+        '{"schemaVersion":1,"kind":"compatible-contract","rationale":"Additive key.","contracts":["update.trust"]}' |
+            Set-Content "$treeFixture\eng\release-intents\2026-12-09-a-compat.json" -Encoding utf8NoBOM
+        git -C $treeFixture add --all
+        git -C $treeFixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Add two valid intents'
+        $treeWithTwo = (git -C $treeFixture rev-parse HEAD).Trim()
+
+        $revIntents = @(Assert-ReleaseIntentsInTree -Root $treeFixture -Revision $treeWithTwo -KnownContractIds @('update.trust', 'workspace.sqlite'))
+        Assert ($revIntents.Count -eq 2 -and
+            $revIntents[0].path -ceq 'eng/release-intents/2026-12-09-a-compat.json' -and
+            $revIntents[1].path -ceq 'eng/release-intents/2026-12-09-b-feature.json') 'Assert-ReleaseIntentsInTree (Git) must validate and sort intents deterministically.'
+        $wtIntents = @(Assert-ReleaseIntentsInTree -Root $treeFixture -KnownContractIds @('update.trust', 'workspace.sqlite'))
+        Assert ($wtIntents.Count -eq 2 -and $wtIntents[0].path -ceq 'eng/release-intents/2026-12-09-a-compat.json') 'Assert-ReleaseIntentsInTree (working tree) must validate checked-in intents.'
+        Rejects { Assert-ReleaseIntentsInTree -Root $treeFixture -Revision $treeWithTwo -KnownContractIds @('workspace.sqlite') } 'Assert-ReleaseIntentsInTree must reject unknown contract IDs when KnownContractIds is supplied.'
+
+        $addedFirst = @(Get-AddedReleaseIntents -Root $treeFixture -BaseRevision $treeBase -HeadRevision $treeWithTwo -KnownContractIds @('update.trust'))
+        Assert ($addedFirst.Count -eq 2 -and $addedFirst[1].kind -ceq 'minor') 'Get-AddedReleaseIntents must return newly added intents in range.'
+
+        # Prune one old intent and add one new intent: only the newly added intent is returned.
+        Remove-Item "$treeFixture\eng\release-intents\2026-12-09-b-feature.json"
+        '{"schemaVersion":1,"kind":"minor","summary":"Third feature","rationale":"Feature C."}' |
+            Set-Content "$treeFixture\eng\release-intents\2026-12-10-c-feature.json" -Encoding utf8NoBOM
+        git -C $treeFixture add --all
+        git -C $treeFixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Prune old and add new'
+        $treePrunedAndAdded = (git -C $treeFixture rev-parse HEAD).Trim()
+        $addedSecond = @(Get-AddedReleaseIntents -Root $treeFixture -BaseRevision $treeWithTwo -HeadRevision $treePrunedAndAdded)
+        Assert ($addedSecond.Count -eq 1 -and
+            $addedSecond[0].path -ceq 'eng/release-intents/2026-12-10-c-feature.json') 'Get-AddedReleaseIntents must ignore untouched and deleted intents.'
+
+        # Reject nested/non-JSON/invalid filename in working tree and in Git tree.
+        New-Item "$treeFixture\eng\release-intents\nested" -ItemType Directory -Force | Out-Null
+        '{"schemaVersion":1,"kind":"minor","summary":"Nested","rationale":"Bad."}' |
+            Set-Content "$treeFixture\eng\release-intents\nested\2026-12-10-nested.json" -Encoding utf8NoBOM
+        Rejects { Assert-ReleaseIntentsInTree -Root $treeFixture } 'Working tree with nested intent file must fail closed.'
+        git -C $treeFixture add --all
+        git -C $treeFixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Add nested intent'
+        $treeNested = (git -C $treeFixture rev-parse HEAD).Trim()
+        Rejects { Assert-ReleaseIntentsInTree -Root $treeFixture -Revision $treeNested } 'Git tree with nested intent file must fail closed.'
+        Rejects { Get-AddedReleaseIntents -Root $treeFixture -BaseRevision $treePrunedAndAdded -HeadRevision $treeNested } 'Added nested intent file must fail closed.'
+    } finally {
+        if (Test-Path $treeFixture) { Remove-Item $treeFixture -Recurse -Force }
+    }
+
+    # Resolve-ReleaseVersionDecision: initial, patch, minor, breaking (0.x vs >= 1.0.0), major, aggregation, collisions, overflow.
+    $initDecision = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0'
+    Assert ($initDecision.previousVersion -ceq '' -and $initDecision.resolvedVersion -ceq '0.1.0' -and
+        $initDecision.bump -ceq 'initial' -and @($initDecision.intents).Count -eq 0 -and
+        @($initDecision.changedContracts).Count -eq 0) 'Initial decision must return baseline version with bump=initial.'
+    $initRetry = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -ReservedVersions @('0.1.0', '0.1.1')
+    Assert ($initRetry.resolvedVersion -ceq '0.1.2' -and $initRetry.bump -ceq 'initial') 'Initial decision must step patch across reserved baseline tags.'
+
+    $patchDecision = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.4'
+    Assert ($patchDecision.previousVersion -ceq '0.1.4' -and $patchDecision.resolvedVersion -ceq '0.1.5' -and
+        $patchDecision.bump -ceq 'patch' -and @($patchDecision.intents).Count -eq 0) 'No intents must resolve to patch.'
+    $patchCompat = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.4' `
+        -Intents @($compatIntent) -ChangedContracts @('update.trust')
+    Assert ($patchCompat.resolvedVersion -ceq '0.1.5' -and $patchCompat.bump -ceq 'patch' -and
+        @($patchCompat.intents).Count -eq 1 -and !$patchCompat.intents[0].Contains('summary') -and
+        @($patchCompat.intents[0].contracts).Count -eq 1 -and
+        @($patchCompat.changedContracts).Count -eq 1 -and $patchCompat.changedContracts[0] -ceq 'update.trust') 'compatible-contract intent must preserve patch bump and record intent + changedContracts.'
+    $patchReserved = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.4' -ReservedVersions @('0.1.5', '0.1.6')
+    Assert ($patchReserved.resolvedVersion -ceq '0.1.7' -and $patchReserved.bump -ceq 'patch') 'Reserved patch tags must step patch forward.'
+
+    $minorDecision = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.4' -Intents @($minorIntent)
+    Assert ($minorDecision.resolvedVersion -ceq '0.2.0' -and $minorDecision.bump -ceq 'minor' -and
+        @($minorDecision.intents).Count -eq 1 -and $minorDecision.intents[0].summary -ceq 'Add Back/Forward navigation') 'minor intent must resolve to next minor.0.'
+    $minorReserved = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.4' `
+        -Intents @($minorIntent) -ReservedVersions @('0.2.0', '0.2.1')
+    Assert ($minorReserved.resolvedVersion -ceq '0.2.2' -and $minorReserved.bump -ceq 'minor') 'Reserved minor tag collision must step patch (0.2.0 -> 0.2.2) without burning another minor.'
+
+    $preOneBreaking = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.4' -Intents @($breakingPreOne)
+    Assert ($preOneBreaking.resolvedVersion -ceq '0.2.0' -and $preOneBreaking.bump -ceq 'minor') 'Pre-1.0 breaking intent must resolve to minor.'
+    Rejects {
+        Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.4' -Intents @($breakingPostOne)
+    } 'Pre-1.0 breaking intent declaring targetVersion must fail closed.'
+
+    $postOneBreaking = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '1.2.3' -Intents @($breakingPostOne)
+    Assert ($postOneBreaking.resolvedVersion -ceq '2.0.0' -and $postOneBreaking.bump -ceq 'major') 'Post-1.0 breaking intent with matching targetVersion must resolve to major.'
+    Rejects {
+        Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '1.2.3' -Intents @($breakingPreOne)
+    } 'Post-1.0 breaking intent without targetVersion must fail closed.'
+    Rejects {
+        Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '2.0.0' -Intents @($breakingPostOne)
+    } 'Post-1.0 breaking intent with mismatched targetVersion must fail closed.'
+
+    $gradDecision = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.5.2' -Intents @($majorIntent)
+    Assert ($gradDecision.resolvedVersion -ceq '1.0.0' -and $gradDecision.bump -ceq 'major') 'Pre-1.0 major intent with targetVersion 1.0.0 must graduate to 1.0.0.'
+    Rejects {
+        Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '1.0.0' -Intents @($majorIntent)
+    } 'Major intent whose targetVersion does not equal nextMajor.0.0 must fail closed.'
+
+    # Multi-intent aggregation: highest bump once per release.
+    $minorIntent2 = Read-ReleaseIntent -Json '{"schemaVersion":1,"kind":"minor","summary":"Second capability","rationale":"Second minor feature."}' `
+        -RelativePath 'eng/release-intents/2026-12-10-second-minor.json'
+    $aggMinor = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.4' -Intents @($minorIntent, $minorIntent2, $breakingPreOne)
+    Assert ($aggMinor.resolvedVersion -ceq '0.2.0' -and $aggMinor.bump -ceq 'minor' -and @($aggMinor.intents).Count -eq 3) 'Multiple minor/pre-1.0 breaking intents must apply minor bump once.'
+    $aggGrad = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.4' -Intents @($minorIntent, $majorIntent, $compatIntent)
+    Assert ($aggGrad.resolvedVersion -ceq '1.0.0' -and $aggGrad.bump -ceq 'major' -and @($aggGrad.intents).Count -eq 3) 'Mixed minor + major + compatible-contract intents must resolve to highest bump (major) once.'
+    $majorV2 = Read-ReleaseIntent -Json '{"schemaVersion":1,"kind":"major","summary":"Major v2 milestone","rationale":"Owner milestone.","targetVersion":"2.0.0"}' `
+        -RelativePath 'eng/release-intents/2026-12-10-major-v2.json'
+    $aggMajorV2 = Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '1.2.3' -Intents @($breakingPostOne, $majorV2)
+    Assert ($aggMajorV2.resolvedVersion -ceq '2.0.0' -and $aggMajorV2.bump -ceq 'major' -and @($aggMajorV2.intents).Count -eq 2) 'Agreeing breaking + major intents on >= 1.0.0 must apply major bump once.'
+    $majorV3 = Read-ReleaseIntent -Json '{"schemaVersion":1,"kind":"major","summary":"Conflicting v3","rationale":"Wrong target.","targetVersion":"3.0.0"}' `
+        -RelativePath 'eng/release-intents/2026-12-10-major-v3.json'
+    Rejects {
+        Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '1.2.3' -Intents @($breakingPostOne, $majorV3)
+    } 'Conflicting targetVersion values across major-resolving intents must fail closed.'
+
+    # Reserved explicit major targetVersion fails closed; component overflow fails closed.
+    Rejects {
+        Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.5.2' -Intents @($majorIntent) -ReservedVersions @('1.0.0')
+    } 'Reserved explicit major targetVersion tag must fail closed rather than skipping to 1.0.1.'
+    Rejects {
+        Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '1.2.3' -Intents @($breakingPostOne) -ReservedVersions @('2.0.0')
+    } 'Reserved explicit breaking targetVersion tag on >= 1.0.0 must fail closed.'
+    Rejects {
+        Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.999999999'
+    } 'Patch component overflow must fail closed.'
+    Rejects {
+        Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.999999998' -ReservedVersions @('0.1.999999999')
+    } 'Reserved-tag skipping into patch overflow must fail closed.'
+    Rejects {
+        Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.999999999.0' -Intents @($minorIntent)
+    } 'Minor component overflow must fail closed.'
+    Assert ((Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '0.1.999999999' -Intents @($minorIntent)).resolvedVersion -ceq '0.2.0') 'Minor bump from max patch must advance minor to 0.2.0 cleanly.'
+    Rejects {
+        Resolve-ReleaseVersionDecision -InitialVersion '0.1.0' -LastVersion '999999999.0.0' -Intents @($majorV2)
+    } 'Major component overflow must fail closed.'
+
+    # Product impact boundaries for ReleaseVersioning.ps1 and eng/release-intents/.
+    Assert (Test-ProductImpact @('eng/ReleaseVersioning.ps1') @()) 'ReleaseVersioning.ps1 is part of production release scripts and must publish.'
+    Assert (!(Test-ProductImpact @('eng/release-intents/2026-12-09-feature.json') @())) 'eng/release-intents/ files must not be treated as generic product files.'
+
+    # End-to-end Get-ReleasePlan tests with isolated Git repository and Release intents.
+    $verFixture = Join-Path $root ('.test-workspaces\release-versioning-' + [guid]::NewGuid().ToString('N'))
+    New-Item "$verFixture\src\OrgExplorer.Desktop" -ItemType Directory -Force | Out-Null
+    function Commit-VerFixture([string]$Message) {
+        git -C $verFixture add --all
+        git -C $verFixture -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m $Message
+        if ($LASTEXITCODE -ne 0) { throw 'Versioning fixture commit failed.' }
+        return (git -C $verFixture rev-parse HEAD).Trim()
+    }
+    try {
+        git -C $verFixture init --quiet
+        '<Project><PropertyGroup><Version>0.1.0</Version></PropertyGroup></Project>' |
+            Set-Content "$verFixture\src\OrgExplorer.Desktop\OrgExplorer.Desktop.csproj" -Encoding utf8NoBOM
+        $v0 = Commit-VerFixture 'Initial product'
+
+        # Initial / no-baseline planning returns initial version and bump=initial.
+        $pInit = Get-ReleasePlan -Root $verFixture -Candidate $v0
+        Assert ($pInit.publish -and $pInit.version -ceq '0.1.0' -and
+            $pInit.versionDecision.previousVersion -ceq '' -and
+            $pInit.versionDecision.resolvedVersion -ceq '0.1.0' -and
+            $pInit.versionDecision.bump -ceq 'initial' -and
+            @($pInit.versionDecision.intents).Count -eq 0 -and
+            @($pInit.versionDecision.changedContracts).Count -eq 0) 'Initial Get-ReleasePlan must emit structured versionDecision with bump=initial.'
+
+        # Ordinary product change without intents defaults to patch.
+        $lastVer = @{ sourceSha = $v0; version = '0.1.0'; tag = 'v0.1.0' }
+        'fix 1' | Set-Content "$verFixture\src\fix1.txt" -Encoding utf8NoBOM
+        $vPatch = Commit-VerFixture 'Routine fix'
+        $pPatch = Get-ReleasePlan -Root $verFixture -Candidate $vPatch -LastRelease $lastVer
+        Assert ($pPatch.publish -and $pPatch.version -ceq '0.1.1' -and
+            $pPatch.versionDecision.previousVersion -ceq '0.1.0' -and
+            $pPatch.versionDecision.resolvedVersion -ceq '0.1.1' -and
+            $pPatch.versionDecision.bump -ceq 'patch' -and
+            @($pPatch.versionDecision.intents).Count -eq 0 -and
+            @($pPatch.versionDecision.changedContracts).Count -eq 0) 'Ordinary product change without Release intents must resolve to patch.'
+
+        # Minor intent + product change -> 0.2.0.
+        $lastVer = @{ sourceSha = $vPatch; version = '0.1.1'; tag = 'v0.1.1' }
+        New-Item "$verFixture\eng\release-intents" -ItemType Directory -Force | Out-Null
+        '{"schemaVersion":1,"kind":"minor","summary":"Add Back and Forward navigation","rationale":"New user-visible browsing feature."}' |
+            Set-Content "$verFixture\eng\release-intents\2026-12-09-nav-history.json" -Encoding utf8NoBOM
+        'feature 1' | Set-Content "$verFixture\src\feature1.txt" -Encoding utf8NoBOM
+        $vMinor = Commit-VerFixture 'Feature with minor intent'
+        $pMinor = Get-ReleasePlan -Root $verFixture -Candidate $vMinor -LastRelease $lastVer
+        Assert ($pMinor.publish -and $pMinor.version -ceq '0.2.0' -and $pMinor.tag -ceq 'v0.2.0' -and
+            $pMinor.versionDecision.previousVersion -ceq '0.1.1' -and
+            $pMinor.versionDecision.resolvedVersion -ceq '0.2.0' -and
+            $pMinor.versionDecision.bump -ceq 'minor' -and
+            @($pMinor.versionDecision.intents).Count -eq 1 -and
+            $pMinor.versionDecision.intents[0].path -ceq 'eng/release-intents/2026-12-09-nav-history.json' -and
+            $pMinor.versionDecision.intents[0].kind -ceq 'minor' -and
+            $pMinor.versionDecision.intents[0].summary -ceq 'Add Back and Forward navigation') 'Minor intent must bump to 0.2.0 and populate versionDecision.'
+
+        # Rehearsal / no-baseline planning on a branch containing valid checked-in Release intents succeeds and stays at $initial.
+        $pRehearsal = Get-ReleasePlan -Root $verFixture -Candidate $vMinor
+        Assert ($pRehearsal.publish -and $pRehearsal.version -ceq '0.1.0' -and
+            $pRehearsal.versionDecision.bump -ceq 'initial' -and
+            @($pRehearsal.versionDecision.intents).Count -eq 0) 'No-baseline rehearsal planning with valid checked-in intents must return initial version without failing.'
+
+        # Already-released intent left in tree must NOT affect the next release (ordinary fix bumps patch to 0.2.1).
+        $lastVer = @{ sourceSha = $vMinor; version = '0.2.0'; tag = 'v0.2.0' }
+        'fix 2' | Set-Content "$verFixture\src\fix2.txt" -Encoding utf8NoBOM
+        $vAfterMinor = Commit-VerFixture 'Fix after minor release'
+        $pAfterMinor = Get-ReleasePlan -Root $verFixture -Candidate $vAfterMinor -LastRelease $lastVer
+        Assert ($pAfterMinor.publish -and $pAfterMinor.version -ceq '0.2.1' -and
+            $pAfterMinor.versionDecision.bump -ceq 'patch' -and
+            @($pAfterMinor.versionDecision.intents).Count -eq 0) 'Already-released intents remaining in tree must not bump subsequent releases.'
+
+        # Milestone-only minor intent (no product files changed) MUST authorize publication.
+        $lastVer = @{ sourceSha = $vAfterMinor; version = '0.2.1'; tag = 'v0.2.1' }
+        '{"schemaVersion":1,"kind":"minor","summary":"Milestone 0.3 release","rationale":"Agreed milestone without code changes."}' |
+            Set-Content "$verFixture\eng\release-intents\2026-12-10-milestone-minor.json" -Encoding utf8NoBOM
+        $vMilestoneMinor = Commit-VerFixture 'Milestone-only minor intent'
+        $pMilestoneMinor = Get-ReleasePlan -Root $verFixture -Candidate $vMilestoneMinor -LastRelease $lastVer
+        Assert ($pMilestoneMinor.publish -and $pMilestoneMinor.version -ceq '0.3.0' -and
+            $pMilestoneMinor.versionDecision.bump -ceq 'minor' -and
+            @($pMilestoneMinor.versionDecision.intents).Count -eq 1) 'Milestone-only minor intent must authorize publication without product file edits.'
+
+        # Pruning / deleting historical intents alone MUST NOT trigger publication.
+        $lastVer = @{ sourceSha = $vMilestoneMinor; version = '0.3.0'; tag = 'v0.3.0' }
+        Remove-Item "$verFixture\eng\release-intents\2026-12-09-nav-history.json"
+        $vPruneOnly = Commit-VerFixture 'Prune historical released intent'
+        $pPruneOnly = Get-ReleasePlan -Root $verFixture -Candidate $vPruneOnly -LastRelease $lastVer
+        Assert (!$pPruneOnly.publish -and @($pPruneOnly.versionDecision.intents).Count -eq 0) 'Pruning historical intent files alone must never trigger a release.'
+
+        # Pruning historical intent + ordinary product fix -> patch bump (0.3.1), pruned intent ignored.
+        'fix 3' | Set-Content "$verFixture\src\fix3.txt" -Encoding utf8NoBOM
+        $vPrunePlusFix = Commit-VerFixture 'Fix after pruning'
+        $pPrunePlusFix = Get-ReleasePlan -Root $verFixture -Candidate $vPrunePlusFix -LastRelease $lastVer
+        Assert ($pPrunePlusFix.publish -and $pPrunePlusFix.version -ceq '0.3.1' -and
+            $pPrunePlusFix.versionDecision.bump -ceq 'patch' -and
+            @($pPrunePlusFix.versionDecision.intents).Count -eq 0) 'Pruned historical intent combined with fix must resolve as patch.'
+
+        # compatible-contract intent alone MUST NOT trigger publication; with product change -> patch and intent recorded.
+        $lastVer = @{ sourceSha = $vPrunePlusFix; version = '0.3.1'; tag = 'v0.3.1' }
+        '{"schemaVersion":1,"kind":"compatible-contract","rationale":"Additive second trust key.","contracts":["update.trust"]}' |
+            Set-Content "$verFixture\eng\release-intents\2026-12-11-compat-only.json" -Encoding utf8NoBOM
+        $vCompatOnly = Commit-VerFixture 'Compatible-contract intent alone'
+        $pCompatOnly = Get-ReleasePlan -Root $verFixture -Candidate $vCompatOnly -LastRelease $lastVer
+        Assert (!$pCompatOnly.publish -and @($pCompatOnly.versionDecision.intents).Count -eq 1 -and
+            $pCompatOnly.versionDecision.intents[0].kind -ceq 'compatible-contract') 'compatible-contract intent alone must not trigger publication.'
+        'trust update' | Set-Content "$verFixture\src\trust-change.txt" -Encoding utf8NoBOM
+        $vCompatWithProd = Commit-VerFixture 'Product change with compatible-contract'
+        $pCompatWithProd = Get-ReleasePlan -Root $verFixture -Candidate $vCompatWithProd -LastRelease $lastVer
+        Assert ($pCompatWithProd.publish -and $pCompatWithProd.version -ceq '0.3.2' -and
+            $pCompatWithProd.versionDecision.bump -ceq 'patch' -and
+            @($pCompatWithProd.versionDecision.intents).Count -eq 1 -and
+            !$pCompatWithProd.versionDecision.intents[0].Contains('summary')) 'compatible-contract with product change must publish as patch and retain intent.'
+
+        # Multi-commit aggregation + pre-1.0 breaking + pending intent surviving docs-only commit + reserved minor tag skipping.
+        $lastVer = @{ sourceSha = $vCompatWithProd; version = '0.3.2'; tag = 'v0.3.2' }
+        '{"schemaVersion":1,"kind":"minor","summary":"Capability one","rationale":"First feature."}' |
+            Set-Content "$verFixture\eng\release-intents\2026-12-12-cap-one.json" -Encoding utf8NoBOM
+        $null = Commit-VerFixture 'First minor commit'
+        '{"schemaVersion":1,"kind":"breaking","summary":"Pre-1.0 schema change","rationale":"Breaking pre-1.0 change.","contracts":["workspace.sqlite"]}' |
+            Set-Content "$verFixture\eng\release-intents\2026-12-12-breaking-pre1.json" -Encoding utf8NoBOM
+        $null = Commit-VerFixture 'Pre-1.0 breaking commit'
+        'docs note' | Set-Content "$verFixture\README.md" -Encoding utf8NoBOM
+        $vAggMulti = Commit-VerFixture 'Docs after pending bump intents'
+        $pAggMulti = Get-ReleasePlan -Root $verFixture -Candidate $vAggMulti -LastRelease $lastVer
+        Assert ($pAggMulti.publish -and $pAggMulti.version -ceq '0.4.0' -and
+            $pAggMulti.versionDecision.bump -ceq 'minor' -and
+            @($pAggMulti.versionDecision.intents).Count -eq 2) 'Multiple minor + pre-1.0 breaking intents across commits must aggregate to one minor bump and survive a later docs commit.'
+        $pAggReserved = Get-ReleasePlan -Root $verFixture -Candidate $vAggMulti -LastRelease $lastVer -ReservedVersions @('0.4.0', '0.4.1')
+        Assert ($pAggReserved.publish -and $pAggReserved.version -ceq '0.4.2' -and
+            $pAggReserved.versionDecision.bump -ceq 'minor') 'Reserved minor tag collision in Get-ReleasePlan must step patch to 0.4.2.'
+
+        # Milestone-only major graduation to 1.0.0 without product file edits; reserved v1.0.0 fails closed.
+        $lastVer = @{ sourceSha = $vAggMulti; version = '0.4.2'; tag = 'v0.4.2' }
+        '{"schemaVersion":1,"kind":"major","summary":"Graduate Org explorer to 1.0.0","rationale":"Owner-approved graduation.","targetVersion":"1.0.0"}' |
+            Set-Content "$verFixture\eng\release-intents\2026-12-13-graduate-v1.json" -Encoding utf8NoBOM
+        $vGrad = Commit-VerFixture 'Graduate to 1.0.0 milestone only'
+        $pGrad = Get-ReleasePlan -Root $verFixture -Candidate $vGrad -LastRelease $lastVer
+        Assert ($pGrad.publish -and $pGrad.version -ceq '1.0.0' -and $pGrad.tag -ceq 'v1.0.0' -and
+            $pGrad.versionDecision.previousVersion -ceq '0.4.2' -and
+            $pGrad.versionDecision.resolvedVersion -ceq '1.0.0' -and
+            $pGrad.versionDecision.bump -ceq 'major' -and
+            @($pGrad.versionDecision.intents).Count -eq 1 -and
+            $pGrad.versionDecision.intents[0].targetVersion -ceq '1.0.0') 'Milestone-only major graduation intent must publish 1.0.0 without product edits.'
+        Rejects {
+            Get-ReleasePlan -Root $verFixture -Candidate $vGrad -LastRelease $lastVer -ReservedVersions @('1.0.0')
+        } 'Get-ReleasePlan must fail closed when explicit major targetVersion tag v1.0.0 is already reserved.'
+
+        # Post-1.0 (>= 1.0.0) breaking intent resolves to major 2.0.0; omitting targetVersion fails closed.
+        $lastVer = @{ sourceSha = $vGrad; version = '1.0.0'; tag = 'v1.0.0' }
+        '{"schemaVersion":1,"kind":"breaking","summary":"Update protocol v2","rationale":"Breaking protocol change.","targetVersion":"2.0.0","contracts":["update.protocol"]}' |
+            Set-Content "$verFixture\eng\release-intents\2026-12-14-breaking-v2.json" -Encoding utf8NoBOM
+        $vPostOneBreak = Commit-VerFixture 'Post-1.0 breaking v2'
+        $pPostOneBreak = Get-ReleasePlan -Root $verFixture -Candidate $vPostOneBreak -LastRelease $lastVer
+        Assert ($pPostOneBreak.publish -and $pPostOneBreak.version -ceq '2.0.0' -and
+            $pPostOneBreak.versionDecision.bump -ceq 'major') 'Post-1.0 breaking intent with targetVersion 2.0.0 must resolve to 2.0.0.'
+
+        # Conflicting major targetVersion in same release window fails closed.
+        '{"schemaVersion":1,"kind":"major","summary":"Conflicting v3","rationale":"Mismatch.","targetVersion":"3.0.0"}' |
+            Set-Content "$verFixture\eng\release-intents\2026-12-14-conflict-v3.json" -Encoding utf8NoBOM
+        $vConflict = Commit-VerFixture 'Conflicting major targetVersion'
+        Rejects {
+            Get-ReleasePlan -Root $verFixture -Candidate $vConflict -LastRelease $lastVer
+        } 'Conflicting targetVersion across intents in one release window must fail closed in Get-ReleasePlan.'
+
+        # Bad intent file added in candidate fails closed for BOTH baseline and initial/no-baseline planning!
+        $lastVer = @{ sourceSha = $vConflict; version = '2.0.0'; tag = 'v2.0.0' }
+        '{"schemaVersion":1,"kind":"minor","summary":"Unknown field","rationale":"Bad.","extra":1}' |
+            Set-Content "$verFixture\eng\release-intents\2026-12-15-bad-schema.json" -Encoding utf8NoBOM
+        $vBadSchema = Commit-VerFixture 'Add malformed Release intent'
+        Rejects { Get-ReleasePlan -Root $verFixture -Candidate $vBadSchema -LastRelease $lastVer } 'Added malformed intent must fail closed in Get-ReleasePlan.'
+        Rejects { Get-ReleasePlan -Root $verFixture -Candidate $vBadSchema } 'Checked-in malformed intent must fail closed during initial/no-baseline planning.'
+
+        # Write-ReleasePlanSummary renders versionDecision and HTML-escapes intent fields while keeping no-ops free of next version.
+        $verSumPath = Join-Path $verFixture 'ver-summary.md'
+        Write-ReleasePlanSummary -Plan $pMinor -Path $verSumPath
+        $minorSum = Get-Content -LiteralPath $verSumPath -Raw
+        Assert ($minorSum.Contains('Version decision') -and
+            $minorSum.Contains('**0.2.0**') -and $minorSum.Contains('`minor`') -and $minorSum.Contains('`0.1.1`') -and
+            $minorSum.Contains('Contributing Release intents') -and
+            $minorSum.Contains('eng/release-intents/2026-12-09-nav-history.json') -and
+            $minorSum.Contains('Add Back and Forward navigation') -and
+            $minorSum.Contains('New user-visible browsing feature.')) 'Minor release plan summary must show versionDecision and contributing Release intents.'
+        Remove-Item -LiteralPath $verSumPath
+
+        Write-ReleasePlanSummary -Plan $pGrad -Path $verSumPath
+        $gradSum = Get-Content -LiteralPath $verSumPath -Raw
+        Assert ($gradSum.Contains('**1.0.0**') -and $gradSum.Contains('`major`') -and
+            $gradSum.Contains('target=1.0.0') -and
+            $gradSum.Contains('Graduate Org explorer to 1.0.0')) 'Major graduation summary must show major bump, targetVersion, and summary.'
+        Remove-Item -LiteralPath $verSumPath
+
+        Write-ReleasePlanSummary -Plan $pCompatOnly -Path $verSumPath
+        $compatNoopSum = Get-Content -LiteralPath $verSumPath -Raw
+        Assert ($compatNoopSum.Contains('No release published - expected no-op') -and
+            !$compatNoopSum.Contains('0.3.2')) 'No-op summary with compatible-contract intent must not announce next unreleased version.'
+        Remove-Item -LiteralPath $verSumPath
+
+        $xssPlan = [ordered]@{
+            schemaVersion = 1; publish = $true; sourceSha = $vMinor; lastSourceSha = $vPatch; lastTag = 'v0.1.1'
+            version = '0.2.0'; tag = 'v0.2.0'; changedPaths = @('eng/release-intents/2026-12-09-xss.json')
+            reason = 'Unpublished release intent since the last successful publication.'
+            versionDecision = [ordered]@{
+                previousVersion = '0.1.1'; resolvedVersion = '0.2.0'; bump = 'minor'; changedContracts = @()
+                intents = @([ordered]@{
+                    path = 'eng/release-intents/2026-12-09-xss.json'
+                    kind = 'minor'
+                    summary = 'Render <img src=x onerror=alert(1)> and [link](https://evil.invalid)'
+                    rationale = 'Escape <script>alert(1)</script> safely.'
+                })
+            }
+        }
+        Write-ReleasePlanSummary -Plan $xssPlan -Path $verSumPath
+        $xssSum = Get-Content -LiteralPath $verSumPath -Raw
+        Assert ($xssSum.Contains('<pre><code>') -and
+            $xssSum.Contains('&lt;img src=x onerror=alert(1)&gt;') -and
+            $xssSum.Contains('&lt;script&gt;alert(1)&lt;/script&gt;') -and
+            !$xssSum.Contains('<img') -and !$xssSum.Contains('<script')) 'Release intent fields in job summaries must be HTML-encoded inside pre/code blocks.'
+        Remove-Item -LiteralPath $verSumPath
+    } finally {
+        if (Test-Path $verFixture) { Remove-Item $verFixture -Recurse -Force }
+    }
 } finally {
     Remove-Item $fixture -Recurse -Force
 }

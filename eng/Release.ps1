@@ -11,7 +11,7 @@ $script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 $ReleaseRepository = 'geevensingh/org-explorer'
 $ReleaseManifestName = 'org-explorer-update.win-x64.json'
 $ReleaseGitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
-foreach ($_dep in @('ReleaseSigning.ps1', 'ReleaseGates.ps1', 'ReleaseGitHub.ps1',
+foreach ($_dep in @('ReleaseSigning.ps1', 'ReleaseVersioning.ps1', 'ReleaseGates.ps1', 'ReleaseGitHub.ps1',
     'ReleaseArtifacts.ps1', 'ReleaseRenewal.ps1', 'MetadataRenewalContext.ps1')) {
     $_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_dep))
     if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
@@ -212,6 +212,7 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
     $lastTag = ''
     $lastVersion = ''
     $resources = @(Get-ShippedResources $Root $Candidate)
+    $addedIntents = @()
     if ($MainRevision) {
         $null = Assert-ReleaseMainlineOrder -Root $Root -Candidate $Candidate -MainRevision $MainRevision -LastRelease $LastRelease
     }
@@ -234,18 +235,38 @@ function Get-ReleasePlan([string]$Root, [string]$Candidate, $LastRelease = $null
         }
         $paths = @(Invoke-ReleaseGit $Root @('diff', '--name-only', '--no-renames', $lastSource, $Candidate))
         $resources += @(Get-ShippedResources $Root $lastSource)
+        if (@($paths | Where-Object {
+            $_.StartsWith('eng/release-intents/', [StringComparison]::Ordinal) -or
+            $_.StartsWith('"eng/release-intents/', [StringComparison]::Ordinal)
+        }).Count -gt 0) {
+            $addedIntents = @(Get-AddedReleaseIntents -Root $Root -BaseRevision $lastSource -HeadRevision $Candidate)
+        }
     } else {
         $paths = @(Invoke-ReleaseGit $Root @('ls-tree', '-r', '--name-only', $Candidate))
+        if (@($paths | Where-Object {
+            $_.StartsWith('eng/release-intents/', [StringComparison]::Ordinal) -or
+            $_.StartsWith('"eng/release-intents/', [StringComparison]::Ordinal)
+        }).Count -gt 0) {
+            $null = Assert-ReleaseIntentsInTree -Root $Root -Revision $Candidate
+        }
     }
-    $publish = Test-ProductImpact $paths $resources
-    $version = Get-NextReleaseVersion -InitialVersion $initial -LastVersion $lastVersion
-    while ($version -cin $ReservedVersions) {
-        $version = Get-NextReleaseVersion -InitialVersion $initial -LastVersion $version
+    $hasProductImpact = Test-ProductImpact $paths $resources
+    $hasBumpIntent = @($addedIntents | Where-Object { $_.kind -cin @('minor', 'breaking', 'major') }).Count -gt 0
+    $publish = $hasProductImpact -or $hasBumpIntent
+    $versionDecision = Resolve-ReleaseVersionDecision -InitialVersion $initial -LastVersion $lastVersion `
+        -Intents $addedIntents -ReservedVersions $ReservedVersions -ChangedContracts @()
+    $version = $versionDecision.resolvedVersion
+    $reason = if ($hasProductImpact) {
+        'Unpublished product effect since the last successful publication.'
+    } elseif ($hasBumpIntent) {
+        'Unpublished release intent since the last successful publication.'
+    } else {
+        'No unpublished product effect.'
     }
     return [ordered]@{
         schemaVersion = 1; publish = $publish; sourceSha = $Candidate; lastSourceSha = $lastSource; lastTag = $lastTag
-        version = $version; tag = "v$version"; changedPaths = $paths
-        reason = if ($publish) { 'Unpublished product effect since the last successful publication.' } else { 'No unpublished product effect.' }
+        version = $version; tag = "v$version"; changedPaths = $paths; versionDecision = $versionDecision
+        reason = $reason
     }
 }
 
@@ -256,6 +277,11 @@ function Write-ReleasePlanSummary(
     [System.Collections.IDictionary]$ManualCiDispatch = $null
 ) {
     $repositoryUrl = "https://github.com/$ReleaseRepository"
+    $hasVersionDecision = $Plan.Contains('versionDecision') -and $null -ne $Plan.versionDecision
+    $versionDecision = if ($hasVersionDecision) { $Plan.versionDecision } else { $null }
+    $decisionIntents = @(if ($hasVersionDecision -and (Test-ReleaseIntentProperty $versionDecision 'intents') -and $null -ne $versionDecision.intents) {
+        $versionDecision.intents
+    })
     $summary = @(
         if ($Plan.publish) {
             '## Release planned - publication pending'
@@ -289,10 +315,45 @@ function Write-ReleasePlanSummary(
             '| Last published app | None (first product release) |'
         }
         "| Candidate | [$($Plan.sourceSha)]($repositoryUrl/commit/$($Plan.sourceSha)) |"
+        if ($Plan.publish -and $hasVersionDecision) {
+            $vdPrev = [string]$versionDecision.previousVersion
+            $vdResolved = [string]$versionDecision.resolvedVersion
+            $vdBump = [string]$versionDecision.bump
+            $transition = if ($vdPrev) {
+                "**$vdResolved** (``$vdBump`` from ``$vdPrev``)"
+            } else {
+                "**$vdResolved** (``$vdBump``)"
+            }
+            "| Version decision | $transition |"
+        }
         if ($null -ne $UpstreamQualification) {
             "| Authoritative Main validation | [run $($UpstreamQualification.validationRunId) attempt $($UpstreamQualification.validationRunAttempt)]($repositoryUrl/actions/runs/$($UpstreamQualification.validationRunId)/attempts/$($UpstreamQualification.validationRunAttempt)) (CI run $($UpstreamQualification.ciRunId) attempt $($UpstreamQualification.ciRunAttempt)) |"
         } elseif ($null -ne $ManualCiDispatch) {
             "| Trusted main CI (manual dispatch) | [CI run $($ManualCiDispatch.ciRunId) attempt $($ManualCiDispatch.ciRunAttempt)]($repositoryUrl/actions/runs/$($ManualCiDispatch.ciRunId)/attempts/$($ManualCiDispatch.ciRunAttempt)) (release run $($ManualCiDispatch.releaseRunId) attempt $($ManualCiDispatch.releaseRunAttempt); Main validation not run) |"
+        }
+        if ($decisionIntents.Count -gt 0) {
+            ''
+            if ($Plan.publish) { '### Contributing Release intents' } else { '### Non-publishing Release intents' }
+            ''
+            foreach ($intent in $decisionIntents) {
+                $parts = [Collections.Generic.List[string]]::new()
+                $header = "$([string]$intent.path) [$([string]$intent.kind)]"
+                if ((Test-ReleaseIntentProperty $intent 'targetVersion') -and ![string]::IsNullOrEmpty([string]$intent.targetVersion)) {
+                    $header += " target=$([string]$intent.targetVersion)"
+                }
+                $parts.Add($header)
+                if ((Test-ReleaseIntentProperty $intent 'summary') -and ![string]::IsNullOrEmpty([string]$intent.summary)) {
+                    $parts.Add("summary: $([string]$intent.summary)")
+                }
+                if ((Test-ReleaseIntentProperty $intent 'rationale') -and ![string]::IsNullOrEmpty([string]$intent.rationale)) {
+                    $singleLineRationale = ([string]$intent.rationale) -replace '\r\n|\r|\n', ' '
+                    $parts.Add("rationale: $singleLineRationale")
+                }
+                if ((Test-ReleaseIntentProperty $intent 'contracts') -and @($intent.contracts).Count -gt 0) {
+                    $parts.Add("contracts: $(@($intent.contracts) -join ', ')")
+                }
+                "<pre><code>$([System.Net.WebUtility]::HtmlEncode(($parts -join ' | ')))</code></pre>"
+            }
         }
         ''
         '<details>'

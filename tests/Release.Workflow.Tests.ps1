@@ -574,10 +574,15 @@ try {
     & "$root\eng\Invoke-Release.ps1" -Mode Plan -ValidationRunId 900 -ValidationRunAttempt 1 -RepositoryRoot $repo -HistoryRemote $remA -AllowLocalFixture
     $outAText = Get-Content -LiteralPath $outA -Raw
     $sumAText = Get-Content -LiteralPath $sumA -Raw
+    $planA = Get-Content (Join-Path $repo '.artifacts\release-plan.json') -Raw | ConvertFrom-Json
     if (!$outAText.Contains('publish=true') -or !$outAText.Contains('version=0.1.1') -or
         !$outAText.Contains("candidate=$revA") -or !$outAText.Contains('ci-run-id=420') -or !$outAText.Contains('ci-run-attempt=2') -or
         !$outAText.Contains('validation-run-id=900') -or !$outAText.Contains('validation-run-attempt=1') -or
+        $null -eq $planA.versionDecision -or $planA.versionDecision.previousVersion -cne '0.1.0' -or
+        $planA.versionDecision.resolvedVersion -cne '0.1.1' -or $planA.versionDecision.bump -cne 'patch' -or
+        @($planA.versionDecision.intents).Count -ne 0 -or @($planA.versionDecision.changedContracts).Count -ne 0 -or
         !$sumAText.Contains('Upstream Main validation qualification is authenticated') -or
+        !$sumAText.Contains('Version decision') -or !$sumAText.Contains('`patch`') -or
         !$sumAText.Contains('run 900 attempt 1')) {
         throw "Invoke-Release Plan failed to resolve earlier qualified commit A while main is at pending B.`nOutputs:`n$outAText`nSummary:`n$sumAText"
     }
@@ -948,7 +953,11 @@ foreach (`$fn in @('geevensingh.OrgExplorer-win-Setup.exe', "geevensingh.OrgExpl
             ($outManAutoText -cnotmatch '(?m)^validation-run-id=\r?$') -or
             ($outManAutoText -cnotmatch '(?m)^validation-run-attempt=\r?$') -or
             !$planManAuto.manualCiDispatch -or $planManAuto.mainValidationRun -ne $false -or $planManAuto.releaseRunId -ne 780 -or
+            $null -eq $planManAuto.versionDecision -or $planManAuto.versionDecision.previousVersion -cne '0.1.0' -or
+            $planManAuto.versionDecision.resolvedVersion -cne '0.1.1' -or $planManAuto.versionDecision.bump -cne 'patch' -or
+            @($planManAuto.versionDecision.intents).Count -ne 0 -or @($planManAuto.versionDecision.changedContracts).Count -ne 0 -or
             !$sumManAutoText.Contains('Owner-dispatched trusted main CI is authenticated') -or
+            !$sumManAutoText.Contains('Version decision') -or !$sumManAutoText.Contains('`patch`') -or
             $sumManAutoText.Contains('Upstream Main validation qualification')) {
             throw "Manual CI workflow_dispatch Plan (blank candidate) failed.`nOutputs:`n$outManAutoText`nSummary:`n$sumManAutoText"
         }
