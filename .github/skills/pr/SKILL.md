@@ -16,6 +16,8 @@ Use this template for writing the PR body:
 
 <diagram, diff-sketch, or tree>
 
+**Release Version Impact:** <`patch` (default) or added Release intent> — <rationale>
+
 ## Evidence
 
 - **Before:** <screenshot/output/failing test run>
@@ -25,7 +27,7 @@ Use this template for writing the PR body:
 
 **Door:** <one-way or two-way>
 
-<optional: description>
+<optional: description; required for any `major`-resolving Release intent naming `targetVersion`>
 
 **Blast Radius:** <one-word description>
 
@@ -155,6 +157,10 @@ Place each visual next to the short text it supports. Keep only the calls, files
 
 You may use one of these, you may use several, it is unlikely you will use all of them. Use your judgement and don't overwhelm the user.
 
+#### Release Version Impact
+
+Include a concise **Release Version Impact** line per [Release versioning](../../../docs/agents/versioning.md) stating the expected **Release version** bump (`patch` default or the added **Release intent**) and rationale, noting any changed **Compatibility contract** surfaces.
+
 ### Evidence
 
 Concrete evidence that the change works. Show a before and after.
@@ -166,5 +172,7 @@ Execution-based evidence is A-tier. Test results, console output. Show the exact
 ### Merge Danger
 
 Describe whether it's a one-way or two-way door. You can walk back through two-way doors, but not one-way doors. A PR that is cheap to roll back is lower risk. Changes that involve destructive actions or hard-to-reverse decisions are one-way doors.
+
+Any PR adding a `major`-resolving **Release intent** (`kind: "major"`, or `kind: "breaking"` once `>= 1.0.0`) is always a **one-way door**: call it out explicitly here, naming its `targetVersion` (for example, `1.0.0` or `2.0.0`) and noting that merging authorizes automatic publication of that permanent major jump once qualification passes.
 
 The blast radius is the potential impact or scope of the changes introduced by this PR. Consider all possibilities. Examples are layout shift, breakages for consumers, mobile responsiveness, etc.
