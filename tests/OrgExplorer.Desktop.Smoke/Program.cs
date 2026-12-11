@@ -782,7 +782,7 @@ internal static partial class Program
             controls = window.FindAll(TreeScope.Descendants, new OrCondition(
                 new[] { "Email", "WorkspaceStart", "PersonNotesSurface", "TeamNotesSurface",
                     "SettingsTitle", "WorkspaceStartupStatus", "RetryStartupWorkspace", "ChooseAnotherWorkspace",
-                    "NoticeSummary", "NoticeChooseWorkspace", "NoticeRetry" }
+                    "NoticeSummary", "NoticeChooseWorkspace", "NoticeRetry", "WorkspaceSaveStatus" }
                     .Select(id => new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray()));
         return controls.Cast<AutomationElement>().Select(control => new LocalWorkObservation.Control(
             control.Cached.AutomationId, control.Cached.Name, control.Cached.ItemStatus,

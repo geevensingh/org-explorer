@@ -83,6 +83,9 @@ internal static class LocalWorkObservation
                 return !Required("SettingsTitle").Offscreen &&
                     Required("NoticeChooseWorkspace") is { Offscreen: false, Enabled: true } &&
                     Required("NoticeRetry") is { Offscreen: false, Enabled: true };
+            if (find("SettingsTitle") is { Offscreen: false })
+                return Required("WorkspaceSaveStatus") is
+                    { Offscreen: false, Name: "Workspace save status: All local changes saved" };
             if (start is null) throw new InvalidOperationException("Missing actual UI control: WorkspaceStart");
             throw new InvalidOperationException("Startup has neither a Person identity nor a purposeful starting view.");
         }

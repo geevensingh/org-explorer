@@ -132,6 +132,16 @@ being retried as layout. Remote content is never fetched just to render notes or
 profiles; loopback listeners and actual pixels/text are evidence, not filenames
 or image dimensions alone.
 
+Normal pre-close readiness observes the displayed surface. When Settings hides
+the Person/start controls, it requires `Ready` root activity, no pending root
+feedback, visible Settings and the actual "All local changes saved" chrome.
+Missing chrome, saving/warning/unsubmitted status and hidden Settings cannot
+establish readiness. Selected-Person note guards and explicit opening-recovery
+guards remain unchanged. The invisible `--verify-reporting-live-refresh` replay
+exercises real name Save, peer adoption/restoration, published Settings, this
+same readiness predicate and normal Closed with unchanged Workspace bytes.
+It does not prove hosted UIA discovery, physical Close or reopen width.
+
 Read-only multi-control native checks batch their requested IDs and properties
 in one fresh UI Automation observation, avoiding a full-window search for each
 field. Each readiness poll and post-action check captures again; observations
