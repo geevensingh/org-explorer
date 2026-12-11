@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "revision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+  "ciRevision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+  "ciRunId": "48832181453",
+  "ciRunAttempt": "2",
+  "cohortId": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56-48840648421-1",
+  "cohortRunId": "48840648421",
+  "cohortRunAttempt": "1",
+  "samples": [
+    1,
+    2,
+    3
+  ],
+  "mode": "automatic-baseline",
+  "promotion": "disabled",
+  "authority": "trusted-main-push",
+  "policyVersion": "ci-timing-v5",
+  "collect": true,
+  "reason": "New qualifying observation",
+  "bootstrapRevision": "74386959e02ba41488e307727d02a33a65a52e91",
+  "mainRevision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+  "historySnapshot": "72ae8c214510cb253c1b057404d336ae6731fa54",
+  "recordType": "timing-plan",
+  "repository": "geevensingh/org-explorer",
+  "observedAt": "2026-12-11T17:54:49.8851327+00:00"
+}
