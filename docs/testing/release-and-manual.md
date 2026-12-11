@@ -196,7 +196,7 @@ in the same PowerShell process. It reproduces the hosted `Assembly.LoadFile`
 mapping/cleanup denial without WPF or installation. Byte-based inspection retains
 all trust/controlled-effects checks without holding the package DLL mapped.
 Cleanup must finish before the hosted release result can report success; there
-is no retry, swallowed deletion error or connection to the parked note issue.
+is no retry or swallowed deletion error.
 
 Scale fixtures still persist an ordinary isolated `checkOnStartup: false` preference
 before launching the normal app in scale runs, keeping production updates opt-out
