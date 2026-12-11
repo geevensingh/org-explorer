@@ -1,0 +1,374 @@
+{
+  "schemaVersion": 1,
+  "recordType": "main-qualification",
+  "qualificationVersion": "main-qualification-v1",
+  "repository": "geevensingh/org-explorer",
+  "revision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+  "authority": "trusted-main-push",
+  "authoritative": true,
+  "productionQualified": true,
+  "referenceEligible": true,
+  "verdict": "qualified",
+  "issuedAt": "2026-12-11T18:45:26.1491412+00:00",
+  "sourceEvent": "push",
+  "sourceBranch": "main",
+  "sourceRepository": "geevensingh/org-explorer",
+  "controller": {
+    "workflowPath": ".github/workflows/main-validation.yml",
+    "workflowName": "Main validation",
+    "controllerRevision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+    "mainRevision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+    "bootstrapRevision": "74386959e02ba41488e307727d02a33a65a52e91",
+    "historySnapshot": "b3b6ddcb53450df25e0c38b5932f27fb203247f2"
+  },
+  "sourcePolicies": {
+    "acceptance": "ci-two-tier-v2",
+    "timing": "ci-timing-v5",
+    "core": "core-goal-safety-v2",
+    "desktop": "desktop-reading-safety-v2",
+    "highResolution": "high-resolution-headroom-v2",
+    "noteTyping": "rich-note-continuous-v2"
+  },
+  "selections": {
+    "lowerTier": {
+      "tier": "lower-tier-ci",
+      "core": "Category!=HigherTierGraph",
+      "coreSelectionId": "lower-tier-core-v1",
+      "filesystem": "Category!=Performance",
+      "desktopPeople": "desktop-people",
+      "desktopWorkspace": "desktop-workspace",
+      "highResolutionReading": "high-resolution-reading",
+      "highResolutionContext": "high-resolution-context",
+      "higherTierGraphExcluded": "Category=HigherTierGraph"
+    },
+    "higherTier": {
+      "tier": "higher-tier-validation",
+      "graphSelectionId": "higher-tier-graph-v1",
+      "graphFilter": "Category=HigherTierGraph",
+      "graphTests": [
+        "OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap"
+      ],
+      "nonUiFilter": "Category=Performance",
+      "nonUiTests": [
+        "OrgExplorer.Persistence.Tests.ScaleWorkflowTests.Ten_thousand_People_keep_complete_durable_current_and_frozen_context_through_mutations_and_delivery"
+      ],
+      "richScaleMode": "isolated-workers",
+      "richScaleWorkers": [
+        "prefix",
+        "tail",
+        "union"
+      ]
+    }
+  },
+  "lowerTierCi": {
+    "workflowPath": ".github/workflows/ci.yml",
+    "repository": "geevensingh/org-explorer",
+    "revision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+    "runHeadRevision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+    "runId": "48832181453",
+    "consumingAttempt": "2",
+    "contractVersion": "ci-two-tier-v2",
+    "tier": "lower-tier-ci",
+    "accepted": true,
+    "hasReusedWorkers": true,
+    "selectionArtifactId": "16553448205",
+    "selectionArtifactName": "ci-selection-attempt-2",
+    "selectionArtifactDigest": "sha256:830ae5770d54ca3689584829867c43142b910405fc7dae10cd9f152985a29bf7",
+    "selectionJsonSha256": "5fed37d94637478f96bf1658bf5cf1190f52e3c8179827753ed47b2776db86a5",
+    "ciGateJobId": 150178985829,
+    "workers": [
+      {
+        "worker": "core",
+        "lane": "core",
+        "partition": "",
+        "selection": "Category!=HigherTierGraph",
+        "producerAttempt": "1",
+        "execution": "reused",
+        "effectiveJobId": 150170390237,
+        "artifactId": "16550650258",
+        "artifactName": "core-attempt-1",
+        "originAuthenticated": true,
+        "accepted": true,
+        "cohortSampleEligible": false
+      },
+      {
+        "worker": "filesystem",
+        "lane": "filesystem",
+        "partition": "",
+        "selection": "Category!=Performance",
+        "producerAttempt": "1",
+        "execution": "reused",
+        "effectiveJobId": 150170306147,
+        "artifactId": "16548191191",
+        "artifactName": "filesystem-attempt-1",
+        "originAuthenticated": true,
+        "accepted": true,
+        "cohortSampleEligible": false
+      },
+      {
+        "worker": "desktop-people",
+        "lane": "desktop",
+        "partition": "people",
+        "selection": "desktop-people",
+        "producerAttempt": "1",
+        "execution": "reused",
+        "effectiveJobId": 150170380423,
+        "artifactId": "16551035915",
+        "artifactName": "desktop-people-attempt-1",
+        "originAuthenticated": true,
+        "accepted": true,
+        "cohortSampleEligible": false
+      },
+      {
+        "worker": "desktop-workspace",
+        "lane": "desktop",
+        "partition": "workspace",
+        "selection": "desktop-workspace",
+        "producerAttempt": "2",
+        "execution": "new",
+        "effectiveJobId": 150170302081,
+        "artifactId": "16553203343",
+        "artifactName": "desktop-workspace-attempt-2",
+        "originAuthenticated": true,
+        "accepted": true,
+        "cohortSampleEligible": false
+      },
+      {
+        "worker": "high-resolution-reading",
+        "lane": "high-resolution",
+        "partition": "reading",
+        "selection": "high-resolution-reading",
+        "producerAttempt": "1",
+        "execution": "reused",
+        "effectiveJobId": 150170304230,
+        "artifactId": "16550960773",
+        "artifactName": "high-resolution-reading-attempt-1",
+        "originAuthenticated": true,
+        "accepted": true,
+        "cohortSampleEligible": false
+      },
+      {
+        "worker": "high-resolution-context",
+        "lane": "high-resolution",
+        "partition": "context",
+        "selection": "high-resolution-context",
+        "producerAttempt": "1",
+        "execution": "reused",
+        "effectiveJobId": 150170376114,
+        "artifactId": "16551395108",
+        "artifactName": "high-resolution-context-attempt-1",
+        "originAuthenticated": true,
+        "accepted": true,
+        "cohortSampleEligible": false
+      }
+    ]
+  },
+  "higherTierValidation": {
+    "workflowPath": ".github/workflows/main-validation.yml",
+    "repository": "geevensingh/org-explorer",
+    "revision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+    "runId": "48840648421",
+    "runAttempt": "1",
+    "event": "workflow_run",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/48840648421/attempts/1"
+  },
+  "higherTierGraph": {
+    "suite": "higher-tier-graph",
+    "tier": "higher-tier-validation",
+    "contractVersion": "ci-two-tier-v2",
+    "selectionId": "higher-tier-graph-v1",
+    "filter": "Category=HigherTierGraph",
+    "excludedFromLowerTierFilter": "Category!=HigherTierGraph",
+    "requiredTests": [
+      "OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap"
+    ],
+    "revision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+    "runId": "48840648421",
+    "runAttempt": "1",
+    "jobId": 150182446337,
+    "runnerId": 1000031213,
+    "invocationId": "f62537c9418a47fcbb0a5d8a3e84c31f",
+    "runDirectory": "run-5fe0eb7e352d4de29a459e2f713b1a1d",
+    "outcome": "success",
+    "testsPassed": 1,
+    "testsTotal": 1,
+    "executionSeconds": 66.0941593,
+    "ceilingSeconds": 660,
+    "artifactId": "16553329863",
+    "artifactName": "higher-tier-graph-8a3750eb0f43dcbae6494ac9eabc52d87cf65e56-48840648421-1",
+    "artifactDigest": "sha256:0f5a7db5fdb27e8762d5442d01a044d81ba71fb0bceb66fb3199dffd556e8e44",
+    "resultJsonSha256": "1705f96766b627d2ef2d5617556662479abcbecafb2077005932f205e1300dd1",
+    "trxSha256": "3ed126baaa0cc2141d61494dbfbd2fb3ed3bef90f5c747daf651a75e5c656883",
+    "countedAsCohortSample": false
+  },
+  "cohort": {
+    "cohortId": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56-48840648421-1",
+    "recordPath": "rich-scale-cohorts/8a3750eb0f43dcbae6494ac9eabc52d87cf65e56/48840648421/1.json",
+    "recordCommit": "2c358ac48cabca3f9a317536c48b8e6e8ef43b8d",
+    "recordSha256": "d36e4662b52dba63afa76ed9c21195b43af1fcfff1dc803ccb97d3a9680ad67d",
+    "decisionPath": "timing-decisions/8a3750eb0f43dcbae6494ac9eabc52d87cf65e56/48840648421/1/3.json",
+    "planPath": "timing-plans/8a3750eb0f43dcbae6494ac9eabc52d87cf65e56/48840648421/1.json",
+    "policyVersion": "ci-timing-v5",
+    "sourcePolicyVersion": "ci-timing-v5",
+    "sourcePolicyCompatible": true,
+    "validation": "success",
+    "richScaleAcceptance": "complete",
+    "blocking": false,
+    "timingHealth": "unbaselined",
+    "comparisonState": "unbaselined",
+    "eligibility": "eligible",
+    "referenceEligible": true,
+    "referenceRevision": null,
+    "referenceCohortId": null,
+    "sampleCount": 3,
+    "requestedSamples": 3,
+    "extended": false,
+    "extraSamplesRequested": [],
+    "unexpectedExecutions": false,
+    "reliability": {
+      "attempts": 3,
+      "success": 3,
+      "failure": 0,
+      "incomplete": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "samples": [
+      {
+        "number": 1,
+        "validation": "success",
+        "seriesKey": "6337ebeb0b058256826581e8e169c0f16295b29009f4fe52e476d13b65b7df51",
+        "richSeriesKey": "a800c60cd774294f97616aa92dd64870dc19a31ae4ca9a295afad1b200b3cd17",
+        "nonUi": {
+          "jobId": 150183304041,
+          "runnerId": 1000031215,
+          "invocationId": "3e3aab64c4cb4302910435a0d282ae48",
+          "artifactId": "16553818161",
+          "artifactDigest": "sha256:e341c722c0402562a842ec121ee190862db4090355cabd1e9b266d75913c203e",
+          "executionSeconds": 207.5378946
+        },
+        "prefix": {
+          "jobId": 150183304075,
+          "runnerId": 1000031214,
+          "invocationId": "27994977540f4b2a81f1215d61eb13b4",
+          "artifactId": "16553958404",
+          "artifactDigest": "sha256:a8dbc291ce8b39ab6a2226008e8105561fed8d8e4b2864a48ecdf770b8af4e76",
+          "executionSeconds": 412.7549762,
+          "handoffSha256": "73E66E6CD79C5074C80ECC78B46C0C315D5506EC10BA07183AFC45D3CDF2EEF5"
+        },
+        "tail": {
+          "jobId": 150187949202,
+          "runnerId": 1000031218,
+          "invocationId": "1932f682601947c1acebf27d7e523650",
+          "artifactId": "16555590143",
+          "artifactDigest": "sha256:37b340b43d56794c818773661e367cdb387f857bd95f6a871b96fc57121cbf7f",
+          "executionSeconds": 280.1733839,
+          "handoffSha256": "73E66E6CD79C5074C80ECC78B46C0C315D5506EC10BA07183AFC45D3CDF2EEF5"
+        },
+        "union": {
+          "jobId": 150191176206,
+          "runnerId": 1000031219,
+          "invocationId": "43448b38d5884678b5d1133b144af840",
+          "artifactId": "16555530379",
+          "artifactDigest": "sha256:6bb4815a55d1ae16b0d1b1c6cf51e810dc6056f838c08829dcf3e8dd90a97c8b"
+        }
+      },
+      {
+        "number": 2,
+        "validation": "success",
+        "seriesKey": "6337ebeb0b058256826581e8e169c0f16295b29009f4fe52e476d13b65b7df51",
+        "richSeriesKey": "a800c60cd774294f97616aa92dd64870dc19a31ae4ca9a295afad1b200b3cd17",
+        "nonUi": {
+          "jobId": 150191395867,
+          "runnerId": 1000031220,
+          "invocationId": "a6836c785bb84d79ba1f73a984e19a3e",
+          "artifactId": "16555700643",
+          "artifactDigest": "sha256:e9a3c5db379791f890f83bdc197137e167a6d727f01e21ccb675d8eb62766923",
+          "executionSeconds": 226.5450863
+        },
+        "prefix": {
+          "jobId": 150191395770,
+          "runnerId": 1000031221,
+          "invocationId": "458a35abc5ea4cfa8e997fdb49a6ad21",
+          "artifactId": "16555641750",
+          "artifactDigest": "sha256:1bb61b5acadf3ad44c848567bb83cd7326387122d9dec350bc5b3eecbc417f98",
+          "executionSeconds": 566.7822366,
+          "handoffSha256": "36730348E475EBFC4D69AB669AF2D37EF9169F56E0629C748865869068CBB071"
+        },
+        "tail": {
+          "jobId": 150197684652,
+          "runnerId": 1000031222,
+          "invocationId": "343d1ec6b40e4765845ff0c18edaac07",
+          "artifactId": "16557211574",
+          "artifactDigest": "sha256:7cd939b56c4f40bb64d5ff552756aceedd74d511f4fda128b182a85b147a8636",
+          "executionSeconds": 354.3551625,
+          "handoffSha256": "36730348E475EBFC4D69AB669AF2D37EF9169F56E0629C748865869068CBB071"
+        },
+        "union": {
+          "jobId": 150201732075,
+          "runnerId": 1000031225,
+          "invocationId": "55c7444c2bee4353a53cc725c8c2336e",
+          "artifactId": "16556776331",
+          "artifactDigest": "sha256:6d9b12ff515085abb6af5e6e4e29a602a3e85a31e2f974d5f80effbbdf17e86d"
+        }
+      },
+      {
+        "number": 3,
+        "validation": "success",
+        "seriesKey": "6337ebeb0b058256826581e8e169c0f16295b29009f4fe52e476d13b65b7df51",
+        "richSeriesKey": "a800c60cd774294f97616aa92dd64870dc19a31ae4ca9a295afad1b200b3cd17",
+        "nonUi": {
+          "jobId": 150201961325,
+          "runnerId": 1000031227,
+          "invocationId": "fa507f3a292f438c9bc5fdb0b395ee23",
+          "artifactId": "16555573591",
+          "artifactDigest": "sha256:3dd1c87a3c4fe5d114b583651568fa5235ec1d34704d37466b71a1dcdcf20aaf",
+          "executionSeconds": 233.4018682
+        },
+        "prefix": {
+          "jobId": 150201961340,
+          "runnerId": 1000031226,
+          "invocationId": "ee91eed62448446ba75bda110098fa37",
+          "artifactId": "16556874007",
+          "artifactDigest": "sha256:1a72afbfe5a768e76934a8c0e602d14d0845f674282279c2c9af72ba2032b7df",
+          "executionSeconds": 425.5997557,
+          "handoffSha256": "0972115171ABB8F9EBE3AD240243548B7B9E58408A035D60A63BACFAC4CF4975"
+        },
+        "tail": {
+          "jobId": 150206690356,
+          "runnerId": 1000031228,
+          "invocationId": "21a4f66ffade44efab36f3b6f64b47bb",
+          "artifactId": "16557735075",
+          "artifactDigest": "sha256:3e8b1f10680693167fa585055b0bcd9233e1ba7e0c86f7ab73b4c58350916c81",
+          "executionSeconds": 286.1968512,
+          "handoffSha256": "0972115171ABB8F9EBE3AD240243548B7B9E58408A035D60A63BACFAC4CF4975"
+        },
+        "union": {
+          "jobId": 150209967355,
+          "runnerId": 1000031235,
+          "invocationId": "4ca2052765b345ad85de6e4940a51268",
+          "artifactId": "16557119937",
+          "artifactDigest": "sha256:4c8949358804355de5d71eb141b22b0a607e9f92310e30e45d81bc23cab70066"
+        }
+      }
+    ]
+  },
+  "evidenceDigests": {
+    "lowerTierSelectionSha256": "5fed37d94637478f96bf1658bf5cf1190f52e3c8179827753ed47b2776db86a5",
+    "higherTierGraphResultSha256": "1705f96766b627d2ef2d5617556662479abcbecafb2077005932f205e1300dd1",
+    "higherTierGraphTrxSha256": "3ed126baaa0cc2141d61494dbfbd2fb3ed3bef90f5c747daf651a75e5c656883",
+    "cohortRecordSha256": "d36e4662b52dba63afa76ed9c21195b43af1fcfff1dc803ccb97d3a9680ad67d",
+    "samplesSummarySha256": "586a64959404feda10452c32b088ef5c23d7c22f6673b85b08569539c80059f3",
+    "qualificationPayloadSha256": "23dcaafd2c3c477f920bce48f529e725f0171add5005db52aacd800de9c3abf4"
+  },
+  "queue": {
+    "queueVersion": "main-validation-queue-v1",
+    "claimSeq": 18,
+    "entryKind": "main-push",
+    "entryId": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56-48832181453-2",
+    "enqueuePath": "validation-queue/enqueues/main-push/8a3750eb0f43dcbae6494ac9eabc52d87cf65e56-48832181453-2.json",
+    "enqueueTriggerEvent": "workflow_run",
+    "enqueueRunId": "48840648421",
+    "enqueueRunAttempt": "1"
+  }
+}
