@@ -24,6 +24,7 @@ whole-version choice for divergence.
 - [Installer, updater, and signing research](docs/research/installer-updater.md)
 - [Installation and unsigned-installer trust limitations](docs/INSTALLATION.md)
 - [Project-authorized release protocol and owner key provisioning](docs/update-protocol.md)
+- [App 1.0 readiness policy](docs/app-1-0-readiness.md)
 
 ## Run locally
 

@@ -138,4 +138,5 @@ data, error and rejected-save semantics while relocating tests.
 
 Installer verification, owner signing/trust provisioning and release operating
 prerequisites remain separate evidence; test reorganization is not v1 acceptance
-or permission to publish.
+or permission to publish. The approved 1.0 criteria are in the
+[App 1.0 readiness policy](app-1-0-readiness.md).
