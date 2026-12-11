@@ -384,10 +384,12 @@ internal static partial class Program
                     if (ReadPeopleWidthPreference(workspace) != saved)
                         throw new InvalidOperationException("Reopening persisted an automatic allocation over the saved manual percentages.");
                     var longRoot = Find(Find(window, "People"), "v-longread@example.com");
-                    if (longRoot.Current.Name != ReopenLongRootHeading ||
-                        ((ExpandCollapsePattern)Find(Find(window, "People"), "depth00@example.com")
-                            .GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState != ExpandCollapseState.Collapsed)
-                        throw new InvalidOperationException("Reopen allocation requires the original exposed long root and collapsed deep branch.");
+                    var expectedName = ReopenedRootAccessibleName(ReopenLongRootHeading);
+                    var deepState = ((ExpandCollapsePattern)Find(Find(window, "People"), "depth00@example.com")
+                        .GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState;
+                    if (longRoot.Current.Name != expectedName || deepState != ExpandCollapseState.Collapsed)
+                        throw new InvalidOperationException($"Reopen allocation requires the original exposed long root and collapsed deep branch: " +
+                            $"expectedName={expectedName}; actualName={longRoot.Current.Name}; deepState={deepState}.");
                     Await(() =>
                     {
                         var scale = DpiScale(window);
@@ -444,6 +446,9 @@ internal static partial class Program
 
     private const string ReopenLongRootHeading =
         "Alexandra Reference with a deliberately long Directory name for accessible Person reading";
+
+    private static string ReopenedRootAccessibleName(string heading) =>
+        $"{heading} (v-longread@example.com); Directory name: {heading}";
 
     private static PaneProportions ReadPeopleWidthPreference(string workspace)
     {

@@ -80,6 +80,12 @@ internal static partial class Program
             if (model.ReportingRoots.Single(row => row.Person.Email == "v-longread@example.com").Person.Heading != expectedHeading)
                 throw new InvalidOperationException("Reopen must retain the independent fixture heading.");
             var tree = Control<TreeView>("PeopleList");
+            var longRoot = model.ReportingRoots.Single(row => row.Person.Email == "v-longread@example.com");
+            var longRootItem = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(longRoot);
+            var longRootPeer = System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(longRootItem)
+                ?? throw new InvalidOperationException("Reopen context requires the actual compiled reporting-row peer.");
+            if (longRootPeer.GetName() != ReopenedRootAccessibleName(expectedHeading))
+                throw new InvalidOperationException("Reopen context lost the full independent reporting-row accessible identity: " + longRootPeer.GetName());
             var deepRoot = model.ReportingRoots.Single(row => row.Person.Email == "depth00@example.com");
             if (tree.ItemContainerGenerator.ContainerFromItem(deepRoot) is not TreeViewItem { IsExpanded: false })
                 throw new InvalidOperationException("Reopen must exclude the collapsed deep branch from content fit.");

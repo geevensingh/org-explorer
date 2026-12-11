@@ -176,6 +176,12 @@ fixture's known exposed root text with `FormattedText` and the root chrome budge
 requires only its bounded accommodation (not an arbitrary value below 50%),
 and rejects horizontal range or changed Workspace bytes. The original measured
 preference must still match manual restoration within the original tolerance.
+The native root-context guard requires the complete accessible name, including
+email and Directory-name metadata, not equality with the plain displayed heading.
+The compiled replay checks that same full identity through the actual row's
+automation peer. Width budgeting still uses displayed text only; accessible
+metadata must not enlarge the pane. Context failure diagnostics distinguish the
+actual name from the deep branch's expansion state.
 The journey retains read-only, source-bound
 `people-width-*` JSON boundaries around the original measured preference, manual
 restoration, publication, close, unavailable startup view and Favorite selection.
