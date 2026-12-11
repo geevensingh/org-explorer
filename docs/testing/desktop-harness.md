@@ -305,17 +305,20 @@ Unexpected diagnostic programming errors are not silently caught.
 ## Local-work readiness observation
 
 `AwaitLocalWorkIdle` preserves its original exact `Ready` activity and ordinal
-non-`Pending` status guards before requesting one fresh, eleven-ID filtered native
+non-`Pending` status guards before requesting one fresh, twelve-ID filtered native
 snapshot per eligible poll: Email, WorkspaceStart, PersonNotesSurface,
 TeamNotesSurface, SettingsTitle, WorkspaceStartupStatus, RetryStartupWorkspace,
-ChooseAnotherWorkspace, NoticeSummary, NoticeChooseWorkspace and NoticeRetry.
+ChooseAnotherWorkspace, NoticeSummary, NoticeChooseWorkspace, NoticeRetry and
+WorkspaceSaveStatus.
 It captures actual cached `IsEnabled` alongside identity, feedback and offscreen
 state, never retaining elements/properties across polls or owners.
 Absent Email requires the actual visible starting view, visible Settings with
 visible `WorkspaceStartupStatus` and visible enabled `RetryStartupWorkspace` /
 `ChooseAnotherWorkspace` actions, or visible Settings with
 a visible notice starting exactly `Workspace unavailable.` and visible enabled
-NoticeChooseWorkspace/NoticeRetry actions. Settings alone or old startup feedback is not
+NoticeChooseWorkspace/NoticeRetry actions. Normal Settings is idle only with visible
+`WorkspaceSaveStatus` named exactly `Workspace save status: All local changes saved`,
+after the same root guards and existing startup/recovery paths. Settings alone or old startup feedback is not
 idle, and attempted Workspace identity is not normalized. Empty Email retains
 its original optional-note behavior. A selected Person still requires Person then
 Team feedback without `Pending`, including offscreen note reading. Required-control
