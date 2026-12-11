@@ -1036,6 +1036,34 @@ try {
                 $renewedNoOpContext.state.productRelease.id -eq 100 -and $renewedNoOpContext.state.publicationRelease.id -eq 101 -and
                 $renewedNoOpContext.originalQualification.source -ceq 'historical-pre-cutover-release') `
                 'Distinct expired product release and fresh renewal release must return publish=false without controller CI.'
+            # Integrity checks must still fail closed on fresh no-op evaluations when controller CI is absent:
+            $latestRelease = $originalRelease
+            Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a mismatched GitHub latest release even when renewal metadata is fresh'
+            $latestRelease = $freshRenewedRelease
+            $savedOriginalManifest = $manifestResponse
+            $tamperedOriginalEnv = $savedOriginalManifest | ConvertFrom-Json
+            $tamperedOriginalSig = [Convert]::FromBase64String($tamperedOriginalEnv.signature)
+            $tamperedOriginalSig[0] = $tamperedOriginalSig[0] -bxor 0xff
+            $tamperedOriginalEnv.signature = [Convert]::ToBase64String($tamperedOriginalSig)
+            $manifestResponse = $tamperedOriginalEnv | ConvertTo-Json -Compress
+            Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'an invalid original manifest signature even when renewal metadata is fresh'
+            $manifestResponse = $savedOriginalManifest
+            $savedRenewalAssets = $freshRenewedRelease.assets
+            $savedRenewalProv = $renewalProvenanceResponse
+            $freshRenewedRelease.assets = @($savedRenewalAssets | Where-Object { $_.name -cne 'RELEASES' })
+            Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'an incomplete renewal release inventory even when renewal metadata is fresh'
+            $tamperedBootSha = 'f' * 64
+            $tamperedRenProvObj = $savedRenewalProv | ConvertFrom-Json
+            ($tamperedRenProvObj.artifacts | Where-Object { $_.fileName -ceq 'geevensingh.OrgExplorer-win-Setup.exe' }).sha256 = $tamperedBootSha
+            $renewalProvenanceResponse = $tamperedRenProvObj | ConvertTo-Json -Depth 10
+            $freshRenewedRelease.assets = @($savedRenewalAssets | ForEach-Object {
+                $copy = $_.Clone()
+                if ($copy.name -ceq 'geevensingh.OrgExplorer-win-Setup.exe') { $copy.digest = "sha256:$tamperedBootSha" }
+                $copy
+            })
+            Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a changed renewal bootstrap asset relative to the original product even when renewal metadata is fresh'
+            $renewalProvenanceResponse = $savedRenewalProv
+            $freshRenewedRelease.assets = $savedRenewalAssets
         } finally {
             $missingCurrentCi = $false
             $renewalManifestResponse = $null
