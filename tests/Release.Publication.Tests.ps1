@@ -976,11 +976,31 @@ try {
             !$context.originalQualification.relabeledAsMainValidation -and $effects.Count -eq 0) `
             'Scheduled evaluation must authenticate pre-cutover historical release separately from newer main controller without obsolete scale opt-out checks.'
         $missingCurrentCi = $true
-        Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a controller main without successful CI'
+        Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a controller main without successful CI when renewal is due'
         $missingCurrentCi = $false
         $histVerRun.conclusion = 'failure'
         Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a historical release whose original verification run cannot be authenticated'
         $histVerRun.conclusion = 'success'
+
+        # Fresh (> 7 days remaining) manifest: missing controller CI must be a clean no-op, while release integrity / original qualification still fails closed!
+        Remove-Item "$fixture\org-explorer-update.win-x64.json", "$fixture\release-provenance.json"
+        $null = New-SignedReleaseManifest -ReleaseDirectory $fixture -Version 0.1.0 -Key $key -KeyId test-active -Now ([DateTimeOffset]::UtcNow)
+        New-ReleaseProvenance -Plan $histPlanObj -ReleaseDirectory $fixture -CiRunId 42 -VerificationRunId 43
+        $assetResponse = Get-Content "$fixture\release-provenance.json" -Raw
+        $manifestResponse = Get-Content "$fixture\org-explorer-update.win-x64.json" -Raw
+        $originalRelease.assets = @(Get-ReleaseInventory $fixture | ForEach-Object {
+            @{ id = if ($_.fileName -ceq 'release-provenance.json') { 7 } else { 8 }; name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
+        })
+        $missingCurrentCi = $true
+        $freshContext = Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi
+        Assert (!$freshContext.plan.publish -and $null -eq $freshContext.controllerCiRunId -and
+            $freshContext.originalQualification.source -ceq 'historical-pre-cutover-release') `
+            'Scheduled evaluation with a fresh (> 7 days) manifest must return a clean no-op without failing on unpassed controller main CI.'
+        $histVerRun.conclusion = 'failure'
+        Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'an unauthenticated original qualification even when the manifest is fresh'
+        $histVerRun.conclusion = 'success'
+        $missingCurrentCi = $false
+
         $script:controllerHeadOverride = $null
         $releases = @()
         Assert (!(Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1).plan.publish) 'First scheduled evaluation without a public product must not require or fabricate an original source/release.'

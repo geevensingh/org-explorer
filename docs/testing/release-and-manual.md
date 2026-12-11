@@ -184,7 +184,10 @@ shallow, non-ancestor, off-first-parent, empty or unusable-subject history.
 The core runner-category signer interoperability test invokes the real PowerShell
 signer with an ephemeral key and feeds its exact envelope to the real `UpdateChecker`,
 checking pinned bytes and mutation rejection without network IO.
-Metadata renewal contracts additionally cover due/no-product/no-op evaluation,
+Metadata renewal contracts additionally cover due/no-product/no-op evaluation
+(requiring passing `main` controller push CI whenever renewal is due while
+keeping fresh no-op checks green without skipping integrity or qualification
+checks),
 offline post-cutover durable `ci-health-data` original qualification reuse, pre-cutover
 historical provenance preservation and fail-closed migration blockers, original
 source/trust/provenance, copied bootstrap bytes, unchanged app versions, and
