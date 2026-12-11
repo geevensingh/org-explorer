@@ -170,6 +170,14 @@ It checks unchanged Person identity, complete accessible heading, no horizontal
 range and current constrained manual allocation at compact, ordinary wide,
 959/960/961 host widths and maximized geometry, then restores the fixture name and
 manual percentage before the original browsing-restoration journey continues.
+The unchanged final reopen-percentage assertion retains read-only, source-bound
+`people-width-*` JSON boundaries around the original measured preference, manual
+restoration, publication, close, unavailable startup view and Favorite selection.
+These record exact isolated settings bytes, decoded durable proportions, Workspace
+file hashes and available native pane/identity/expansion geometry. A timeout first
+captures the failure PNG, then its state, without corrective input or extending
+the 20-second observation. File/provider observations are non-atomic; provider
+rows do not establish complete virtualized realization or private timer state.
 The fixed-96-DPI hosted harness records its actual DPI; it does not supply dynamic
 monitor/font changes or claim that invisible DPI propagation proves native display
 transitions. Existing long/deep clipped-name hover, controls, physical/keyboard

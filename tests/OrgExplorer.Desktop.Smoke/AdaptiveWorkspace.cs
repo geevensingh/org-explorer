@@ -802,8 +802,10 @@ internal static partial class Program
                 Console.WriteLine($"PASS: real name Save and accepted file refresh preserve full accessible identity and manual pause at compact/ordinary/959/960/961/maximized geometry; observed DPI={GetDpiForWindow((IntPtr)window.Current.NativeWindowHandle)}. Dynamic monitor/DPI changes are not supplied by this fixed-DPI hosted harness.");
             }
             host = Find(window, "AdaptiveWorkspace").Current.BoundingRectangle;
+            CapturePeopleWidthBoundary(window, workspace, originalPercent, "people-width-before-manual-restoration");
             DragDivider(window, "PeopleDivider", host.Left + (host.Width - 8 * DpiScale(window)) * originalPercent / 100);
             Await(() => Math.Abs(RenderedPeoplePercent(window) - originalPercent) < 1);
+            CapturePeopleWidthBoundary(window, workspace, originalPercent, "people-width-after-manual-restoration");
             Console.WriteLine("PASS: rendered bulk growth reaches the 50% ceiling, scrolling stays stable, and physical/keyboard manual narrowing survives expanded overflow.");
         }
         scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);

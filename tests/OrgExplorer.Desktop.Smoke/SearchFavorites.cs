@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows.Automation;
 using OrgExplorer.TestFixtures;
@@ -228,6 +229,7 @@ internal static partial class Program
             if (responsive)
             {
                 peopleBalance = AssertAdaptiveWorkspace(window);
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance.Value, "people-width-original-preference");
                 AssertSearchBrowsingRestoration(window, workspace);
             }
             if (Find(window, "PersonNoteHeading").Current.Name != "Individual context")
@@ -348,19 +350,48 @@ internal static partial class Program
             AssertSearchReading(window, "Former Team writing", readingId: "HistoricalTeamReading");
             CaptureVisualEvidence(window, "search-archived-person-frozen-note");
             if (listener.Pending()) throw new InvalidOperationException("Search or selected current/frozen Markdown fetched remote content.");
+            if (responsive)
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-before-publication");
             PublishSmokeWorkspace(window, workspace);
             var beforeReopen = WorkspaceFixtures.Bytes(workspace);
+            if (responsive)
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-before-close");
             Close(process);
+            if (responsive)
+                CapturePeopleWidthBoundary(null, workspace, peopleBalance!.Value, "people-width-after-close");
 
             process = Launch(executable);
             window = Window(process);
             AwaitUnavailableView(window, workspace, "alex@example.com");
             AssertWorkspaceBytes(workspace, beforeReopen);
+            if (responsive)
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-unavailable-view");
             EnsurePeopleBrowsing(window);
             AssertFavoriteOrder(window, "avery@example.com", "alex@example.com");
             SelectFavorite(window, "avery@example.com");
             if (responsive)
-                Await(() => Math.Abs(RenderedPeoplePercent(window) - peopleBalance!.Value) < .5);
+            {
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-before-reopen-observation");
+                try
+                {
+                    Await(() => Math.Abs(RenderedPeoplePercent(window) - peopleBalance!.Value) < .5);
+                }
+                catch (TimeoutException)
+                {
+                    CaptureFailureEvidence(window, "people-width-reopen-failed");
+                    try
+                    {
+                        CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-reopen-failed-state");
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                        ElementNotAvailableException or InvalidOperationException or COMException)
+                    {
+                        Console.Error.WriteLine($"Reopen width failure diagnostics could not be captured: {error}");
+                    }
+                    throw;
+                }
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-reopen-passed");
+            }
             if (!Find(window, "PersonArchivalStatus").Current.Name.StartsWith("Archived"))
                 throw new InvalidOperationException("Persisted favorite did not reopen the Archived profile.");
             // A current-Person visit designates a new startup target, so exercise history after archived-startup recovery.
@@ -383,6 +414,113 @@ internal static partial class Program
         {
             if (process is not null) StopApplication(process);
         }
+    }
+
+    private static void CapturePeopleWidthBoundary(AutomationElement? window, string workspace,
+        double expectedPeoplePercent, string state)
+    {
+        ValidateVisualEvidenceState(state);
+        var settingsDirectory = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")
+            ?? throw new InvalidOperationException("Width diagnostics require the scenario's isolated settings directory.");
+        var settingsPath = Path.Combine(settingsDirectory, "workspace-settings.json");
+        var settingsBytes = File.ReadAllBytes(settingsPath);
+        var settings = new WorkspaceSettings(settingsPath);
+        var files = WorkspaceFixtures.Bytes(workspace);
+        var controlRequest = new CacheRequest { TreeScope = TreeScope.Element };
+        controlRequest.Add(TogglePattern.ToggleStateProperty);
+        var controls = window is null ? null : ControlObservation.Capture(window, controlRequest,
+            "AdaptiveWorkspace", "PeopleNavigation", "People", "PeopleDivider", "ProfileScroll",
+            "Email", "ProfileHeading", "WorkspaceSaveStatus", "WorkspaceSyncStatus", "ShowArchivedPeople");
+        var tree = controls is not null && controls.Contains("People") ? controls["People"] : null;
+        var request = new CacheRequest { TreeScope = TreeScope.Element };
+        foreach (var property in new[] { AutomationElement.AutomationIdProperty, AutomationElement.NameProperty,
+            AutomationElement.IsOffscreenProperty, AutomationElement.BoundingRectangleProperty,
+            ExpandCollapsePattern.ExpandCollapseStateProperty, SelectionItemPattern.IsSelectedProperty })
+            request.Add(property);
+        var rows = new List<object>();
+        if (tree is not null)
+        {
+            using (request.Activate())
+            {
+                foreach (AutomationElement row in tree.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)))
+                {
+                    var bounds = row.Cached.BoundingRectangle;
+                    rows.Add(new
+                    {
+                        email = row.Cached.AutomationId,
+                        name = row.Cached.Name,
+                        offscreen = row.Cached.IsOffscreen,
+                        bounds = bounds.IsEmpty ? null : new { bounds.X, bounds.Y, bounds.Width, bounds.Height },
+                        expansion = row.GetCachedPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true)
+                            is ExpandCollapseState expansion ? expansion.ToString() : null,
+                        selected = row.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true)
+                            is bool selected ? selected : (bool?)null
+                    });
+                }
+            }
+        }
+        var geometry = new List<object>();
+        foreach (var id in new[] { "AdaptiveWorkspace", "PeopleNavigation", "People", "PeopleDivider", "ProfileScroll",
+            "Email", "ProfileHeading", "WorkspaceSaveStatus", "WorkspaceSyncStatus", "ShowArchivedPeople" })
+        {
+            if (controls is null || !controls.Contains(id)) continue;
+            var bounds = controls.Bounds(id);
+            geometry.Add(new
+            {
+                id,
+                name = controls[id].Cached.Name,
+                offscreen = controls[id].Cached.IsOffscreen,
+                bounds = bounds.IsEmpty ? null : new { bounds.X, bounds.Y, bounds.Width, bounds.Height },
+                toggle = controls[id].GetCachedPropertyValue(TogglePattern.ToggleStateProperty, true)
+                    is ToggleState toggle ? toggle.ToString() : null
+            });
+        }
+        var scale = window is null ? 1 : DpiScale(window);
+        double? actualPeoplePercent = controls is not null &&
+            controls.Contains("PeopleNavigation") && controls.Contains("AdaptiveWorkspace") &&
+            controls.Bounds("AdaptiveWorkspace").Width > 8 * scale
+                ? 100 * controls.Bounds("PeopleNavigation").Width /
+                    (controls.Bounds("AdaptiveWorkspace").Width - 8 * scale)
+                : null;
+        var json = JsonSerializer.Serialize(new
+        {
+            state,
+            capturedAt = DateTimeOffset.UtcNow,
+            monotonicTimestamp = Stopwatch.GetTimestamp(),
+            monotonicFrequency = Stopwatch.Frequency,
+            revision = Environment.GetEnvironmentVariable("GITHUB_SHA"),
+            runId = Environment.GetEnvironmentVariable("GITHUB_RUN_ID"),
+            runAttempt = Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT"),
+            workspace,
+            expectedPeoplePercent,
+            actualPeoplePercent,
+            savedProportions = settings.GetPaneProportions(workspace),
+            settingsError = settings.PreferenceError,
+            settingsPath,
+            settingsBytes = Convert.ToBase64String(settingsBytes),
+            settingsSha256 = Convert.ToHexString(SHA256.HashData(settingsBytes)),
+            workspaceFiles = files.OrderBy(file => file.Key, StringComparer.Ordinal).Select(file => new
+            {
+                path = file.Key,
+                length = file.Value.Length,
+                sha256 = Convert.ToHexString(SHA256.HashData(file.Value))
+            }),
+            nativeGeometry = window is null ? null : NativeResizeBounds((IntPtr)window.Current.NativeWindowHandle),
+            geometry,
+            providerRows = rows,
+            evidenceLimit = "Read-only, non-atomic native/provider and file observations from the fictitious scenario. " +
+                "Provider rows do not establish complete virtualized-row realization or private timer state. No corrective input was sent."
+        }, new JsonSerializerOptions { WriteIndented = true });
+        var path = Path.Combine(Path.GetDirectoryName(diagnostics)!,
+            Path.GetFileNameWithoutExtension(diagnostics) + "-" + state + ".json");
+        using (var output = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write)))
+            output.Write(json);
+        Console.WriteLine("PEOPLE-WIDTH-BOUNDARY " + JsonSerializer.Serialize(new
+        {
+            state, expectedPeoplePercent, actualPeoplePercent,
+            savedProportions = settings.GetPaneProportions(workspace), path
+        }));
     }
 
     private static void AssertAutomaticRefreshSearch(AutomationElement window, string root, bool responsive)
