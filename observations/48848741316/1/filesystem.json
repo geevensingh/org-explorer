@@ -1,0 +1,694 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "filesystem",
+  "revision": "f5e024d4ff02ac9f66d4fbb5f20b2e3ffe178cfb",
+  "controllerRevision": "f5e024d4ff02ac9f66d4fbb5f20b2e3ffe178cfb",
+  "runId": "48848741316",
+  "runAttempt": "1",
+  "writerRevision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+  "writerRunId": "48851462468",
+  "writerScope": "workflow controller",
+  "candidateState": "validated-runner-binding",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "geevens-adaptive-tree-width",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": 150208137966,
+  "jobName": "Real filesystem persistence",
+  "jobOutcome": "success",
+  "observedAt": "2026-12-11T18:50:56.8717284+00:00",
+  "hosted": {
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "clockValid": true,
+    "seconds": 212.0,
+    "finishedAt": "2026-12-11T18:37:55Z",
+    "steps": [
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "name": "Set up job",
+        "finishedAt": "2026-12-11T18:34:25Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-11T18:34:24Z"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "name": "Start execution budget before setup",
+        "finishedAt": "2026-12-11T18:34:26Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-11T18:34:25Z"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "name": "Run actions/checkout@v4",
+        "finishedAt": "2026-12-11T18:34:32Z",
+        "seconds": 6.0,
+        "startedAt": "2026-12-11T18:34:26Z"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "name": "Run actions/setup-dotnet@v4",
+        "finishedAt": "2026-12-11T18:35:09Z",
+        "seconds": 37.0,
+        "startedAt": "2026-12-11T18:34:32Z"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "name": "Run .\\eng\\Run-CiLane.ps1 filesystem",
+        "finishedAt": "2026-12-11T18:37:49Z",
+        "seconds": 160.0,
+        "startedAt": "2026-12-11T18:35:09Z"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "name": "Run actions/upload-artifact@v4",
+        "finishedAt": "2026-12-11T18:37:50Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-11T18:37:49Z"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "name": "Publish successful execution receipt",
+        "finishedAt": "2026-12-11T18:37:51Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-11T18:37:50Z"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "name": "Post Run actions/setup-dotnet@v4",
+        "finishedAt": "2026-12-11T18:37:51Z",
+        "seconds": 0.0,
+        "startedAt": "2026-12-11T18:37:51Z"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "name": "Post Run actions/checkout@v4",
+        "finishedAt": "2026-12-11T18:37:54Z",
+        "seconds": 3.0,
+        "startedAt": "2026-12-11T18:37:51Z"
+      },
+      {
+        "outcome": "success",
+        "clockValid": true,
+        "name": "Complete job",
+        "finishedAt": "2026-12-11T18:37:54Z",
+        "seconds": 0.0,
+        "startedAt": "2026-12-11T18:37:54Z"
+      }
+    ],
+    "startedAt": "2026-12-11T18:34:23Z"
+  },
+  "measuredAt": "2026-12-11T18:37:49.2720259+00:00",
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "filesystem-original-v1",
+  "effectivePolicyVersion": "ci-timing-v5",
+  "sourcePolicyRevision": "f5e024d4ff02ac9f66d4fbb5f20b2e3ffe178cfb",
+  "seriesKey": "3ebef37945de0de4dc5245d59df0de3416bfbcb01660c51b0eb67f901e930eab",
+  "configuration": {
+    "image": "win25-vs2026",
+    "powershell": "7.6.10",
+    "sdk": "10.0.405",
+    "setup": "locked-restore;isolated-build;setup-and-cleanup-included",
+    "runtimes": [
+      "Microsoft.AspNetCore.App 8.0.6",
+      "Microsoft.AspNetCore.App 8.0.22",
+      "Microsoft.AspNetCore.App 8.0.34",
+      "Microsoft.AspNetCore.App 9.0.6",
+      "Microsoft.AspNetCore.App 9.0.23",
+      "Microsoft.AspNetCore.App 10.0.8",
+      "Microsoft.AspNetCore.App 10.0.11",
+      "Microsoft.AspNetCore.App 10.0.15",
+      "Microsoft.AspNetCore.App 10.0.16",
+      "Microsoft.AspNetCore.App 11.0.0",
+      "Microsoft.NETCore.App 8.0.6",
+      "Microsoft.NETCore.App 8.0.22",
+      "Microsoft.NETCore.App 8.0.34",
+      "Microsoft.NETCore.App 9.0.6",
+      "Microsoft.NETCore.App 9.0.23",
+      "Microsoft.NETCore.App 10.0.8",
+      "Microsoft.NETCore.App 10.0.11",
+      "Microsoft.NETCore.App 10.0.15",
+      "Microsoft.NETCore.App 10.0.16",
+      "Microsoft.NETCore.App 11.0.0",
+      "Microsoft.WindowsDesktop.App 8.0.6",
+      "Microsoft.WindowsDesktop.App 8.0.22",
+      "Microsoft.WindowsDesktop.App 8.0.34",
+      "Microsoft.WindowsDesktop.App 9.0.6",
+      "Microsoft.WindowsDesktop.App 9.0.23",
+      "Microsoft.WindowsDesktop.App 10.0.8",
+      "Microsoft.WindowsDesktop.App 10.0.11",
+      "Microsoft.WindowsDesktop.App 10.0.15",
+      "Microsoft.WindowsDesktop.App 10.0.16",
+      "Microsoft.WindowsDesktop.App 11.0.0"
+    ],
+    "imageVersion": "20261207.335.1",
+    "fixtureTree": "c3b9c68e937bdbea86bcce3a512fb1c8c3069be5",
+    "architecture": "X64",
+    "processors": 4,
+    "testTree": "948a8e6981d02508f03d717f93768d8aada03a90",
+    "workload": "OrgExplorer.Persistence.Tests",
+    "os": "Microsoft Windows 10.0.26100"
+  },
+  "nativeBinding": null,
+  "selector": "Category!=Performance",
+  "validation": "success",
+  "verificationScope": "runner",
+  "diagnostics": [],
+  "measurements": {
+    "startedAt": "2026-12-11T18:34:26.5048409+00:00",
+    "ceilingSeconds": 660,
+    "headroomSeconds": 457.2485166,
+    "metrics": [],
+    "executionSeconds": 202.7514834,
+    "finishedAt": "2026-12-11T18:37:49.2720259+00:00",
+    "steps": [
+      {
+        "finishedAt": "2026-12-11T18:35:12.8035897+00:00",
+        "outcome": "success",
+        "seconds": 2.7497656,
+        "name": "restore",
+        "startedAt": "2026-12-11T18:35:10.0512102+00:00",
+        "status": "Passed"
+      },
+      {
+        "finishedAt": "2026-12-11T18:37:48.4522494+00:00",
+        "outcome": "success",
+        "seconds": 155.6504887,
+        "name": "test",
+        "startedAt": "2026-12-11T18:35:12.8085319+00:00",
+        "status": "Passed"
+      }
+    ]
+  },
+  "tests": {
+    "failedNames": [],
+    "workloads": [
+      {
+        "total": 19,
+        "seconds": 6.6467082,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 19,
+        "unavailableDurations": 0,
+        "name": "AutomaticUpdateTests",
+        "failed": 0
+      },
+      {
+        "total": 28,
+        "seconds": 29.384740500000003,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 28,
+        "unavailableDurations": 0,
+        "name": "ExternalRefreshTests",
+        "failed": 0
+      },
+      {
+        "total": 12,
+        "seconds": 2.4549144000000003,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 12,
+        "unavailableDurations": 0,
+        "name": "FinalNoteVerificationTests",
+        "failed": 0
+      },
+      {
+        "total": 14,
+        "seconds": 4.572179100000001,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 14,
+        "unavailableDurations": 0,
+        "name": "HistoricalTeamContextPersistenceTests",
+        "failed": 0
+      },
+      {
+        "total": 5,
+        "seconds": 5.4853091,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 5,
+        "unavailableDurations": 0,
+        "name": "IncrementalDeliveryTests",
+        "failed": 0
+      },
+      {
+        "total": 9,
+        "seconds": 5.353490900000001,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 9,
+        "unavailableDurations": 0,
+        "name": "IncrementalProfileStorageTests",
+        "failed": 0
+      },
+      {
+        "total": 15,
+        "seconds": 10.0363626,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 15,
+        "unavailableDurations": 0,
+        "name": "InstallerPreservationTests",
+        "failed": 0
+      },
+      {
+        "total": 1,
+        "seconds": 0.0181722,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 1,
+        "unavailableDurations": 0,
+        "name": "LocalPublicationDeliveryTests",
+        "failed": 0
+      },
+      {
+        "total": 18,
+        "seconds": 34.839578700000004,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 18,
+        "unavailableDurations": 0,
+        "name": "NoteDraftPersistenceTests",
+        "failed": 0
+      },
+      {
+        "total": 7,
+        "seconds": 1.9017925,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 7,
+        "unavailableDurations": 0,
+        "name": "PersistenceTests",
+        "failed": 0
+      },
+      {
+        "total": 12,
+        "seconds": 10.3809308,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 12,
+        "unavailableDurations": 0,
+        "name": "PersonArchivalPersistenceTests",
+        "failed": 0
+      },
+      {
+        "total": 22,
+        "seconds": 20.698637599999998,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 22,
+        "unavailableDurations": 0,
+        "name": "PersonAttributePersistenceTests",
+        "failed": 0
+      },
+      {
+        "total": 6,
+        "seconds": 3.6875595,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 6,
+        "unavailableDurations": 0,
+        "name": "PersonNotePersistenceTests",
+        "failed": 0
+      },
+      {
+        "total": 31,
+        "seconds": 3.5238940000000003,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 31,
+        "unavailableDurations": 0,
+        "name": "PhotoTests",
+        "failed": 0
+      },
+      {
+        "total": 7,
+        "seconds": 6.1244313,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 7,
+        "unavailableDurations": 0,
+        "name": "ProfileHistoryPersistenceTests",
+        "failed": 0
+      },
+      {
+        "total": 30,
+        "seconds": 14.754358100000001,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 30,
+        "unavailableDurations": 0,
+        "name": "ProfileSessionPersistenceTests",
+        "failed": 0
+      },
+      {
+        "total": 4,
+        "seconds": 1.0065307000000001,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 4,
+        "unavailableDurations": 0,
+        "name": "ReportingPersistenceTests",
+        "failed": 0
+      },
+      {
+        "total": 46,
+        "seconds": 22.338334700000004,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 46,
+        "unavailableDurations": 0,
+        "name": "SearchFavoritePersistenceTests",
+        "failed": 0
+      },
+      {
+        "total": 5,
+        "seconds": 10.613857699999999,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 5,
+        "unavailableDurations": 0,
+        "name": "SqlitePublicReaderCausalityTests",
+        "failed": 0
+      },
+      {
+        "total": 108,
+        "seconds": 86.71144470000004,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 108,
+        "unavailableDurations": 0,
+        "name": "SqliteWorkspaceTests",
+        "failed": 0
+      },
+      {
+        "total": 4,
+        "seconds": 5.628024,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 4,
+        "unavailableDurations": 0,
+        "name": "TeamNoteExternalRefreshTests",
+        "failed": 0
+      },
+      {
+        "total": 3,
+        "seconds": 6.3924351,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 3,
+        "unavailableDurations": 0,
+        "name": "TeamNotePersistenceTests",
+        "failed": 0
+      },
+      {
+        "total": 8,
+        "seconds": 2.7253224000000005,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 8,
+        "unavailableDurations": 0,
+        "name": "UiScaleHandoffTests",
+        "failed": 0
+      },
+      {
+        "total": 14,
+        "seconds": 2.4927003,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 14,
+        "unavailableDurations": 0,
+        "name": "UpdateSettingsTests",
+        "failed": 0
+      },
+      {
+        "total": 2,
+        "seconds": 3.0838081,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 2,
+        "unavailableDurations": 0,
+        "name": "VelopackRestartTests",
+        "failed": 0
+      },
+      {
+        "total": 8,
+        "seconds": 11.8994604,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 8,
+        "unavailableDurations": 0,
+        "name": "WalWorkspaceTests",
+        "failed": 0
+      },
+      {
+        "total": 24,
+        "seconds": 7.911207999999999,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 24,
+        "unavailableDurations": 0,
+        "name": "WorkspaceOpeningTests",
+        "failed": 0
+      },
+      {
+        "total": 3,
+        "seconds": 0.545629,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 3,
+        "unavailableDurations": 0,
+        "name": "WorkspaceReadLifetimeTests",
+        "failed": 0
+      },
+      {
+        "total": 136,
+        "seconds": 104.14053199999998,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 136,
+        "unavailableDurations": 0,
+        "name": "WorkspaceSnapshotTests",
+        "failed": 0
+      },
+      {
+        "total": 91,
+        "seconds": 15.758015299999993,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 91,
+        "unavailableDurations": 0,
+        "name": "WorkspaceStartupTests",
+        "failed": 0
+      },
+      {
+        "total": 10,
+        "seconds": 2.2589236,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 10,
+        "unavailableDurations": 0,
+        "name": "WorkspaceVersionTests",
+        "failed": 0
+      },
+      {
+        "total": 12,
+        "seconds": 0.4555339,
+        "durationScope": "sum of test-case durations; can overlap, not lane wall time or internal-operation latency",
+        "skipped": 0,
+        "passed": 12,
+        "unavailableDurations": 0,
+        "name": "WorkspaceWriteObservationTests",
+        "failed": 0
+      }
+    ],
+    "notExecuted": 0,
+    "summary": "Completed",
+    "skippedNames": [],
+    "passed": 714,
+    "executed": 714,
+    "total": 714,
+    "failed": 0
+  },
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "success",
+  "timingHealth": "observation",
+  "reference": {
+    "runId": "48832181453",
+    "revision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+    "metrics": [],
+    "evidenceUrl": "https://github.com/geevensingh/org-explorer/actions/runs/48832181453/attempts/1",
+    "measuredAt": "2026-12-11T17:09:18.4392746+00:00",
+    "deltaPercent": -23.77773888568231,
+    "executionSeconds": 266.0003527,
+    "deltaSeconds": -63.248869299999996,
+    "kind": "prior-compatible-observation",
+    "runAttempt": "1",
+    "steps": [
+      {
+        "startedAt": "2026-12-11T17:05:44.9048297+00:00",
+        "finishedAt": "2026-12-11T17:05:48.5084257+00:00",
+        "seconds": 3.6004037,
+        "status": "Passed",
+        "outcome": "success",
+        "name": "restore"
+      },
+      {
+        "startedAt": "2026-12-11T17:05:48.5194750+00:00",
+        "finishedAt": "2026-12-11T17:09:17.0131834+00:00",
+        "seconds": 208.4938183,
+        "status": "Passed",
+        "outcome": "success",
+        "name": "test"
+      }
+    ],
+    "ageSeconds": 6098.4324538,
+    "evidenceState": "available"
+  },
+  "variability": null,
+  "reliability": {
+    "attempts": 139,
+    "success": 95,
+    "failure": 20,
+    "incomplete": 20,
+    "cancelled": 1,
+    "skipped": 3,
+    "failureRatePercent": 14.388489208633093
+  },
+  "recent": [
+    {
+      "runAttempt": "1",
+      "executionSeconds": 173.9491545,
+      "revision": "4bb56ba67bc6f47f37050337a96745cc2493535d",
+      "runId": "48835834489",
+      "validation": "success"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": 151.9382294,
+      "revision": "d5144fa94e4b6c13968e9686e7ce8f0189749353",
+      "runId": "48834480156",
+      "validation": "success"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": 266.0003527,
+      "revision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+      "runId": "48832181453",
+      "validation": "success"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": 293.2262525,
+      "revision": "e34388240286ebcaacd3e98d5ea1f73456d4f846",
+      "runId": "48707107147",
+      "validation": "success"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": 281.0391087,
+      "revision": "95b0a999187194b1a62f4c5c4cbdf2f8ddc4099a",
+      "runId": "48700448766",
+      "validation": "success"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": 249.1016685,
+      "revision": "9815ea50a00f50c747d389abb917a8c000b41ffa",
+      "runId": "48693213787",
+      "validation": "success"
+    },
+    {
+      "runAttempt": "2",
+      "executionSeconds": 181.1778405,
+      "revision": "6ebef6ac1c0941a547a80625588d704284724369",
+      "runId": "48686299130",
+      "validation": "success"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": 249.123233,
+      "revision": "6ebef6ac1c0941a547a80625588d704284724369",
+      "runId": "48686299130",
+      "validation": "failure"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": 277.1100745,
+      "revision": "505156420efc2388befdc8aa5f38b612b051aa50",
+      "runId": "48677406722",
+      "validation": "success"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": 134.4766019,
+      "revision": "1a2ec698dd044ec98b8edfaebfecaaed32955f67",
+      "runId": "48674716840",
+      "validation": "failure"
+    }
+  ],
+  "historySnapshot": "5990f0994ff97aa774a64995d46f6bd3f70060b5",
+  "evidence": {
+    "artifactId": 16557239832,
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/48848741316/attempts/1",
+    "artifactName": "filesystem-attempt-1",
+    "digest": "sha256:0d703d600f64d1c3faed38ceb1a34be4b7cad0db99aafe208c9e5239bd671512",
+    "state": "available",
+    "expiresAt": "2027-01-10T18:37:49Z"
+  },
+  "executionOrigin": {
+    "contractVersion": "ci-two-tier-v2",
+    "state": "new",
+    "selectionArtifactId": "16559415423",
+    "producerAttempt": "1"
+  },
+  "timingEvaluation": {
+    "health": "unbaselined",
+    "version": "ci-timing-v5",
+    "metrics": {
+      "executionSeconds": {
+        "headroom": 457.2485166,
+        "health": "unbaselined",
+        "limit": 660,
+        "reason": "A single lane execution is not an independent three-to-five reference cohort.",
+        "median": 202.7514834,
+        "reference": null,
+        "count": 1,
+        "range": null
+      }
+    },
+    "currentValidation": "success",
+    "prefixSafetySeconds": 900,
+    "practicalFloors": {
+      "medianIncreasePercent": 20,
+      "durationIncreaseSeconds": 30,
+      "productLatencyIncreaseMs": 100
+    },
+    "promotion": "external; never a release prerequisite",
+    "blocking": false,
+    "validationBlocking": false,
+    "approval": "approved",
+    "eligibility": "eligible",
+    "historySnapshot": "",
+    "mode": "enforced",
+    "prefixWatchdogMinutes": 30,
+    "additionalSamples": []
+  }
+}
