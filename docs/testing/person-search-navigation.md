@@ -77,17 +77,35 @@ These authored extensions need exact-candidate hosted execution; compiled delive
 does not prove physical mouse routing or focus. No new scenario, scale suite,
 deadline, lane selection or shared-desktop permission is implied.
 
+Run `48666282735` failed ordinary search on immediate `PersonForward` discovery
+after a successful toolbar observation; its later abnormal-exit capture contains
+both arrows. History endpoint checks now reacquire both controls together within
+the existing 20-second observation bound, then assert their enabled states once.
+A present wrong state fails immediately; missing controls time out, and provider
+refusal is not converted into a successful endpoint. Toolbar discovery likewise
+precedes its unchanged geometry/name assertions. Physical arrow preparation no
+longer makes an unguarded lookup before the existing one-shot click.
+The `--verify-tree-presentation` replay drives actual compiled Workspace opening,
+Import Preview/Apply/Back to People, 40 unaccepted browse highlights, Clear,
+accepted search, Manager, Back/Forward and new tree branching. It controls only
+the external missing-then-present observation and checks real control identities
+and enabled bindings. Runner negatives retain permanent absence, wrong states
+and provider refusal. This proves the discovery protocol, not the native timing
+cause or exact-candidate hosted acceptance.
+
 Adaptive People navigation is observed through `WorkspaceViewModel.PeopleNavigation`
 and its navigation/query/browsing operations. Focused cases preserve an exact
 secondary note and frozen search destination, and retain owner/editor, expansion,
 scroll position, overlay and actionable feedback on rejected navigation.
 The in-session browsing bookmark captures horizontal as well as vertical offset;
 neither belongs to synchronized Workspace data or a preference schema change.
-It also retains the measured content width. Root reporting rows reserve that
-width while unseen wide labels are virtualized, keeping the bookmarked horizontal
-offset reachable instead of clamping it to zero. This minimum applies only to
-root containers, not recursively to descendants or the outer People pane.
-Existing accepted/rejected navigation tests retain both axes and measured width.
+It also retains the measured content width at the view-model seam; existing
+accepted/rejected navigation tests retain both axes and measured width.
+The compiled reporting tree no longer reserves that remembered extent on root
+rows: horizontal scrolling is disabled, and constrained names use ellipsis with
+complete hover and accessible text. Its browsing fixture supersedes the old
+39-DIP horizontal-offset setup with no-horizontal-range checks while preserving
+exact Person identity, vertical position, expansion and guarded navigation.
 `WorkspaceStartupTests` uses real settings/files to prove percentage reopen,
 canonical per-Workspace identity, interleaved designation/startup writes, unchanged
 Workspace bytes and locked/corrupt/invalid-version/invalid-percentage rejection.

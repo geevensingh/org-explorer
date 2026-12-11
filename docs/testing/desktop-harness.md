@@ -16,6 +16,9 @@ This catches XAML connection failures that compilation alone misses. It does not
 prove rendered controls, navigation, dialog discovery or any smoke/scale result.
 
 For non-UI build/load commands, read [local contract checks](ci-and-artifacts.md#local-contract-checks). For compiled domain assertions, read [Person profiles](person-profiles.md#compiled-profile-and-copy-assertions), [Person-text controls](person-text.md#compiled-controls-and-native-popup-evidence), [note reading](note-reading-context.md) and [reading layout](person-reading-layout.md#compiled-layout-and-divider-assertions).
+`--verify-team-name-copy` runs the existing owned-name compiled fixture alone;
+its Cancel-to-attribution readiness coverage also remains in `layout-tree`.
+It never shows a window, obtains a native handle or accesses the clipboard.
 
 The #100 hosted-failure regressions also run in the full `--verify-profile-refresh`
 selection; see [execution guidance](person-profiles.md#compiled-profile-and-copy-assertions).
@@ -128,6 +131,16 @@ Missing desktop pixels or failed capture still fail explicitly rather than
 being retried as layout. Remote content is never fetched just to render notes or
 profiles; loopback listeners and actual pixels/text are evidence, not filenames
 or image dimensions alone.
+
+Normal pre-close readiness observes the displayed surface. When Settings hides
+the Person/start controls, it requires `Ready` root activity, no pending root
+feedback, visible Settings and the actual "All local changes saved" chrome.
+Missing chrome, saving/warning/unsubmitted status and hidden Settings cannot
+establish readiness. Selected-Person note guards and explicit opening-recovery
+guards remain unchanged. The invisible `--verify-reporting-live-refresh` replay
+exercises real name Save, peer adoption/restoration, published Settings, this
+same readiness predicate and normal Closed with unchanged Workspace bytes.
+It does not prove hosted UIA discovery, physical Close or reopen width.
 
 Read-only multi-control native checks batch their requested IDs and properties
 in one fresh UI Automation observation, avoiding a full-window search for each
@@ -292,17 +305,20 @@ Unexpected diagnostic programming errors are not silently caught.
 ## Local-work readiness observation
 
 `AwaitLocalWorkIdle` preserves its original exact `Ready` activity and ordinal
-non-`Pending` status guards before requesting one fresh, eleven-ID filtered native
+non-`Pending` status guards before requesting one fresh, twelve-ID filtered native
 snapshot per eligible poll: Email, WorkspaceStart, PersonNotesSurface,
 TeamNotesSurface, SettingsTitle, WorkspaceStartupStatus, RetryStartupWorkspace,
-ChooseAnotherWorkspace, NoticeSummary, NoticeChooseWorkspace and NoticeRetry.
+ChooseAnotherWorkspace, NoticeSummary, NoticeChooseWorkspace, NoticeRetry and
+WorkspaceSaveStatus.
 It captures actual cached `IsEnabled` alongside identity, feedback and offscreen
 state, never retaining elements/properties across polls or owners.
 Absent Email requires the actual visible starting view, visible Settings with
 visible `WorkspaceStartupStatus` and visible enabled `RetryStartupWorkspace` /
 `ChooseAnotherWorkspace` actions, or visible Settings with
 a visible notice starting exactly `Workspace unavailable.` and visible enabled
-NoticeChooseWorkspace/NoticeRetry actions. Settings alone or old startup feedback is not
+NoticeChooseWorkspace/NoticeRetry actions. Normal Settings is idle only with visible
+`WorkspaceSaveStatus` named exactly `Workspace save status: All local changes saved`,
+after the same root guards and existing startup/recovery paths. Settings alone or old startup feedback is not
 idle, and attempted Workspace identity is not normalized. Empty Email retains
 its original optional-note behavior. A selected Person still requires Person then
 Team feedback without `Pending`, including offscreen note reading. Required-control

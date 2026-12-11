@@ -3,6 +3,8 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Windows.Automation;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
@@ -13,7 +15,9 @@ internal static partial class Program
 {
     private static void AssertPersonHistoryChrome(AutomationElement window)
     {
-        var controls = ControlObservation.Capture(window, "PersonBack", "PersonForward", "SearchQuery");
+        var controls = ControlReadiness.AwaitControl(
+            () => ControlObservation.Capture(window, "PersonBack", "PersonForward", "SearchQuery"),
+            current => current.Contains("PersonBack") && current.Contains("PersonForward") && current.Contains("SearchQuery"), Await);
         var back = controls.Bounds("PersonBack");
         var forward = controls.Bounds("PersonForward");
         var query = controls.Bounds("SearchQuery");
@@ -27,10 +31,13 @@ internal static partial class Program
     private static void ClickPersonHistory(AutomationElement window, bool forward, string email)
     {
         var id = forward ? "PersonForward" : "PersonBack";
-        var arrow = Find(window, id);
-        if (!arrow.Current.IsEnabled || !arrow.Current.IsKeyboardFocusable)
-            throw new InvalidOperationException($"{id} is not an enabled keyboard-accessible history command.");
-        PrimaryClick(() => Find(window, id));
+        PrimaryClick(() =>
+        {
+            var arrow = Find(window, id);
+            if (!arrow.Current.IsKeyboardFocusable)
+                throw new InvalidOperationException($"{id} is not a keyboard-accessible history command.");
+            return arrow;
+        });
         Await(() => CurrentPersonEmail(window) == email && Value(window, "SearchQuery") == "");
         AssertSelectionMatchesProfile(window);
     }
@@ -68,36 +75,30 @@ internal static partial class Program
     private static void AssertPersonHistoryArrows(AutomationElement window)
     {
         AssertPersonHistoryChrome(window);
-        if (Find(window, "PersonBack").Current.IsEnabled || Find(window, "PersonForward").Current.IsEnabled)
-            throw new InvalidOperationException("The initial visible Person must seed history with both arrows disabled.");
+        AssertPersonHistoryState(window, back: false, forward: false);
         QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
         NavigateToManager(window, "morgan@example.com");
         ClickPersonHistory(window, forward: false, "avery@example.com");
         ClickPersonHistory(window, forward: false, "alex@example.com");
-        if (Find(window, "PersonBack").Current.IsEnabled)
-            throw new InvalidOperationException("Back remained enabled at the seeded history endpoint.");
+        AssertPersonHistoryState(window, back: false, forward: true);
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "alex@example.com");
         ClickPersonHistory(window, forward: true, "avery@example.com");
         ClickPersonHistory(window, forward: true, "morgan@example.com");
-        if (Find(window, "PersonForward").Current.IsEnabled)
-            throw new InvalidOperationException("Forward remained enabled after resuming the final visit.");
+        AssertPersonHistoryState(window, back: true, forward: false);
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "avery@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "alex@example.com");
-        if (Find(window, "PersonBack").Current.IsEnabled)
-            throw new InvalidOperationException("Mouse Back did not traverse exactly one visit per press/release.");
+        AssertPersonHistoryState(window, back: false, forward: true);
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "avery@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
         ClickPersonHistory(window, forward: false, "avery@example.com");
         SelectTreePerson(window, "alex@example.com");
-        if (Find(window, "PersonForward").Current.IsEnabled)
-            throw new InvalidOperationException("Opening a new Person after Back retained the obsolete Forward branch.");
+        AssertPersonHistoryState(window, back: true, forward: false);
         ControlReadiness.AssertExcludedMousePersonHistory(
             forward =>
             {
                 SetSettingsVisible(window, true);
-                if (Find(window, "PersonBack").Current.IsEnabled || Find(window, "PersonForward").Current.IsEnabled)
-                    throw new InvalidOperationException("Settings did not suspend Person history.");
+                AssertPersonHistoryState(window, back: false, forward: false);
                 MousePersonHistory(window, () => Find(window, "WorkspacePath"), forward, "alex@example.com", browsing: false);
             },
             () => SetSettingsVisible(window, false),
@@ -139,6 +140,14 @@ internal static partial class Program
         CancelProfileEditing(window);
         CaptureVisualEvidence(window, "search-person-history-arrows");
     }
+
+    private static void AssertPersonHistoryState(AutomationElement window, bool back, bool forward) =>
+        ControlReadiness.AssertPersonHistoryState(() =>
+        {
+            var controls = ControlObservation.Capture(window, "PersonBack", "PersonForward");
+            return (controls.Contains("PersonBack") ? controls["PersonBack"].Cached.IsEnabled : null,
+                controls.Contains("PersonForward") ? controls["PersonForward"].Cached.IsEnabled : null);
+        }, back, forward, Await);
 
     private static void RunSearchFavoriteFlow(string executable, string root, bool responsive = false)
     {
@@ -220,7 +229,8 @@ internal static partial class Program
             if (responsive)
             {
                 peopleBalance = AssertAdaptiveWorkspace(window);
-                AssertSearchBrowsingRestoration(window);
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance.Value, "people-width-original-preference");
+                AssertSearchBrowsingRestoration(window, workspace);
             }
             if (Find(window, "PersonNoteHeading").Current.Name != "Individual context")
                 throw new InvalidOperationException("Search did not open the saved Person note for reading.");
@@ -340,19 +350,76 @@ internal static partial class Program
             AssertSearchReading(window, "Former Team writing", readingId: "HistoricalTeamReading");
             CaptureVisualEvidence(window, "search-archived-person-frozen-note");
             if (listener.Pending()) throw new InvalidOperationException("Search or selected current/frozen Markdown fetched remote content.");
+            PaneProportions? savedBeforeReopen = null;
+            if (responsive)
+            {
+                savedBeforeReopen = ReadPeopleWidthPreference(workspace);
+                if (Math.Abs(savedBeforeReopen.PeoplePercent - peopleBalance!.Value) >= .5)
+                    throw new InvalidOperationException("Manual restoration did not retain the original People preference.");
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-before-publication");
+            }
             PublishSmokeWorkspace(window, workspace);
             var beforeReopen = WorkspaceFixtures.Bytes(workspace);
+            if (responsive)
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-before-close");
             Close(process);
+            if (responsive)
+                CapturePeopleWidthBoundary(null, workspace, peopleBalance!.Value, "people-width-after-close");
 
             process = Launch(executable);
             window = Window(process);
             AwaitUnavailableView(window, workspace, "alex@example.com");
             AssertWorkspaceBytes(workspace, beforeReopen);
+            if (responsive)
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-unavailable-view");
             EnsurePeopleBrowsing(window);
             AssertFavoriteOrder(window, "avery@example.com", "alex@example.com");
             SelectFavorite(window, "avery@example.com");
             if (responsive)
-                Await(() => Math.Abs(RenderedPeoplePercent(window) - peopleBalance!.Value) < .5);
+            {
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-before-reopen-observation");
+                try
+                {
+                    var saved = savedBeforeReopen!;
+                    if (ReadPeopleWidthPreference(workspace) != saved)
+                        throw new InvalidOperationException("Reopening persisted an automatic allocation over the saved manual percentages.");
+                    var longRoot = Find(Find(window, "People"), "v-longread@example.com");
+                    var expectedName = ReopenedRootAccessibleName(ReopenLongRootHeading);
+                    var deepState = ((ExpandCollapsePattern)Find(Find(window, "People"), "depth00@example.com")
+                        .GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState;
+                    if (longRoot.Current.Name != expectedName || deepState != ExpandCollapseState.Collapsed)
+                        throw new InvalidOperationException($"Reopen allocation requires the original exposed long root and collapsed deep branch: " +
+                            $"expectedName={expectedName}; actualName={longRoot.Current.Name}; deepState={deepState}.");
+                    Await(() =>
+                    {
+                        var scale = DpiScale(window);
+                        var usable = Find(window, "AdaptiveWorkspace").Current.BoundingRectangle.Width / scale - 8;
+                        var people = Find(window, "PeopleNavigation").Current.BoundingRectangle.Width / scale;
+                        return ReopenedPeopleAllocationFits(people, usable, saved.PeoplePercent,
+                            ReopenedRootRequiredWidth(ReopenLongRootHeading, scale));
+                    });
+                    if (ReadPeopleWidthPreference(workspace) != saved ||
+                        ((ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern))
+                            .Current.HorizontallyScrollable)
+                        throw new InvalidOperationException("Fresh reopen accommodation changed durable proportions or introduced horizontal scrolling.");
+                    AssertWorkspaceBytes(workspace, beforeReopen);
+                }
+                catch (Exception failure) when (failure is TimeoutException or InvalidOperationException)
+                {
+                    CaptureFailureEvidence(window, "people-width-reopen-failed");
+                    try
+                    {
+                        CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-reopen-failed-state");
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                        ElementNotAvailableException or InvalidOperationException or COMException)
+                    {
+                        Console.Error.WriteLine($"Reopen width failure diagnostics could not be captured: {error}");
+                    }
+                    throw;
+                }
+                CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-reopen-passed");
+            }
             if (!Find(window, "PersonArchivalStatus").Current.Name.StartsWith("Archived"))
                 throw new InvalidOperationException("Persisted favorite did not reopen the Archived profile.");
             // A current-Person visit designates a new startup target, so exercise history after archived-startup recovery.
@@ -369,12 +436,153 @@ internal static partial class Program
             Click(window, "ToggleFavorite");
             Await(() => Find(window, "ToggleFavorite").Current.Name == "Mark favorite");
             ClosePublishedWorkspace(process, workspace);
-            Console.WriteLine("PASS: actual WPF grouped Person search, ordinary profile/note/history access, retained writing, archived access and reopen proportions.");
+            Console.WriteLine("PASS: actual WPF grouped Person search, ordinary profile/note/history access, retained writing, archived access, manual-only reopen preferences and fresh bounded growth.");
         }
         finally
         {
             if (process is not null) StopApplication(process);
         }
+    }
+
+    private const string ReopenLongRootHeading =
+        "Alexandra Reference with a deliberately long Directory name for accessible Person reading";
+
+    private static string ReopenedRootAccessibleName(string heading) =>
+        $"{heading} (v-longread@example.com); Directory name: {heading}";
+
+    private static PaneProportions ReadPeopleWidthPreference(string workspace)
+    {
+        var directory = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")
+            ?? throw new InvalidOperationException("Reopen acceptance requires isolated workspace settings.");
+        var settings = new WorkspaceSettings(Path.Combine(directory, "workspace-settings.json"));
+        return settings.PreferenceError is null && settings.GetPaneProportions(workspace) is { } saved
+            ? saved : throw new InvalidOperationException("Missing or unreadable manual width preference: " + settings.PreferenceError);
+    }
+
+    private static double ReopenedRootRequiredWidth(string heading, double pixelsPerDip)
+    {
+        var text = new System.Windows.Media.FormattedText(heading, System.Globalization.CultureInfo.CurrentCulture,
+            System.Windows.FlowDirection.LeftToRight, new System.Windows.Media.Typeface("Segoe UI"), 14,
+            System.Windows.Media.Brushes.Black, pixelsPerDip).WidthIncludingTrailingWhitespace;
+        // Independent root-only budget: row border/disclosure margins (32), pane gutter (8),
+        // tree padding (2) and the native vertical scrollbar. No sizing code or observed allocation.
+        return text + 32 + 8 + 2 + System.Windows.SystemParameters.VerticalScrollBarWidth;
+    }
+
+    private static bool ReopenedPeopleAllocationFits(double actual, double usable, double savedPercent, double required)
+    {
+        var preferred = Math.Clamp(usable * savedPercent / 100, 240, Math.Max(240, usable - 420));
+        var ceiling = Math.Min(usable / 2, usable - 420);
+        var expected = Math.Max(preferred, Math.Min(required, ceiling));
+        return double.IsFinite(actual) && usable >= 952 && actual >= 240 && usable - actual >= 420 &&
+            Math.Abs(actual - expected) < 1;
+    }
+
+    private static void CapturePeopleWidthBoundary(AutomationElement? window, string workspace,
+        double expectedPeoplePercent, string state)
+    {
+        ValidateVisualEvidenceState(state);
+        var settingsDirectory = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")
+            ?? throw new InvalidOperationException("Width diagnostics require the scenario's isolated settings directory.");
+        var settingsPath = Path.Combine(settingsDirectory, "workspace-settings.json");
+        var settingsBytes = File.ReadAllBytes(settingsPath);
+        var settings = new WorkspaceSettings(settingsPath);
+        var files = WorkspaceFixtures.Bytes(workspace);
+        var controlRequest = new CacheRequest { TreeScope = TreeScope.Element };
+        controlRequest.Add(TogglePattern.ToggleStateProperty);
+        var controls = window is null ? null : ControlObservation.Capture(window, controlRequest,
+            "AdaptiveWorkspace", "PeopleNavigation", "People", "PeopleDivider", "ProfileScroll",
+            "Email", "ProfileHeading", "WorkspaceSaveStatus", "WorkspaceSyncStatus", "ShowArchivedPeople");
+        var tree = controls is not null && controls.Contains("People") ? controls["People"] : null;
+        var request = new CacheRequest { TreeScope = TreeScope.Element };
+        foreach (var property in new[] { AutomationElement.AutomationIdProperty, AutomationElement.NameProperty,
+            AutomationElement.IsOffscreenProperty, AutomationElement.BoundingRectangleProperty,
+            ExpandCollapsePattern.ExpandCollapseStateProperty, SelectionItemPattern.IsSelectedProperty })
+            request.Add(property);
+        var rows = new List<object>();
+        if (tree is not null)
+        {
+            using (request.Activate())
+            {
+                foreach (AutomationElement row in tree.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)))
+                {
+                    var bounds = row.Cached.BoundingRectangle;
+                    rows.Add(new
+                    {
+                        email = row.Cached.AutomationId,
+                        name = row.Cached.Name,
+                        offscreen = row.Cached.IsOffscreen,
+                        bounds = bounds.IsEmpty ? null : new { bounds.X, bounds.Y, bounds.Width, bounds.Height },
+                        expansion = row.GetCachedPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true)
+                            is ExpandCollapseState expansion ? expansion.ToString() : null,
+                        selected = row.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true)
+                            is bool selected ? selected : (bool?)null
+                    });
+                }
+            }
+        }
+        var geometry = new List<object>();
+        foreach (var id in new[] { "AdaptiveWorkspace", "PeopleNavigation", "People", "PeopleDivider", "ProfileScroll",
+            "Email", "ProfileHeading", "WorkspaceSaveStatus", "WorkspaceSyncStatus", "ShowArchivedPeople" })
+        {
+            if (controls is null || !controls.Contains(id)) continue;
+            var bounds = controls.Bounds(id);
+            geometry.Add(new
+            {
+                id,
+                name = controls[id].Cached.Name,
+                offscreen = controls[id].Cached.IsOffscreen,
+                bounds = bounds.IsEmpty ? null : new { bounds.X, bounds.Y, bounds.Width, bounds.Height },
+                toggle = controls[id].GetCachedPropertyValue(TogglePattern.ToggleStateProperty, true)
+                    is ToggleState toggle ? toggle.ToString() : null
+            });
+        }
+        var scale = window is null ? 1 : DpiScale(window);
+        double? actualPeoplePercent = controls is not null &&
+            controls.Contains("PeopleNavigation") && controls.Contains("AdaptiveWorkspace") &&
+            controls.Bounds("AdaptiveWorkspace").Width > 8 * scale
+                ? 100 * controls.Bounds("PeopleNavigation").Width /
+                    (controls.Bounds("AdaptiveWorkspace").Width - 8 * scale)
+                : null;
+        var json = JsonSerializer.Serialize(new
+        {
+            state,
+            capturedAt = DateTimeOffset.UtcNow,
+            monotonicTimestamp = Stopwatch.GetTimestamp(),
+            monotonicFrequency = Stopwatch.Frequency,
+            revision = Environment.GetEnvironmentVariable("GITHUB_SHA"),
+            runId = Environment.GetEnvironmentVariable("GITHUB_RUN_ID"),
+            runAttempt = Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT"),
+            workspace,
+            expectedPeoplePercent,
+            actualPeoplePercent,
+            savedProportions = settings.GetPaneProportions(workspace),
+            settingsError = settings.PreferenceError,
+            settingsPath,
+            settingsBytes = Convert.ToBase64String(settingsBytes),
+            settingsSha256 = Convert.ToHexString(SHA256.HashData(settingsBytes)),
+            workspaceFiles = files.OrderBy(file => file.Key, StringComparer.Ordinal).Select(file => new
+            {
+                path = file.Key,
+                length = file.Value.Length,
+                sha256 = Convert.ToHexString(SHA256.HashData(file.Value))
+            }),
+            nativeGeometry = window is null ? null : NativeResizeBounds((IntPtr)window.Current.NativeWindowHandle),
+            geometry,
+            providerRows = rows,
+            evidenceLimit = "Read-only, non-atomic native/provider and file observations from the fictitious scenario. " +
+                "Provider rows do not establish complete virtualized-row realization or private timer state. No corrective input was sent."
+        }, new JsonSerializerOptions { WriteIndented = true });
+        var path = Path.Combine(Path.GetDirectoryName(diagnostics)!,
+            Path.GetFileNameWithoutExtension(diagnostics) + "-" + state + ".json");
+        using (var output = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write)))
+            output.Write(json);
+        Console.WriteLine("PEOPLE-WIDTH-BOUNDARY " + JsonSerializer.Serialize(new
+        {
+            state, expectedPeoplePercent, actualPeoplePercent,
+            savedProportions = settings.GetPaneProportions(workspace), path
+        }));
     }
 
     private static void AssertAutomaticRefreshSearch(AutomationElement window, string root, bool responsive)
@@ -464,7 +672,15 @@ internal static partial class Program
               "managerEmail":null}
             ,{"email":"menu-outside@example.com","displayName":"Outside nested","managerEmail":"alex@example.com"}
             ,{"email":"menu-outside-leaf@example.com","displayName":"Outside leaf","managerEmail":"menu-outside@example.com"}
-            """ : "") + "," + string.Join(",", Enumerable.Range(1, 40).Select(i => $$"""
+            """ + "," + string.Join(",", Enumerable.Range(0, 24).Select(depth => JsonSerializer.Serialize(new
+            {
+                email = $"depth{depth:00}@example.com",
+                displayName = $"ZZZ Nested Directory {depth:00}",
+                preferredName = depth >= 22
+                    ? "ZZZ Nested Preferred with a deliberately long complete name that must remain discoverable at every reporting depth"
+                    : $"ZZZ Nested Person {depth:00}",
+                managerEmail = depth == 0 ? null : $"depth{depth - 1:00}@example.com"
+            }))) : "") + "," + string.Join(",", Enumerable.Range(1, 40).Select(i => $$"""
                 {"email":"browse{{i:00}}@example.com","displayName":"Z Browse {{i:00}}","managerEmail":null}
                 """));
 

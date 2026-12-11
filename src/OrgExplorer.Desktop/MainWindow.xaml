@@ -370,11 +370,18 @@
       </Setter>
       <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
       <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+      <Setter Property="ItemsPanel">
+        <Setter.Value><ItemsPanelTemplate><local:ReportingTreePanel/></ItemsPanelTemplate></Setter.Value>
+      </Setter>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="TreeViewItem">
             <Grid>
-              <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <!-- Compress deep indentation before it consumes the disclosure and name area. -->
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MaxWidth="18"/>
+                <ColumnDefinition Width="8*" MinWidth="64"/>
+              </Grid.ColumnDefinitions>
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
               <Border x:Name="Row" Grid.ColumnSpan="2" MinHeight="28" CornerRadius="3"
                       BorderThickness="2,0,0,0" BorderBrush="Transparent" Background="Transparent">
@@ -426,13 +433,9 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <Style x:Key="ReportingRootItem" TargetType="TreeViewItem" BasedOn="{StaticResource ReportingItem}">
-      <Setter Property="MinWidth"
-              Value="{Binding DataContext.PeopleNavigation.BrowseExtentWidth, RelativeSource={RelativeSource AncestorType={x:Type TreeView}}, FallbackValue=0}"/>
-    </Style>
     <HierarchicalDataTemplate DataType="{x:Type workflow:ReportingNode}" ItemsSource="{Binding Reports}"
                               ItemContainerStyle="{StaticResource ReportingItem}">
-      <TextBlock Text="{Binding Person.Heading}" MaxHeight="20"/>
+      <TextBlock Text="{Binding Person.Heading}" MaxHeight="20" TextTrimming="CharacterEllipsis"/>
     </HierarchicalDataTemplate>
   </Window.Resources>
   <Grid Margin="20">
@@ -827,8 +830,11 @@
         <local:ReportingTreeView x:Name="PeopleList" AutomationProperties.AutomationId="People" AutomationProperties.Name="Imported reporting population"
                   Background="Transparent" BorderThickness="0"
                   VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                  ScrollViewer.CanContentScroll="True" SizeChanged="ResizePeopleList"
-                  ItemContainerStyle="{StaticResource ReportingRootItem}" SelectedItemChanged="SelectPerson"/>
+                  ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                  SizeChanged="ResizePeopleList"
+                  ItemContainerStyle="{StaticResource ReportingItem}" SelectedItemChanged="SelectPerson">
+          <TreeView.ItemsPanel><ItemsPanelTemplate><local:ReportingTreePanel/></ItemsPanelTemplate></TreeView.ItemsPanel>
+        </local:ReportingTreeView>
         </DockPanel>
       </Grid>
       </GroupBox>

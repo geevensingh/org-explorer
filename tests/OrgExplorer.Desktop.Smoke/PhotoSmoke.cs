@@ -291,6 +291,16 @@ internal static partial class Program
 
     private static void AssertInitialsCircle(AutomationElement window, string initials, Rect? previousPhoto = null)
     {
+        PreparePhotoPixelObservation(window.Current.BoundingRectangle, point =>
+        {
+            var width = GetSystemMetrics(0);
+            var height = GetSystemMetrics(1);
+            if (width <= 1 || height <= 1 || point.X < 0 || point.Y < 0 || point.X >= width || point.Y >= height)
+                throw new InvalidOperationException("The photo observation pointer is outside the verified primary display: " + point);
+            using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
+            mouse_event(0x8001, (uint)Math.Round(point.X * 65535 / (width - 1)),
+                (uint)Math.Round(point.Y * 65535 / (height - 1)), 0, 0);
+        });
         var observed = "initials not yet observed";
         var rejection = new InitialsRejectionEvidence();
         var prefix = Path.Combine(Path.GetDirectoryName(diagnostics)!, "photo-rejection-" + Path.GetFileNameWithoutExtension(diagnostics));
@@ -373,6 +383,14 @@ internal static partial class Program
                 return CircleSpans(At, scale, background, background, background, background, attempt);
             }, attempt, rejection);
         }, () => observed), prefix, () => InitialsFailureBinding(rejection.BindingObservation, initials));
+    }
+
+    private static void PreparePhotoPixelObservation(Rect window, Action<Point> movePointer)
+    {
+        if (window.IsEmpty || window.Width < 160 || window.Height < 24)
+            throw new InvalidOperationException("Actual window geometry is unavailable for unobscured photo observation.");
+        // A retained pointer can open the photo tooltip after navigation and cover the pixel probes.
+        movePointer(new Point(window.Left + window.Width / 2, window.Top + 12));
     }
 
     private static object InitialsFailureBinding(InitialsObservation? observation, string initials)

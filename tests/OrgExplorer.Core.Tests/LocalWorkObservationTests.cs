@@ -126,6 +126,50 @@ public sealed class LocalWorkObservationTests
     }
 
     [Theory]
+    [InlineData("Ready", "Locally saved and published.", "Workspace save status: All local changes saved", true)]
+    [InlineData("Saving locally", "Locally saved and published.", "Workspace save status: All local changes saved", false)]
+    [InlineData("Ready", "Pending private edits", "Workspace save status: All local changes saved", false)]
+    [InlineData("Ready", "Locally saved and published.", "Workspace save status: Saving locally", false)]
+    [InlineData("Ready", "Locally saved and published.", "Workspace save status: Warning - local save failed", false)]
+    [InlineData("Ready", "Locally saved and published.", "Workspace save status: Unsubmitted edits waiting to be saved", false)]
+    public void Normal_Settings_requires_current_root_readiness_and_explicit_saved_local_chrome(
+        string activity, string status, string saved, bool expected)
+    {
+        Assert.Equal(expected, LocalWorkObservation.Observe(() => activity, () => status, () =>
+            [new("SettingsTitle", "Settings"), new("WorkspaceSaveStatus", saved)]));
+    }
+
+    [Theory]
+    [InlineData("SettingsTitle")]
+    [InlineData("WorkspaceSaveStatus")]
+    public void Normal_Settings_requires_both_visible_observations(string hidden)
+    {
+        bool Observe() => LocalWorkObservation.Observe(() => "Ready", () => "Locally saved and published.", () =>
+        [
+            new("WorkspaceStart", Offscreen: true),
+            new("SettingsTitle", "Settings", Offscreen: hidden == "SettingsTitle"),
+            new("WorkspaceSaveStatus", "Workspace save status: All local changes saved", Offscreen: hidden == "WorkspaceSaveStatus")
+        ]);
+        if (hidden == "SettingsTitle")
+            Assert.Throws<InvalidOperationException>(() => Observe());
+        else
+            Assert.False(Observe());
+    }
+
+    [Fact]
+    public void Normal_Settings_does_not_invent_a_missing_saved_observation_or_bypass_selected_pending_notes()
+    {
+        Assert.Equal("Missing actual UI control: WorkspaceSaveStatus", Assert.Throws<InvalidOperationException>(() =>
+            LocalWorkObservation.Observe(() => "Ready", () => "", () => [new("SettingsTitle", "Settings")])).Message);
+        Assert.False(LocalWorkObservation.Observe(() => "Ready", () => "", () =>
+        [
+            new("SettingsTitle", "Settings"), new("WorkspaceSaveStatus", "Workspace save status: All local changes saved"),
+            new("Email", "avery@example.com"), new("PersonNotesSurface", Feedback: "Pending private writing"),
+            new("TeamNotesSurface")
+        ]));
+    }
+
+    [Theory]
     [InlineData("SettingsTitle", "missing")]
     [InlineData("SettingsTitle", "offscreen")]
     [InlineData("RetryStartupWorkspace", "missing")]

@@ -1,4 +1,5 @@
 using System.IO;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
@@ -121,14 +122,18 @@ internal static partial class Program
 
     private static void DragDivider(AutomationElement window, string id, double targetX)
     {
-        var bounds = Find(window, id).Current.BoundingRectangle;
-        var viewport = Find(window, "ProfileScroll").Current.BoundingRectangle;
+        var prepared = PrepareDividerDrag(() =>
+        {
+            var controls = ControlObservation.Capture(window, id, "ProfileScroll", "AdaptiveWorkspace");
+            if (!controls.Contains(id) || !controls.Contains("ProfileScroll") || !controls.Contains("AdaptiveWorkspace"))
+                return null;
+            return new DividerDragObservation(controls.Bounds(id), controls.Bounds("ProfileScroll"),
+                controls.Bounds("AdaptiveWorkspace"), controls[id].Cached.IsEnabled, controls[id].Cached.IsOffscreen);
+        }, targetX, Await);
+        var bounds = prepared.Divider;
+        var viewport = prepared.Viewport;
         var x = (int)(bounds.Left + bounds.Width / 2);
         var y = (int)Math.Max(bounds.Top + 20, viewport.Top + 20);
-        var host = Find(window, "AdaptiveWorkspace").Current.BoundingRectangle;
-        if (bounds.Left < host.Left - 1 || bounds.Right > host.Right + 1 ||
-            y < bounds.Top || y >= bounds.Bottom || targetX < host.Left || targetX >= host.Right)
-            throw new InvalidOperationException($"Rendered People divider is not reachable inside its host: divider={bounds}, host={host}, start={x},{y}, targetX={targetX}.");
         if (!SetCursorPos(x, y))
             throw new InvalidOperationException("The hosted interactive desktop could not position the divider pointer.");
         mouse_event(2, 0, 0, 0, 0);
@@ -139,6 +144,34 @@ internal static partial class Program
             Thread.Sleep(100);
         }
         finally { mouse_event(4, 0, 0, 0, 0); }
+    }
+
+    private sealed record DividerDragObservation(Rect Divider, Rect Viewport, Rect Host, bool Enabled, bool Offscreen);
+
+    private static DividerDragObservation PrepareDividerDrag(Func<DividerDragObservation?> observe,
+        double targetX, Action<Func<bool>> awaitState)
+    {
+        DividerDragObservation? current = null;
+        try
+        {
+            awaitState(() =>
+            {
+                current = observe();
+                if (current is null) return false;
+                var bounds = current.Divider;
+                var y = (int)Math.Max(bounds.Top + 20, current.Viewport.Top + 20);
+                return current.Enabled && !current.Offscreen && !bounds.IsEmpty && bounds.Width > 0 &&
+                    !current.Viewport.IsEmpty && !current.Host.IsEmpty &&
+                    bounds.Left >= current.Host.Left - 1 && bounds.Right <= current.Host.Right + 1 &&
+                    y >= bounds.Top && y < bounds.Bottom && targetX >= current.Host.Left && targetX < current.Host.Right;
+            });
+        }
+        catch (TimeoutException error)
+        {
+            throw new TimeoutException("Rendered People divider did not become reachable within 20 seconds: " +
+                $"lastObservation={current?.ToString() ?? "missing actual UI controls"}; targetX={targetX}. No drag input was sent.", error);
+        }
+        return current!;
     }
 
     private static double AssertAdaptiveWorkspace(AutomationElement window)
@@ -160,7 +193,7 @@ internal static partial class Program
             AssertTeamNameReading(window, null);
             AssertReportingStructure(window, "1 employee");
             AssertInitialsCircle(window, "M", photo);
-            SelectTreePerson(window, "avery@example.com");
+            SelectVisibleTreeReport(window, "morgan@example.com", "avery@example.com");
             AssertPhotoVisible(window);
             foreach (var id in new[] { "EditPreferredName", "ToggleFavorite", "EditProfile", "PersonMore" })
             {
@@ -278,6 +311,8 @@ internal static partial class Program
                 if (!Visible("People") || Bounds("PeopleNavigation").Width / scale < 239 ||
                     Math.Abs((Bounds("ProfileScroll").Left - Bounds("PeopleNavigation").Right) / scale - 20) > 1)
                     throw new InvalidOperationException($"Wide adaptive bounds are unusable: identity={identity}, profile={profile}, notes={notes}.");
+                if (((ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern)).Current.HorizontallyScrollable)
+                    throw new InvalidOperationException($"Reporting People has a horizontal range at {stateName}.");
                 AssertPeoplePaneHeaderless(stateName);
             }
             else
@@ -295,6 +330,8 @@ internal static partial class Program
                 }
                 Click(window, "OpenPeople");
                 Await(() => Visible("People"));
+                if (((ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern)).Current.HorizontallyScrollable)
+                    throw new InvalidOperationException($"Compact reporting People has a horizontal range at {stateName}.");
                 AssertPeoplePaneHeaderless(stateName);
                 var overlay = ControlObservation.Capture(window, "ProfileScroll", "PeopleNavigation", "OpenPeople");
                 var after = overlay.Bounds("ProfileScroll");
@@ -552,14 +589,33 @@ internal static partial class Program
         QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
     }
 
-    private static void AssertSearchBrowsingRestoration(AutomationElement window)
+    private static void AssertSearchBrowsingRestoration(AutomationElement window, string workspace)
     {
         foreach (var compact in new[] { false, true })
         {
             if (compact) ResizeWindow(window, 700, 900);
             EnsurePeopleBrowsing(window);
-            var manager = Find(Find(window, "People"), "morgan@example.com");
-            var branch = (ExpandCollapsePattern)manager.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+            AssertConstrainedReportingNames(window, compact, workspace);
+            var people = Find(window, "People");
+            var preparationScroll = (ScrollPattern)people.GetCurrentPattern(ScrollPattern.Pattern);
+            ControlReadiness.ScrollToTopIfScrollable(() => preparationScroll.Current.VerticallyScrollable,
+                () => preparationScroll.SetScrollPercent(ScrollPattern.NoScroll, 0));
+            AutomationElement? manager = null;
+            Await(() =>
+            {
+                manager = people.FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, "morgan@example.com"),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+                if (manager is null) return false;
+                try
+                {
+                    var bounds = manager.Current.BoundingRectangle;
+                    var viewport = people.Current.BoundingRectangle;
+                    return !manager.Current.IsOffscreen && bounds.Top >= viewport.Top && bounds.Top + 20 <= viewport.Bottom;
+                }
+                catch (ElementNotAvailableException) { return false; }
+            });
+            var branch = (ExpandCollapsePattern)manager!.GetCurrentPattern(ExpandCollapsePattern.Pattern);
             TreeItemRealization.AwaitExpanded(initializeBranch: !compact,
                 () => branch.Current.ExpandCollapseState == ExpandCollapseState.Expanded, branch.Expand, Await);
             var scroll = (ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern);
@@ -599,6 +655,8 @@ internal static partial class Program
                 throw new InvalidOperationException("Highlighting grouped results changed the open Person.");
             Click(window, "ClearSearch");
             EnsurePeopleBrowsing(window);
+            if (((ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern)).Current.HorizontallyScrollable)
+                throw new InvalidOperationException("Search/clear restored a horizontal reporting-tree range.");
             var observedOffset = double.NaN;
             var favoritesVisible = false;
             TreeItemRealization.BrowsingPosition? observedPosition = null;
@@ -643,6 +701,145 @@ internal static partial class Program
         Await(() => !IsVisible(window, "OpenPeople"));
     }
 
+    private static void AssertConstrainedReportingNames(AutomationElement window, bool compact, string workspace)
+    {
+        var owner = CurrentPersonEmail(window);
+        var tree = Find(window, "People");
+        var scroll = (ScrollPattern)tree.GetCurrentPattern(ScrollPattern.Pattern);
+        if (scroll.Current.HorizontallyScrollable)
+            throw new InvalidOperationException("Reporting names must not require horizontal scrolling.");
+        if (!compact)
+        {
+            scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
+            var branch = ControlReadiness.AwaitControl(() => Find(tree, "depth00@example.com"),
+                row => !row.Current.IsOffscreen && row.Current.BoundingRectangle.IntersectsWith(tree.Current.BoundingRectangle), Await);
+            var host = Find(window, "AdaptiveWorkspace").Current.BoundingRectangle;
+            var originalPercent = RenderedPeoplePercent(window);
+            DragDivider(window, "PeopleDivider", host.Left + (host.Width - 8 * DpiScale(window)) * .45);
+            Await(() => Math.Abs(RenderedPeoplePercent(window) - 45) < 1);
+            var quiet = Stopwatch.StartNew();
+            Await(() => quiet.Elapsed >= TimeSpan.FromSeconds(2.1) &&
+                Math.Abs(RenderedPeoplePercent(window) - 45) < 1);
+            RightClickReportingRow(window, branch, "bounded-name-expansion", tree);
+            AutomationElement? menu = null;
+            Await(() => (menu = ReportingMenu(window)) is not null);
+            ((InvokePattern)Find(menu ?? throw new InvalidOperationException("Reporting menu disappeared."),
+                "ExpandSubtree").GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            Await(() => !IsVisible(window, "CancelTreeExpansion") &&
+                ((ExpandCollapsePattern)Find(tree, "depth00@example.com").GetCurrentPattern(ExpandCollapsePattern.Pattern))
+                    .Current.ExpandCollapseState == ExpandCollapseState.Expanded);
+            Await(() => Math.Abs(RenderedPeoplePercent(window) - 50) < 1);
+            var grown = Find(window, "PeopleNavigation").Current.BoundingRectangle.Width;
+            if (Find(window, "ProfileScroll").Current.BoundingRectangle.Width / DpiScale(window) < 408 ||
+                scroll.Current.HorizontallyScrollable || CurrentPersonEmail(window) != owner)
+                throw new InvalidOperationException("Rendered automatic growth violated opposing minimums, browsing identity or no-horizontal-scroll.");
+            CaptureVisualEvidence(window, "reporting-automatic-bulk-growth");
+            scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
+            Await(() => Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width - grown) < 1);
+            DragDivider(window, "PeopleDivider", host.Left + (host.Width - 8 * DpiScale(window)) * .45);
+            Await(() => Math.Abs(RenderedPeoplePercent(window) - 45) < 1);
+            var divider = Find(window, "PeopleDivider");
+            divider.SetFocus();
+            Await(() => divider.Current.HasKeyboardFocus);
+            var beforeKey = Find(window, "PeopleNavigation").Current.BoundingRectangle.Width;
+            PressCopyKey(0x25);
+            Await(() => Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width -
+                beforeKey + 10 * DpiScale(window)) < 1);
+            var manual = Find(window, "PeopleNavigation").Current.BoundingRectangle.Width;
+            quiet.Restart();
+            Await(() => quiet.Elapsed >= TimeSpan.FromSeconds(2.1) &&
+                Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width - manual) < 1);
+            CaptureVisualEvidence(window, "reporting-manual-overflow-pause");
+            var manualPercent = RenderedPeoplePercent(window);
+            using (var peer = OpenSmokeWorkspace(workspace))
+            {
+                var original = peer.GetRelationships(owner)!.Person;
+                var liveName = "Live tree " + new string('W', 200);
+                var liveHeading = $"{liveName} ({original.DirectoryName})";
+                var refreshedHeading = "Accepted refresh " + liveHeading;
+                Click(window, "EditPreferredName");
+                var entry = PreferredNameEntry(window);
+                Set(entry, "PreferredName", liveName);
+                Click(entry, "SavePreferredName");
+                Await(() => Find(window, "ProfileHeading").Current.Name == liveHeading &&
+                    FindPreferredNameEntry(window) is null);
+                quiet.Restart();
+                Await(() => quiet.Elapsed >= TimeSpan.FromSeconds(2.1) &&
+                    Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width - manual) < 1);
+                PublishSmokePreferredName(workspace, owner, "Accepted refresh " + liveName,
+                    () => PublishSmokeWorkspace(window, workspace, SmokeSnapshotFolder(workspace)));
+                Await(() => Find(window, "ProfileHeading").Current.Name == refreshedHeading);
+                foreach (var size in new[] { 700d, 1100d, 959d, 960d, 961d })
+                {
+                    var chrome = window.Current.BoundingRectangle.Width / DpiScale(window) -
+                        Find(window, "AdaptiveWorkspace").Current.BoundingRectangle.Width / DpiScale(window);
+                    ResizeWindow(window, size is 700 or 1100 ? size : size + chrome, 900);
+                    var wide = size >= 960;
+                    Await(() => IsVisible(window, "OpenPeople") != wide);
+                    if (!wide) EnsurePeopleBrowsing(window);
+                    quiet.Restart();
+                    Await(() =>
+                    {
+                        var currentScale = DpiScale(window);
+                        var usable = Find(window, "AdaptiveWorkspace").Current.BoundingRectangle.Width / currentScale - 8;
+                        var expected = Math.Clamp(usable * manualPercent / 100, 240, Math.Max(240, usable - 420));
+                        return quiet.Elapsed >= TimeSpan.FromSeconds(2.1) &&
+                            (!wide || Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width / currentScale - expected) < 1);
+                    });
+                    if (CurrentPersonEmail(window) != owner ||
+                        ((ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern)).Current.HorizontallyScrollable ||
+                        Find(window, "ProfileHeading").Current.Name != refreshedHeading)
+                        throw new InvalidOperationException("Live edit/accepted refresh or geometry defeated manual precedence, full accessible identity or bounded tree browsing.");
+                    CaptureVisualEvidence(window, $"reporting-live-manual-{size:0}");
+                }
+                ((WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Maximized);
+                Await(() => !IsVisible(window, "OpenPeople") &&
+                    Math.Abs(RenderedPeoplePercent(window) - manualPercent) < 1);
+                CaptureVisualEvidence(window, "reporting-live-manual-maximized");
+                PublishSmokePreferredName(workspace, owner, original.PreferredName,
+                    () => PublishSmokeWorkspace(window, workspace, SmokeSnapshotFolder(workspace)));
+                Await(() => Find(window, "ProfileHeading").Current.Name == original.Heading);
+                Console.WriteLine($"PASS: real name Save and accepted file refresh preserve full accessible identity and manual pause at compact/ordinary/959/960/961/maximized geometry; observed DPI={GetDpiForWindow((IntPtr)window.Current.NativeWindowHandle)}. Dynamic monitor/DPI changes are not supplied by this fixed-DPI hosted harness.");
+            }
+            host = Find(window, "AdaptiveWorkspace").Current.BoundingRectangle;
+            CapturePeopleWidthBoundary(window, workspace, originalPercent, "people-width-before-manual-restoration");
+            DragDivider(window, "PeopleDivider", host.Left + (host.Width - 8 * DpiScale(window)) * originalPercent / 100);
+            Await(() => Math.Abs(RenderedPeoplePercent(window) - originalPercent) < 1);
+            CapturePeopleWidthBoundary(window, workspace, originalPercent, "people-width-after-manual-restoration");
+            Console.WriteLine("PASS: rendered bulk growth reaches the 50% ceiling, scrolling stays stable, and physical/keyboard manual narrowing survives expanded overflow.");
+        }
+        scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
+        var row = ControlReadiness.AwaitControl(() => Find(tree, "depth22@example.com"),
+            value => !value.Current.IsOffscreen, Await);
+        var header = row.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+        var disclosure = Find(row, "Expander");
+        var viewport = tree.Current.BoundingRectangle;
+        var scale = DpiScale(window);
+        const string displayed = "ZZZ Nested Preferred with a deliberately long complete name that must remain discoverable at every reporting depth (ZZZ Nested Directory 22)";
+        var accessible = $"{displayed} (depth22@example.com); Directory name: ZZZ Nested Directory 22";
+        if (row.Current.Name != accessible || header is null || header.Current.Name != displayed ||
+            header.Current.BoundingRectangle.Width / scale < 30 ||
+            header.Current.BoundingRectangle.Width / scale >= 300 ||
+            !viewport.Contains(header.Current.BoundingRectangle) ||
+            !viewport.Contains(disclosure.Current.BoundingRectangle) || !disclosure.Current.IsEnabled ||
+            disclosure.Current.IsOffscreen || scroll.Current.HorizontallyScrollable || CurrentPersonEmail(window) != owner)
+            throw new InvalidOperationException($"Clipped deep reporting identity/disclosure is not accessible inside People: compact={compact}; " +
+                $"name={row.Current.Name}; header={header?.Current.BoundingRectangle}; viewport={viewport}; arrow={disclosure.Current.BoundingRectangle}.");
+        var bounds = header.Current.BoundingRectangle;
+        CaptureVisualEvidence(window, compact ? "reporting-clipped-name-before-compact" : "reporting-clipped-name-before-wide");
+        if (!SetCursorPos((int)(bounds.Left + bounds.Width / 2), (int)(bounds.Top + bounds.Height / 2)))
+            throw new InvalidOperationException("Hosted reporting-name hover could not move the pointer.");
+        Await(() => AutomationElement.RootElement.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.ProcessIdProperty, window.Current.ProcessId),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ToolTip))) is { } tooltip &&
+            !tooltip.Current.IsOffscreen && tooltip.Current.Name == accessible);
+        CaptureVisualEvidence(window, compact ? "reporting-clipped-name-hover-compact" : "reporting-clipped-name-hover-wide");
+        var query = Find(window, "SearchQuery").Current.BoundingRectangle;
+        if (!SetCursorPos((int)(query.Left + query.Width / 2), (int)(query.Top + query.Height / 2)))
+            throw new InvalidOperationException("Hosted reporting-name hover could not leave the row.");
+        Console.WriteLine($"PASS: bounded deep reporting header, full Preferred/Directory hover and accessible identity without horizontal scrolling; compact={compact}.");
+    }
+
     private static TreeItemRealization.BrowsingPosition ReadBrowsingPosition(AutomationElement tree)
     {
         var viewport = tree.Current.BoundingRectangle;
@@ -670,6 +867,60 @@ internal static partial class Program
             () => Value(window, "SearchQuery"), () => Set(window, "SearchQuery", ""),
             () => IsVisible(window, "OpenPeople") && !IsVisible(window, "PeopleNavigation"),
             () => Click(window, "OpenPeople"), () => IsVisible(window, "People"), Await);
+
+    private static void SelectVisibleTreeReport(AutomationElement window, string managerEmail, string reportEmail) =>
+        PersonSelection.Request(PersonSelection.Mode.Ordinary, () => AwaitLocalWorkIdle(window), () =>
+        {
+            EnsurePeopleBrowsing(window);
+            var tree = Find(window, "People");
+            var scroll = (ScrollPattern)tree.GetCurrentPattern(ScrollPattern.Pattern);
+            AutomationElement? FindRow(string email) => tree.FindFirst(TreeScope.Descendants, new AndCondition(
+                new PropertyCondition(AutomationElement.AutomationIdProperty, email),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+            bool HeaderVisible(AutomationElement row)
+            {
+                try
+                {
+                    var header = row.FindFirst(TreeScope.Children,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+                    if (header is null || header.Current.IsOffscreen || !row.Current.IsEnabled) return false;
+                    var bounds = header.Current.BoundingRectangle;
+                    var viewport = tree.Current.BoundingRectangle;
+                    return !bounds.IsEmpty && bounds.Left >= viewport.Left && bounds.Left < viewport.Right &&
+                        bounds.Top >= viewport.Top && bounds.Bottom <= viewport.Bottom &&
+                        header.TryGetClickablePoint(out var point) && viewport.Contains(point);
+                }
+                catch (ElementNotAvailableException) { return false; }
+            }
+            AutomationElement? manager = null;
+            var report = TreeItemRealization.PrepareVisibleReport(
+                exposeManager: () =>
+                {
+                    if (scroll.Current.VerticallyScrollable)
+                        scroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
+                    Await(() => (manager = FindRow(managerEmail)) is not null && HeaderVisible(manager));
+                },
+                expandManager: () =>
+                {
+                    var expansion = (ExpandCollapsePattern)manager!.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+                    TreeItemRealization.AwaitExpanded(true,
+                        () => expansion.Current.ExpandCollapseState == ExpandCollapseState.Expanded,
+                        expansion.Expand, Await);
+                },
+                exposeReport: () =>
+                {
+                    AutomationElement? candidate = null;
+                    Await(() => (candidate = FindRow(reportEmail)) is not null);
+                    ((ScrollItemPattern)candidate!.GetCurrentPattern(ScrollItemPattern.Pattern)).ScrollIntoView();
+                },
+                findCurrentVisibleReport: () =>
+                {
+                    var current = FindRow(reportEmail);
+                    return current is not null && HeaderVisible(current) ? current : null;
+                },
+                awaitState: Await);
+            ((SelectionItemPattern)report.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        }, () => Await(() => Find(window, "Email").Current.Name == reportEmail));
 
     private static void AssertReportingTreeMenu(AutomationElement window, string managerEmail, string reportEmail, string state)
     {
@@ -1330,6 +1581,7 @@ internal static partial class Program
         AtSize("team-name-minimum-700-500");
         ResizeWindow(window, 1100, 900);
         AtSize("team-name-ordinary-1100-900");
+        AssertTeamNamePath(window, name, name);
         AssertTeamNameOwnerAttribution(window, "Morgan", "morgan@example.com");
         AssertTeamNameOwnerAttribution(window, "Alex", "alex@example.com", 1);
         AssertMouseCopy(window, FindTeamNameSegment(window, 0), name);

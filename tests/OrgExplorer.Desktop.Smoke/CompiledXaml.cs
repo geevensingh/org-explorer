@@ -219,6 +219,8 @@ internal static partial class Program
                 HarnessRuntime.Run("compiled-preferred-name-retention", () => VerifyPreferredNameRetention(type, settings, chooseFolder));
             if (verifyTreePresentation)
             {
+                VerifyBrowsingManagerAfterConstrainedRows(type, settings, chooseFolder);
+                VerifyAdaptiveTreeGrowth(type, settings, chooseFolder);
                 var treeWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
                 try { VerifyTreePresentation(treeWindow, settings); }
@@ -340,6 +342,9 @@ internal static partial class Program
                 HarnessRuntime.Run("compiled-copy", () => VerifyProfileCopyControls(type, settings));
                 break;
             case "layout-tree":
+                VerifyReportingLiveNameRefresh(type, Path.Combine(settings, "lr224"));
+                VerifyBrowsingManagerAfterConstrainedRows(type, settings, chooseFolder);
+                VerifyAdaptiveTreeGrowth(type, settings, chooseFolder);
                 var reportsWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
                 try { HarnessRuntime.Run("compiled-reporting-structure", () => VerifyReportsVisibility(reportsWindow, settings)); }
@@ -365,10 +370,7 @@ internal static partial class Program
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
                 try { VerifyRetainedOverlayGeometry(retainedWindow, settings); }
                 finally { ClosePublishedCompiledWindow(retainedWindow); }
-                var teamNameWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
-                try { VerifyOwnedTeamNameProfile(teamNameWindow, Path.Combine(settings, "team-name-workspace")); }
-                finally { ClosePublishedCompiledWindow(teamNameWindow); }
+                VerifyCompiledOwnedTeamNameProfile(type, Path.Combine(settings, "team-name-workspace"));
                 VerifyCompiledAdaptiveImportDisclosure(type, Path.Combine(settings, "adaptive-import"));
                 VerifyCompactSearchActivation(type, Path.Combine(settings, "compact-activation"));
                 break;
@@ -989,6 +991,14 @@ internal static partial class Program
         }
     }
 
+    private static void VerifyCompiledOwnedTeamNameProfile(Type type, string folder)
+    {
+        var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => CompiledWorkspaceChoices.Dequeue())], null)!;
+        try { VerifyOwnedTeamNameProfile(window, Path.Combine(folder, "workspace")); }
+        finally { ClosePublishedCompiledWindow(window); }
+    }
+
     private static void VerifyOwnedTeamNameProfile(Window window, string folder)
     {
         using (var seed = ApplicationWorkflow.CreateFileBacked())
@@ -1006,6 +1016,9 @@ internal static partial class Program
                 !seed.StageProfileTeamName("Platform") || !seed.SaveProfileEdit())
                 throw new InvalidOperationException("Owned Team-name fixture failed: " + seed.Status);
         }
+        var settings = Path.Combine(Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")!, "workspace-settings.json");
+        if (!new WorkspaceSettings(settings).SetPaneProportions(folder, new(50, 35)))
+            throw new InvalidOperationException("The captured Team-name reading allocation could not be prepared.");
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Invoke("OpenSettingsButton");
@@ -1023,12 +1036,12 @@ internal static partial class Program
         root.UpdateLayout();
         TextBlock[] Segments() => VisualDescendants(Control<ItemsControl>("TeamNames")).OfType<TextBlock>()
             .Where(text => System.Windows.Automation.AutomationProperties.GetAutomationId(text) == "TeamNameSegment").ToArray();
-        void AssertPath(string ownedName)
+        void AssertPath(string ownedName, string inheritedName = "Platform")
         {
             var segments = Segments();
             if (!segments.Select(text => (text.Text, System.Windows.Automation.AutomationProperties.GetHelpText(text)))
                 .SequenceEqual(new[] { (ownedName, "Owned by Morgan (morgan@example.com)"),
-                    ("Platform", "Owned by Rowan (rowan@example.com)") }))
+                    (inheritedName, "Owned by Rowan (rowan@example.com)") }))
                 throw new InvalidOperationException("The compiled path lost ordered duplicate labels or their distinct owners.");
             var separators = VisualDescendants(Control<ItemsControl>("TeamNames")).OfType<TextBlock>()
                 .Where(text => System.Windows.Automation.AutomationProperties.GetAutomationId(text) == "TeamNameSeparator" &&
@@ -1042,9 +1055,9 @@ internal static partial class Program
                 .Where(text => text.Visibility == Visibility.Visible &&
                     System.Windows.Automation.AutomationProperties.GetAutomationId(text) is "TeamNameSegment" or "TeamNameSeparator")
                 .Select(text => text.Text));
-            if (path != ownedName + " > Platform")
+            if (path != ownedName + " > " + inheritedName)
                 throw new InvalidOperationException("The compiled separators do not form the exact ordered Team-name path.");
-            foreach (var (value, expected) in segments.Zip(new[] { ownedName, "Platform" }))
+            foreach (var (value, expected) in segments.Zip(new[] { ownedName, inheritedName }))
             {
                 if (!value.Focusable || !KeyboardNavigation.GetIsTabStop(value) ||
                     value.ContextMenu is not { } menu ||
@@ -1173,6 +1186,64 @@ internal static partial class Program
             ReadingLayout(size.Width, size.Height);
             AssertPath(longName);
         }
+        Select(ancestor);
+        Invoke("EditProfileButton");
+        Control<TextBox>("TeamNameEditor").Text = longName;
+        Invoke("SaveProfileButton");
+        PumpUntil(() => Control<TextBlock>("StatusText").Text.StartsWith("Profile saved locally.", StringComparison.Ordinal));
+        Select(owner);
+        foreach (var size in new[] { new Size(700, 500), new Size(1100, 900) })
+        {
+            ReadingLayout(size.Width, size.Height);
+            var scrolling = Control<ScrollViewer>("PersonScroll");
+            ControlReadiness.ScrollToTopIfScrollable(() => scrolling.ScrollableHeight > 0, scrolling.ScrollToTop);
+            ReadingLayout(size.Width, size.Height);
+            AssertPath(longName, longName);
+            Invoke("EditProfileButton");
+            PumpUntil(() => ReferenceEquals(FocusManager.GetFocusedElement(window), Control<TextBox>("DirectoryNameEditor")));
+            ReadingLayout(size.Width, size.Height);
+            FocusManager.SetFocusedElement(window, ownedEditor);
+            ownedEditor.BringIntoView();
+            PumpUntil(() =>
+            {
+                ReadingLayout(size.Width, size.Height);
+                var viewport = (FrameworkElement)scrolling.Template.FindName("PART_ScrollContentPresenter", scrolling);
+                var bounds = ownedEditor.TransformToAncestor(viewport).TransformBounds(new Rect(ownedEditor.RenderSize));
+                return bounds.Top >= 0 && bounds.Bottom <= viewport.ActualHeight;
+            });
+            Invoke("CancelProfileButton");
+            PumpUntil(() => ReferenceEquals(FocusManager.GetFocusedElement(window), Control<Button>("EditProfileButton")));
+            ReadingLayout(size.Width, size.Height);
+        }
+        FocusManager.SetFocusedElement(window, Control<TextBlock>("Email"));
+        Control<TextBlock>("Email").BringIntoView();
+        ReadingLayout(1100, 900);
+        AssertLivePeers((longName, "Owned by Morgan (morgan@example.com)"),
+            (longName, "Owned by Rowan (rowan@example.com)"));
+        var copyScroll = Control<ScrollViewer>("PersonScroll");
+        ControlReadiness.ScrollToTopIfScrollable(() => copyScroll.ScrollableHeight > 0, copyScroll.ScrollToTop);
+        PumpUntil(() =>
+        {
+            ReadingLayout(1100, 900);
+            return copyScroll.VerticalOffset == 0;
+        });
+        AssertPath(longName, longName);
+        var copyViewport = (FrameworkElement)Control<ScrollViewer>("PersonScroll").Template.FindName(
+            "PART_ScrollContentPresenter", Control<ScrollViewer>("PersonScroll"));
+        foreach (var value in Segments())
+        {
+            var copyBounds = value.TransformToAncestor(copyViewport).TransformBounds(new Rect(value.RenderSize));
+            if (copyBounds.Top < 0 || copyBounds.Bottom > copyViewport.ActualHeight ||
+                copyBounds.Left < 0 || copyBounds.Right > copyViewport.ActualWidth)
+                throw new InvalidOperationException($"Team-name attribution preparation left an actual copy target outside the reading viewport: " +
+                    $"segment={copyBounds}; viewport={copyViewport.RenderSize}; offset={copyScroll.VerticalOffset}.");
+        }
+        Select(ancestor);
+        Invoke("EditProfileButton");
+        Control<TextBox>("TeamNameEditor").Text = "Platform";
+        Invoke("SaveProfileButton");
+        PumpUntil(() => Control<TextBlock>("StatusText").Text.StartsWith("Profile saved locally.", StringComparison.Ordinal));
+        Select(owner);
         Invoke("EditProfileButton");
         Control<TextBox>("TeamNameEditor").Clear();
         Invoke("SaveProfileButton");
@@ -1209,7 +1280,7 @@ internal static partial class Program
         Invoke("CancelProfileButton");
         if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
             throw new InvalidOperationException("Owned-name wiring must remain invisible without a native handle.");
-        Console.WriteLine("PASS: compiled ordered/duplicate Team-name segments, separators, segment-only Copy bindings, owner bindings, owner-only durable Save, inherited/empty reading and live Cancel/resize automation peers without a window/native handle; physical input remains hosted evidence.");
+        Console.WriteLine("PASS: compiled ordered/duplicate Team-name segments, separators, segment-only Copy bindings, owner bindings, owner-only durable Save, inherited/empty reading and live Cancel/resize automation peers; settled editor reveal at 700/1100 and captured 50% allocation prepares both long duplicate segments in the reading viewport before attribution without a window/native handle; physical input remains hosted evidence.");
     }
 
     private static void VerifySettingsFocus(Window window)
@@ -3326,7 +3397,7 @@ internal static partial class Program
         var provider = (IScrollProvider)UIElementAutomationPeer.CreatePeerForElement(scroll).GetPattern(PatternInterface.Scroll);
         Console.WriteLine($"EMPTY-READING: people={workflow.People.Count}; viewport={scroll.ViewportHeight}; " +
             $"extent={scroll.ExtentHeight}; verticallyScrollable={provider.VerticallyScrollable}; offset={scroll.VerticalOffset}.");
-        if (workflow.People.Count != 46 || workflow.GetPersonNotes("avery@example.com").Count != 0 ||
+        if (workflow.People.Count != 70 || workflow.GetPersonNotes("avery@example.com").Count != 0 ||
             workflow.GetTeamNotes("avery@example.com").Count != 0 || scroll.ViewportHeight <= 0 ||
             provider.VerticallyScrollable || scroll.VerticalOffset != 0)
             throw new InvalidOperationException("The full wide empty-reading fixture did not establish the non-scrollable precondition.");
@@ -4233,17 +4304,27 @@ internal static partial class Program
                     $"offset={scrolling.VerticalOffset}; extent={scrolling.ExtentHeight}; viewport={scrolling.ViewportHeight}; " +
                     $"notice={Control<TextBlock>("NoticeSummary").Text}.", error);
             }
-            if (compact)
-            {
-                scrolling.ScrollToHorizontalOffset(39);
-                Settle(compact);
-                if (Math.Abs(scrolling.HorizontalOffset - 39) > 0.01)
-                    throw new InvalidOperationException($"The compact replay did not establish its observed 39-DIP horizontal offset: " +
-                        $"offset={scrolling.HorizontalOffset}; extent={scrolling.ExtentWidth}; viewport={scrolling.ViewportWidth}.");
-            }
+            scrolling.ScrollToHorizontalOffset(100);
+            scrolling.LineRight();
+            scrolling.PageRight();
+            Settle(compact);
+            if (provider.HorizontallyScrollable || scrolling.HorizontalOffset != 0 ||
+                scrolling.ScrollableWidth != 0)
+                throw new InvalidOperationException($"Reporting browsing must have no horizontal range: compact={compact}; " +
+                    $"offset={scrolling.HorizontalOffset}; extent={scrolling.ExtentWidth}; viewport={scrolling.ViewportWidth}.");
             TreeItemRealization.BrowsingPosition ReadPosition()
             {
                 var viewport = new Rect(tree.RenderSize);
+                foreach (var row in VisualDescendants(tree).OfType<TreeViewItem>())
+                {
+                    var header = (FrameworkElement)row.Template.FindName("PART_Header", row);
+                    var name = VisualDescendants(header).OfType<TextBlock>().Single();
+                    var bounds = name.TransformToAncestor(tree).TransformBounds(new Rect(name.RenderSize));
+                    if (bounds.IntersectsWith(viewport) &&
+                        (bounds.Right > scrolling.ViewportWidth + 1 || name.TextTrimming != TextTrimming.CharacterEllipsis))
+                        throw new InvalidOperationException($"Cold reporting headers must trim inside their actual viewport: " +
+                            $"compact={compact}; name={bounds}; viewport={scrolling.ViewportWidth}.");
+                }
                 var rows = VisualDescendants(tree).OfType<TreeViewItem>()
                     .Where(item => item.DataContext is ReportingNode && item.ActualWidth > 0 && item.ActualHeight > 0)
                     .Select(item => (Node: (ReportingNode)item.DataContext,
@@ -4262,7 +4343,7 @@ internal static partial class Program
             Settle(compact);
             if (compact)
             {
-                // Replay lost virtualized width across hiding without changing the Person population.
+                // Recycle cold rows across hiding without changing the Person population.
                 VirtualizingPanel.SetCacheLength(tree, new VirtualizationCacheLength(0));
                 tree.InvalidateMeasure();
                 Settle(compact);
@@ -4707,11 +4788,12 @@ internal static partial class Program
     private static void VerifyTreePresentation(Window window, string settings)
     {
         var folder = Path.Combine(settings, "tree-presentation");
-        using (var seed = ApplicationWorkflow.CreateFileBacked())
-            if (!seed.OpenWorkspace(folder) || !seed.ApplyImport(seed.PreviewImport("""
+        var treeImport = JsonNode.Parse("""
                 {"schemaVersion":1,"batchId":"87000000-0000-4000-8000-000000000001",
                  "observedAt":"2026-11-01T17:00:00Z","people":[
-                 {"email":"morgan@example.com","displayName":"Morgan","managerEmail":null,"isFavorite":true},
+                 {"email":"morgan@example.com","displayName":"Morgan Directory with a deliberately long unabridged identity",
+                  "preferredName":"Morgan Preferred with a deliberately long displayed name that cannot fit the constrained People pane",
+                  "managerEmail":null,"isFavorite":true},
                  {"email":"avery@example.com","displayName":"Avery","managerEmail":"morgan@example.com"},
                  {"email":"alex@example.com","displayName":"Alex","managerEmail":"avery@example.com"},
                  {"email":"casey@example.com","displayName":"Casey","managerEmail":null},
@@ -4721,7 +4803,17 @@ internal static partial class Program
                  {"email":"archived-b@example.com","displayName":"Archived B","managerEmail":null,"archived":true},
                  {"email":"archived-c@example.com","displayName":"Archived C","managerEmail":null,"archived":true},
                  {"email":"archived-d@example.com","displayName":"Archived D","managerEmail":null,"archived":true}]}
-                """).Id))
+                """)!;
+        const string deepName = "Nested Preferred with a deliberately long complete name that must remain discoverable at every reporting depth";
+        for (var depth = 0; depth < 24; depth++)
+            treeImport["people"]!.AsArray().Add(new JsonObject
+            {
+                ["email"] = $"depth{depth:00}@example.com", ["displayName"] = $"ZZZ Nested Directory {depth:00}",
+                ["preferredName"] = deepName,
+                ["managerEmail"] = depth == 0 ? null : $"depth{depth - 1:00}@example.com"
+            });
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+            if (!seed.OpenWorkspace(folder) || !seed.ApplyImport(seed.PreviewImport(treeImport.ToJsonString()).Id))
                 throw new InvalidOperationException("Tree presentation fixture failed: " + seed.Status);
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         var root = (FrameworkElement)window.Content;
@@ -4742,6 +4834,30 @@ internal static partial class Program
         var tree = Control<TreeView>("PeopleList");
         var manager = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "morgan@example.com");
         var container = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(manager);
+        foreach (var compact in new[] { false, true })
+        {
+            Layout(compact ? 700 : 1100, 900);
+            if (compact) Control<Button>("OpenPeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(compact ? 700 : 1100, 900);
+            var scrolling = VisualDescendants(tree).OfType<ScrollViewer>().First();
+            var scrollPeer = (IScrollProvider)UIElementAutomationPeer.CreatePeerForElement(scrolling).GetPattern(PatternInterface.Scroll);
+            var name = VisualDescendants((FrameworkElement)container.Template.FindName("PART_Header", container))
+                .OfType<TextBlock>().Single();
+            var fullName = UIElementAutomationPeer.CreatePeerForElement(container).GetName();
+            var nameBounds = name.TransformToAncestor(tree).TransformBounds(new Rect(name.RenderSize));
+            if (scrollPeer.HorizontallyScrollable || scrolling.ScrollableWidth != 0 || scrolling.HorizontalOffset != 0 ||
+                name.Text != manager.Person.Heading || name.TextTrimming != TextTrimming.CharacterEllipsis ||
+                name.ActualWidth <= 0 || nameBounds.Left < 0 || nameBounds.Right > scrolling.ViewportWidth + 1 ||
+                !fullName.Contains(manager.Person.Heading, StringComparison.Ordinal) ||
+                manager.Person.DirectoryName is not { } directoryName ||
+                !fullName.Contains(directoryName, StringComparison.Ordinal) ||
+                !fullName.Contains(manager.Person.Email, StringComparison.Ordinal) ||
+                !Equals(container.ToolTip, fullName))
+                throw new InvalidOperationException($"Constrained reporting names must ellipsize within the viewport without horizontal scrolling, " +
+                    $"retaining full hover/accessible identity: compact={compact}; name={nameBounds}; viewport={scrolling.ViewportWidth}; " +
+                    $"range={scrolling.ScrollableWidth}; trimming={name.TextTrimming}; accessible={fullName}.");
+        }
+        Layout();
         var favorites = Control<ListBox>("FavoritesList");
         var favorite = (ListBoxItem)favorites.ItemContainerGenerator.ContainerFromItem(favorites.Items.Cast<object>().Single());
         var favoritePeer = UIElementAutomationPeer.CreatePeerForElement(favorite);
@@ -5257,6 +5373,47 @@ internal static partial class Program
             throw new InvalidOperationException("The real archived-list restoration changed its captured mode, profile/draft or open People panel.");
         Control<Button>("CancelProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         PumpUntil(() => model.CanSafelyClose);
+        Control<CheckBox>("ShowArchivedPeople").IsChecked = false;
+        Layout(1100, 1800);
+        var deepRoot = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "depth00@example.com");
+        var deepRow = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(deepRoot);
+        expandCommand.Execute(deepRoot.Person.Email, deepRow);
+        PumpUntil(() => model.PeopleTreeExpansion is { Status: PeopleTreeExpansionStatus.Completed });
+        Layout(1100, 1800);
+        for (var depth = 1; depth < 23; depth++)
+        {
+            var node = ((ReportingNode)deepRow.DataContext).Reports.Single();
+            deepRow = (TreeViewItem)deepRow.ItemContainerGenerator.ContainerFromItem(node);
+        }
+        foreach (var compact in new[] { false, true })
+        {
+            Layout(compact ? 700 : 1100, 900);
+            if (compact) Control<Button>("OpenPeopleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(compact ? 700 : 1100, 900);
+            var settled = false;
+            window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.ContextIdle);
+            PumpUntil(() => settled);
+            var scrolling = VisualDescendants(tree).OfType<ScrollViewer>().First();
+            scrolling.ScrollToEnd();
+            settled = false;
+            window.Dispatcher.BeginInvoke(() => settled = true, DispatcherPriority.ContextIdle);
+            PumpUntil(() => settled);
+            Layout(compact ? 700 : 1100, 900);
+            var name = VisualDescendants((FrameworkElement)deepRow.Template.FindName("PART_Header", deepRow))
+                .OfType<TextBlock>().Single();
+            var arrow = (ToggleButton)deepRow.Template.FindName("Expander", deepRow);
+            var nameBounds = name.TransformToAncestor(tree).TransformBounds(new Rect(name.RenderSize));
+            var arrowBounds = arrow.TransformToAncestor(tree).TransformBounds(new Rect(arrow.RenderSize));
+            if (scrolling.ScrollableWidth != 0 || name.Text != deepName + " (ZZZ Nested Directory 22)" || name.ActualWidth < 30 ||
+                name.TextTrimming != TextTrimming.CharacterEllipsis ||
+                nameBounds.Right > scrolling.ViewportWidth + 1 || arrowBounds.Left < 0 ||
+                arrowBounds.Right > scrolling.ViewportWidth || arrowBounds.Top < 0 ||
+                arrowBounds.Bottom > tree.ActualHeight || !arrow.IsEnabled)
+                throw new InvalidOperationException($"Deep reporting rows must retain a usable name and disclosure without horizontal scrolling: " +
+                    $"compact={compact}; name={nameBounds}; arrow={arrowBounds}; viewport={scrolling.ViewportWidth}; " +
+                    $"height={tree.ActualHeight}; range={scrolling.ScrollableWidth}; text={name.Text}; trimming={name.TextTrimming}.");
+        }
+        Console.WriteLine("PASS: long Preferred/Directory hover and accessible identities and 23-level reporting names/disclosures stay bounded at wide/compact widths without horizontal range.");
         VerifySearchDuringTreeExpansion(window, settings);
         Console.WriteLine("PASS: real tree selection/disclosure, all three non-navigating tree actions, pre-input menu realization, actual cancellation/disclosure interruption, protected path/leaf scope, hidden/recycled reset, search/layout restoration and exact independent profile/note writing.");
     }

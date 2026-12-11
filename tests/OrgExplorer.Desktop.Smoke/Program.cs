@@ -115,6 +115,8 @@ internal static partial class Program
             if (args.Length == 2 && args[1] == "--verify-workspace-opening")
                 return VerifyCompiledXaml(executable, verifyWorkspaceOpening: true);
             if (args.Length == 2 && args[1] == "--verify-profile-submission") return VerifyProfileSubmissionDeadline();
+            if (args.Length == 2 && args[1] == "--verify-team-name-copy")
+                return VerifyHostedCutoverContracts(executable, VerifyCompiledOwnedTeamNameProfile);
             if (args.Length == 2 && args[1] == "--verify-exit") return VerifyCompiledXaml(executable, verifyExit: true);
             if (args.Length == 2 && args[1] == "--verify-exit-host-startup")
                 return VerifyCompiledXaml(executable, verifyExitStartup: true);
@@ -135,6 +137,14 @@ internal static partial class Program
             if (args.Length == 2 && args[1] == "--verify-tree-presentation")
                 return HarnessRuntime.Run("compiled-tree-presentation",
                     () => VerifyCompiledXaml(executable, verifyTreePresentation: true));
+            if (args.Length == 2 && args[1] == "--verify-reporting-live-refresh")
+                return VerifyHostedCutoverContracts(executable, (type, root) =>
+                {
+                    VerifyReportingLiveNameRefresh(type, root);
+                    VerifyReopenedPeoplePreference(type, Path.Combine(root, "short-root"), shortenRoot: true);
+                    VerifyReopenedPeoplePreference(type, Path.Combine(root, "reopen"));
+                    VerifyReopenedPeoplePreference(type, Path.Combine(root, "reopen-ceiling"), layoutWidth: 1100);
+                });
             if (args.Length == 2 && args[1] == "--verify-update-yield")
                 return HarnessRuntime.Run("compiled-update-yield",
                     () => VerifyCompiledXaml(executable, verifyUpdateYield: true));
@@ -778,7 +788,7 @@ internal static partial class Program
             controls = window.FindAll(TreeScope.Descendants, new OrCondition(
                 new[] { "Email", "WorkspaceStart", "PersonNotesSurface", "TeamNotesSurface",
                     "SettingsTitle", "WorkspaceStartupStatus", "RetryStartupWorkspace", "ChooseAnotherWorkspace",
-                    "NoticeSummary", "NoticeChooseWorkspace", "NoticeRetry" }
+                    "NoticeSummary", "NoticeChooseWorkspace", "NoticeRetry", "WorkspaceSaveStatus" }
                     .Select(id => new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray()));
         return controls.Cast<AutomationElement>().Select(control => new LocalWorkObservation.Control(
             control.Cached.AutomationId, control.Cached.Name, control.Cached.ItemStatus,
