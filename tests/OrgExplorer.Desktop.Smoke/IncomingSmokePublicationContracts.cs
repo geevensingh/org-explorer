@@ -126,9 +126,47 @@ internal static partial class Program
                     $"reading={new TextRange(reading.Document.ContentStart, reading.Document.ContentEnd).Text}");
             PublishSmokePreferredName(path, "avery@example.com", "Ave Preferred", Synchronize);
             PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Ave Preferred (Avery Directory)");
+            Invoke("OpenSettingsButton");
+            Settle();
+            var idleControls = new[] { "Email", "PersonNotes", "TeamNotes", "SettingsTitle", "WorkspaceSaveStatus" }
+                .Select(name => Control<FrameworkElement>(name))
+                .Where(Displayed)
+                .Select(element =>
+                {
+                    var peer = System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(element)
+                        ?? throw new InvalidOperationException("Compiled close readiness requires the actual control peer.");
+                    return new LocalWorkObservation.Control(peer.GetAutomationId(), peer.GetName(), peer.GetItemStatus(),
+                        Enabled: peer.IsEnabled());
+                }).ToArray();
+            Console.WriteLine("COMPILED-SETTINGS-CLOSE-READINESS " + JsonSerializer.Serialize(new
+            {
+                activity = System.Windows.Automation.AutomationProperties.GetItemStatus(window),
+                status = System.Windows.Automation.AutomationProperties.GetHelpText(window),
+                controls = idleControls,
+                model.Synchronization
+            }));
+            if (!LocalWorkObservation.Observe(
+                () => System.Windows.Automation.AutomationProperties.GetItemStatus(window),
+                () => System.Windows.Automation.AutomationProperties.GetHelpText(window),
+                () => idleControls))
+                throw new InvalidOperationException("Published Settings must satisfy the same local-idle guard before normal Close.");
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Reporting live refresh must not create a native window.");
-            Console.WriteLine("PASS: actual compiled long-name Save, published peer refresh and restoration preserve exact accepted revision, Person, Read writing and manual overflow pause.");
+            var bytesBeforeClose = WorkspaceFixtures.Bytes(path);
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
+            window.Close();
+            PumpUntil(() => closed);
+            AssertWorkspaceBytes(path, bytesBeforeClose);
+            Console.WriteLine("PASS: actual compiled long-name Save, published peer refresh and restoration preserve exact accepted revision, Person, Read writing, manual overflow pause and published Settings close readiness.");
+
+            bool Displayed(FrameworkElement element)
+            {
+                for (DependencyObject? current = element; current is not null && current != window;
+                    current = System.Windows.Media.VisualTreeHelper.GetParent(current))
+                    if (current is UIElement { Visibility: not Visibility.Visible }) return false;
+                return true;
+            }
         }
         finally { window.Close(); }
     }
