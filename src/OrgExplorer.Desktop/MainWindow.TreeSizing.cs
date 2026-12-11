@@ -22,6 +22,7 @@ public partial class MainWindow
     {
         PeopleList.TextGeometryChanged = QueueTreeSizing;
         PeopleList.PreviewMouseDown += (_, _) => PostponeTreeFit();
+        PeopleList.PreviewMouseWheel += (_, _) => PostponeTreeFit();
         PeopleList.PreviewKeyDown += (_, _) => PostponeTreeFit();
         PeopleList.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
         {
@@ -105,7 +106,8 @@ public partial class MainWindow
     {
         if (!treeSizingQuietPending) return;
         CancelTreeSizing();
-        QueueTreeFit();
+        if (CanSizeTree)
+            ScheduleTreeSizing(TimeSpan.FromSeconds(2), quiet: true);
     }
 
     private void ScheduleTreeSizing(TimeSpan delay, bool quiet)

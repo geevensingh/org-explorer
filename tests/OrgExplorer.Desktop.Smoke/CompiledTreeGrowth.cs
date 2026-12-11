@@ -730,6 +730,62 @@ internal static partial class Program
             Equal(grown, "tree interaction restarts quiet return");
             Advance(1);
             Equal(preferred, "single direct return after two quiet seconds");
+            long InputAllocation()
+            {
+                var start = GC.GetAllocatedBytesForCurrentThread();
+                for (var index = 0; index < 20; index++)
+                    tree.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Down)
+                        { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                return GC.GetAllocatedBytesForCurrentThread() - start;
+            }
+            var idleInputAllocation = InputAllocation();
+            manager.IsExpanded = true;
+            Settle();
+            Advance(150);
+            manager.IsExpanded = false;
+            Settle();
+            Advance(150);
+            var interactionAllocation = InputAllocation();
+            if (interactionAllocation > idleInputAllocation * 4)
+                throw new InvalidOperationException($"Quiet-period input allocated {interactionAllocation} bytes versus " +
+                    $"{idleInputAllocation} for the same idle input burst; unchanged input must not repeat row measurement.");
+            Advance(1999);
+            Equal(grown, "input burst retains temporary width");
+            Advance(1);
+            Equal(preferred, "single direct return after two quiet seconds");
+            foreach (var height in new[] { double.NaN, 50d })
+            {
+                tree.Height = height;
+                Layout();
+                Settle();
+                manager.IsExpanded = true;
+                Settle();
+                Advance(150);
+                manager.IsExpanded = false;
+                Settle();
+                Advance(150);
+                if (double.IsNaN(height) ? scroll.ScrollableHeight != 0 : scroll.ScrollableHeight <= 0)
+                    throw new InvalidOperationException("Wheel quiet-period fixture must cover both non-scrollable and scrollable trees.");
+                Advance(1999);
+                foreach (var delta in new[] { 120, -120 })
+                {
+                    if (delta > 0) scroll.ScrollToTop();
+                    else scroll.ScrollToBottom();
+                    Settle();
+                    var offset = scroll.VerticalOffset;
+                    tree.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, delta)
+                        { RoutedEvent = Mouse.PreviewMouseWheelEvent });
+                    if (scroll.VerticalOffset != offset)
+                        throw new InvalidOperationException("Boundary wheel input must not change the vertical offset.");
+                    Advance(1999);
+                    Equal(grown, "boundary wheel restarts quiet return without scrolling");
+                }
+                Advance(1);
+                Equal(preferred, "boundary wheel quiet return expires once after two seconds");
+            }
+            tree.Height = double.NaN;
+            Layout();
+            Settle();
             manager.IsExpanded = true;
             Settle();
             Advance(149);
@@ -747,6 +803,17 @@ internal static partial class Program
             Advance(150);
             Advance(1999);
             Equal(manual, "manual re-arm has no intermediate movement");
+            tree.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120)
+                { RoutedEvent = Mouse.PreviewMouseWheelEvent });
+            Advance(1999);
+            manager.IsExpanded = true;
+            Settle();
+            Advance(150);
+            Equal(manual, "boundary wheel prevents premature manual re-arm");
+            manager.IsExpanded = false;
+            Settle();
+            Advance(150);
+            Advance(1999);
             Advance(1);
             Equal(manual, "manual re-arm does not move divider");
             manager.IsExpanded = true;

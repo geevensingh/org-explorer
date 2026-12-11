@@ -244,6 +244,13 @@ narrow resize while search hides the reporting tree must still reserve the
 declared pane gutter and fit the same complete row after Clear, without making
 Clear an independent sizing trigger.
 
+Wheel input at either vertical boundary and in a non-scrollable tree restarts
+pending quiet return/re-arm without moving the divider. Repeated input must not
+remeasure exposed rows: the compiled key-burst allocation check permits timer
+rescheduling overhead within four times the same idle-input baseline. Complete
+fit is still revalidated when the quiet timer expires; renewed content overflow
+must retain the manual pause.
+
 The same probe saves displayed names through actual compiled entry/Save controls,
 accepts real second-client refreshes of an exposed unrealized row, excludes
 tooltip-only changes, and checks short/long changes interrupting quiet return.
