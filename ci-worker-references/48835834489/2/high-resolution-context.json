@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "recordType": "ci-worker-reference",
+  "contractVersion": "ci-two-tier-v2",
+  "repository": "geevensingh/org-explorer",
+  "worker": "high-resolution-context",
+  "revision": "4bb56ba67bc6f47f37050337a96745cc2493535d",
+  "runId": "48835834489",
+  "runAttempt": "2",
+  "controllerRevision": "3caa1c6bdf5bbd9afaa2380a2c48f76d7acb248d",
+  "writerRevision": "8a3750eb0f43dcbae6494ac9eabc52d87cf65e56",
+  "producerAttempt": "1",
+  "workflowPath": ".github/workflows/ci.yml",
+  "sourceEvent": "pull_request",
+  "sourceBranch": "geevens-app-1-0-readiness",
+  "sourceRepository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "measurements": null,
+  "observedAt": "2026-12-11T17:48:08.3072350+00:00",
+  "effectiveJobId": 150174851660,
+  "jobOutcome": "success",
+  "selectionArtifactId": "16553457231",
+  "originalObservation": {
+    "state": "retained",
+    "artifactId": "16550744166",
+    "runAttempt": "1",
+    "executionSeconds": 844.8904125,
+    "artifactName": "high-resolution-context-attempt-1",
+    "path": "observations/48835834489/1/high-resolution-context.json",
+    "revision": "4bb56ba67bc6f47f37050337a96745cc2493535d",
+    "jobId": 150162214815,
+    "hosted": {
+      "seconds": 854.0,
+      "finishedAt": "2026-12-11T17:38:27Z",
+      "startedAt": "2026-12-11T17:24:13Z",
+      "scope": "API job wall time including setup and post/upload, not product latency",
+      "clockValid": true,
+      "steps": [
+        {
+          "seconds": 1.0,
+          "finishedAt": "2026-12-11T17:24:15Z",
+          "startedAt": "2026-12-11T17:24:14Z",
+          "name": "Set up job",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 1.0,
+          "finishedAt": "2026-12-11T17:24:16Z",
+          "startedAt": "2026-12-11T17:24:15Z",
+          "name": "Start execution budget before setup",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 5.0,
+          "finishedAt": "2026-12-11T17:24:21Z",
+          "startedAt": "2026-12-11T17:24:16Z",
+          "name": "Run actions/checkout@v4",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 33.0,
+          "finishedAt": "2026-12-11T17:24:54Z",
+          "startedAt": "2026-12-11T17:24:21Z",
+          "name": "Run actions/setup-dotnet@v4",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 807.0,
+          "finishedAt": "2026-12-11T17:38:21Z",
+          "startedAt": "2026-12-11T17:24:54Z",
+          "name": "Run .\\eng\\Run-CiLane.ps1 high-resolution -HighResolutionPartition context",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 2.0,
+          "finishedAt": "2026-12-11T17:38:23Z",
+          "startedAt": "2026-12-11T17:38:21Z",
+          "name": "Run actions/upload-artifact@v4",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 0.0,
+          "finishedAt": "2026-12-11T17:38:23Z",
+          "startedAt": "2026-12-11T17:38:23Z",
+          "name": "Publish successful execution receipt",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 1.0,
+          "finishedAt": "2026-12-11T17:38:24Z",
+          "startedAt": "2026-12-11T17:38:23Z",
+          "name": "Post Run actions/setup-dotnet@v4",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 2.0,
+          "finishedAt": "2026-12-11T17:38:26Z",
+          "startedAt": "2026-12-11T17:38:24Z",
+          "name": "Post Run actions/checkout@v4",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 0.0,
+          "finishedAt": "2026-12-11T17:38:26Z",
+          "startedAt": "2026-12-11T17:38:26Z",
+          "name": "Complete job",
+          "clockValid": true,
+          "outcome": "success"
+        }
+      ]
+    },
+    "measuredAt": "2026-12-11T17:38:21.1134193+00:00",
+    "validation": "success",
+    "runId": "48835834489"
+  },
+  "diagnostics": [
+    "Reused execution: not a new timing sample or a fresh complete same-attempt cohort."
+  ],
+  "tier": "lower-tier-ci",
+  "selection": "high-resolution-context"
+}
