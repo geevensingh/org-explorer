@@ -1,20 +1,25 @@
 # CI reliability and timing health
 
-**Status:** v2/v3 are integrated on `integration/ci-reliability`, retaining
-their original failed full-cohort results. #164 implements the separately
-approved source-bound `ci-timing-v4` disposable-hosted cleanup-warning policy,
-not a demonstrated holder/lifetime repair. Independent policy integration and
-new exact-candidate hosted verification remain #133's gates; joint `main`
-delivery and production references are pending.
+**Status (2026-12-10):** the original implementation and approved design reached
+`main` together through [#169](https://github.com/geevensingh/org-explorer/pull/169),
+merged on 2026-11-28 as `f7f261b20b6673283ae9551a635105fcf5a77d2b`.
+The final verification ticket
+[#133](https://github.com/geevensingh/org-explorer/issues/133#issuecomment-7601757764)
+is closed; all 13 unique original implementation tickets are closed. Original
+failed full-cohort verdicts and the unknown cleanup holder remain historical
+limitations, not repaired or reclassified failures.
 
 **Reviewed design baseline:** freshly fetched `main` at
 `caec4da7a96a57a5e49b3ea047f29eaabf299835`, verified on 2026-11-25.
-Implementation must repeat the [implementation preflight](agents/implementation-preflight.md).
+This is the historical design baseline, not today's implementation base.
+New implementation must repeat the [implementation preflight](agents/implementation-preflight.md).
 This document does not amend today's acceptance rules by itself.
 
-**Current delivery policy:** the [approved versioned policy](ci-timing-policy-proposal.md)
-retains #131/#132's source-bound `ci-timing-v2` contracts and adds #133's
-approved `ci-timing-v3` native-profile buffer. Rich prefix retains
+**Current delivery policy:** `eng/timing-policy.json` selects `ci-timing-v5`.
+The [approved versioned policy](ci-timing-policy-proposal.md) retains
+#131/#132's source-bound `ci-timing-v2` contracts, the approved `ci-timing-v3`
+native-profile buffer and v4's signed housekeeping scope. V5 changes the
+request-scoped native note receipt, not those numerical limits. Rich prefix retains
 900-second safety/30-minute watchdog, both rich note phases 1,000-ms goal and
 1,500-ms inclusive ceiling. Serious-relative blocking additionally requires
 five complete comparable executions and both 20%/100-ms product-latency or
@@ -41,10 +46,36 @@ deletion. This housekeeping warning does not itself request more measurements.
 See the [exact policy and retained limitations](ci-timing-policy-proposal.md).
 
 The original 660-second/1,050-ms observations below retain their original
-policies and verdicts. Pre-delivery pilot/manual/diagnostic evidence cannot
-become a canonical `main` reference. Automatic default-branch activation and
-production history establishment remain pending joint delivery; public isolated
-Git fixtures prove those contracts without granting production authority.
+policies and verdicts. The historical
+[v4 pilot 46104822513/1](https://github.com/geevensingh/org-explorer/actions/runs/46104822513/attempts/1)
+at `9d46623bab8f68f97d817ec57c3ee26ffb57e20c` recorded three complete accepted
+full samples, with a signed cleanup warning in sample 2. Its original summary
+was unbaselined, pending calibration and non-promoting. The corrected reader at
+`4be30f896109fe180c46bb02c70d2a0a3e7d67bb` has separate
+[successful ordinary CI evidence](https://github.com/geevensingh/org-explorer/actions/runs/46112638057/attempts/1).
+Neither observation is fresh qualification of today's candidate or a canonical
+`main` reference.
+
+Production history is now established. The trusted `ci-health-data` snapshot
+[`87b0c779f137a6554010ffb2bb7c7b701ca6a628`](https://github.com/geevensingh/org-explorer/tree/87b0c779f137a6554010ffb2bb7c7b701ca6a628/timing-references)
+contains four reference records, 11 timing decisions and v4/v5 bootstraps.
+Its [latest retained reference](https://github.com/geevensingh/org-explorer/blob/87b0c779f137a6554010ffb2bb7c7b701ca6a628/timing-references/0350c686af0c41e6223a2e6ddb47171496778dd97cc6b6eee5cc0eead3fcda27/902bc00fc31372b30da96ece575b827fb49963b3/47791950561/1.json)
+is candidate `902bc00fc31372b30da96ece575b827fb49963b3`, cohort
+[47791950561/1](https://github.com/geevensingh/org-explorer/actions/runs/47791950561/attempts/1),
+observed on 2026-12-07 under v5 with three complete accepted samples.
+The stored `mainRevision` and workflow head are
+`47eb41924bd987a635c5ea3a2a633954b49c0672`, distinct from the candidate revision.
+The decision's `collectionStatus=in_progress` is a pre-terminal snapshot;
+the independently observed workflow conclusion is success.
+
+Successful workflow completion does not imply promotion: the
+[d5a46db decision](https://github.com/geevensingh/org-explorer/blob/87b0c779f137a6554010ffb2bb7c7b701ca6a628/timing-decisions/d5a46db5334c04fa745844ece087fc3bf5039842/48381636851/1/3.json)
+retains validation success but inconclusive eligibility and the prior reference.
+Compact history survives raw-artifact expiry; neither establishes fresh product
+qualification or universal CI health. Current two-tier CI and upstream
+`Main validation`/Product Release qualification, subsequently changed by #199,
+are authoritative in [CI and artifacts](testing/ci-and-artifacts.md) and
+[release and manual verification](testing/release-and-manual.md).
 
 ## Objective
 
@@ -105,8 +136,9 @@ runner root cause.
 Existing sources include [testing](testing.md), [release policy](releasing.md),
 historical [performance evidence](performance-validation.md), the workflows
 under `.github/workflows/`, and their runner/result contracts under `eng/`.
-Run identities, phase/command timings and artifacts already exist, but are not
-yet a durable automated comparison system.
+At that historical design baseline, run identities, phase/command timings and
+artifacts existed but were not yet a durable automated comparison system.
+The delivered history above supersedes that starting-state observation.
 
 ## Graded policy
 
@@ -225,7 +257,8 @@ wait for it.
   Such reuse must not introduce a dependency from release to collection or bypass
   exact-attempt release contracts.
 
-Ordinary PRs retain their current selection, with timing reporting added.
+The original design retained the then-current ordinary PR selection, with timing
+reporting added.
 Targeted extra verification may establish an affected workload's suspected
 regression; the full repeated performance/scale battery is not automatically
 added to every PR. Unexecuted scale work is not green or release evidence.
@@ -327,10 +360,8 @@ do not run repeated native UI workloads on a shared local desktop.
 
 ## Documentation handoff
 
-Publish this approved Markdown as a focused, pushed documentation-only commit
-and return the verified immutable source branch, base commit, documentation
-commit and exact file list in the producer's handoff record. Do not infer the
-documentation commit from a later moving branch tip.
+The original planning handoff is delivered, not awaiting a separate design merge.
+Its immutable documentation commit must not be inferred from a moving branch tip.
 
 The approved source is `geevensingh-ci-reliability-design`, documentation commit
 `4334a254827d450151b536347b52dc20b49fd487`, immediately based on
@@ -338,10 +369,13 @@ The approved source is `geevensingh-ci-reliability-design`, documentation commit
 `docs/ci-reliability-plan.md` in `geevensingh/org-explorer`. Integration owner
 #123 established `integration/ci-reliability` and incorporated that source commit
 by ancestry. Its immutable handoff fields do not move with later implementation
-or documentation updates. Each receiver must reverify source/incorporation and
-the freshly fetched integration baseline in its own worktree.
+or documentation updates. Integration `8d727603fe2a343fcb060805fac66a989ca73651`
+included that ancestry; its tree matched the #169 joint-delivery squash tree
+`382972ffdd0bd6ac810ca3cc9feaffdad95e1f64`. Squashing does not retain the
+original documentation commit's ancestry on `main`.
 
-Keep this design unmerged into `main` until joint delivery under the
-[documentation handoff contract](agents/documentation-handoff.md). The planning
-handoff does not create implementation tickets, authorize performance execution,
-open a PR or approve merging.
+The original requirement to keep the design off `main` until joint delivery
+was satisfied by #169. Status corrections are complete documentation changes
+under the [documentation handoff contract](agents/documentation-handoff.md),
+not a new unimplemented design handoff. This record does not authorize new
+performance executions, publication or PR merging.
