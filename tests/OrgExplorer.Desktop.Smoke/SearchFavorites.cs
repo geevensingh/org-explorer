@@ -350,8 +350,14 @@ internal static partial class Program
             AssertSearchReading(window, "Former Team writing", readingId: "HistoricalTeamReading");
             CaptureVisualEvidence(window, "search-archived-person-frozen-note");
             if (listener.Pending()) throw new InvalidOperationException("Search or selected current/frozen Markdown fetched remote content.");
+            PaneProportions? savedBeforeReopen = null;
             if (responsive)
+            {
+                savedBeforeReopen = ReadPeopleWidthPreference(workspace);
+                if (Math.Abs(savedBeforeReopen.PeoplePercent - peopleBalance!.Value) >= .5)
+                    throw new InvalidOperationException("Manual restoration did not retain the original People preference.");
                 CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-before-publication");
+            }
             PublishSmokeWorkspace(window, workspace);
             var beforeReopen = WorkspaceFixtures.Bytes(workspace);
             if (responsive)
@@ -374,9 +380,29 @@ internal static partial class Program
                 CapturePeopleWidthBoundary(window, workspace, peopleBalance!.Value, "people-width-before-reopen-observation");
                 try
                 {
-                    Await(() => Math.Abs(RenderedPeoplePercent(window) - peopleBalance!.Value) < .5);
+                    var saved = savedBeforeReopen!;
+                    if (ReadPeopleWidthPreference(workspace) != saved)
+                        throw new InvalidOperationException("Reopening persisted an automatic allocation over the saved manual percentages.");
+                    var longRoot = Find(Find(window, "People"), "v-longread@example.com");
+                    if (longRoot.Current.Name != ReopenLongRootHeading ||
+                        ((ExpandCollapsePattern)Find(Find(window, "People"), "depth00@example.com")
+                            .GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState != ExpandCollapseState.Collapsed)
+                        throw new InvalidOperationException("Reopen allocation requires the original exposed long root and collapsed deep branch.");
+                    Await(() =>
+                    {
+                        var scale = DpiScale(window);
+                        var usable = Find(window, "AdaptiveWorkspace").Current.BoundingRectangle.Width / scale - 8;
+                        var people = Find(window, "PeopleNavigation").Current.BoundingRectangle.Width / scale;
+                        return ReopenedPeopleAllocationFits(people, usable, saved.PeoplePercent,
+                            ReopenedRootRequiredWidth(ReopenLongRootHeading, scale));
+                    });
+                    if (ReadPeopleWidthPreference(workspace) != saved ||
+                        ((ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern))
+                            .Current.HorizontallyScrollable)
+                        throw new InvalidOperationException("Fresh reopen accommodation changed durable proportions or introduced horizontal scrolling.");
+                    AssertWorkspaceBytes(workspace, beforeReopen);
                 }
-                catch (TimeoutException)
+                catch (Exception failure) when (failure is TimeoutException or InvalidOperationException)
                 {
                     CaptureFailureEvidence(window, "people-width-reopen-failed");
                     try
@@ -408,12 +434,43 @@ internal static partial class Program
             Click(window, "ToggleFavorite");
             Await(() => Find(window, "ToggleFavorite").Current.Name == "Mark favorite");
             ClosePublishedWorkspace(process, workspace);
-            Console.WriteLine("PASS: actual WPF grouped Person search, ordinary profile/note/history access, retained writing, archived access and reopen proportions.");
+            Console.WriteLine("PASS: actual WPF grouped Person search, ordinary profile/note/history access, retained writing, archived access, manual-only reopen preferences and fresh bounded growth.");
         }
         finally
         {
             if (process is not null) StopApplication(process);
         }
+    }
+
+    private const string ReopenLongRootHeading =
+        "Alexandra Reference with a deliberately long Directory name for accessible Person reading";
+
+    private static PaneProportions ReadPeopleWidthPreference(string workspace)
+    {
+        var directory = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")
+            ?? throw new InvalidOperationException("Reopen acceptance requires isolated workspace settings.");
+        var settings = new WorkspaceSettings(Path.Combine(directory, "workspace-settings.json"));
+        return settings.PreferenceError is null && settings.GetPaneProportions(workspace) is { } saved
+            ? saved : throw new InvalidOperationException("Missing or unreadable manual width preference: " + settings.PreferenceError);
+    }
+
+    private static double ReopenedRootRequiredWidth(string heading, double pixelsPerDip)
+    {
+        var text = new System.Windows.Media.FormattedText(heading, System.Globalization.CultureInfo.CurrentCulture,
+            System.Windows.FlowDirection.LeftToRight, new System.Windows.Media.Typeface("Segoe UI"), 14,
+            System.Windows.Media.Brushes.Black, pixelsPerDip).WidthIncludingTrailingWhitespace;
+        // Independent root-only budget: row border/disclosure margins (32), pane gutter (8),
+        // tree padding (2) and the native vertical scrollbar. No sizing code or observed allocation.
+        return text + 32 + 8 + 2 + System.Windows.SystemParameters.VerticalScrollBarWidth;
+    }
+
+    private static bool ReopenedPeopleAllocationFits(double actual, double usable, double savedPercent, double required)
+    {
+        var preferred = Math.Clamp(usable * savedPercent / 100, 240, Math.Max(240, usable - 420));
+        var ceiling = Math.Min(usable / 2, usable - 420);
+        var expected = Math.Max(preferred, Math.Min(required, ceiling));
+        return double.IsFinite(actual) && usable >= 952 && actual >= 240 && usable - actual >= 420 &&
+            Math.Abs(actual - expected) < 1;
     }
 
     private static void CapturePeopleWidthBoundary(AutomationElement? window, string workspace,

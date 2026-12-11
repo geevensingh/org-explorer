@@ -138,7 +138,13 @@ internal static partial class Program
                 return HarnessRuntime.Run("compiled-tree-presentation",
                     () => VerifyCompiledXaml(executable, verifyTreePresentation: true));
             if (args.Length == 2 && args[1] == "--verify-reporting-live-refresh")
-                return VerifyHostedCutoverContracts(executable, VerifyReportingLiveNameRefresh);
+                return VerifyHostedCutoverContracts(executable, (type, root) =>
+                {
+                    VerifyReportingLiveNameRefresh(type, root);
+                    VerifyReopenedPeoplePreference(type, Path.Combine(root, "short-root"), shortenRoot: true);
+                    VerifyReopenedPeoplePreference(type, Path.Combine(root, "reopen"));
+                    VerifyReopenedPeoplePreference(type, Path.Combine(root, "reopen-ceiling"), layoutWidth: 1100);
+                });
             if (args.Length == 2 && args[1] == "--verify-update-yield")
                 return HarnessRuntime.Run("compiled-update-yield",
                     () => VerifyCompiledXaml(executable, verifyUpdateYield: true));

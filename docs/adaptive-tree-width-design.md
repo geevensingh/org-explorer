@@ -77,6 +77,14 @@ Switching workspaces clears temporary growth, manual pauses, and pending sizing
 work, then starts from the destination workspace's saved preference or default.
 Ordinary navigation within the same reporting tree does not reset these states.
 
+Reopening the app follows the same reset rule: start from the destination's saved
+manual percentage or default, discard the previous session's temporary growth
+and manual pause, then allow **new** content-driven accommodation for currently
+exposed rows after the existing settling interval. This new allocation remains
+bounded by current geometry and the automatic ceiling; it is never persisted.
+A later rendered width need not equal the saved percentage when exposed content
+requires more space. Reopening short content retains the preferred allocation.
+
 ## Manual control
 
 Mouse and keyboard splitter resizing take priority over automatic sizing.
@@ -132,7 +140,9 @@ The implementation must demonstrate these behaviors:
   Bulk cancellation sizes the resulting tree rather than the requested final
   tree.
 - Only manual percentages are saved. Workspace changes restore the destination
-  preference and discard old timers and temporary growth.
+  preference and discard old timers and temporary growth. Normal app reopening
+  starts at that preference, then may recompute new bounded accommodation for
+  exposed content without changing durable percentages.
 - Manual preferences above 50%, constrained windows, display-scale changes, and
   transitions into and out of compact layout preserve preference semantics.
 - Long displayed names remain discoverable through full hover and accessible

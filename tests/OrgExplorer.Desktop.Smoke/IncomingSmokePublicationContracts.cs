@@ -14,6 +14,136 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static partial class Program
 {
+    private static void VerifyReopenedPeoplePreference(Type windowType, string root, bool shortenRoot = false,
+        double layoutWidth = 1920)
+    {
+        var path = Path.Combine(root, "workspace");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            if (!seed.OpenWorkspace(path) ||
+                !seed.ApplyImport(seed.PreviewImport(SearchImport(SearchBrowsingPeople(true), 41)).Id) ||
+                !seed.ApplyImport(seed.PreviewImport(SearchImport(
+                    """{"email":"avery@example.com","managerEmail":"alex@example.com"}""", 42)).Id) ||
+                seed.CreatePersonNote("avery@example.com", "Individual context", "# Orchid\nPrivate Person writing") is null ||
+                !seed.EditFavorite("avery@example.com", true) || !seed.EditPersonArchived("avery@example.com", true))
+                throw new InvalidOperationException(seed.Status);
+            if (shortenRoot && !seed.ApplyImport(seed.PreviewImport(SearchImport(
+                """{"email":"v-longread@example.com","displayName":"Short root"}""", 43)).Id))
+                throw new InvalidOperationException(seed.Status);
+            var snapshots = SmokeSnapshotFolder(path);
+            Directory.CreateDirectory(snapshots);
+            if (!seed.ConfigureSynchronizationFolder(snapshots) || !seed.SyncNow() ||
+                seed.Synchronization.HasUnpublishedChanges)
+                throw new InvalidOperationException("Reopen replay requires real published archived writing: " + seed.Status);
+        }
+        var settingsPath = Path.Combine(Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")!,
+            "workspace-settings.json");
+        var settings = new WorkspaceSettings(settingsPath);
+        const double savedPercent = 26.549145299145298;
+        using (var preferenceWorkflow = ApplicationWorkflow.CreateFileBacked())
+            if (!settings.OpenWorkspace(preferenceWorkflow, path) ||
+                !settings.SetPaneProportions(path, new(savedPercent, 35)) ||
+                !settings.SetLastView(path, new("avery@example.com")))
+                throw new InvalidOperationException(settings.PreferenceError);
+        var bytes = WorkspaceFixtures.Bytes(path);
+        var clock = new SnapshotClock();
+        using var store = ApplicationWorkflow.CreateFileBacked();
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, [store, (Func<Window, string?>)(_ => path), (Action<string>)(_ => { }),
+                TimeProvider.System, TimeProvider.System, TimeProvider.System, clock], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        void Settle()
+        {
+            var content = (FrameworkElement)window.Content;
+            content.Measure(new Size(layoutWidth, 1009));
+            content.Arrange(new Rect(0, 0, layoutWidth, 1009));
+            content.UpdateLayout();
+            var done = false;
+            window.Dispatcher.BeginInvoke(() => done = true, DispatcherPriority.ApplicationIdle);
+            PumpUntil(() => done);
+            content.UpdateLayout();
+        }
+        double Percent() => 100 * Control<Grid>("ExplorerPanel").ColumnDefinitions[0].ActualWidth /
+            (Control<Grid>("ExplorerPanel").ActualWidth - 8);
+        try
+        {
+            window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<TextBlock>("WorkflowActivity").Text == "Ready");
+            Settle();
+            var initial = Percent();
+            if (Math.Abs(initial - savedPercent) > .01)
+                throw new InvalidOperationException("Normal Loaded startup did not begin at the saved manual percentage.");
+            var expectedHeading = shortenRoot ? "Short root" : ReopenLongRootHeading;
+            if (model.ReportingRoots.Single(row => row.Person.Email == "v-longread@example.com").Person.Heading != expectedHeading)
+                throw new InvalidOperationException("Reopen must retain the independent fixture heading.");
+            var tree = Control<TreeView>("PeopleList");
+            var deepRoot = model.ReportingRoots.Single(row => row.Person.Email == "depth00@example.com");
+            if (tree.ItemContainerGenerator.ContainerFromItem(deepRoot) is not TreeViewItem { IsExpanded: false })
+                throw new InvalidOperationException("Reopen must exclude the collapsed deep branch from content fit.");
+            var usable = Control<Grid>("ExplorerPanel").ActualWidth - 8;
+            var required = ReopenedRootRequiredWidth(expectedHeading,
+                System.Windows.Media.VisualTreeHelper.GetDpi(Control<TreeView>("PeopleList")).PixelsPerDip);
+            var expected = shortenRoot ? usable * savedPercent / 100 :
+                Math.Min(required, Math.Min(usable / 2, usable - 420));
+            clock.Advance(TimeSpan.FromMilliseconds(150));
+            Settle();
+            var settled = Percent();
+            void AssertAllocation()
+            {
+                var actual = Control<Grid>("ExplorerPanel").ColumnDefinitions[0].ActualWidth;
+                if (Math.Abs(actual - expected) >= 1 ||
+                    !ReopenedPeopleAllocationFits(actual, usable, savedPercent, required) ||
+                    ReadPeopleWidthPreference(path) != new PaneProportions(savedPercent, 35) ||
+                    VisualDescendants(Control<TreeView>("PeopleList")).OfType<ScrollViewer>().First().ScrollableWidth != 0)
+                    throw new InvalidOperationException($"Reopen requires independent content fit, bounded allocation, unchanged manual settings and no horizontal range: expected={expected}, actual={actual}.");
+                AssertWorkspaceBytes(path, bytes);
+            }
+            AssertAllocation();
+            if (!shortenRoot && (ReopenedPeopleAllocationFits(usable * savedPercent / 100, usable, savedPercent, required) ||
+                (required < usable * .5 - 1 && ReopenedPeopleAllocationFits(usable * .5, usable, savedPercent, required)) ||
+                ReopenedPeopleAllocationFits(usable * .5 + 2, usable, savedPercent, required)))
+                throw new InvalidOperationException("Reopen observation accepted missing growth or unnecessary ceiling growth.");
+            if (!model.NavigatePerson("avery@example.com"))
+                throw new InvalidOperationException("Reopen replay could not deliberately open the archived Favorite.");
+            Settle();
+            AssertAllocation();
+            clock.Advance(TimeSpan.FromSeconds(20));
+            Settle();
+            AssertAllocation();
+            if (model.PeopleNavigation.SelectedEmail != "avery@example.com" ||
+                model.GetRelationships("avery@example.com")?.Person.Archived != true ||
+                !model.FavoritePeople.Any(person => person.Email == "avery@example.com") ||
+                !model.GetPersonNotes("avery@example.com").Any(note => note.Title == "Individual context") ||
+                model.Synchronization.HasUnpublishedChanges ||
+                model.Synchronization.LocalRevision != model.Synchronization.PublishedRevision)
+                throw new InvalidOperationException("Reopen accommodation lost archived Favorite identity, writing or the published revision.");
+            Console.WriteLine("COMPILED-REOPEN-WIDTH " + JsonSerializer.Serialize(new
+            {
+                shortenRoot, layoutWidth, savedPercent, initial, required, expected, settled, afterFavorite = Percent(),
+                host = Control<Grid>("ExplorerPanel").ActualWidth,
+                people = Control<Grid>("ExplorerPanel").ColumnDefinitions[0].ActualWidth,
+                saved = new WorkspaceSettings(settingsPath).GetPaneProportions(path),
+                roots = model.ReportingRoots.Count, collapsedDeepRoot = deepRoot.Person.Email,
+                model.Synchronization
+            }));
+            AssertWorkspaceBytes(path, bytes);
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Reopen replay must remain invisible without a native handle.");
+            Console.WriteLine("PASS: normal compiled reopen restores manual preference then grants only fresh bounded content accommodation; archived navigation and published bytes remain unchanged.");
+        }
+        finally
+        {
+            window.Close();
+            PumpUntil(() => closed);
+        }
+        AssertWorkspaceBytes(path, bytes);
+        if (ReadPeopleWidthPreference(path) != new PaneProportions(savedPercent, 35))
+            throw new InvalidOperationException("Normal close persisted temporary reopen accommodation.");
+    }
+
     private static void VerifyReportingLiveNameRefresh(Type windowType, string root)
     {
         var path = Path.Combine(root, "workspace");
