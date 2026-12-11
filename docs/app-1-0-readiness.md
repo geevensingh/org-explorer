@@ -75,7 +75,8 @@ Keep original observations honest. Closure as obsolete is not a claim of causal
 repair. A failure of a required gate on the actual candidate still needs attention.
 Tracker changes require their own authorization. After this assessment the owner
 closed #25 and the obsolete or delivered work #26, #50, #80, #133, #149, #151,
-#184, #188 and #190 on December 10, 2026.
+#184, #188 and #190 on December 10, 2026, and #123 and #223 as completed later
+that day (UTC December 11).
 
 ## Point-in-time findings
 
@@ -87,12 +88,11 @@ verdicts or proof that a later candidate is release-ready.
 | --- | --- |
 | [#230](https://github.com/geevensingh/org-explorer/issues/230) | Concrete current CI-capacity failure: [run 48638581170](https://github.com/geevensingh/org-explorer/actions/runs/48638581170) passed 1,091 core tests but exceeded the inclusive 420-second lane ceiling at 420.43 seconds. The required aggregate failed. This is acceptance infrastructure evidence, not proof of a product defect. |
 | [#175](https://github.com/geevensingh/org-explorer/issues/175) | Historical inherited high-resolution reading CI timeout, still open. Inspect current required-run reliability and the affected path before recommending retention or closure; do not automatically make it a product blocker. |
-| [#123](https://github.com/geevensingh/org-explorer/issues/123) | Open CI/performance umbrella. Reconcile remaining concrete child obligations without duplicating acceptance work. |
-| [#221](https://github.com/geevensingh/org-explorer/issues/221), [#223](https://github.com/geevensingh/org-explorer/issues/223), [#224](https://github.com/geevensingh/org-explorer/issues/224) | Open optional adaptive-width enhancement, not a defect or release blocker. |
+| [#221](https://github.com/geevensingh/org-explorer/issues/221), [#224](https://github.com/geevensingh/org-explorer/issues/224) | Open optional adaptive-width enhancement, not a defect or release blocker. [#223](https://github.com/geevensingh/org-explorer/issues/223) is closed as completed, but only on the integration branch `geevens-adaptive-tree-width`, not on `main`; #224 and joint delivery of the documentation with the behavior remain unfinished. |
 
-Other items assessed here (#26, #50, #80, #133, #149, #151, #184, #188, #190) have
-since been closed by the owner as obsolete or delivered; closure is not a claim of
-causal repair.
+Other items assessed here (#26, #50, #80, #123, #133, #149, #151, #184, #188, #190)
+have since been closed by the owner as obsolete or delivered; closure is not a claim
+of causal repair.
 
 The reviewed evidence did not establish accepted-data loss or corruption,
 privacy exposure, or unsafe updates in the current app. Those were hypothetical
