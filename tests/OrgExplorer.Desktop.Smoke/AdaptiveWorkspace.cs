@@ -1579,6 +1579,7 @@ internal static partial class Program
         AtSize("team-name-minimum-700-500");
         ResizeWindow(window, 1100, 900);
         AtSize("team-name-ordinary-1100-900");
+        AssertTeamNamePath(window, name, name);
         AssertTeamNameOwnerAttribution(window, "Morgan", "morgan@example.com");
         AssertTeamNameOwnerAttribution(window, "Alex", "alex@example.com", 1);
         AssertMouseCopy(window, FindTeamNameSegment(window, 0), name);

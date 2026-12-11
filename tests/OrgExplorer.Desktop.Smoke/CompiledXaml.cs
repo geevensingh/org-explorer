@@ -369,10 +369,7 @@ internal static partial class Program
                     [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
                 try { VerifyRetainedOverlayGeometry(retainedWindow, settings); }
                 finally { ClosePublishedCompiledWindow(retainedWindow); }
-                var teamNameWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                    [ApplicationWorkflow.CreateFileBacked(), chooseFolder], null)!;
-                try { VerifyOwnedTeamNameProfile(teamNameWindow, Path.Combine(settings, "team-name-workspace")); }
-                finally { ClosePublishedCompiledWindow(teamNameWindow); }
+                VerifyCompiledOwnedTeamNameProfile(type, Path.Combine(settings, "team-name-workspace"));
                 VerifyCompiledAdaptiveImportDisclosure(type, Path.Combine(settings, "adaptive-import"));
                 VerifyCompactSearchActivation(type, Path.Combine(settings, "compact-activation"));
                 break;
@@ -993,6 +990,14 @@ internal static partial class Program
         }
     }
 
+    private static void VerifyCompiledOwnedTeamNameProfile(Type type, string folder)
+    {
+        var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => CompiledWorkspaceChoices.Dequeue())], null)!;
+        try { VerifyOwnedTeamNameProfile(window, Path.Combine(folder, "workspace")); }
+        finally { ClosePublishedCompiledWindow(window); }
+    }
+
     private static void VerifyOwnedTeamNameProfile(Window window, string folder)
     {
         using (var seed = ApplicationWorkflow.CreateFileBacked())
@@ -1010,6 +1015,9 @@ internal static partial class Program
                 !seed.StageProfileTeamName("Platform") || !seed.SaveProfileEdit())
                 throw new InvalidOperationException("Owned Team-name fixture failed: " + seed.Status);
         }
+        var settings = Path.Combine(Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")!, "workspace-settings.json");
+        if (!new WorkspaceSettings(settings).SetPaneProportions(folder, new(50, 35)))
+            throw new InvalidOperationException("The captured Team-name reading allocation could not be prepared.");
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Invoke("OpenSettingsButton");
@@ -1027,12 +1035,12 @@ internal static partial class Program
         root.UpdateLayout();
         TextBlock[] Segments() => VisualDescendants(Control<ItemsControl>("TeamNames")).OfType<TextBlock>()
             .Where(text => System.Windows.Automation.AutomationProperties.GetAutomationId(text) == "TeamNameSegment").ToArray();
-        void AssertPath(string ownedName)
+        void AssertPath(string ownedName, string inheritedName = "Platform")
         {
             var segments = Segments();
             if (!segments.Select(text => (text.Text, System.Windows.Automation.AutomationProperties.GetHelpText(text)))
                 .SequenceEqual(new[] { (ownedName, "Owned by Morgan (morgan@example.com)"),
-                    ("Platform", "Owned by Rowan (rowan@example.com)") }))
+                    (inheritedName, "Owned by Rowan (rowan@example.com)") }))
                 throw new InvalidOperationException("The compiled path lost ordered duplicate labels or their distinct owners.");
             var separators = VisualDescendants(Control<ItemsControl>("TeamNames")).OfType<TextBlock>()
                 .Where(text => System.Windows.Automation.AutomationProperties.GetAutomationId(text) == "TeamNameSeparator" &&
@@ -1046,9 +1054,9 @@ internal static partial class Program
                 .Where(text => text.Visibility == Visibility.Visible &&
                     System.Windows.Automation.AutomationProperties.GetAutomationId(text) is "TeamNameSegment" or "TeamNameSeparator")
                 .Select(text => text.Text));
-            if (path != ownedName + " > Platform")
+            if (path != ownedName + " > " + inheritedName)
                 throw new InvalidOperationException("The compiled separators do not form the exact ordered Team-name path.");
-            foreach (var (value, expected) in segments.Zip(new[] { ownedName, "Platform" }))
+            foreach (var (value, expected) in segments.Zip(new[] { ownedName, inheritedName }))
             {
                 if (!value.Focusable || !KeyboardNavigation.GetIsTabStop(value) ||
                     value.ContextMenu is not { } menu ||
@@ -1177,6 +1185,64 @@ internal static partial class Program
             ReadingLayout(size.Width, size.Height);
             AssertPath(longName);
         }
+        Select(ancestor);
+        Invoke("EditProfileButton");
+        Control<TextBox>("TeamNameEditor").Text = longName;
+        Invoke("SaveProfileButton");
+        PumpUntil(() => Control<TextBlock>("StatusText").Text.StartsWith("Profile saved locally.", StringComparison.Ordinal));
+        Select(owner);
+        foreach (var size in new[] { new Size(700, 500), new Size(1100, 900) })
+        {
+            ReadingLayout(size.Width, size.Height);
+            var scrolling = Control<ScrollViewer>("PersonScroll");
+            ControlReadiness.ScrollToTopIfScrollable(() => scrolling.ScrollableHeight > 0, scrolling.ScrollToTop);
+            ReadingLayout(size.Width, size.Height);
+            AssertPath(longName, longName);
+            Invoke("EditProfileButton");
+            PumpUntil(() => ReferenceEquals(FocusManager.GetFocusedElement(window), Control<TextBox>("DirectoryNameEditor")));
+            ReadingLayout(size.Width, size.Height);
+            FocusManager.SetFocusedElement(window, ownedEditor);
+            ownedEditor.BringIntoView();
+            PumpUntil(() =>
+            {
+                ReadingLayout(size.Width, size.Height);
+                var viewport = (FrameworkElement)scrolling.Template.FindName("PART_ScrollContentPresenter", scrolling);
+                var bounds = ownedEditor.TransformToAncestor(viewport).TransformBounds(new Rect(ownedEditor.RenderSize));
+                return bounds.Top >= 0 && bounds.Bottom <= viewport.ActualHeight;
+            });
+            Invoke("CancelProfileButton");
+            PumpUntil(() => ReferenceEquals(FocusManager.GetFocusedElement(window), Control<Button>("EditProfileButton")));
+            ReadingLayout(size.Width, size.Height);
+        }
+        FocusManager.SetFocusedElement(window, Control<TextBlock>("Email"));
+        Control<TextBlock>("Email").BringIntoView();
+        ReadingLayout(1100, 900);
+        AssertLivePeers((longName, "Owned by Morgan (morgan@example.com)"),
+            (longName, "Owned by Rowan (rowan@example.com)"));
+        var copyScroll = Control<ScrollViewer>("PersonScroll");
+        ControlReadiness.ScrollToTopIfScrollable(() => copyScroll.ScrollableHeight > 0, copyScroll.ScrollToTop);
+        PumpUntil(() =>
+        {
+            ReadingLayout(1100, 900);
+            return copyScroll.VerticalOffset == 0;
+        });
+        AssertPath(longName, longName);
+        var copyViewport = (FrameworkElement)Control<ScrollViewer>("PersonScroll").Template.FindName(
+            "PART_ScrollContentPresenter", Control<ScrollViewer>("PersonScroll"));
+        foreach (var value in Segments())
+        {
+            var copyBounds = value.TransformToAncestor(copyViewport).TransformBounds(new Rect(value.RenderSize));
+            if (copyBounds.Top < 0 || copyBounds.Bottom > copyViewport.ActualHeight ||
+                copyBounds.Left < 0 || copyBounds.Right > copyViewport.ActualWidth)
+                throw new InvalidOperationException($"Team-name attribution preparation left an actual copy target outside the reading viewport: " +
+                    $"segment={copyBounds}; viewport={copyViewport.RenderSize}; offset={copyScroll.VerticalOffset}.");
+        }
+        Select(ancestor);
+        Invoke("EditProfileButton");
+        Control<TextBox>("TeamNameEditor").Text = "Platform";
+        Invoke("SaveProfileButton");
+        PumpUntil(() => Control<TextBlock>("StatusText").Text.StartsWith("Profile saved locally.", StringComparison.Ordinal));
+        Select(owner);
         Invoke("EditProfileButton");
         Control<TextBox>("TeamNameEditor").Clear();
         Invoke("SaveProfileButton");
@@ -1213,7 +1279,7 @@ internal static partial class Program
         Invoke("CancelProfileButton");
         if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
             throw new InvalidOperationException("Owned-name wiring must remain invisible without a native handle.");
-        Console.WriteLine("PASS: compiled ordered/duplicate Team-name segments, separators, segment-only Copy bindings, owner bindings, owner-only durable Save, inherited/empty reading and live Cancel/resize automation peers without a window/native handle; physical input remains hosted evidence.");
+        Console.WriteLine("PASS: compiled ordered/duplicate Team-name segments, separators, segment-only Copy bindings, owner bindings, owner-only durable Save, inherited/empty reading and live Cancel/resize automation peers; settled editor reveal at 700/1100 and captured 50% allocation prepares both long duplicate segments in the reading viewport before attribution without a window/native handle; physical input remains hosted evidence.");
     }
 
     private static void VerifySettingsFocus(Window window)

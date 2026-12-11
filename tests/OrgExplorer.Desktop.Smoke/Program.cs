@@ -115,6 +115,8 @@ internal static partial class Program
             if (args.Length == 2 && args[1] == "--verify-workspace-opening")
                 return VerifyCompiledXaml(executable, verifyWorkspaceOpening: true);
             if (args.Length == 2 && args[1] == "--verify-profile-submission") return VerifyProfileSubmissionDeadline();
+            if (args.Length == 2 && args[1] == "--verify-team-name-copy")
+                return VerifyHostedCutoverContracts(executable, VerifyCompiledOwnedTeamNameProfile);
             if (args.Length == 2 && args[1] == "--verify-exit") return VerifyCompiledXaml(executable, verifyExit: true);
             if (args.Length == 2 && args[1] == "--verify-exit-host-startup")
                 return VerifyCompiledXaml(executable, verifyExitStartup: true);
