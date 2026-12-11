@@ -137,6 +137,8 @@ internal static partial class Program
             if (args.Length == 2 && args[1] == "--verify-tree-presentation")
                 return HarnessRuntime.Run("compiled-tree-presentation",
                     () => VerifyCompiledXaml(executable, verifyTreePresentation: true));
+            if (args.Length == 2 && args[1] == "--verify-reporting-live-refresh")
+                return VerifyHostedCutoverContracts(executable, VerifyReportingLiveNameRefresh);
             if (args.Length == 2 && args[1] == "--verify-update-yield")
                 return HarnessRuntime.Run("compiled-update-yield",
                     () => VerifyCompiledXaml(executable, verifyUpdateYield: true));

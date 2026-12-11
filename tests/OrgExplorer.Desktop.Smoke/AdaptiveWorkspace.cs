@@ -766,8 +766,8 @@ internal static partial class Program
                 quiet.Restart();
                 Await(() => quiet.Elapsed >= TimeSpan.FromSeconds(2.1) &&
                     Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width - manual) < 1);
-                if (!peer.RefreshWorkspace() || !peer.EditPreferredName(owner, "Accepted refresh " + liveName))
-                    throw new InvalidOperationException("Native live-name refresh fixture failed: " + peer.Status);
+                PublishSmokePreferredName(workspace, owner, "Accepted refresh " + liveName,
+                    () => PublishSmokeWorkspace(window, workspace, SmokeSnapshotFolder(workspace)));
                 Await(() => Find(window, "ProfileHeading").Current.Name == refreshedHeading);
                 foreach (var size in new[] { 700d, 1100d, 959d, 960d, 961d })
                 {
@@ -796,8 +796,8 @@ internal static partial class Program
                 Await(() => !IsVisible(window, "OpenPeople") &&
                     Math.Abs(RenderedPeoplePercent(window) - manualPercent) < 1);
                 CaptureVisualEvidence(window, "reporting-live-manual-maximized");
-                if (!peer.EditPreferredName(owner, original.PreferredName))
-                    throw new InvalidOperationException("Native live-name fixture restoration failed: " + peer.Status);
+                PublishSmokePreferredName(workspace, owner, original.PreferredName,
+                    () => PublishSmokeWorkspace(window, workspace, SmokeSnapshotFolder(workspace)));
                 Await(() => Find(window, "ProfileHeading").Current.Name == original.Heading);
                 Console.WriteLine($"PASS: real name Save and accepted file refresh preserve full accessible identity and manual pause at compact/ordinary/959/960/961/maximized geometry; observed DPI={GetDpiForWindow((IntPtr)window.Current.NativeWindowHandle)}. Dynamic monitor/DPI changes are not supplied by this fixed-DPI hosted harness.");
             }

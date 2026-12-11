@@ -342,6 +342,7 @@ internal static partial class Program
                 HarnessRuntime.Run("compiled-copy", () => VerifyProfileCopyControls(type, settings));
                 break;
             case "layout-tree":
+                VerifyReportingLiveNameRefresh(type, Path.Combine(settings, "lr224"));
                 VerifyBrowsingManagerAfterConstrainedRows(type, settings, chooseFolder);
                 VerifyAdaptiveTreeGrowth(type, settings, chooseFolder);
                 var reportsWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,

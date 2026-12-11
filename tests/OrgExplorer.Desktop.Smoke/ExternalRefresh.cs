@@ -43,6 +43,26 @@ internal static partial class Program
     private static string SmokeSnapshotFolder(string workspace) =>
         Path.Combine(Path.GetDirectoryName(workspace)!, Path.GetFileName(workspace) + "-snapshots");
 
+    private static void PublishSmokePreferredName(string workspace, string owner, string? name, Action synchronize)
+    {
+        PublishSmokeWorkspace(workspace, synchronize);
+        using var peer = new SmokeSnapshotPeer(workspace);
+        var prior = peer.Workflow.Synchronization.LocalRevision;
+        var identity = peer.Workflow.Synchronization.WorkspaceId;
+        peer.Publish(source => source.EditPreferredName(owner, name));
+        var incoming = peer.Workflow.Synchronization.LocalRevision;
+        if (incoming == prior || peer.Workflow.Synchronization.PublishedRevision != incoming ||
+            peer.Workflow.Synchronization.HasUnpublishedChanges ||
+            peer.Workflow.Compatibility.WorkspacePath == workspace)
+            throw new InvalidOperationException("Live-name fixture did not publish a newer independent peer revision.");
+        PublishSmokeWorkspace(workspace, synchronize);
+        using var accepted = OpenSmokeWorkspace(workspace);
+        if (accepted.Synchronization.WorkspaceId != identity ||
+            accepted.Synchronization.LocalRevision != incoming ||
+            accepted.GetRelationships(owner)?.Person.PreferredName != name)
+            throw new InvalidOperationException("Live-name fixture did not accept the exact published peer revision and Person.");
+    }
+
     private static string SmokePublicationFolder(string workspace, string? requested = null)
     {
         if (requested is not null) return requested;

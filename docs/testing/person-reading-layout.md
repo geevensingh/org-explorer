@@ -176,6 +176,23 @@ transitions. Existing long/deep clipped-name hover, controls, physical/keyboard
 divider, exact-row restoration and the complete reading/retained-writing matrices
 remain required.
 
+Run `48693213787` failed at the new live-name heading wait. Its teardown retained
+the exact Avery identity and locally saved long heading, but explicitly reported
+no synchronization folder. A second reader had edited the same SQLite store;
+that is neither snapshot publication nor automatic incoming adoption.
+The fixture now publishes the native Save first, joins an independent real store,
+publishes its newer Preferred-name revision, and requests the existing Settings
+Sync workflow before observing the unchanged complete heading. Restoration uses
+the same publication/adoption path. Exact Workspace/revision/Person checks reject
+local-only or mismatched delivery. No corrective Sync follows a rejected observation.
+`--verify-reporting-live-refresh` replays this shared action through actual compiled
+Save, divider and Settings controls without showing a window. With the original
+same-store action it reproduces the old heading and unpublished revision; with
+real peer publication it requires matching live/durable/published revisions,
+unchanged Person and Read writing, manual overflow pause, and name restoration.
+It also runs in `layout-tree`. Native pixels, physical input and the full existing
+size/journey matrix still require the exact-candidate hosted run.
+
 ## Compiled layout and divider assertions
 
 The adaptive sizing probe runs in `--verify-tree-presentation` and the

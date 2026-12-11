@@ -4,7 +4,9 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
 
@@ -12,6 +14,125 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static partial class Program
 {
+    private static void VerifyReportingLiveNameRefresh(Type windowType, string root)
+    {
+        var path = Path.Combine(root, "workspace");
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+            if (!seed.OpenWorkspace(path) || !seed.ApplyImport(seed.PreviewImport("""
+                {"schemaVersion":1,"batchId":"10000000-0000-4000-8000-000000000224",
+                 "observedAt":"2026-11-01T17:00:00Z","people":[
+                 {"email":"avery@example.com","displayName":"Avery Directory","preferredName":"Ave Preferred","managerEmail":null}]}
+                """).Id) || seed.CreatePersonNote("avery@example.com", "Individual context", "# Original writing") is null)
+                throw new InvalidOperationException(seed.Status);
+        var choice = path;
+        var clock = new SnapshotClock();
+        using var store = ApplicationWorkflow.CreateFileBacked();
+        var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, [store, (Func<Window, string?>)(_ => choice), (Action<string>)(_ => { }),
+                new SnapshotClock(), TimeProvider.System, TimeProvider.System, clock], null)!;
+        T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+        void Layout()
+        {
+            var content = (FrameworkElement)window.Content;
+            content.Measure(new Size(1100, 900));
+            content.Arrange(new Rect(0, 0, 1100, 900));
+            content.UpdateLayout();
+        }
+        void Settle()
+        {
+            var done = false;
+            window.Dispatcher.BeginInvoke(() => done = true, DispatcherPriority.ApplicationIdle);
+            PumpUntil(() => done);
+            Layout();
+        }
+        void Synchronize()
+        {
+            if (Control<FrameworkElement>("SettingsPanel").Visibility != Visibility.Visible)
+                Invoke("OpenSettingsButton");
+            if (model.Synchronization.Folder is null)
+            {
+                choice = SmokeSnapshotFolder(path);
+                Directory.CreateDirectory(choice);
+                Invoke("ConfigureSynchronizationFolderButton");
+                PumpUntil(() => !model.IsSynchronizing && Control<Button>("SyncNowButton").IsEnabled);
+            }
+            Invoke("SyncNowButton");
+            PumpUntil(() => !model.IsSynchronizing && Control<Button>("SyncNowButton").IsEnabled &&
+                Control<TextBlock>("SynchronizationStatus").Text.Contains("Locally saved and published.", StringComparison.Ordinal));
+            Invoke("OpenSettingsButton");
+            Settle();
+        }
+        try
+        {
+            Invoke("OpenSettingsButton");
+            Invoke("OpenWorkspaceButton");
+            PumpUntil(() => model.IsWorkspaceCurrent && Control<Button>("OpenWorkspaceButton").IsEnabled);
+            if (Control<FrameworkElement>("SettingsPanel").Visibility == Visibility.Visible)
+                Invoke("OpenSettingsButton");
+            Control<TreeView>("PeopleList").RaiseEvent(new RoutedPropertyChangedEventArgs<object>(
+                null!, model.ReportingRoots.Single(), TreeView.SelectedItemChangedEvent));
+            Layout();
+            var liveName = "Live tree " + new string('W', 200);
+            Invoke("EditPreferredNameButton");
+            Control<TextBox>("PreferredName").Text = liveName;
+            Invoke("SavePreferredNameButton");
+            PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == liveName + " (Avery Directory)" &&
+                Control<FrameworkElement>("PreferredNameEditorPanel").Visibility != Visibility.Visible);
+            Settle();
+            clock.Advance(TimeSpan.FromMilliseconds(150));
+            Settle();
+            var divider = Control<GridSplitter>("PeopleDivider");
+            var beforeManual = Control<Grid>("ExplorerPanel").ColumnDefinitions[0].ActualWidth;
+            divider.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+                new UnshownInputSource { RootVisual = (FrameworkElement)window.Content }, 0, Key.Left)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Settle();
+            var manual = Control<Grid>("ExplorerPanel").ColumnDefinitions[0].ActualWidth;
+            if (manual <= 240 || Math.Abs(manual - beforeManual + 10) > 1 ||
+                Control<Grid>("ExplorerPanel").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Live-name refresh requires the actual visible wide manual allocation before publication.");
+            var prior = model.Synchronization.LocalRevision;
+            PublishSmokePreferredName(path, "avery@example.com", "Accepted refresh " + liveName, Synchronize);
+            using (var observed = OpenSmokeWorkspace(path))
+                Console.WriteLine("REPORTING-LIVE-REFRESH " + JsonSerializer.Serialize(new
+                {
+                    prior, current = model.Synchronization.LocalRevision,
+                    durable = observed.Synchronization.LocalRevision,
+                    published = observed.Synchronization.PublishedRevision,
+                    folder = model.Synchronization.Folder,
+                    heading = Control<TextBlock>("ProfileHeading").Text,
+                    selected = model.PeopleNavigation.SelectedEmail,
+                    model.Status
+                }));
+            PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Accepted refresh " + liveName + " (Avery Directory)");
+            clock.Advance(TimeSpan.FromSeconds(2.1));
+            Settle();
+            var notes = Control<UserControl>("PersonNotes");
+            var reading = (FlowDocumentScrollViewer)notes.FindName("Reading");
+            using var accepted = OpenSmokeWorkspace(path);
+            if (accepted.Synchronization.LocalRevision == prior ||
+                accepted.Synchronization.PublishedRevision != accepted.Synchronization.LocalRevision ||
+                accepted.Synchronization.HasUnpublishedChanges ||
+                model.Synchronization.LocalRevision != accepted.Synchronization.LocalRevision ||
+                model.PeopleNavigation.SelectedEmail != "avery@example.com" ||
+                Math.Abs(Control<Grid>("ExplorerPanel").ColumnDefinitions[0].ActualWidth - manual) > 1 ||
+                !new TextRange(reading.Document.ContentStart, reading.Document.ContentEnd).Text.Contains("Original writing"))
+                throw new InvalidOperationException("Published live refresh lost exact accepted revision, Person, Read writing or manual overflow pause. " +
+                    $"prior={prior}; accepted={accepted.Synchronization.LocalRevision}; published={accepted.Synchronization.PublishedRevision}; " +
+                    $"current={model.Synchronization.LocalRevision}; owner={model.PeopleNavigation.SelectedEmail}; " +
+                    $"manual={manual}; actual={Control<Grid>("ExplorerPanel").ColumnDefinitions[0].ActualWidth}; " +
+                    $"reading={new TextRange(reading.Document.ContentStart, reading.Document.ContentEnd).Text}");
+            PublishSmokePreferredName(path, "avery@example.com", "Ave Preferred", Synchronize);
+            PumpUntil(() => Control<TextBlock>("ProfileHeading").Text == "Ave Preferred (Avery Directory)");
+            if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Reporting live refresh must not create a native window.");
+            Console.WriteLine("PASS: actual compiled long-name Save, published peer refresh and restoration preserve exact accepted revision, Person, Read writing and manual overflow pause.");
+        }
+        finally { window.Close(); }
+    }
+
     private static void VerifyIncomingSmokePublication(Type windowType, string root)
     {
         var path = Path.Combine(root, "workspace");
