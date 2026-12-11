@@ -562,7 +562,7 @@ try {
             '/actions/runs/780/attempts/1/jobs\?per_page=100$' { ConvertTo-Json -InputObject @(@{ jobs = $fx.manualCompletedRelJobs }) -Depth 10 -Compress; return }
             '/actions/runs/420/attempts/2$' { $fx.manualRenewalCiRun | ConvertTo-Json -Depth 10 -Compress; return }
             '/actions/runs/420/attempts/2/jobs\?per_page=100$' { ConvertTo-Json -InputObject @(@{ jobs = $fx.manualRenewalCiJobs }) -Depth 10 -Compress; return }
-            '/actions/workflows/ci\.yml/runs\?' { @{ workflow_runs = @($fx.controllerCiRun) } | ConvertTo-Json -Depth 10 -Compress; return }
+            '/actions/workflows/ci\.yml/runs\?' { @{ workflow_runs = @(if ($null -ne $fx.controllerCiRun) { $fx.controllerCiRun }) } | ConvertTo-Json -Depth 10 -Compress; return }
             '/releases/latest$' { $fx.latestRelease | ConvertTo-Json -Depth 10 -Compress; return }
             '/git/ref/heads/main$' { @{ object = @{ sha = $fx.liveMain } } | ConvertTo-Json -Compress; return }
             '/git/trees/[0-9a-f]{40}\?recursive=1$' { @{ truncated = $false; tree = @() } | ConvertTo-Json -Compress; return }
@@ -1175,6 +1175,41 @@ foreach (`$fn in @('geevensingh.OrgExplorer-win-Setup.exe', "geevensingh.OrgExpl
         !$outRenText.Contains('previous-publication=v0.1.0') -or !$outRenText.Contains('qualification-source=main-validation')) {
         throw "Invoke-MetadataRenewal Plan failed to authenticate post-cutover durable renewal offline.`nOutputs:`n$outRenText"
     }
+    # Reject due renewal when controller main has no passing push CI!
+    $savedControllerCiRun = $global:ReleaseWorkflowFixture.controllerCiRun
+    $global:ReleaseWorkflowFixture.controllerCiRun = $null
+    $dueMissingCiRejected = $false
+    try {
+        Invoke-WorkflowScript "$root\eng\Invoke-MetadataRenewal.ps1" @{ Mode = 'Plan'; ControllerRevision = $revB; RepositoryRoot = $repo; HistoryRemote = $remA; AllowLocalFixture = $true }
+    } catch { $dueMissingCiRejected = ($_.Exception.Message -match 'Renewal controller main has no successful trusted push CI') }
+    if (!$dueMissingCiRejected) { throw 'Invoke-MetadataRenewal Plan accepted a due renewal when controller main lacked passing push CI.' }
+
+    # Fresh (> 7 days remaining) manifest: scheduled Plan emits clean renew=false even when controller main has no passing push CI!
+    Remove-Item (Join-Path $renPkgDir 'org-explorer-update.win-x64.json'), (Join-Path $renPkgDir 'release-provenance.json')
+    $null = New-SignedReleaseManifest -ReleaseDirectory $renPkgDir -Version '0.1.0' -Key $renTrustKey -KeyId 'wf-ren-key' -Now ([DateTimeOffset]::UtcNow)
+    New-ReleaseProvenance -Plan $renProdPlan -ReleaseDirectory $renPkgDir -CiRunId 420 -VerificationRunId 900 -Qualification $renProdQual
+    $freshRenProdAssets = @(Get-ReleaseInventory $renPkgDir | ForEach-Object {
+        @{ id = if ($_.fileName -ceq 'release-provenance.json') { 71 } elseif ($_.fileName -ceq 'org-explorer-update.win-x64.json') { 72 } else { 73 }
+           name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
+    })
+    $freshRenProdRel = @{ id = 70; draft = $false; prerelease = $false; published_at = '2026-11-01T00:00:00Z'; tag_name = 'v0.1.0'; assets = $freshRenProdAssets }
+    $global:ReleaseWorkflowFixture.publishedReleases = @($freshRenProdRel)
+    $global:ReleaseWorkflowFixture.latestRelease = $freshRenProdRel
+    $global:ReleaseWorkflowFixture.provByAssetId['71'] = Get-Content (Join-Path $renPkgDir 'release-provenance.json') -Raw
+    $global:ReleaseWorkflowFixture.provByAssetId['72'] = Get-Content (Join-Path $renPkgDir 'org-explorer-update.win-x64.json') -Raw
+    $outFreshRen = Join-Path $work 'out-fresh-ren.txt'
+    $env:GITHUB_OUTPUT = $outFreshRen
+    Invoke-WorkflowScript "$root\eng\Invoke-MetadataRenewal.ps1" @{ Mode = 'Plan'; ControllerRevision = $revB; RepositoryRoot = $repo; HistoryRemote = $remA; AllowLocalFixture = $true }
+    $outFreshRenText = Get-Content -LiteralPath $outFreshRen -Raw
+    if (!$outFreshRenText.Contains('renew=false') -or $outFreshRenText.Contains('renew=true')) {
+        throw "Invoke-MetadataRenewal Plan did not emit clean renew=false for a fresh manifest without controller main push CI.`nOutputs:`n$outFreshRenText"
+    }
+    # Restore due manifest and controller CI for subsequent 5b test.
+    $global:ReleaseWorkflowFixture.controllerCiRun = $savedControllerCiRun
+    Remove-Item (Join-Path $renPkgDir 'org-explorer-update.win-x64.json')
+    $null = New-SignedReleaseManifest -ReleaseDirectory $renPkgDir -Version '0.1.0' -Key $renTrustKey -KeyId 'wf-ren-key' -Now ([DateTimeOffset]::UtcNow.AddDays(-8))
+    $global:ReleaseWorkflowFixture.provByAssetId['72'] = Get-Content (Join-Path $renPkgDir 'org-explorer-update.win-x64.json') -Raw
+
     # Reject non-schedule trigger on Invoke-MetadataRenewal.ps1!
     $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
     $nonSchedRejected = $false

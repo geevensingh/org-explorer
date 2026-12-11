@@ -134,6 +134,7 @@ $uploadDirectory = $null
 $latestRelease = $null
 $manifestResponse = $null
 $renewalProvenanceResponse = $null
+$renewalManifestResponse = $null
 $missingCurrentCi = $false
 $controllerHeadOverride = $null
 $createdBody = $null
@@ -237,6 +238,7 @@ function gh {
         '/releases/assets/7$' { $script:assetResponse; return }
         '/releases/assets/8$' { $script:manifestResponse; return }
         '/releases/assets/9$' { $script:renewalProvenanceResponse; return }
+        '/releases/assets/10$' { $script:renewalManifestResponse; return }
         '/releases/assets/55$' { $script:newerPublishedReleaseResponse; return }
         '/releases/latest$' { $script:latestRelease | ConvertTo-Json -Depth 10 -Compress; return }
         '/releases/99$' {
@@ -976,11 +978,98 @@ try {
             !$context.originalQualification.relabeledAsMainValidation -and $effects.Count -eq 0) `
             'Scheduled evaluation must authenticate pre-cutover historical release separately from newer main controller without obsolete scale opt-out checks.'
         $missingCurrentCi = $true
-        Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a controller main without successful CI'
+        Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a controller main without successful CI when renewal is due'
         $missingCurrentCi = $false
         $histVerRun.conclusion = 'failure'
         Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a historical release whose original verification run cannot be authenticated'
         $histVerRun.conclusion = 'success'
+
+        # Fresh (> 7 days remaining) manifest: missing controller CI must be a clean no-op, while release integrity / original qualification still fails closed!
+        Remove-Item "$fixture\org-explorer-update.win-x64.json", "$fixture\release-provenance.json"
+        $null = New-SignedReleaseManifest -ReleaseDirectory $fixture -Version 0.1.0 -Key $key -KeyId test-active -Now ([DateTimeOffset]::UtcNow)
+        New-ReleaseProvenance -Plan $histPlanObj -ReleaseDirectory $fixture -CiRunId 42 -VerificationRunId 43
+        $assetResponse = Get-Content "$fixture\release-provenance.json" -Raw
+        $manifestResponse = Get-Content "$fixture\org-explorer-update.win-x64.json" -Raw
+        $originalRelease.assets = @(Get-ReleaseInventory $fixture | ForEach-Object {
+            @{ id = if ($_.fileName -ceq 'release-provenance.json') { 7 } else { 8 }; name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
+        })
+        $missingCurrentCi = $true
+        $freshContext = Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi
+        Assert (!$freshContext.plan.publish -and $null -eq $freshContext.controllerCiRunId -and
+            $freshContext.originalQualification.source -ceq 'historical-pre-cutover-release') `
+            'Scheduled evaluation with a fresh (> 7 days) manifest must return a clean no-op without failing on unpassed controller main CI.'
+        $histVerRun.conclusion = 'failure'
+        Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'an unauthenticated original qualification even when the manifest is fresh'
+        $histVerRun.conclusion = 'success'
+        $missingCurrentCi = $false
+
+        # Distinct expired original product release (v0.1.0) + fresh latest metadata renewal release (metadata-v0.1.0-122-1):
+        # missing controller CI must still return a clean publish=false no-op while validating both releases and unchanged bootstrap assets!
+        Remove-Item "$fixture\org-explorer-update.win-x64.json", "$fixture\release-provenance.json"
+        $null = New-SignedReleaseManifest -ReleaseDirectory $fixture -Version 0.1.0 -Key $key -KeyId test-active -Now ([DateTimeOffset]::UtcNow.AddDays(-20))
+        New-ReleaseProvenance -Plan $histPlanObj -ReleaseDirectory $fixture -CiRunId 42 -VerificationRunId 43
+        $assetResponse = Get-Content "$fixture\release-provenance.json" -Raw
+        $manifestResponse = Get-Content "$fixture\org-explorer-update.win-x64.json" -Raw
+        $originalRelease.assets = @(Get-ReleaseInventory $fixture | ForEach-Object {
+            @{ id = if ($_.fileName -ceq 'release-provenance.json') { 7 } else { 8 }; name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
+        })
+        $releases = @($originalRelease); $latestRelease = $originalRelease
+        $expiredContext = Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 122 -Attempt 1 -ReadApi $histReadApi
+        Assert ($expiredContext.plan.publish -and $expiredContext.plan.publicationTag -ceq 'metadata-v0.1.0-122-1') 'Expired original product manifest must be due for renewal.'
+        $freshRenewDir = "$fixture-fresh-renewal"
+        try {
+            New-MetadataRenewalArtifacts -OriginalDirectory $fixture -Destination $freshRenewDir -Plan $expiredContext.plan -Key $key -KeyId test-active -VerificationRunId 122 -ControllerCiRunId $expiredContext.controllerCiRunId
+            $renewalProvenanceResponse = Get-Content "$freshRenewDir\release-provenance.json" -Raw
+            $renewalManifestResponse = Get-Content "$freshRenewDir\org-explorer-update.win-x64.json" -Raw
+            $freshRenewedRelease = @{
+                id = 101; tag_name = $expiredContext.plan.publicationTag; draft = $false; prerelease = $false
+                published_at = [DateTimeOffset]::UtcNow.ToString('O')
+                assets = @(Get-ReleaseInventory $freshRenewDir | ForEach-Object {
+                    @{ id = if ($_.fileName -ceq 'release-provenance.json') { 9 } elseif ($_.fileName -ceq 'org-explorer-update.win-x64.json') { 10 } else { 11 }
+                       name = $_.fileName; size = $_.size; digest = 'sha256:' + $_.sha256 }
+                })
+            }
+            $releases = @($originalRelease, $freshRenewedRelease); $latestRelease = $freshRenewedRelease
+            $missingCurrentCi = $true
+            $renewedNoOpContext = Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi
+            Assert (!$renewedNoOpContext.plan.publish -and $null -eq $renewedNoOpContext.controllerCiRunId -and
+                $renewedNoOpContext.state.productRelease.id -eq 100 -and $renewedNoOpContext.state.publicationRelease.id -eq 101 -and
+                $renewedNoOpContext.originalQualification.source -ceq 'historical-pre-cutover-release') `
+                'Distinct expired product release and fresh renewal release must return publish=false without controller CI.'
+            # Integrity checks must still fail closed on fresh no-op evaluations when controller CI is absent:
+            $latestRelease = $originalRelease
+            Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a mismatched GitHub latest release even when renewal metadata is fresh'
+            $latestRelease = $freshRenewedRelease
+            $savedOriginalManifest = $manifestResponse
+            $tamperedOriginalEnv = $savedOriginalManifest | ConvertFrom-Json
+            $tamperedOriginalSig = [Convert]::FromBase64String($tamperedOriginalEnv.signature)
+            $tamperedOriginalSig[0] = $tamperedOriginalSig[0] -bxor 0xff
+            $tamperedOriginalEnv.signature = [Convert]::ToBase64String($tamperedOriginalSig)
+            $manifestResponse = $tamperedOriginalEnv | ConvertTo-Json -Compress
+            Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'an invalid original manifest signature even when renewal metadata is fresh'
+            $manifestResponse = $savedOriginalManifest
+            $savedRenewalAssets = $freshRenewedRelease.assets
+            $savedRenewalProv = $renewalProvenanceResponse
+            $freshRenewedRelease.assets = @($savedRenewalAssets | Where-Object { $_.name -cne 'RELEASES' })
+            Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'an incomplete renewal release inventory even when renewal metadata is fresh'
+            $tamperedBootSha = 'f' * 64
+            $tamperedRenProvObj = $savedRenewalProv | ConvertFrom-Json
+            ($tamperedRenProvObj.artifacts | Where-Object { $_.fileName -ceq 'geevensingh.OrgExplorer-win-Setup.exe' }).sha256 = $tamperedBootSha
+            $renewalProvenanceResponse = $tamperedRenProvObj | ConvertTo-Json -Depth 10
+            $freshRenewedRelease.assets = @($savedRenewalAssets | ForEach-Object {
+                $copy = $_.Clone()
+                if ($copy.name -ceq 'geevensingh.OrgExplorer-win-Setup.exe') { $copy.digest = "sha256:$tamperedBootSha" }
+                $copy
+            })
+            Rejects { Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1 -ReadApi $histReadApi } 'a changed renewal bootstrap asset relative to the original product even when renewal metadata is fresh'
+            $renewalProvenanceResponse = $savedRenewalProv
+            $freshRenewedRelease.assets = $savedRenewalAssets
+        } finally {
+            $missingCurrentCi = $false
+            $renewalManifestResponse = $null
+            if (Test-Path $freshRenewDir) { Remove-Item $freshRenewDir -Recurse -Force }
+        }
+
         $script:controllerHeadOverride = $null
         $releases = @()
         Assert (!(Get-MetadataRenewalContext -Root $sourceRoot -ControllerRevision $controllerHead -RunId 123 -Attempt 1).plan.publish) 'First scheduled evaluation without a public product must not require or fabricate an original source/release.'
