@@ -255,8 +255,10 @@ hosted physical input; the coordinator's exact-candidate native run remains
 required.
 These hosted checks must run on the exact integration candidate; a local
 compiled pass is not rendered acceptance. Automatic edit/refresh/display-change
-triggers belong to the following #221 slice; expansion allocations already use
-current geometry and reject obsolete sizing work.
+triggers from #224 are now integrated with #221; the compiled probe above covers
+current content/geometry and rejection of obsolete sizing work. Native #224
+live-change acceptance remains unverified until the coordinator's exact-candidate
+hosted run; invisible typography/DPI checks do not prove physical display changes.
 
 It also measures/arranges the actual compiled content and drives its real
 People splitter DragStarted/DragDelta/DragCompleted events through minimum/maximum

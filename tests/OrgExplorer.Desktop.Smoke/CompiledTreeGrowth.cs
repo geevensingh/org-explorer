@@ -630,6 +630,10 @@ internal static partial class Program
             }
             void Advance(int milliseconds) { clock.Advance(TimeSpan.FromMilliseconds(milliseconds)); Settle(); }
             double Width() => host.ColumnDefinitions[0].ActualWidth;
+            static double NaturalTextWidth(TextBlock header) => new FormattedText(header.Text,
+                CultureInfo.CurrentCulture, header.FlowDirection,
+                new Typeface(header.FontFamily, header.FontStyle, header.FontWeight, header.FontStretch),
+                header.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(header).PixelsPerDip).WidthIncludingTrailingWhitespace;
             void Equal(double expected, string stage)
             {
                 if (Math.Abs(Width() - expected) > 1)
@@ -823,10 +827,7 @@ internal static partial class Program
                 throw new InvalidOperationException($"Moderate exposed content must grow only as needed: preference={manual}, actual={Width()}, ceiling={grown}.");
             var completeName = VisualDescendants(second).OfType<TextBlock>().Single(
                 text => text.Text == new string('W', 5) + " (" + new string('W', 20) + ")");
-            var untruncated = new FormattedText(completeName.Text, CultureInfo.CurrentCulture, completeName.FlowDirection,
-                new Typeface(completeName.FontFamily, completeName.FontStyle, completeName.FontWeight, completeName.FontStretch),
-                completeName.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(completeName).PixelsPerDip);
-            if (untruncated.WidthIncludingTrailingWhitespace > completeName.ActualWidth + 1)
+            if (NaturalTextWidth(completeName) > completeName.ActualWidth + 1)
                 throw new InvalidOperationException("Complete displayed text and row chrome must fit after moderate growth.");
             second.IsExpanded = false;
             Settle();
@@ -849,11 +850,8 @@ internal static partial class Program
             if (Width() <= manual || Width() >= grown)
                 throw new InvalidOperationException("Indentation must contribute even when the displayed name alone fits the preference.");
             var indentedName = VisualDescendants(indented).OfType<TextBlock>().Single(text => text.Text == new string('W', 14));
-            var natural = new FormattedText(indentedName.Text, CultureInfo.CurrentCulture, indentedName.FlowDirection,
-                new Typeface(indentedName.FontFamily, indentedName.FontStyle, indentedName.FontWeight, indentedName.FontStretch),
-                indentedName.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(indentedName).PixelsPerDip);
-            if (natural.WidthIncludingTrailingWhitespace > indentedName.ActualWidth + 1 ||
-                natural.WidthIncludingTrailingWhitespace >= manual - 64)
+            var natural = NaturalTextWidth(indentedName);
+            if (natural > indentedName.ActualWidth + 1 || natural >= manual - 64)
                 throw new InvalidOperationException("Indented growth must fit the full row rather than measuring only the name.");
             indented.IsExpanded = false;
             Settle();
@@ -897,10 +895,7 @@ internal static partial class Program
             if (Width() <= manual || Width() > grown)
                 throw new InvalidOperationException($"Live tree typography must grow using current full text: actual={Width()}, preference={manual}.");
             var enlarged = VisualDescendants(tree).OfType<TextBlock>().Single(text => text.Text == "MMMMMMMM (ZZZ Edit)");
-            var enlargedText = new FormattedText(enlarged.Text, CultureInfo.CurrentCulture, enlarged.FlowDirection,
-                new Typeface(enlarged.FontFamily, enlarged.FontStyle, enlarged.FontWeight, enlarged.FontStretch),
-                enlarged.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(enlarged).PixelsPerDip);
-            if (enlargedText.WidthIncludingTrailingWhitespace > enlarged.ActualWidth + 1)
+            if (NaturalTextWidth(enlarged) > enlarged.ActualWidth + 1)
                 throw new InvalidOperationException("Live typography growth must fit the actual compiled header, not an obsolete text width.");
             tree.FontSize = 14;
             Layout();
@@ -1023,11 +1018,8 @@ internal static partial class Program
             Equal(manual, "actual DPI change cancels obsolete typography settling");
             Advance(1);
             var scaledHeader = VisualDescendants(tree).OfType<TextBlock>().Single(text => text.Text == "MMMMMMMM (ZZZ Edit)");
-            var scaledText = new FormattedText(scaledHeader.Text, CultureInfo.CurrentCulture, scaledHeader.FlowDirection,
-                new Typeface(scaledHeader.FontFamily, scaledHeader.FontStyle, scaledHeader.FontWeight, scaledHeader.FontStretch),
-                scaledHeader.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(scaledHeader).PixelsPerDip);
             if (Width() <= manual || Width() > grown || VisualTreeHelper.GetDpi(scaledHeader).PixelsPerDip != 1.5 ||
-                scaledText.WidthIncludingTrailingWhitespace > scaledHeader.ActualWidth + 1)
+                NaturalTextWidth(scaledHeader) > scaledHeader.ActualWidth + 1)
                 throw new InvalidOperationException("Actual DPI change must measure and fit current complete compiled text and row chrome.");
             tree.FontSize = 14;
             VisualTreeHelper.SetRootDpi(root, new DpiScale(1, 1));

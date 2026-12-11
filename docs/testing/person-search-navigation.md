@@ -99,11 +99,13 @@ secondary note and frozen search destination, and retain owner/editor, expansion
 scroll position, overlay and actionable feedback on rejected navigation.
 The in-session browsing bookmark captures horizontal as well as vertical offset;
 neither belongs to synchronized Workspace data or a preference schema change.
-It also retains the measured content width. Root reporting rows reserve that
-width while unseen wide labels are virtualized, keeping the bookmarked horizontal
-offset reachable instead of clamping it to zero. This minimum applies only to
-root containers, not recursively to descendants or the outer People pane.
-Existing accepted/rejected navigation tests retain both axes and measured width.
+It also retains the measured content width at the view-model seam; existing
+accepted/rejected navigation tests retain both axes and measured width.
+The compiled reporting tree no longer reserves that remembered extent on root
+rows: horizontal scrolling is disabled, and constrained names use ellipsis with
+complete hover and accessible text. Its browsing fixture supersedes the old
+39-DIP horizontal-offset setup with no-horizontal-range checks while preserving
+exact Person identity, vertical position, expansion and guarded navigation.
 `WorkspaceStartupTests` uses real settings/files to prove percentage reopen,
 canonical per-Workspace identity, interleaved designation/startup writes, unchanged
 Workspace bytes and locked/corrupt/invalid-version/invalid-percentage rejection.
