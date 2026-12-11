@@ -170,7 +170,13 @@ It checks unchanged Person identity, complete accessible heading, no horizontal
 range and current constrained manual allocation at compact, ordinary wide,
 959/960/961 host widths and maximized geometry, then restores the fixture name and
 manual percentage before the original browsing-restoration journey continues.
-The unchanged final reopen-percentage assertion retains read-only, source-bound
+The final reopen check distinguishes unchanged durable manual percentages from
+fresh, content-driven allocation after startup. It independently measures the
+fixture's known exposed root text with `FormattedText` and the root chrome budget,
+requires only its bounded accommodation (not an arbitrary value below 50%),
+and rejects horizontal range or changed Workspace bytes. The original measured
+preference must still match manual restoration within the original tolerance.
+The journey retains read-only, source-bound
 `people-width-*` JSON boundaries around the original measured preference, manual
 restoration, publication, close, unavailable startup view and Favorite selection.
 These record exact isolated settings bytes, decoded durable proportions, Workspace
@@ -178,6 +184,16 @@ file hashes and available native pane/identity/expansion geometry. A timeout fir
 captures the failure PNG, then its state, without corrective input or extending
 the 20-second observation. File/provider observations are non-atomic; provider
 rows do not establish complete virtualized realization or private timer state.
+The actual compiled `--verify-reporting-live-refresh` replay retains the full
+ordinary responsive tree, archived Favorite/writing and real publication. Normal
+Loaded startup must begin at the saved percentage. After 150 ms, the long-root
+case requires independently budgeted content fit; a differential changing only
+that root's heading to short text must remain at the preference. A narrower wide
+startup caps the same long root at 50% without a horizontal range. Navigation and
+20 seconds do not alter either allocation, durable percentages or Workspace bytes.
+Missing accommodation and unnecessary ceiling growth remain negative observations.
+This is the owner's clarified startup policy, not a product lifecycle change;
+the exact-candidate hosted full journey is still required for native acceptance.
 The fixed-96-DPI hosted harness records its actual DPI; it does not supply dynamic
 monitor/font changes or claim that invisible DPI propagation proves native display
 transitions. Existing long/deep clipped-name hover, controls, physical/keyboard
