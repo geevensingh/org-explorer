@@ -251,6 +251,11 @@ rescheduling overhead within four times the same idle-input baseline. Complete
 fit is still revalidated when the quiet timer expires; renewed content overflow
 must retain the manual pause.
 
+Settled fit while temporarily widened or manually paused reuses its computed
+widths instead of measuring all exposed rows twice. The compiled collapse check
+compares allocations with the same exposed rows at the preference, allowing
+25% scheduling/layout overhead while retaining the exact quiet-period boundaries.
+
 The same probe saves displayed names through actual compiled entry/Save controls,
 accepts real second-client refreshes of an exposed unrealized row, excludes
 tooltip-only changes, and checks short/long changes interrupting quiet return.

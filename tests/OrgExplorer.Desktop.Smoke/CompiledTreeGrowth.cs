@@ -648,6 +648,26 @@ internal static partial class Program
             manager.IsExpanded = false;
             Settle();
             Advance(150);
+            var depthRoot = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "depth00@example.com");
+            var depthRow = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(depthRoot);
+            depthRow.IsExpanded = true;
+            Settle();
+            Advance(150);
+            depthRow.IsExpanded = false;
+            Settle();
+            var baselineStart = GC.GetAllocatedBytesForCurrentThread();
+            Advance(150);
+            var singleFitAllocation = GC.GetAllocatedBytesForCurrentThread() - baselineStart;
+            Equal(preferred, "short disclosure baseline retains preferred width");
+            void VerifySettledFit(string stage)
+            {
+                var start = GC.GetAllocatedBytesForCurrentThread();
+                Advance(150);
+                var allocation = GC.GetAllocatedBytesForCurrentThread() - start;
+                if (allocation > singleFitAllocation * 1.25)
+                    throw new InvalidOperationException($"Settled {stage} fit allocated {allocation} bytes versus " +
+                        $"{singleFitAllocation} for the same exposed rows without temporary growth; do not repeat the complete measurement.");
+            }
             foreach (var canceled in new[] { true, false })
             {
                 manager.IsExpanded = true;
@@ -712,7 +732,7 @@ internal static partial class Program
             Equal(grown, "partial collapse never shrinks to intermediate required width");
             second.IsExpanded = false;
             Settle();
-            Advance(150);
+            VerifySettledFit("retained growth");
             Advance(1999);
             Equal(grown, "complete fit holds until two seconds");
             manager.IsExpanded = true;
@@ -800,7 +820,7 @@ internal static partial class Program
             Equal(manual, "overflow pause survives a day");
             manager.IsExpanded = false;
             Settle();
-            Advance(150);
+            VerifySettledFit("manual pause");
             Advance(1999);
             Equal(manual, "manual re-arm has no intermediate movement");
             tree.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120)

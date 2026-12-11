@@ -151,7 +151,8 @@ public partial class MainWindow
                     ArrangeWorkspace();
                 }
             }
-            QueueTreeFit();
+            if (CanSizeTree && (treeSizingPaused || temporaryPeopleWidth is not null) && required <= preferred)
+                ScheduleTreeSizing(TimeSpan.FromSeconds(2), quiet: true);
         }, DispatcherPriority.Background), null, delay, Timeout.InfiniteTimeSpan);
     }
 
