@@ -459,7 +459,8 @@ public partial class MainWindow : Window
         var presentContext = false;
         loading = true;
         var roots = workflow.ReportingRoots;
-        if (!ReferenceEquals(PeopleList.ItemsSource, roots)) PeopleList.ItemsSource = roots;
+        var reportingChanged = !ReferenceEquals(PeopleList.ItemsSource, roots);
+        if (reportingChanged) PeopleList.ItemsSource = roots;
         RefreshArchivedPeople();
         loading = false;
         if (workflow.IsWorkspaceCurrent && workflow.PeopleNavigation.SelectedEmail is { } prepared &&
@@ -499,6 +500,7 @@ public partial class MainWindow : Window
         }
         UpdatePreferredNameActions();
         if (pendingPeopleRevealEmail is not null) RevealSelectedPerson();
+        if (reportingChanged) QueueTreeSizing();
         return presentContext;
     }
     private void ShowPerson(PersonProfile person)

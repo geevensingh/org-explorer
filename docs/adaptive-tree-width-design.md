@@ -1,7 +1,8 @@
 # Adaptive People tree width
 
-Status: agreed design, not implemented. Approved in the December 5, 2026
-design interview.
+Status: agreed design. Approved in the December 5, 2026 design interview.
+Implementation and verification are delivered with this document under the
+joint-delivery contract below.
 
 This refines the draggable People divider in [the adaptive UI design](ui-design.md)
 and [the Person workspace visual refresh](visual-refresh-design.md). It preserves

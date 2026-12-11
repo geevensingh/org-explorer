@@ -579,6 +579,8 @@ internal static partial class Program
             .Append(new { email = "second@example.com", displayName = "A Second", managerEmail = (string?)null, preferredName = (string?)null })
             .Append(new { email = "smaller@example.com", displayName = new string('W', 20),
                 managerEmail = (string?)"second@example.com", preferredName = (string?)new string('W', 5) })
+            .Append(new { email = "editable@example.com", displayName = "ZZZ Edit",
+                managerEmail = (string?)null, preferredName = (string?)null })
             .Concat(Enumerable.Range(0, 24).Select(index => new
             {
                 email = $"depth{index:D2}@example.com", displayName = index == 0 ? "Z Depth" : "D",
@@ -609,10 +611,14 @@ internal static partial class Program
             var host = (Grid)window.FindName("ExplorerPanel");
             var tree = (TreeView)window.FindName("PeopleList");
             var divider = (GridSplitter)window.FindName("PeopleDivider");
-            void Layout(double width = 1100, double height = 900)
+            var layoutWidth = 1100d;
+            var layoutHeight = 900d;
+            void Layout(double? width = null, double? height = null)
             {
-                root.Measure(new Size(width, height));
-                root.Arrange(new Rect(0, 0, width, height));
+                if (width is { } nextWidth) layoutWidth = nextWidth;
+                if (height is { } nextHeight) layoutHeight = nextHeight;
+                root.Measure(new Size(layoutWidth, layoutHeight));
+                root.Arrange(new Rect(0, 0, layoutWidth, layoutHeight));
                 root.UpdateLayout();
             }
             void Settle()
@@ -797,7 +803,7 @@ internal static partial class Program
             if (Math.Abs(Width() - (host.ActualWidth - 8 - 420)) > 1 ||
                 new WorkspaceSettings(preferences).GetPaneProportions(destination)?.PeoplePercent != 58)
                 throw new InvalidOperationException("Current opposing minimums must constrain allocation without saving constrained pixels.");
-            Layout();
+            Layout(1100, 900);
             Settle();
             Equal(aboveCeiling, "space recovery restores saved percentage");
             ChooseCompiledWorkspace(window, folder);
@@ -854,6 +860,210 @@ internal static partial class Program
             Advance(150);
             Advance(2000);
             Equal(manual, "indented growth returns once at complete fit");
+            var editable = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "editable@example.com");
+            var editableRow = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(editable);
+            ((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(editableRow)
+                .GetPattern(PatternInterface.SelectionItem)).Select();
+            PumpUntil(() => ((TextBlock)window.FindName("Email")).Text == "editable@example.com");
+            void EditName(string name)
+            {
+                ((Button)window.FindName("EditPreferredNameButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                ((TextBox)window.FindName("PreferredName")).Text = name;
+                ((Button)window.FindName("SavePreferredNameButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => model.GetRelationships("editable@example.com")!.Person.PreferredName == name &&
+                    ((FrameworkElement)window.FindName("PreferredNameEditorPanel")).Visibility != Visibility.Visible);
+                Settle();
+            }
+            EditName(new string('W', 200));
+            Advance(149);
+            Equal(manual, "displayed-name Save coalesces without another expansion");
+            Advance(1);
+            Equal(grown, "displayed-name Save grows the actual exposed tree");
+            EditName("Short");
+            Advance(150);
+            Advance(1999);
+            Equal(grown, "shortened displayed name holds until complete quiet fit");
+            Advance(1);
+            Equal(manual, "shortened displayed name returns directly to manual preference");
+            EditName("MMMMMMMM");
+            Advance(150);
+            Equal(manual, "ordinary typography fits the complete displayed row");
+            tree.FontSize = 28;
+            Layout();
+            Settle();
+            Advance(149);
+            Equal(manual, "live typography waits for settling");
+            Advance(1);
+            if (Width() <= manual || Width() > grown)
+                throw new InvalidOperationException($"Live tree typography must grow using current full text: actual={Width()}, preference={manual}.");
+            var enlarged = VisualDescendants(tree).OfType<TextBlock>().Single(text => text.Text == "MMMMMMMM (ZZZ Edit)");
+            var enlargedText = new FormattedText(enlarged.Text, CultureInfo.CurrentCulture, enlarged.FlowDirection,
+                new Typeface(enlarged.FontFamily, enlarged.FontStyle, enlarged.FontWeight, enlarged.FontStretch),
+                enlarged.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(enlarged).PixelsPerDip);
+            if (enlargedText.WidthIncludingTrailingWhitespace > enlarged.ActualWidth + 1)
+                throw new InvalidOperationException("Live typography growth must fit the actual compiled header, not an obsolete text width.");
+            tree.FontSize = 14;
+            Layout();
+            Settle();
+            Advance(150);
+            Advance(2000);
+            Equal(manual, "restored typography returns only after complete quiet fit");
+            Layout(700, 500);
+            EditName(new string('W', 200));
+            Advance(5000);
+            Equal(0, "compact live edits retain compact allocation");
+            Layout(1100, 900);
+            Settle();
+            Advance(149);
+            Equal(manual, "wide re-entry coalesces current content");
+            Advance(1);
+            Equal(grown, "wide re-entry recomputes content changed in compact mode");
+            Layout(1000, 900);
+            Settle();
+            Advance(150);
+            Equal((host.ActualWidth - 8) * .5, "resized growth uses current usable automatic ceiling");
+            Layout(1100, 900);
+            Settle();
+            Advance(150);
+            Equal(grown, "returning space recomputes automatic limits without a new expansion");
+            EditName("Short");
+            Advance(150);
+            Advance(2000);
+            Equal(manual, "live geometry does not replace the saved manual percentage");
+            EditName(new string('W', 200));
+            clock.Advance(TimeSpan.FromMilliseconds(150));
+            Layout(700, 500);
+            Layout(1100, 900);
+            Settle();
+            Equal(manual, "same-width compact round trip rejects an already queued old layout callback");
+            Advance(149);
+            Equal(manual, "current layout restarts settling after compact transition");
+            Advance(1);
+            Equal(grown, "new layout alone sizes current exposed content");
+            EditName("Short");
+            Advance(150);
+            Advance(2000);
+            using (var peer = OpenSmokeWorkspace(folder))
+            {
+                void RefreshPerson(string email, string displayName)
+                {
+                    if (!peer.ApplyImport(peer.PreviewImport(JsonSerializer.Serialize(new
+                        {
+                            schemaVersion = 1, batchId = Guid.NewGuid(), observedAt = "2026-12-06T00:00:00Z",
+                            people = new[] { new { email, displayName } }
+                        })).Id) || !model.RefreshWorkspace())
+                        throw new InvalidOperationException("Accepted live tree refresh failed: " + model.Status);
+                    Settle();
+                    if (((TextBlock)window.FindName("Email")).Text != "editable@example.com")
+                        throw new InvalidOperationException("Accepted tree content changed the selected Person identity.");
+                }
+                TreeViewItem ManagerRow() => (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(
+                    tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "manager@example.com"));
+                RefreshPerson("report159@example.com", "ZZZ Short");
+                ManagerRow().IsExpanded = true;
+                Settle();
+                Advance(150);
+                Equal(manual, "complete refreshed short rows fit before offscreen update");
+                RefreshPerson("report159@example.com", "ZZZ " + new string('W', 200));
+                Advance(149);
+                Equal(manual, "accepted offscreen refresh coalesces");
+                Advance(1);
+                Equal(grown, "accepted refresh includes an exposed unrealized row");
+                if (ManagerRow().ItemContainerGenerator.ContainerFromIndex(159) is not null ||
+                    !ManagerRow().IsExpanded || scroll.VerticalOffset != 0)
+                    throw new InvalidOperationException("Live refresh realized/scrolled the offscreen row or lost expansion.");
+                RefreshPerson("report159@example.com", "ZZZ Short");
+                Advance(150);
+                Advance(1999);
+                Equal(grown, "accepted short refresh waits for complete quiet fit");
+                RefreshPerson("report159@example.com", "ZZZ " + new string('W', 200));
+                Advance(150);
+                Advance(2000);
+                Equal(grown, "new accepted overflow cancels a pending return");
+                RefreshPerson("report159@example.com", "ZZZ Short");
+                Advance(150);
+                Advance(2000);
+                Equal(manual, "accepted complete fit returns directly to saved preference");
+                RefreshPerson("manager@example.com", "(Directory " + new string('W', 500) + ")");
+                Advance(150);
+                Equal(manual, "tooltip-only accepted Directory changes cannot trigger growth");
+                RefreshPerson("report159@example.com", "ZZZ " + new string('W', 200));
+                clock.Advance(TimeSpan.FromMilliseconds(150));
+                RefreshPerson("report159@example.com", "ZZZ Short");
+                Equal(manual, "new accepted content rejects an already queued obsolete growth callback");
+                Advance(150);
+                Advance(2000);
+                ManagerRow().IsExpanded = false;
+                Settle();
+                Advance(150);
+                Advance(2000);
+            }
+            tree.FontSize = 28;
+            Settle();
+            clock.Advance(TimeSpan.FromMilliseconds(150));
+            tree.FontSize = 14;
+            VisualTreeHelper.SetRootDpi(root, new DpiScale(1.5, 1.5));
+            Settle();
+            Equal(manual, "new display state rejects already queued old typography");
+            Advance(150);
+            if (VisualTreeHelper.GetDpi(tree).PixelsPerDip != 1.5)
+                throw new InvalidOperationException("The compiled display-change fixture did not update the actual tree DPI.");
+            VisualTreeHelper.SetRootDpi(root, new DpiScale(1, 1));
+            Settle();
+            Advance(150);
+            Equal(manual, "current DPI uses complete logical row geometry without a saved pixel allocation");
+            EditName("MMMMMMMM");
+            Advance(150);
+            tree.FontSize = 28;
+            Settle();
+            Advance(149);
+            VisualTreeHelper.SetRootDpi(root, new DpiScale(1.5, 1.5));
+            Settle();
+            Advance(149);
+            Equal(manual, "actual DPI change cancels obsolete typography settling");
+            Advance(1);
+            var scaledHeader = VisualDescendants(tree).OfType<TextBlock>().Single(text => text.Text == "MMMMMMMM (ZZZ Edit)");
+            var scaledText = new FormattedText(scaledHeader.Text, CultureInfo.CurrentCulture, scaledHeader.FlowDirection,
+                new Typeface(scaledHeader.FontFamily, scaledHeader.FontStyle, scaledHeader.FontWeight, scaledHeader.FontStretch),
+                scaledHeader.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(scaledHeader).PixelsPerDip);
+            if (Width() <= manual || Width() > grown || VisualTreeHelper.GetDpi(scaledHeader).PixelsPerDip != 1.5 ||
+                scaledText.WidthIncludingTrailingWhitespace > scaledHeader.ActualWidth + 1)
+                throw new InvalidOperationException("Actual DPI change must measure and fit current complete compiled text and row chrome.");
+            tree.FontSize = 14;
+            VisualTreeHelper.SetRootDpi(root, new DpiScale(1, 1));
+            EditName("Short");
+            Advance(150);
+            Advance(2000);
+            EditName(new string('W', 200));
+            clock.Advance(TimeSpan.FromMilliseconds(150));
+            divider.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Left)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Settle();
+            manual -= 10;
+            Equal(manual, "manual keyboard adjustment rejects queued live-edit growth");
+            tree.FontSize = 28;
+            Settle();
+            Advance(86400000);
+            Equal(manual, "live typography cannot expire a manual overflow pause");
+            Layout(700, 500);
+            Settle();
+            Layout(1100, 900);
+            Settle();
+            Advance(5000);
+            Equal(manual, "compact round trip retains live-content manual pause");
+            tree.FontSize = 14;
+            EditName("Short");
+            Advance(150);
+            Advance(1999);
+            Equal(manual, "live content re-arms without intermediate movement");
+            Advance(1);
+            Equal(manual, "live content re-arm never changes the manual width");
+            EditName(new string('W', 200));
+            Advance(150);
+            Equal(grown, "subsequent real name Save grows after live-content re-arm");
+            EditName("Short");
+            Advance(150);
+            Advance(2000);
             using (var locked = new FileStream(preferences, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
                 divider.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Right)
@@ -869,7 +1079,7 @@ internal static partial class Program
                 throw new InvalidOperationException("Rejected preference write replaced the durable manual percentage.");
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
                 throw new InvalidOperationException("Adaptive tree checks must remain invisible.");
-            Console.WriteLine("PASS: compiled offscreen expansion/partial collapse, 150ms burst/bulk completion/cancellation, two-second quiet return/re-arm, mouse/keyboard precedence, persistent overflow, workspace reset, >50% preference, geometry/compact recovery and real manual-only save/reopen/failure behavior.");
+            Console.WriteLine("PASS: compiled offscreen expansion/accepted refresh, actual name Save, live typography/DPI/compact/resize, stale content/display callbacks, 150ms burst/bulk completion/cancellation, two-second quiet return/re-arm, mouse/keyboard precedence, persistent overflow, workspace reset, >50% preference and real manual-only save/reopen/failure behavior.");
         }
         finally { ClosePublishedCompiledWindow(window); }
     }

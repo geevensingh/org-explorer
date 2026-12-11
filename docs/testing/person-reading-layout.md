@@ -164,9 +164,21 @@ current/archived/frozen destinations and independent draft assertions remain.
 Only hosted Windows execution supplies this presentation evidence; the size
 matrix belongs to its separate required smoke suite, not a substitute for complete explicit UI-scale work.
 
+The responsive reporting-name journey also saves a real long Preferred name and
+accepts a second client's file-backed name change while manual overflow is paused.
+It checks unchanged Person identity, complete accessible heading, no horizontal
+range and current constrained manual allocation at compact, ordinary wide,
+959/960/961 host widths and maximized geometry, then restores the fixture name and
+manual percentage before the original browsing-restoration journey continues.
+The fixed-96-DPI hosted harness records its actual DPI; it does not supply dynamic
+monitor/font changes or claim that invisible DPI propagation proves native display
+transitions. Existing long/deep clipped-name hover, controls, physical/keyboard
+divider, exact-row restoration and the complete reading/retained-writing matrices
+remain required.
+
 ## Compiled layout and divider assertions
 
-The expansion-driven sizing probe runs in `--verify-tree-presentation` and the
+The adaptive sizing probe runs in `--verify-tree-presentation` and the
 `layout-tree` profile-refresh shard. It uses the actual compiled tree, routed
 splitter mouse/keyboard events, isolated real Workspace preferences and a
 controlled external `TimeProvider`. It checks the 149/150-ms settling boundary,
@@ -177,6 +189,18 @@ queued old-Workspace work, manual percentages above 50%, compact/constraint
 recovery and rejected real preference writes. It never shows a window or creates
 a native handle. The existing browse/identity/expansion and no-horizontal-range
 checks remain required.
+
+The same probe saves displayed names through actual compiled entry/Save controls,
+accepts real second-client refreshes of an exposed unrealized row, excludes
+tooltip-only changes, and checks short/long changes interrupting quiet return.
+Inherited live typography and actual DPI propagation from the unshown visual root
+are measured through complete compiled headers with independent `FormattedText`
+fit assertions. Compact edits, same-width round trips with already queued callbacks,
+returning space, new content/display states and mouse/keyboard precedence use the
+same external clock and policy, not a second timer. Live-content re-arm never moves
+the divider; only manual percentages survive real reopen and failed writes.
+These checks establish actual binding/layout behavior, not native focus, physical
+display input, screen pixels or complete hosted acceptance.
 
 The upstream combined Preferred-name/cleaned-Directory-name heading participates
 in required row width wherever its suffix is displayed. Deep-row clipping checks

@@ -589,13 +589,13 @@ internal static partial class Program
         QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
     }
 
-    private static void AssertSearchBrowsingRestoration(AutomationElement window)
+    private static void AssertSearchBrowsingRestoration(AutomationElement window, string workspace)
     {
         foreach (var compact in new[] { false, true })
         {
             if (compact) ResizeWindow(window, 700, 900);
             EnsurePeopleBrowsing(window);
-            AssertConstrainedReportingNames(window, compact);
+            AssertConstrainedReportingNames(window, compact, workspace);
             var people = Find(window, "People");
             var preparationScroll = (ScrollPattern)people.GetCurrentPattern(ScrollPattern.Pattern);
             ControlReadiness.ScrollToTopIfScrollable(() => preparationScroll.Current.VerticallyScrollable,
@@ -701,7 +701,7 @@ internal static partial class Program
         Await(() => !IsVisible(window, "OpenPeople"));
     }
 
-    private static void AssertConstrainedReportingNames(AutomationElement window, bool compact)
+    private static void AssertConstrainedReportingNames(AutomationElement window, bool compact, string workspace)
     {
         var owner = CurrentPersonEmail(window);
         var tree = Find(window, "People");
@@ -750,6 +750,58 @@ internal static partial class Program
             Await(() => quiet.Elapsed >= TimeSpan.FromSeconds(2.1) &&
                 Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width - manual) < 1);
             CaptureVisualEvidence(window, "reporting-manual-overflow-pause");
+            var manualPercent = RenderedPeoplePercent(window);
+            using (var peer = OpenSmokeWorkspace(workspace))
+            {
+                var original = peer.GetRelationships(owner)!.Person;
+                var liveName = "Live tree " + new string('W', 200);
+                var liveHeading = $"{liveName} ({original.DirectoryName})";
+                var refreshedHeading = "Accepted refresh " + liveHeading;
+                Click(window, "EditPreferredName");
+                var entry = PreferredNameEntry(window);
+                Set(entry, "PreferredName", liveName);
+                Click(entry, "SavePreferredName");
+                Await(() => Find(window, "ProfileHeading").Current.Name == liveHeading &&
+                    FindPreferredNameEntry(window) is null);
+                quiet.Restart();
+                Await(() => quiet.Elapsed >= TimeSpan.FromSeconds(2.1) &&
+                    Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width - manual) < 1);
+                if (!peer.RefreshWorkspace() || !peer.EditPreferredName(owner, "Accepted refresh " + liveName))
+                    throw new InvalidOperationException("Native live-name refresh fixture failed: " + peer.Status);
+                Await(() => Find(window, "ProfileHeading").Current.Name == refreshedHeading);
+                foreach (var size in new[] { 700d, 1100d, 959d, 960d, 961d })
+                {
+                    var chrome = window.Current.BoundingRectangle.Width / DpiScale(window) -
+                        Find(window, "AdaptiveWorkspace").Current.BoundingRectangle.Width / DpiScale(window);
+                    ResizeWindow(window, size is 700 or 1100 ? size : size + chrome, 900);
+                    var wide = size >= 960;
+                    Await(() => IsVisible(window, "OpenPeople") != wide);
+                    if (!wide) EnsurePeopleBrowsing(window);
+                    quiet.Restart();
+                    Await(() =>
+                    {
+                        var currentScale = DpiScale(window);
+                        var usable = Find(window, "AdaptiveWorkspace").Current.BoundingRectangle.Width / currentScale - 8;
+                        var expected = Math.Clamp(usable * manualPercent / 100, 240, Math.Max(240, usable - 420));
+                        return quiet.Elapsed >= TimeSpan.FromSeconds(2.1) &&
+                            (!wide || Math.Abs(Find(window, "PeopleNavigation").Current.BoundingRectangle.Width / currentScale - expected) < 1);
+                    });
+                    if (CurrentPersonEmail(window) != owner ||
+                        ((ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern)).Current.HorizontallyScrollable ||
+                        Find(window, "ProfileHeading").Current.Name != refreshedHeading)
+                        throw new InvalidOperationException("Live edit/accepted refresh or geometry defeated manual precedence, full accessible identity or bounded tree browsing.");
+                    CaptureVisualEvidence(window, $"reporting-live-manual-{size:0}");
+                }
+                ((WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Maximized);
+                Await(() => !IsVisible(window, "OpenPeople") &&
+                    Math.Abs(RenderedPeoplePercent(window) - manualPercent) < 1);
+                CaptureVisualEvidence(window, "reporting-live-manual-maximized");
+                if (!peer.EditPreferredName(owner, original.PreferredName))
+                    throw new InvalidOperationException("Native live-name fixture restoration failed: " + peer.Status);
+                Await(() => Find(window, "ProfileHeading").Current.Name == original.Heading);
+                Console.WriteLine($"PASS: real name Save and accepted file refresh preserve full accessible identity and manual pause at compact/ordinary/959/960/961/maximized geometry; observed DPI={GetDpiForWindow((IntPtr)window.Current.NativeWindowHandle)}. Dynamic monitor/DPI changes are not supplied by this fixed-DPI hosted harness.");
+            }
+            host = Find(window, "AdaptiveWorkspace").Current.BoundingRectangle;
             DragDivider(window, "PeopleDivider", host.Left + (host.Width - 8 * DpiScale(window)) * originalPercent / 100);
             Await(() => Math.Abs(RenderedPeoplePercent(window) - originalPercent) < 1);
             Console.WriteLine("PASS: rendered bulk growth reaches the 50% ceiling, scrolling stays stable, and physical/keyboard manual narrowing survives expanded overflow.");
