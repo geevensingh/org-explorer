@@ -164,6 +164,20 @@ observation. Temporary missing/detached discovery cannot bypass those waits;
 permanent missing/wrong values and provider failures still fail without new
 deadlines, repeated actions or changes to profile Save/Cancel/read-only behavior.
 
+The responsive owned-name journey prepares that reading path again after its
+700/1100 editor/Cancel pair, before physical owner attribution. Revealing the
+editor can leave live segments above the reading viewport after Cancel even
+though UIA reports them onscreen. Runs `48686299130` attempts 1/2 rejected the
+same pre-hover clickable-point check; their earlier reading captures show both
+segments and successful Copy. The invisible `--verify-team-name-copy` selector
+(also in `layout-tree`) replays actual settled editor reveal, Cancel and long
+duplicate names at the captured 50% People allocation, then requires both live
+attributed segments inside the actual reading viewport after the shared
+one-scroll preparation. It does not establish the historical external UIA
+mechanism or native success. Physical point eligibility, cursor, owner tooltip,
+mouse/keyboard Copy, clipboard equality and the complete size matrix remain
+required on the coordinator's exact-candidate hosted run.
+
 ## Durable saves and held navigation
 
 The #93 path adds format-3 Person/profile/Preferred-name/favorite/archival/photo

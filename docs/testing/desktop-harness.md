@@ -16,6 +16,9 @@ This catches XAML connection failures that compilation alone misses. It does not
 prove rendered controls, navigation, dialog discovery or any smoke/scale result.
 
 For non-UI build/load commands, read [local contract checks](ci-and-artifacts.md#local-contract-checks). For compiled domain assertions, read [Person profiles](person-profiles.md#compiled-profile-and-copy-assertions), [Person-text controls](person-text.md#compiled-controls-and-native-popup-evidence), [note reading](note-reading-context.md) and [reading layout](person-reading-layout.md#compiled-layout-and-divider-assertions).
+`--verify-team-name-copy` runs the existing owned-name compiled fixture alone;
+its Cancel-to-attribution readiness coverage also remains in `layout-tree`.
+It never shows a window, obtains a native handle or accesses the clipboard.
 
 The #100 hosted-failure regressions also run in the full `--verify-profile-refresh`
 selection; see [execution guidance](person-profiles.md#compiled-profile-and-copy-assertions).
