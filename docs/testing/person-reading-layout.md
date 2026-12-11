@@ -237,6 +237,13 @@ recovery and rejected real preference writes. It never shows a window or creates
 a native handle. The existing browse/identity/expansion and no-horizontal-range
 checks remain required.
 
+Unchanged divider gestures preserve temporary growth without saving or pausing;
+canceled and unchanged gestures resume pending sizing after the normal settling
+interval. Completed manual movement retains the fit-only re-arm path. A wide-to-
+narrow resize while search hides the reporting tree must still reserve the
+declared pane gutter and fit the same complete row after Clear, without making
+Clear an independent sizing trigger.
+
 The same probe saves displayed names through actual compiled entry/Save controls,
 accepts real second-client refreshes of an exposed unrealized row, excludes
 tooltip-only changes, and checks short/long changes interrupting quiet return.

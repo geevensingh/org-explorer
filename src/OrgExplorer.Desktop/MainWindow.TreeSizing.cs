@@ -214,7 +214,12 @@ public partial class MainWindow
             if (expandedPeople.Contains(exposed.Node.Person.Email))
                 foreach (var child in exposed.Node.Reports) stack.Push((child, exposed.Depth + 1));
         }
-        var chrome = Math.Max(0, PeoplePanel.ActualWidth - PeopleList.ActualWidth);
+        var container = (FrameworkElement)PeoplePanel.Content;
+        var chrome = PeoplePanel.Padding.Left + PeoplePanel.Padding.Right +
+            PeoplePanel.BorderThickness.Left + PeoplePanel.BorderThickness.Right +
+            container.Margin.Left + container.Margin.Right +
+            BrowsingPanel.Margin.Left + BrowsingPanel.Margin.Right +
+            PeopleList.Margin.Left + PeopleList.Margin.Right;
         return maximum + chrome + PeopleList.Padding.Left + PeopleList.Padding.Right +
             PeopleList.BorderThickness.Left + PeopleList.BorderThickness.Right + SystemParameters.VerticalScrollBarWidth;
     }

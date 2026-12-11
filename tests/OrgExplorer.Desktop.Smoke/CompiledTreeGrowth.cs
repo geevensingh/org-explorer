@@ -648,6 +648,28 @@ internal static partial class Program
             manager.IsExpanded = false;
             Settle();
             Advance(150);
+            foreach (var canceled in new[] { true, false })
+            {
+                manager.IsExpanded = true;
+                Settle();
+                Advance(100);
+                divider.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+                divider.RaiseEvent(new DragCompletedEventArgs(0, 0, canceled) { RoutedEvent = Thumb.DragCompletedEvent });
+                Settle();
+                Advance(149);
+                Equal(preferred, "resumed sizing still waits for settling");
+                Advance(1);
+                Equal((host.ActualWidth - 8) * .5, canceled
+                    ? "canceled divider gesture resumes pending expansion growth"
+                    : "unchanged divider gesture resumes pending expansion growth");
+                if (new WorkspaceSettings(preferences).GetPaneProportions(folder)?.PeoplePercent != 27)
+                    throw new InvalidOperationException("A canceled or unchanged divider gesture changed the manual preference.");
+                manager.IsExpanded = false;
+                Settle();
+                Advance(150);
+                Advance(2000);
+                Equal(preferred, "resumed growth returns to original preference");
+            }
             manager.IsExpanded = true;
             Settle();
             Advance(100);
@@ -665,6 +687,12 @@ internal static partial class Program
                 new WorkspaceSettings(preferences).GetPaneProportions(folder)?.PeoplePercent != 27)
                 throw new InvalidOperationException("Growth realized the offscreen row or persisted an automatic percentage.");
             var grown = Width();
+            divider.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+            divider.RaiseEvent(new DragCompletedEventArgs(0, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+            Settle();
+            if (new WorkspaceSettings(preferences).GetPaneProportions(folder)?.PeoplePercent != 27)
+                throw new InvalidOperationException("An unchanged divider gesture persisted temporary automatic growth.");
+            Equal(grown, "unchanged divider gesture retains temporary allocation");
             var scroll = VisualDescendants(tree).OfType<ScrollViewer>().First();
             scroll.ScrollToVerticalOffset(20);
             Settle();
@@ -829,6 +857,29 @@ internal static partial class Program
                 text => text.Text == new string('W', 5) + " (" + new string('W', 20) + ")");
             if (NaturalTextWidth(completeName) > completeName.ActualWidth + 1)
                 throw new InvalidOperationException("Complete displayed text and row chrome must fit after moderate growth.");
+            var moderateWidth = Width();
+            Layout(1920, 900);
+            Settle();
+            Advance(150);
+            Advance(2000);
+            var query = (TextBox)window.FindName("SearchQuery");
+            query.Text = "Manager";
+            Settle();
+            if (((FrameworkElement)window.FindName("BrowsingPanel")).Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Search resize must exercise the collapsed reporting tree.");
+            Layout(1100, 900);
+            Settle();
+            Advance(150);
+            Equal(moderateWidth, "search resize measures the same complete row and gutter");
+            var searchWidth = Width();
+            ((Button)window.FindName("ClearSearchButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            Equal(searchWidth, "clearing search does not independently resize the tree");
+            second = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(0);
+            completeName = VisualDescendants(second).OfType<TextBlock>().Single(
+                text => text.Text == new string('W', 5) + " (" + new string('W', 20) + ")");
+            if (NaturalTextWidth(completeName) > completeName.ActualWidth + 1)
+                throw new InvalidOperationException("Search resize lost full displayed row space after clearing.");
             second.IsExpanded = false;
             Settle();
             Advance(150);

@@ -17,6 +17,7 @@ public partial class MainWindow
     private bool wideWorkspace;
     private bool arrangingPanes;
     private bool draggingPane;
+    private double paneResizeStartWidth;
     private string? pendingPeopleRevealEmail;
     private bool pendingPeopleRevealFocus;
     private string? autoRevealedPeopleEmail;
@@ -121,6 +122,7 @@ public partial class MainWindow
 
     private void BeginPaneResize(object sender, DragStartedEventArgs e)
     {
+        paneResizeStartWidth = PeopleColumn.ActualWidth;
         CancelTreeSizing();
         draggingPane = true;
     }
@@ -128,13 +130,15 @@ public partial class MainWindow
     private void SavePaneBalance(object sender, DragCompletedEventArgs e)
     {
         draggingPane = false;
-        if (!e.Canceled)
+        var changed = !e.Canceled && PeopleColumn.ActualWidth != paneResizeStartWidth;
+        if (changed)
         {
             PersistPaneBalance();
             PauseTreeSizing();
         }
         ArrangeWorkspace();
-        QueueTreeFit();
+        if (changed) QueueTreeFit();
+        else QueueTreeSizing();
     }
 
     private void ResizePaneWithKeyboard(object sender, KeyEventArgs e)
