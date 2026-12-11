@@ -20,6 +20,7 @@ public partial class MainWindow
 
     private void InitializeTreeSizing()
     {
+        PeopleList.TextGeometryChanged = QueueTreeSizing;
         PeopleList.PreviewMouseDown += (_, _) => PostponeTreeFit();
         PeopleList.PreviewKeyDown += (_, _) => PostponeTreeFit();
         PeopleList.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
@@ -82,9 +83,7 @@ public partial class MainWindow
     {
         if (treeSizingGeometry == ExplorerPanel.ActualWidth) return;
         treeSizingGeometry = ExplorerPanel.ActualWidth;
-        CancelTreeSizing();
-        // Geometry constrains existing growth, but is not a new expansion trigger.
-        QueueTreeFit();
+        QueueTreeSizing();
     }
 
     private void QueueTreeSizing()
@@ -125,7 +124,8 @@ public partial class MainWindow
                 geometry != ExplorerPanel.ActualWidth)
                 return;
             CancelTreeSizing();
-            if (!ReferenceEquals(roots, PeopleList.ItemsSource) || !expansion.SetEquals(expandedPeople))
+            if (!ReferenceEquals(roots, PeopleList.ItemsSource) ||
+                !ReferenceEquals(roots, workflow.ReportingRoots) || !expansion.SetEquals(expandedPeople))
             {
                 QueueTreeFit();
                 return;
@@ -171,6 +171,7 @@ public partial class MainWindow
             FontStretch = PeopleList.FontStretch,
             FlowDirection = PeopleList.FlowDirection
         };
+        VisualTreeHelper.SetRootDpi(row, VisualTreeHelper.GetDpi(PeopleList));
         var stack = new Stack<(ReportingNode Node, int Depth)>();
         foreach (var node in PeopleList.Items.OfType<ReportingNode>()) stack.Push((node, 0));
         var maximum = 0d;

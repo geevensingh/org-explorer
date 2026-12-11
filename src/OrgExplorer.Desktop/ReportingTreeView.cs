@@ -23,6 +23,22 @@ public sealed class ReportingTreePanel : VirtualizingStackPanel, IScrollInfo
 public sealed class ReportingTreeView : TreeView
 {
     internal Action<TreeViewItem>? RestoreItem { get; set; }
+    internal Action? TextGeometryChanged { get; set; }
+
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.Property == FontFamilyProperty || e.Property == FontSizeProperty ||
+            e.Property == FontWeightProperty || e.Property == FontStyleProperty ||
+            e.Property == FontStretchProperty || e.Property == FlowDirectionProperty)
+            TextGeometryChanged?.Invoke();
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        TextGeometryChanged?.Invoke();
+    }
 
     protected override DependencyObject GetContainerForItemOverride() =>
         new ReportingTreeViewItem(RestoreContainer);

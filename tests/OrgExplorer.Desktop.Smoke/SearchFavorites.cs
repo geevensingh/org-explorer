@@ -228,7 +228,7 @@ internal static partial class Program
             if (responsive)
             {
                 peopleBalance = AssertAdaptiveWorkspace(window);
-                AssertSearchBrowsingRestoration(window);
+                AssertSearchBrowsingRestoration(window, workspace);
             }
             if (Find(window, "PersonNoteHeading").Current.Name != "Individual context")
                 throw new InvalidOperationException("Search did not open the saved Person note for reading.");
