@@ -1,5 +1,21 @@
 # Timing policy: ci-timing-v5
 
+**Delivery status (2026-12-10):** the original design and implementation were
+jointly delivered to `main` by
+[#169](https://github.com/geevensingh/org-explorer/pull/169)
+(`f7f261b20b6673283ae9551a635105fcf5a77d2b`, merged 2026-11-28).
+[#133's completed verification record](https://github.com/geevensingh/org-explorer/issues/133#issuecomment-7601757764)
+closes the final original ticket. Current source selects `ci-timing-v5`; trusted
+production reference history is established, not pending activation.
+See [the delivery and pinned-history record](ci-reliability-plan.md) for the
+historical non-promoting v4 pilot and current v5 references. Neither is fresh
+qualification of today's candidate or proof that all CI is healthy.
+Current CI/CD selection and upstream `Main validation` qualification are owned
+by [CI and artifacts](testing/ci-and-artifacts.md) and
+[release and manual verification](testing/release-and-manual.md), including the
+subsequent #199 topology changes. Earlier sections below retain their original
+source policies, approvals, evidence and pre-delivery checkpoints.
+
 ## Request-scoped native note receipt
 
 V5 changes only the rich native note acknowledgment semantics, not timing
@@ -26,10 +42,13 @@ and [its regressions](testing/note-writing.md#commit-acknowledgment-and-cancella
 
 ## Retained v4 status and contracts
 
-**Status:** v2/v3 remain integrated with their original verdicts.
-#164's source-bound v4 housekeeping policy is under public-contract verification.
-Independent integration and a new exact-candidate full cohort belong to #133.
-No earlier failed execution is reclassified and joint `main` delivery is pending.
+**Historical pre-delivery status:** v2/v3 remained integrated with their original
+verdicts. #164's source-bound v4 housekeeping policy was under public-contract
+verification. Independent integration and a new exact-candidate full cohort
+belonged to #133. No earlier failed execution was reclassified and joint `main`
+delivery was pending.
+These were the v4 checkpoint's gates, subsequently completed by #169/#133;
+they are not current outstanding work.
 
 ## Approved core goal and safety amendment
 
@@ -46,7 +65,7 @@ companions on the same four-CPU `20261123.321.1` image:
 251.0151487, 262.1259543 and 311.5764762 seconds. The maximum plus the observed
 60.5613275-second range is 372.1378037 seconds; rounding upward to whole minutes
 gives 420 seconds. This is measured headroom, not a calibrated probability or
-guarantee. The later main reconciliation must be verified freshly.
+guarantee. This was not fresh qualification of later `main` revisions.
 
 `eng/core-timing-policy.json` independently identifies the core source policy.
 Sources without it retain `core-original-v1` and the original 300-second
@@ -144,19 +163,21 @@ once-pinned bootstrap are separate from retained v2 history. Public
 `ci-timing-preview-v3` is available explicitly; v1/v2 preview replay and existing
 preview defaults remain backward compatible and read-only.
 
-One new full cohort is authorized **after** retaining the original outcomes
-and freezing the amended source. It is a distinct new-policy execution, not
+At this historical v3 checkpoint, one new full cohort was authorized **after**
+retaining the original outcomes and freezing the amended source.
+It is a distinct new-policy execution, not
 replacement selection from the failed cohort. No further numerical adjustment,
 diagnostic run, production reference write or main merge is authorized without
-a new concrete checkpoint. Actual canonical activation remains pending joint
-delivery; this pre-delivery pilot cannot acquire `main` authority.
+a new concrete checkpoint. Actual canonical activation was then pending joint
+delivery; the pre-delivery pilot cannot acquire `main` authority retroactively.
 
 ## Retained v2 calibration and policy
 
 The owner approved the [watchdog/rich-note amendment](https://github.com/geevensingh/org-explorer/issues/130#issuecomment-7179249205)
 and [practical-significance floors](https://github.com/geevensingh/org-explorer/issues/130#issuecomment-7179368429).
 #130, #131 and #132 are closed after independent integration verification.
-#133 still owns final complete hosted verification and the joint-delivery record.
+#133 then owned final complete hosted verification and the joint-delivery record,
+now completed as recorded above.
 Existing acceptance and historical verdicts remain enforced. No additional
 measurement executions are requested by this policy or the preview code.
 
@@ -205,6 +226,9 @@ Scoped names such as `scale-ui-scale-prefix` and
 source identity cannot let artifact declarations select a higher ceiling.
 
 ## Verified baseline and diagnostic
+
+This section preserves the historical pre-delivery verification, not today's
+baseline or outstanding gates.
 
 The isolated worktree passed the shared fetched-base gate against pushed
 `integration/ci-reliability` at `4fcb58d84237589bf840fa832fbfbd5dfb83344a`.
@@ -307,9 +331,10 @@ Earlier failed artifacts, reanalysis and TLS-unavailable **read** attempts remai
 distinct evidence events; a later successful read is not another workload
 execution or grounds to erase a failed/incomplete/cancelled run.
 
-The remote ci-health-data ref was absent when freshly queried. No canonical
-reference or hosted history rollout is claimed. Read-only public previews of
-the actual full pilot retain2 complete/1 failed, all original values and no
+At this historical query, the remote ci-health-data ref was absent. No canonical
+reference or hosted history rollout was established by that evidence; the
+later production records are linked in the delivery status above.
+Read-only public previews of the actual full pilot retain2 complete/1 failed, all original values and no
 reference. Actual CI45528329616/1 preserves original successful jobs:
 core/filesystem lack newly attempt-bound artifacts; native whole timings
 604.4830649/520.4250956/582.1248981/381.4721127 s lack resolved comparison
@@ -399,10 +424,11 @@ Diagnostic records remain nonaccepting regardless of duration.
 
 ## Eligibility, comparison series and automatic promotion
 
-The following approved policy is implemented by the trusted automatic collector
-under explicit `ci-timing-v2`. Preview replay remains read-only, with promotion
-disabled. Production reference establishment and complete hosted evidence remain
-part of the joint delivery/#133 verification, not claims made by local fixtures.
+The following approved policy was implemented by the trusted automatic collector
+under explicit `ci-timing-v2` and is inherited by current v5. Preview replay
+remains read-only, with promotion disabled. Production reference establishment
+and complete hosted evidence were joint-delivery/#133 gates, now completed as
+recorded above, not claims established by local fixtures.
 
 Start with exactly three independent fresh complete executions, each owning
 its required non-UI, actual prefix snapshot, fresh Join/tail and strict union.
@@ -562,11 +588,12 @@ amendments. Unsupported fixed healthy/noise bands remain pending, not invented.
 The independently integrated #131/#132 implementations consume this same
 approved policy through runners, watchdogs, deadline propagation, raw rich-note
 metadata, validators, collectors, gates and trusted promotion/series/ancestry.
-Artifact-declared limits cannot confer authority. #133 must demonstrate three
-complete policy-accepted full samples, retaining every original failed,
+Artifact-declared limits cannot confer authority. At this checkpoint, #133 had
+to demonstrate three complete policy-accepted full samples, retaining every original failed,
 incomplete or cancelled attempt and the unresolved #154 limitation. Its
 pre-delivery pilot is explicitly non-promoting: actual hosted acceptance is not
 canonical `main` eligibility. Public isolated Git fixtures prove promotion and
-ordering; default-branch controller activation and production references remain
-pending joint delivery. The calibration amendment itself performed no further
+ordering; default-branch controller activation and production references were
+then pending joint delivery, subsequently established as recorded above.
+The calibration amendment itself performed no further
 measurement, main merge, promotion or activation.
