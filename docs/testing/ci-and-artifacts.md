@@ -334,8 +334,10 @@ rules and canonical complete-cohort comparisons are defined by the
 [approved timing policy](../ci-timing-policy-proposal.md) and
 [scale contracts](scale-verification.md#timing-policy-identity-and-cleanup-contracts).
 Legacy observation-only records do not acquire later policy or reference
-authority. #133 retains exact-candidate results and the outstanding joint-main
-delivery gates. A pre-delivery pilot is always baseline-ineligible.
+authority. #133 retained exact-candidate results; the joint-main delivery gates
+were satisfied by #169 on 2026-11-28, and #133 closed on 2026-12-10. See the
+[historical closure record](../ci-reliability-plan.md).
+A pre-delivery pilot is always baseline-ineligible.
 
 The filesystem runner retains exact Git/run/attempt, original
 `Category!=Performance` selection, terminal outcomes, complete TRX, command and
