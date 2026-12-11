@@ -416,10 +416,14 @@ application binaries' durable original qualification:
   authoritative `main`-push `Main validation` qualification and product release,
   never a metadata-only renewal exemption.
 
-The renewal controller must itself be current `main` with successful required
-push CI. Original release tag/provenance, all remote asset lengths/digests,
-signed original/current metadata, original qualification, and GitHub latest are
-revalidated during planning and again immediately before promotion. Main moving,
+When a renewal is due (at seven days or less remaining, or after expiry), the
+renewal controller must itself be current `main` with successful required push CI
+during both planning and publication; fresh no-op evaluations (> 7 days remaining)
+still validate release inventory, GitHub latest, signed manifests, and original
+qualification without failing on in-flight or unpassed `main` CI. Original release
+tag/provenance, all remote asset lengths/digests, signed original/current metadata,
+original qualification, and GitHub latest are revalidated during planning and again
+immediately before promotion. Main moving,
 a competing product/renewal, unauthenticated qualification, or partial upload
 leaves latest unchanged and any draft unpublished. New daily runs/whole-run
 attempts allocate distinct metadata tags; no force update, asset replacement or

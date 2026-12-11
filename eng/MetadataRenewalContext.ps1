@@ -55,6 +55,15 @@ function Get-MetadataRenewalContext(
     if ($ReadApi) { $qualArgs.ReadApi = $ReadApi }
     $originalQualification = Assert-RenewalOriginalQualification @qualArgs
 
+    $plan = Get-MetadataRenewalPlan -State $state -Authorization $authorization -ControllerRevision $ControllerRevision -RunId $RunId -Attempt $Attempt -OriginalQualification $originalQualification
+    if (!$plan.publish) {
+        return @{
+            state = $state; trustFile = $trustFile; controllerCiRunId = $null
+            originalQualification = $originalQualification
+            plan = $plan
+        }
+    }
+
     $runs = Invoke-ReleaseApi "repos/$ReleaseRepository/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$ControllerRevision&status=success&per_page=100"
     $matches = @($runs.workflow_runs | Where-Object { $_.head_sha -ceq $ControllerRevision -and $_.conclusion -ceq 'success' })
     if ($matches.Count -eq 0) { throw 'Renewal controller main has no successful trusted push CI. Wait for successful main CI; do not bypass it.' }
@@ -63,7 +72,7 @@ function Get-MetadataRenewalContext(
     return @{
         state = $state; trustFile = $trustFile; controllerCiRunId = $controllerCiRunId
         originalQualification = $originalQualification
-        plan = (Get-MetadataRenewalPlan -State $state -Authorization $authorization -ControllerRevision $ControllerRevision -RunId $RunId -Attempt $Attempt -OriginalQualification $originalQualification)
+        plan = $plan
     }
 }
 
