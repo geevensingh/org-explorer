@@ -344,6 +344,7 @@ internal static partial class Program
                 break;
             case "layout-tree":
                 VerifyReportingLiveNameRefresh(type, Path.Combine(settings, "lr224"));
+                VerifySelectionDrivenTreeGrowth(type, settings, chooseFolder);
                 VerifyBrowsingManagerAfterConstrainedRows(type, settings, chooseFolder);
                 VerifyAdaptiveTreeGrowth(type, settings, chooseFolder);
                 var reportsWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
