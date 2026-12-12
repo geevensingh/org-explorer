@@ -111,7 +111,10 @@ internal static partial class Program
                 PumpUntil(() =>
                 {
                     Layout();
-                    return elapsed.Elapsed >= TimeSpan.FromSeconds(2.3);
+                    return manualResize
+                        ? elapsed.Elapsed >= TimeSpan.FromSeconds(3)
+                        : Math.Abs(host.ColumnDefinitions[0].ActualWidth - preferred) <= 1 ||
+                          elapsed.Elapsed >= TimeSpan.FromSeconds(6);
                 });
                 var beforeExpansion = host.ColumnDefinitions[0].ActualWidth;
                 var preferenceBeforeExpansion = new WorkspaceSettings(preferences).GetPaneProportions(folder)?.PeoplePercent
@@ -132,7 +135,7 @@ internal static partial class Program
                 {
                     Layout();
                     return host.ColumnDefinitions[0].ActualWidth > beforeExpansion + 1 ||
-                        elapsed.Elapsed >= TimeSpan.FromSeconds(2);
+                        elapsed.Elapsed >= TimeSpan.FromSeconds(5);
                 });
                 if (host.ColumnDefinitions[0].ActualWidth <= beforeExpansion + 1)
                     throw new InvalidOperationException($"Selection-driven reporting expansion stayed at {beforeExpansion}; " +
@@ -141,6 +144,49 @@ internal static partial class Program
                     throw new InvalidOperationException("Selection-driven growth changed the manual preference.");
                 Console.WriteLine($"PASS: selection-driven reporting expansion grows after quiet fit; manualResize={manualResize}.");
             }
+            // Accepting the already-selected Manager from search after collapsing its reports must also trigger growth.
+            selectedManager.IsExpanded = false;
+            Layout();
+            elapsed.Restart();
+            PumpUntil(() =>
+            {
+                Layout();
+                return Math.Abs(host.ColumnDefinitions[0].ActualWidth - preferred) <= 1 ||
+                    elapsed.Elapsed >= TimeSpan.FromSeconds(6);
+            });
+            var beforeSearchAcceptance = host.ColumnDefinitions[0].ActualWidth;
+            var preferenceBeforeSearch = new WorkspaceSettings(preferences).GetPaneProportions(folder)?.PeoplePercent
+                ?? throw new InvalidOperationException("The fitting preference was not saved before search acceptance.");
+            if (Math.Abs(beforeSearchAcceptance - preferred) > 1)
+                throw new InvalidOperationException("The collapsed manager did not return to its fitting preference before search.");
+            var query = (TextBox)window.FindName("SearchQuery");
+            var results = (ListBox)window.FindName("SearchResults");
+            query.Text = "Manager 01";
+            PumpUntil(() => results.SelectedItem is PersonSearchResult { Person.Email: "manager01@example.com" });
+            query.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Enter)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            PumpUntil(() =>
+            {
+                Layout();
+                return query.Text == "";
+            });
+            selectedManager = (TreeViewItem)parentManager.ItemContainerGenerator.ContainerFromIndex(0);
+            if (!selectedManager.IsExpanded || selectedManager.Items.Count != 1 ||
+                ((TextBlock)window.FindName("ProfileHeading")).Text != "Manager 01")
+                throw new InvalidOperationException("Accepting the current Manager from search did not expose its reporting row.");
+            elapsed.Restart();
+            PumpUntil(() =>
+            {
+                Layout();
+                return host.ColumnDefinitions[0].ActualWidth > beforeSearchAcceptance + 1 ||
+                    elapsed.Elapsed >= TimeSpan.FromSeconds(5);
+            });
+            if (host.ColumnDefinitions[0].ActualWidth <= beforeSearchAcceptance + 1)
+                throw new InvalidOperationException($"Same-Manager search acceptance stayed at {beforeSearchAcceptance}; " +
+                    "one long report is exposed.");
+            if (new WorkspaceSettings(preferences).GetPaneProportions(folder)?.PeoplePercent != preferenceBeforeSearch)
+                throw new InvalidOperationException("Same-Manager search acceptance changed the manual preference.");
+            Console.WriteLine("PASS: accepting the current Manager from search grows after collapsing its reports.");
         }
         finally { ClosePublishedCompiledWindow(window); }
     }

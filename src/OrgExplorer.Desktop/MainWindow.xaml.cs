@@ -579,6 +579,7 @@ public partial class MainWindow : Window
         if (searchNavigation)
         {
             CancelOutstandingTreeExpansion();
+            ExpandPersonPath(email);
             ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
         }
         RefreshPeople();
