@@ -18,6 +18,16 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static partial class Program
 {
+    private sealed class CountingSnapshotClock : SnapshotClock
+    {
+        public int CreatedTimers { get; private set; }
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            CreatedTimers++;
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
+    }
+
     private static void VerifySelectionDrivenTreeGrowth(Type type, string settings, Func<Window, string?> chooseFolder)
     {
         var folder = Path.Combine(settings, "selection-tree-growth");
@@ -771,7 +781,7 @@ internal static partial class Program
         var preferences = Path.Combine(settings, "workspace-settings.json");
         if (!new WorkspaceSettings(preferences).SetPaneProportions(folder, new(27, 35)))
             throw new InvalidOperationException("Adaptive tree preference fixture failed.");
-        var clock = new SnapshotClock();
+        var clock = new CountingSnapshotClock();
         var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), chooseFolder, (Action<string>)(_ => { }),
                 TimeProvider.System, TimeProvider.System, TimeProvider.System, clock], null)!;
@@ -823,9 +833,37 @@ internal static partial class Program
             Advance(150);
             var depthRoot = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "depth00@example.com");
             var depthRow = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(depthRoot);
+            var timersBeforeExpand = clock.CreatedTimers;
             depthRow.IsExpanded = true;
             Settle();
+            if (clock.CreatedTimers <= timersBeforeExpand)
+                throw new InvalidOperationException("Expanding a branch did not schedule a controlled tree-sizing timer.");
             Advance(150);
+            var timersBeforeUnchangedNavigation = clock.CreatedTimers;
+            var leafRoot = tree.Items.Cast<ReportingNode>().Single(node => node.Person.Email == "editable@example.com");
+            var leafRow = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(leafRoot);
+            leafRow.IsSelected = true;
+            Settle();
+            if (((TextBlock)window.FindName("Email")).Text != "editable@example.com" ||
+                clock.CreatedTimers != timersBeforeUnchangedNavigation)
+                throw new InvalidOperationException("Selecting an already-exposed leaf scheduled an unexpected tree-sizing timer.");
+            depthRow.IsSelected = true;
+            Settle();
+            if (((TextBlock)window.FindName("Email")).Text != "depth00@example.com" ||
+                clock.CreatedTimers != timersBeforeUnchangedNavigation)
+                throw new InvalidOperationException("Selecting an already-expanded Manager scheduled an unexpected tree-sizing timer.");
+            var negativeQuery = (TextBox)window.FindName("SearchQuery");
+            var negativeResults = (ListBox)window.FindName("SearchResults");
+            negativeQuery.Text = "Z Depth";
+            PumpUntil(() => negativeResults.SelectedItem is PersonSearchResult { Person.Email: "depth00@example.com" });
+            negativeQuery.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new UnshownInputSource { RootVisual = root }, 0, Key.Enter)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            PumpUntil(() => negativeQuery.Text == "");
+            Settle();
+            if (((TextBlock)window.FindName("Email")).Text != "depth00@example.com" ||
+                clock.CreatedTimers != timersBeforeUnchangedNavigation)
+                throw new InvalidOperationException("Accepting an already-expanded Manager from search scheduled an unexpected tree-sizing timer.");
+            depthRow = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(depthRoot);
             depthRow.IsExpanded = false;
             Settle();
             var baselineStart = GC.GetAllocatedBytesForCurrentThread();
