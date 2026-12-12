@@ -219,6 +219,7 @@ internal static partial class Program
                 HarnessRuntime.Run("compiled-preferred-name-retention", () => VerifyPreferredNameRetention(type, settings, chooseFolder));
             if (verifyTreePresentation)
             {
+                VerifySelectionDrivenTreeGrowth(type, settings, chooseFolder);
                 VerifyBrowsingManagerAfterConstrainedRows(type, settings, chooseFolder);
                 VerifyAdaptiveTreeGrowth(type, settings, chooseFolder);
                 var treeWindow = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,

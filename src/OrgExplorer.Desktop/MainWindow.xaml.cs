@@ -587,6 +587,7 @@ public partial class MainWindow : Window
     }
     private void ExpandPersonPath(string email)
     {
+        var previousExpansionCount = expandedPeople.Count;
         expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
         var context = workflow.GetRelationships(email);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -597,6 +598,7 @@ public partial class MainWindow : Window
         }
         RestoreRealizedTreeState(PeopleList);
         RememberPeopleBrowsing();
+        if (expandedPeople.Count != previousExpansionCount) QueueTreeSizing();
     }
     private void RestoreRealizedTreeState(ItemsControl parent)
     {

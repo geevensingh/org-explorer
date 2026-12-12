@@ -18,6 +18,133 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static partial class Program
 {
+    private static void VerifySelectionDrivenTreeGrowth(Type type, string settings, Func<Window, string?> chooseFolder)
+    {
+        var folder = Path.Combine(settings, "selection-tree-growth");
+        var people = new[]
+        {
+            new { email = "manager00@example.com", displayName = "Manager 00", managerEmail = (string?)null },
+            new { email = "manager01@example.com", displayName = "Manager 01", managerEmail = (string?)"manager00@example.com" },
+            new { email = "person00@example.com", displayName = "Alexandra Subramanian (PARTNER SERVICES LIMITED)",
+                managerEmail = (string?)"manager01@example.com" }
+        };
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+            if (!seed.OpenWorkspace(folder) || !seed.ApplyImport(seed.PreviewImport(JsonSerializer.Serialize(new
+                { schemaVersion = 1, batchId = Guid.NewGuid(), observedAt = "2026-12-12T00:00:00Z", people })).Id))
+                throw new InvalidOperationException("Selection-driven tree fixture failed: " + seed.Status);
+        var preferences = Path.Combine(settings, "workspace-settings.json");
+        if (!new WorkspaceSettings(preferences).SetPaneProportions(folder, new(25, 35)))
+            throw new InvalidOperationException("Selection-driven tree preference fixture failed.");
+        var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            [ApplicationWorkflow.CreateFileBacked(), chooseFolder, (Action<string>)(_ => { })], null)!;
+        try
+        {
+            ChooseCompiledWorkspace(window, folder);
+            if (((FrameworkElement)window.FindName("SettingsPanel")).Visibility == Visibility.Visible)
+                ((Button)window.FindName("OpenSettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var root = (FrameworkElement)window.Content;
+            var host = (Grid)window.FindName("ExplorerPanel");
+            var tree = (TreeView)window.FindName("PeopleList");
+            VisualTreeHelper.SetRootDpi(root, new DpiScale(1.25, 1.25));
+            void Layout()
+            {
+                root.Measure(new Size(1074, 1045));
+                root.Arrange(new Rect(0, 0, 1074, 1045));
+                root.UpdateLayout();
+            }
+            Layout();
+            var preferred = (host.ActualWidth - 8) * .25;
+            var managers = new List<TreeViewItem>();
+            ItemsControl parent = tree;
+            for (var index = 0; index < 2; index++)
+            {
+                Layout();
+                var row = (TreeViewItem)parent.ItemContainerGenerator.ContainerFromIndex(0);
+                managers.Add(row);
+                row.ApplyTemplate();
+                if (index == 1)
+                {
+                    row.IsSelected = true;
+                    Layout();
+                }
+                var arrow = (ToggleButton)row.Template.FindName("Expander", row);
+                var toggle = (IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(arrow)
+                    .GetPattern(PatternInterface.Toggle);
+                if (row.IsExpanded) toggle.Toggle();
+                toggle.Toggle();
+                Layout();
+                if (!row.IsExpanded)
+                    throw new InvalidOperationException($"Control arrow did not expand manager {index}.");
+                parent = row;
+            }
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            PumpUntil(() =>
+            {
+                Layout();
+                return host.ColumnDefinitions[0].ActualWidth > preferred + 1 || elapsed.Elapsed >= TimeSpan.FromSeconds(2);
+            });
+            if (host.ColumnDefinitions[0].ActualWidth <= preferred + 1)
+                throw new InvalidOperationException($"Control direct-arrow growth stayed at {host.ColumnDefinitions[0].ActualWidth}; " +
+                    $"preferred={preferred}, ceiling={(host.ActualWidth - 8) / 2}, exposed reports={parent.Items.Count}.");
+            if (new WorkspaceSettings(preferences).GetPaneProportions(folder)?.PeoplePercent != 25 ||
+                window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+                throw new InvalidOperationException("Tree reproduction must preserve preferences and remain invisible.");
+            Console.WriteLine("PASS: default-clock ordinary-name arrow expansion grows beyond 25% without divider movement.");
+            var parentManager = managers[0];
+            var selectedManager = managers[1];
+            foreach (var manualResize in new[] { false, true })
+            {
+                parentManager.IsSelected = true;
+                selectedManager.IsExpanded = false;
+                parentManager.IsExpanded = false;
+                Layout();
+                if (manualResize)
+                {
+                    var divider = (GridSplitter)window.FindName("PeopleDivider");
+                    var delta = preferred - host.ColumnDefinitions[0].ActualWidth;
+                    divider.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+                    divider.RaiseEvent(new DragDeltaEventArgs(delta, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+                    Layout();
+                    divider.RaiseEvent(new DragCompletedEventArgs(delta, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+                }
+                elapsed.Restart();
+                PumpUntil(() =>
+                {
+                    Layout();
+                    return elapsed.Elapsed >= TimeSpan.FromSeconds(2.3);
+                });
+                var beforeExpansion = host.ColumnDefinitions[0].ActualWidth;
+                var preferenceBeforeExpansion = new WorkspaceSettings(preferences).GetPaneProportions(folder)?.PeoplePercent
+                    ?? throw new InvalidOperationException("The fitting preference was not saved.");
+                if (Math.Abs(beforeExpansion - preferred) > 1)
+                    throw new InvalidOperationException("The collapsed tree did not return to its fitting preference.");
+                parentManager.IsExpanded = true;
+                Layout();
+                // The next Right selects the child manager; opening that Person expands its reporting path.
+                selectedManager = (TreeViewItem)parentManager.ItemContainerGenerator.ContainerFromIndex(0);
+                selectedManager.IsSelected = true;
+                Layout();
+                if (!selectedManager.IsExpanded || selectedManager.Items.Count != 1 ||
+                    ((TextBlock)window.FindName("ProfileHeading")).Text != "Manager 01")
+                    throw new InvalidOperationException("Selection did not expose the selected manager's reporting rows.");
+                elapsed.Restart();
+                PumpUntil(() =>
+                {
+                    Layout();
+                    return host.ColumnDefinitions[0].ActualWidth > beforeExpansion + 1 ||
+                        elapsed.Elapsed >= TimeSpan.FromSeconds(2);
+                });
+                if (host.ColumnDefinitions[0].ActualWidth <= beforeExpansion + 1)
+                    throw new InvalidOperationException($"Selection-driven reporting expansion stayed at {beforeExpansion}; " +
+                        $"manualResize={manualResize}, more than two quiet seconds, one long report exposed.");
+                if (new WorkspaceSettings(preferences).GetPaneProportions(folder)?.PeoplePercent != preferenceBeforeExpansion)
+                    throw new InvalidOperationException("Selection-driven growth changed the manual preference.");
+                Console.WriteLine($"PASS: selection-driven reporting expansion grows after quiet fit; manualResize={manualResize}.");
+            }
+        }
+        finally { ClosePublishedCompiledWindow(window); }
+    }
+
     private static void VerifyBrowsingManagerAfterConstrainedRows(Type type, string settings, Func<Window, string?> chooseFolder)
     {
         var folder = Path.Combine(settings, "browsing-manager-after-constrained-rows");

@@ -244,6 +244,15 @@ narrow resize while search hides the reporting tree must still reserve the
 declared pane gutter and fit the same complete row after Clear, without making
 Clear an independent sizing trigger.
 
+The default-clock selection regression uses two managers and one ordinary long
+report name. After both branches collapse and fit the preference for more than
+two quiet seconds, it expands the parent and selects the child manager, reaching
+the same reporting-path expansion as successive Right keys. That newly exposed
+content must request settled sizing, with or without a preceding manual resize,
+without persisting automatic growth. Selection that exposes no new branches is
+not an independent growth trigger. This compiled check observes the real
+selection/expansion handlers, not physical keyboard input or native pixels.
+
 Wheel input at either vertical boundary and in a non-scrollable tree restarts
 pending quiet return/re-arm without moving the divider. Repeated input must not
 remeasure exposed rows: the compiled key-burst allocation check permits timer
