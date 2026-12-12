@@ -1,0 +1,297 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "installer",
+  "revision": "9aa6d51b9dacfbd7b6cddd165b735c6dcf602f75",
+  "controllerRevision": "9aa6d51b9dacfbd7b6cddd165b735c6dcf602f75",
+  "runId": "48934653589",
+  "runAttempt": "1",
+  "writerRevision": "10adca9dc86a906c60fe3fd11d575cb6ab12c22d",
+  "writerRunId": "48935119378",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "pull_request",
+  "sourceBranch": "geevens-adaptive-tree-width",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/installer-verification.yml",
+  "jobId": 150504939696,
+  "jobName": "Isolated Windows installer lifecycle",
+  "jobOutcome": "success",
+  "observedAt": "2026-12-12T05:16:08.3817491+00:00",
+  "hosted": {
+    "clockValid": true,
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "seconds": 299.0,
+    "startedAt": "2026-12-12T05:09:27Z",
+    "steps": [
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:09:30Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-12T05:09:29Z",
+        "outcome": "success",
+        "name": "Set up job"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:09:37Z",
+        "seconds": 7.0,
+        "startedAt": "2026-12-12T05:09:30Z",
+        "outcome": "success",
+        "name": "Run actions/checkout@v4"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:10:13Z",
+        "seconds": 36.0,
+        "startedAt": "2026-12-12T05:09:37Z",
+        "outcome": "success",
+        "name": "Run actions/setup-dotnet@v4"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:10:14Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-12T05:10:13Z",
+        "outcome": "success",
+        "name": "Record actual hosted operating system"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:10:38Z",
+        "seconds": 24.0,
+        "startedAt": "2026-12-12T05:10:14Z",
+        "outcome": "success",
+        "name": "Verify deferred uninstall cleanup completion without installing"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:10:39Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-12T05:10:38Z",
+        "outcome": "success",
+        "name": "Prepare ephemeral public trust and isolated external update transport"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:11:32Z",
+        "seconds": 53.0,
+        "startedAt": "2026-12-12T05:10:39Z",
+        "outcome": "success",
+        "name": "Build two real runtime-included fixture installers"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:11:33Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-12T05:11:32Z",
+        "outcome": "success",
+        "name": "Verify fast lifecycle bootstrap without opening Workspace or WPF"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:14:14Z",
+        "seconds": 161.0,
+        "startedAt": "2026-12-12T05:11:33Z",
+        "outcome": "success",
+        "name": "Install, start, upgrade, preserve Workspace, uninstall and reinstall"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:14:20Z",
+        "seconds": 6.0,
+        "startedAt": "2026-12-12T05:14:14Z",
+        "outcome": "success",
+        "name": "Prove production trust and effects isolation"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:14:20Z",
+        "seconds": 0.0,
+        "startedAt": "2026-12-12T05:14:20Z",
+        "outcome": "success",
+        "name": "Remove ephemeral signing material"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:14:20Z",
+        "seconds": 0.0,
+        "startedAt": "2026-12-12T05:14:20Z",
+        "outcome": "success",
+        "name": "Report lifecycle outcome and coverage limits"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:14:21Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-12T05:14:20Z",
+        "outcome": "success",
+        "name": "Run actions/upload-artifact@v4"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:14:22Z",
+        "seconds": 1.0,
+        "startedAt": "2026-12-12T05:14:21Z",
+        "outcome": "success",
+        "name": "Post Run actions/setup-dotnet@v4"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:14:24Z",
+        "seconds": 2.0,
+        "startedAt": "2026-12-12T05:14:22Z",
+        "outcome": "success",
+        "name": "Post Run actions/checkout@v4"
+      },
+      {
+        "clockValid": true,
+        "finishedAt": "2026-12-12T05:14:24Z",
+        "seconds": 0.0,
+        "startedAt": "2026-12-12T05:14:24Z",
+        "outcome": "success",
+        "name": "Complete job"
+      }
+    ],
+    "finishedAt": "2026-12-12T05:14:26Z"
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": "ci-timing-v5",
+  "sourcePolicyRevision": "9aa6d51b9dacfbd7b6cddd165b735c6dcf602f75",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "incomplete",
+  "verificationScope": "runner",
+  "diagnostics": [
+    "Runner evidence rejected: Installer result lacks exact provenance or platform/trust scope.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "incomplete",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 78,
+    "success": 0,
+    "failure": 3,
+    "incomplete": 73,
+    "cancelled": 2,
+    "skipped": 0,
+    "failureRatePercent": 3.8461538461538463
+  },
+  "recent": [
+    {
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "validation": "incomplete",
+      "revision": "8412fb0f8d14038740d92ce36cb2ff38cfd797de",
+      "runId": "48884529887"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "validation": "incomplete",
+      "revision": "4d8270279a8d927934818642a0a818f9dd8ffa31",
+      "runId": "48882174490"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "validation": "incomplete",
+      "revision": "796f2718fdc81d92e1b318adff5d7b98fc5d2102",
+      "runId": "48872797857"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "validation": "incomplete",
+      "revision": "d39779034fc4027c1690744b0bdb463da061a161",
+      "runId": "48869927670"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "validation": "incomplete",
+      "revision": "b796586643ce54a863ac2ac283466a0055ba23c0",
+      "runId": "48867003464"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "validation": "incomplete",
+      "revision": "c329a479967bdd41508c190cdd299c0b3d754aa7",
+      "runId": "48617884021"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "validation": "incomplete",
+      "revision": "f66f302e61f8556f8c6b723adefb118c7c63e2b2",
+      "runId": "48604120198"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "validation": "incomplete",
+      "revision": "de0bcb6609b106da0e65f1509b5958470ad0c6c4",
+      "runId": "48164816586"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "validation": "incomplete",
+      "revision": "aff348ad2bb8beefdfdbe58868c52179e2171fe3",
+      "runId": "48159122630"
+    },
+    {
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "validation": "incomplete",
+      "revision": "3fa8278c38fef48db52b58d05b1bdf3731b6f09e",
+      "runId": "47905370345"
+    }
+  ],
+  "historySnapshot": "97e79ac5795c078c7e6ddc01ed89878f4ca1120b",
+  "evidence": {
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/48934653589/attempts/1",
+    "digest": "sha256:c9f09871c8a824a6886e55168d4fef067da796872164688cf7ed2107f8700568",
+    "artifactName": "isolated-installer-evidence-1",
+    "expiresAt": "2026-12-19T05:14:21Z",
+    "artifactId": 16599658577,
+    "state": "rejected"
+  },
+  "timingEvaluation": {
+    "health": "inconclusive",
+    "approval": "approved",
+    "eligibility": "rejected",
+    "prefixWatchdogMinutes": 30,
+    "promotion": "external; never a release prerequisite",
+    "metrics": {},
+    "validationBlocking": true,
+    "mode": "enforced",
+    "additionalSamples": [],
+    "currentValidation": "incomplete",
+    "historySnapshot": "",
+    "practicalFloors": {
+      "productLatencyIncreaseMs": 100,
+      "durationIncreaseSeconds": 30,
+      "medianIncreasePercent": 20
+    },
+    "blocking": true,
+    "prefixSafetySeconds": 900,
+    "version": "ci-timing-v5"
+  }
+}
