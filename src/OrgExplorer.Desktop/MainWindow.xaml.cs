@@ -571,6 +571,7 @@ public partial class MainWindow : Window
     {
         var context = workflow.GetRelationships(email);
         if (context is null) return false;
+        var samePerson = string.Equals(selectedEmail, context.Person.Email, StringComparison.OrdinalIgnoreCase);
         if (!OpenPerson(context.Person, navigation: !searchNavigation))
         {
             RefreshPeople();
@@ -579,7 +580,7 @@ public partial class MainWindow : Window
         if (searchNavigation)
         {
             CancelOutstandingTreeExpansion();
-            ExpandPersonPath(email);
+            if (samePerson) ExpandPersonPath(email);
             ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
         }
         RefreshPeople();
