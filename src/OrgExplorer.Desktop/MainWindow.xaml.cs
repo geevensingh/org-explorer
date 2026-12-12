@@ -571,6 +571,7 @@ public partial class MainWindow : Window
     {
         var context = workflow.GetRelationships(email);
         if (context is null) return false;
+        var samePerson = string.Equals(selectedEmail, context.Person.Email, StringComparison.OrdinalIgnoreCase);
         if (!OpenPerson(context.Person, navigation: !searchNavigation))
         {
             RefreshPeople();
@@ -579,6 +580,7 @@ public partial class MainWindow : Window
         if (searchNavigation)
         {
             CancelOutstandingTreeExpansion();
+            if (samePerson) ExpandPersonPath(email);
             ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
         }
         RefreshPeople();
@@ -587,6 +589,7 @@ public partial class MainWindow : Window
     }
     private void ExpandPersonPath(string email)
     {
+        var previousExpansionCount = expandedPeople.Count;
         expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
         var context = workflow.GetRelationships(email);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -597,6 +600,7 @@ public partial class MainWindow : Window
         }
         RestoreRealizedTreeState(PeopleList);
         RememberPeopleBrowsing();
+        if (expandedPeople.Count != previousExpansionCount) QueueTreeSizing();
     }
     private void RestoreRealizedTreeState(ItemsControl parent)
     {
