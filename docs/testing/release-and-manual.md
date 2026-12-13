@@ -36,6 +36,15 @@ gh workflow run main-validation.yml --repo geevensingh/org-explorer --ref main -
 gh workflow run main-validation.yml --repo geevensingh/org-explorer --ref main -f mode=queue-drain
 ```
 
+Do not use GitHub Actions **Re-run failed jobs** after `plan` succeeded on an earlier
+attempt: higher-tier cohorts forbid cross-attempt sample composition and require a
+same-attempt single-active-cohort plan. Partial reruns skip cohort workers and fail
+fast in qualification with `reason=partial-rerun-refused` so original immutable
+verdicts stay untouched. For diagnostic runs, use **Re-run all jobs** or dispatch a
+fresh `mode=diagnostic-manual` run; for authoritative `main`-push failures, ship a
+newer `main` commit (passing descendants publish without forcing a failed ancestor to
+pass) or use owner-dispatched manual CI release on `release.yml`.
+
 `.github\workflows\scale-verification.yml` has **no nightly schedule, `workflow_call`,
 or automatic trigger**; it remains strictly manual `workflow_dispatch`-only for
 explicitly requested specialized diagnostic probes (`cleanup_signing_probe`,

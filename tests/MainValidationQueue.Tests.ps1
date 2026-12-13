@@ -116,6 +116,9 @@ try {
             'candidate_revision:',
             'claim_seq:',
             'queue_state:',
+            'plan_run_attempt:',
+            "needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt)",
+            'PLAN_RUN_ATTEMPT: ${{ needs.plan.outputs.plan_run_attempt }}',
             'needs.plan.outputs.candidate_revision',
             'higher-tier-graph-${{ needs.plan.outputs.candidate_revision }}-${{ github.run_id }}-${{ github.run_attempt }}',
             'UseQueue = $true',
@@ -150,9 +153,21 @@ try {
         foreach ($diagReq in @(
             'workflow_call:', 'plan-diagnostic:', 'decision-diagnostic:', 'qualify-diagnostic:',
             'Main validation diagnostic qualification', 'Run-HigherTierGraph.ps1',
-            'uses: ./.github/workflows/rich-cohort-sample.yml'
+            'uses: ./.github/workflows/rich-cohort-sample.yml',
+            'plan_run_attempt:',
+            "needs.plan-diagnostic.outputs.plan_run_attempt == format('{0}', github.run_attempt)",
+            'PLAN_RUN_ATTEMPT: ${{ needs.plan-diagnostic.outputs.plan_run_attempt }}'
         )) {
             Assert ($diagWfText.Contains($diagReq)) "main-validation-diagnostic.yml missing required contract: $diagReq"
+        }
+        $richSampleText = Get-Content -LiteralPath (Join-Path $root '.github\workflows\rich-cohort-sample.yml') -Raw
+        foreach ($richReq in @(
+            'plan_run_attempt:',
+            'producer_attempt: ${{ steps.origin.outputs.attempt }}',
+            "inputs.plan_run_attempt == '' || inputs.plan_run_attempt == format('{0}', github.run_attempt)",
+            "needs.prefix.outputs.producer_attempt == format('{0}', github.run_attempt)"
+        )) {
+            Assert ($richSampleText.Contains($richReq)) "rich-cohort-sample.yml missing required same-attempt rerun guard: $richReq"
         }
         if ($wfText -match '(?m)^  (pull_request|push):' -or
             $wfText -match '(?m)^\s+paths(?:-ignore)?:' -or
@@ -164,14 +179,21 @@ try {
         Assert (([regex]::Matches($wfText, 'uses:\s*\./\.github/workflows/rich-cohort-sample\.yml')).Count -eq 5) `
             'main-validation.yml did not reuse rich-cohort-sample.yml across the exact 5 unified cohort sample jobs.'
         $htgBlock = [regex]::Match($wfText, '(?ms)^  higher-tier-graph:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
-        Assert ($htgBlock -and !$htgBlock.Contains('contents: write') -and !$htgBlock.Contains('actions: write')) `
-            'higher-tier-graph job must not acquire write permissions.'
+        Assert ($htgBlock -and !$htgBlock.Contains('contents: write') -and !$htgBlock.Contains('actions: write') -and
+            $htgBlock.Contains("needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt)")) `
+            'higher-tier-graph job must not acquire write permissions and must require same-attempt plan_run_attempt.'
         foreach ($sampleNum in 1..5) {
             $sBlock = [regex]::Match($wfText, "(?ms)^  rich-sample-${sampleNum}:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)").Groups['body'].Value
             Assert ($sBlock -and !$sBlock.Contains('contents: write') -and !$sBlock.Contains('actions: write') -and
-                $sBlock.Contains('revision: ${{ needs.plan.outputs.candidate_revision }}')) `
-                "rich-sample-$sampleNum must reuse candidate_revision without write permissions."
+                $sBlock.Contains('revision: ${{ needs.plan.outputs.candidate_revision }}') -and
+                $sBlock.Contains('plan_run_attempt: ${{ needs.plan.outputs.plan_run_attempt }}') -and
+                $sBlock.Contains("needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt)")) `
+                "rich-sample-$sampleNum must reuse candidate_revision, enforce same-attempt plan_run_attempt, and omit write permissions."
         }
+        $qualBlock = [regex]::Match($wfText, '(?ms)^  qualify:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+        Assert ($qualBlock -and
+            $qualBlock.Contains("if: `${{ always() && needs.plan.outputs.claim_seq != '' && needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt) }}")) `
+            'qualify Release step must only run on the attempt that owns the durable plan claim.'
         $ciWfText = Get-Content -LiteralPath (Join-Path $root '.github\workflows\ci.yml') -Raw
         Assert (!$ciWfText.Contains('main-validation-cohort-execution')) `
             'Lower-tier ci.yml became coupled to higher-tier cohort concurrency.'
@@ -724,7 +746,7 @@ try {
             @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) } | ConvertTo-Json; return
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs\?status=(?<st>in_progress|queued|waiting)(&per_page=100)?$') {
-            $runsForStatus = if ($Matches.st -ceq 'in_progress') { @($global:MvQueueE2e.liveRuns) } else { @() }
+            $runsForStatus = @(if ($Matches.st -ceq 'in_progress') { $global:MvQueueE2e.liveRuns })
             ConvertTo-Json -InputObject @(@{ total_count = $runsForStatus.Count; workflow_runs = $runsForStatus }) -Depth 15; return
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/workflows/ci\.yml/runs\?branch=main&event=push&status=success(?:&per_page=(?<pp>[0-9]+))?(?:&page=(?<pg>[0-9]+))?$') {
@@ -746,7 +768,7 @@ try {
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs/(?<id>[0-9]+)/attempts/(?<att>[0-9]+)/jobs\?per_page=100$') {
             $k = "$($Matches.id)-$($Matches.att)"
-            $jobs = if ($global:MvQueueE2e.ciRuns.ContainsKey($k)) { $global:MvQueueE2e.ciRuns[$k].jobs } else { $global:MvQueueE2e.mvRuns[$k].jobs }
+            $jobs = @(if ($global:MvQueueE2e.ciRuns.ContainsKey($k)) { $global:MvQueueE2e.ciRuns[$k].jobs } else { $global:MvQueueE2e.mvRuns[$k].jobs })
             ConvertTo-Json -InputObject @(@{ total_count = $jobs.Count; jobs = $jobs }) -Depth 20; return
         }
         if ($endpoint -cmatch '^repos/geevensingh/org-explorer/actions/runs/(?<id>[0-9]+)/artifacts\?per_page=100$') {
@@ -1637,6 +1659,170 @@ try {
             $obsAlreadySum.Contains('Main validation already observed') -and
             $obsAlreadySum.Contains($revB)) `
             "Observe wrote spurious history or checked unobserved controller head_sha ($unobservedControllerSha) instead of exact-attempt plan candidate ($revB) on already-observed retrigger.`nSummary:`n$obsAlreadySum"
+
+        # (13) Regression (Main validation failed-job-only partial rerun refusal):
+        #      When plan succeeded on attempt 1 and GitHub Actions 'Re-run failed jobs' runs attempt 2+,
+        #      Decision/Qualify/Release fail closed with structured qualification-status.json (reason='partial-rerun-refused'),
+        #      and Observe skips writing spurious unavailable cohort-observation commits once attempt 1 already has durable history!
+        Assert-Rejected {
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Decision -Authority trusted-main-push `
+                -Revision $revD -CiRunId 614 -CiRunAttempt 1 -ClaimSeq 1 -PlanRunAttempt 1 `
+                -ValidationRunId 3153 -ValidationRunAttempt 2 -WorkingDirectory (Join-Path $fixture 's5-partial-dec') `
+                -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteReg
+        } 'partial rerun in Decision stage' 'Failed-job-only rerun refused'
+
+        $partialAuthDir = Join-Path $fixture 's5-partial-qual-auth'
+        Assert-Rejected {
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Qualify -Authority trusted-main-push `
+                -Revision $revD -CiRunId 614 -CiRunAttempt 1 -ClaimSeq 1 -PlanRunAttempt 1 `
+                -ValidationRunId 3153 -ValidationRunAttempt 2 -WorkingDirectory $partialAuthDir `
+                -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteReg
+        } 'authoritative partial rerun in Qualify stage' 'Failed-job-only rerun refused'
+        $partialAuthStatus = Get-Content -LiteralPath (Join-Path $partialAuthDir 'qualification-status.json') -Raw | ConvertFrom-Json -AsHashtable
+        $partialAuthSum = Get-Content -LiteralPath (Join-Path $partialAuthDir 'summary.md') -Raw
+        Assert (!$partialAuthStatus.qualified -and !$partialAuthStatus.productionQualified -and
+            $partialAuthStatus.reason -ceq 'partial-rerun-refused' -and
+            $partialAuthStatus.planRunAttempt -ceq '1' -and $partialAuthStatus.validationRunAttempt -ceq '2' -and
+            $partialAuthSum.Contains('Main validation partial rerun REFUSED') -and
+            $partialAuthSum.Contains('diagnostic-manual')) `
+            'Authoritative partial rerun refusal did not emit structured qualification-status.json and actionable remediation.'
+
+        $partialDiagDir = Join-Path $fixture 's5-partial-qual-diag'
+        Assert-Rejected {
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Qualify -Authority diagnostic-manual `
+                -Revision $revF -SourceBranch 'feature/diag' -PlanRunAttempt 1 `
+                -ValidationRunId 3008 -ValidationRunAttempt 2 -WorkingDirectory $partialDiagDir `
+                -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteReg
+        } 'diagnostic partial rerun in Qualify stage' 'Failed-job-only rerun refused'
+        $partialDiagStatus = Get-Content -LiteralPath (Join-Path $partialDiagDir 'qualification-status.json') -Raw | ConvertFrom-Json -AsHashtable
+        $partialDiagSum = Get-Content -LiteralPath (Join-Path $partialDiagDir 'summary.md') -Raw
+        Assert (!$partialDiagStatus.qualified -and $partialDiagStatus.reason -ceq 'partial-rerun-refused' -and
+            $partialDiagSum.Contains('Re-run all jobs')) `
+            'Diagnostic partial rerun refusal did not direct operator to Re-run all jobs.'
+
+        # Defense-in-depth: even if -PlanRunAttempt is omitted, a stale ClaimSeq owned by attempt 1 of the same run fails closed as partial-rerun-refused.
+        $claim3153 = @((Open-QueueHistory 's5-find-3153' $remoteReg).records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-claim' -and
+            $_.validationRunId -ceq '3153' -and $_.validationRunAttempt -ceq '1'
+        })[0]
+        $global:MvQueueE2e.mvRuns['3153-2'] = @{
+            run = @{
+                id = 3153; run_attempt = 2; head_sha = $revD; event = 'workflow_dispatch'; head_branch = 'main'
+                path = '.github/workflows/main-validation.yml'; status = 'in_progress'; conclusion = $null
+                repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+                head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+            }
+            latestRun = @{
+                id = 3153; run_attempt = 2; head_sha = $revD; event = 'workflow_dispatch'; head_branch = 'main'
+                path = '.github/workflows/main-validation.yml'; status = 'in_progress'; conclusion = $null
+                repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+                head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+            }
+            jobs = @()
+            artifacts = @()
+        }
+        $partialNoParamDir = Join-Path $fixture 's5-partial-qual-noparam'
+        Assert-Rejected {
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Qualify -Authority trusted-main-push `
+                -Revision $revD -CiRunId 614 -CiRunAttempt 1 -ClaimSeq ([int]$claim3153.claimSeq) `
+                -ValidationRunId 3153 -ValidationRunAttempt 2 -WorkingDirectory $partialNoParamDir `
+                -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteReg `
+                -SourceGitDirectory $remoteReg -DownloadArtifact $q3DownloadById
+        } 'partial rerun with omitted PlanRunAttempt and stale attempt-1 ClaimSeq' 'Failed-job-only rerun refused'
+        $partialNoParamStatus = Get-Content -LiteralPath (Join-Path $partialNoParamDir 'qualification-status.json') -Raw | ConvertFrom-Json -AsHashtable
+        Assert ($partialNoParamStatus.reason -ceq 'partial-rerun-refused' -and $partialNoParamStatus.planRunAttempt -ceq '1') `
+            'Defense-in-depth stale ClaimSeq check did not classify partial rerun cleanly.'
+
+        # Stage Release refuses to release another attempt's claim!
+        Assert-Rejected {
+            & "$root\eng\Invoke-MainValidation.ps1" -Stage Release -ClaimSeq ([int]$claim3153.claimSeq) `
+                -QualifyStepOutcome failure -ValidationRunId 3153 -ValidationRunAttempt 2 `
+                -WorkingDirectory (Join-Path $fixture 's5-partial-release') -AllowLocalFixture -HistoryRemote $remoteReg
+        } 'Release targeting another attempt claim' 'partial reruns cannot release'
+
+        # Stage Observe recognizes refused partial rerun of a workflow_run whose attempt 1 already has durable history -> ZERO spurious ci-health-data writes!
+        $tipBeforePartialObs = (& git "--git-dir=$remoteReg" rev-parse refs/heads/ci-health-data).Trim()
+        $partialObsArtDir = Join-Path $fixture 's5-partial-obs-art'
+        New-Item -ItemType Directory -Path $partialObsArtDir -Force | Out-Null
+        @{
+            qualified = $false; authoritative = $false; productionQualified = $false; authority = 'trusted-main-push'
+            reason = 'partial-rerun-refused'; revision = $revD
+            validationRunId = '3153'; validationRunAttempt = '2'; planRunAttempt = '1'
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $partialObsArtDir 'qualification-status.json') -Encoding utf8NoBOM
+        $global:MvQueueE2e.evidenceById['3153002'] = $partialObsArtDir
+        $global:MvQueueE2e.mvRuns['3153-2'] = @{
+            run = @{
+                id = 3153; run_attempt = 2; head_sha = $revD; event = 'workflow_run'; head_branch = 'main'
+                path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'failure'
+                repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+                head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+            }
+            latestRun = @{
+                id = 3153; run_attempt = 2; head_sha = $revD; event = 'workflow_run'; head_branch = 'main'
+                path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'failure'
+                repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+                head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+            }
+            jobs = @(@{ id = 315399; name = 'Main validation qualification'; status = 'completed'; conclusion = 'failure' })
+            artifacts = @(
+                @{
+                    id = 3153002; name = 'main-validation-qualification-3153-2'; expired = $false; size_in_bytes = 256
+                    workflow_run = @{ id = 3153; head_sha = $revD }
+                }
+            )
+        }
+        $obsPartialWork = Join-Path $fixture 's5-obs-partial-rerun'
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent workflow_run `
+            -ValidationRunId 3153 -ValidationRunAttempt 2 -WorkingDirectory $obsPartialWork `
+            -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteReg `
+            -DownloadArtifact $q3DownloadById
+        $tipAfterPartialObs = (& git "--git-dir=$remoteReg" rev-parse refs/heads/ci-health-data).Trim()
+        $obsPartialSum = Get-Content -LiteralPath (Join-Path $obsPartialWork 'summary.md') -Raw
+        Assert ($tipAfterPartialObs -ceq $tipBeforePartialObs -and
+            $obsPartialSum.Contains('Main validation partial rerun refused')) `
+            "Observe wrote spurious unavailable history for a refused partial rerun whose attempt 1 already had durable history.`nSummary:`n$obsPartialSum"
+
+        # Negative Observe check: a failed attempt 2 whose claimed planRunAttempt (1) has NO durable history on ci-health-data STILL records unavailable history!
+        $global:MvQueueE2e.mvRuns['3999-2'] = @{
+            run = @{
+                id = 3999; run_attempt = 2; head_sha = $revD; event = 'workflow_run'; head_branch = 'main'
+                path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'failure'
+                repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+                head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+            }
+            latestRun = @{
+                id = 3999; run_attempt = 2; head_sha = $revD; event = 'workflow_run'; head_branch = 'main'
+                path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'failure'
+                repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+                head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+            }
+            jobs = @(@{ id = 399999; name = 'Main validation qualification'; status = 'completed'; conclusion = 'failure' })
+            artifacts = @(
+                @{
+                    id = 3999002; name = 'main-validation-qualification-3999-2'; expired = $false; size_in_bytes = 256
+                    workflow_run = @{ id = 3999; head_sha = $revD }
+                }
+            )
+        }
+        $partialNoHistArtDir = Join-Path $fixture 's5-partial-obs-nohist-art'
+        New-Item -ItemType Directory -Path $partialNoHistArtDir -Force | Out-Null
+        @{
+            qualified = $false; authoritative = $false; productionQualified = $false; authority = 'trusted-main-push'
+            reason = 'partial-rerun-refused'; revision = $revD
+            validationRunId = '3999'; validationRunAttempt = '2'; planRunAttempt = '1'
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $partialNoHistArtDir 'qualification-status.json') -Encoding utf8NoBOM
+        $global:MvQueueE2e.evidenceById['3999002'] = $partialNoHistArtDir
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent workflow_run `
+            -ValidationRunId 3999 -ValidationRunAttempt 2 -WorkingDirectory (Join-Path $fixture 's5-obs-partial-nohist') `
+            -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteReg `
+            -DownloadArtifact $q3DownloadById
+        $hAfterNoHist = Open-QueueHistory 's5-after-nohist' $remoteReg
+        $obs3999 = @($hAfterNoHist.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'cohort-observation' -and
+            $_.cohortRunId -ceq '3999' -and $_.cohortRunAttempt -ceq '2'
+        })
+        Assert ($obs3999.Count -eq 1 -and !$obs3999[0].baselineEligible) `
+            'Observe suppressed unavailable recording when the referenced earlier plan attempt had no durable history on ci-health-data.'
 
         Write-Host "PASS: Main validation queue Slice 3 & 5 full e2e ($checks checks)."
     } finally {

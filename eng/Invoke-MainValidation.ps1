@@ -11,6 +11,7 @@ param(
     [ValidateRange(0, [long]::MaxValue)][long]$CiRunId = 0,
     [ValidateRange(0, [int]::MaxValue)][int]$CiRunAttempt = 0,
     [ValidateRange(0, [int]::MaxValue)][int]$ClaimSeq = 0,
+    [ValidateRange(0, [int]::MaxValue)][int]$PlanRunAttempt = 0,
     [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ValidationRunId,
     [Parameter(Mandatory)][ValidateRange(1, [int]::MaxValue)][int]$ValidationRunAttempt,
     [Parameter(Mandatory)][string]$WorkingDirectory,
@@ -58,6 +59,9 @@ function Open-MainValidationHistory([string]$SubDir, [switch]$SkipMainContext) {
 }
 
 function Write-MainValidationQueueOutputs([Collections.IDictionary]$PlanObj, [Collections.IDictionary]$QueueState, [string]$ExtraNote = '') {
+    if (!$PlanObj.Contains('planRunAttempt') -or [string]::IsNullOrWhiteSpace([string]$PlanObj.planRunAttempt)) {
+        $PlanObj.planRunAttempt = [string]$ValidationRunAttempt
+    }
     $PlanObj | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'plan.json') -Encoding utf8NoBOM
     if ($QueueState) {
         $QueueState | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'queue-status.json') -Encoding utf8NoBOM
@@ -631,6 +635,49 @@ function Invoke-MainValidationObserve {
             return
         }
     }
+    if ($ValidationRunAttempt -gt 1 -and $runMainClaims.Count -eq 0 -and $run['conclusion'] -ceq 'failure') {
+        $qualArtName = "main-validation-qualification-$ValidationRunId-$ValidationRunAttempt"
+        $artPages = & $readApi "repos/$FilesystemHealthRepository/actions/runs/$ValidationRunId/artifacts?per_page=100" $true
+        $qualArts = @($artPages | ForEach-Object { $_.artifacts } | Where-Object {
+            $_ -is [Collections.IDictionary] -and $_.name -ceq $qualArtName -and
+            [string]$_.id -cmatch '^[1-9][0-9]*\z' -and
+            $_.expired -is [bool] -and !$_.expired -and $_.size_in_bytes -gt 0 -and
+            $_.Contains('workflow_run') -and $_.workflow_run -is [Collections.IDictionary] -and
+            $_.workflow_run.id -eq $ValidationRunId -and $_.workflow_run.head_sha -ceq $run.head_sha
+        })
+        if ($qualArts.Count -eq 1) {
+            $qualDir = Join-Path $WorkingDirectory "observe-qual-$ValidationRunId-$ValidationRunAttempt"
+            if (Test-Path -LiteralPath $qualDir) { Remove-Item -LiteralPath $qualDir -Recurse -Force }
+            & $DownloadArtifact $FilesystemHealthRepository ([string]$qualArts[0].id) $qualDir
+            $hasLink = $false
+            foreach ($entry in @(Get-ChildItem -LiteralPath $qualDir -Recurse -Force)) {
+                if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { $hasLink = $true; break }
+            }
+            $statusFile = Join-Path $qualDir 'qualification-status.json'
+            if (!$hasLink -and (Test-Path -LiteralPath $statusFile -PathType Leaf)) {
+                $statusDoc = Get-Content -LiteralPath $statusFile -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+                if ($statusDoc -is [Collections.IDictionary] -and
+                    $statusDoc.Contains('reason') -and $statusDoc.reason -ceq 'partial-rerun-refused' -and
+                    $statusDoc.Contains('validationRunId') -and $statusDoc.validationRunId -ceq [string]$ValidationRunId -and
+                    $statusDoc.Contains('validationRunAttempt') -and $statusDoc.validationRunAttempt -ceq [string]$ValidationRunAttempt -and
+                    $statusDoc.Contains('planRunAttempt') -and $statusDoc.planRunAttempt -is [string] -and
+                    $statusDoc.planRunAttempt -cmatch '^[1-9][0-9]*\z' -and
+                    [int]$statusDoc.planRunAttempt -lt $ValidationRunAttempt) {
+                    $originAttempt = [string]$statusDoc.planRunAttempt
+                    $priorDurable = @($history.records | Where-Object {
+                        $_.Contains('recordType') -and $_.recordType -cin @('performance-cohort', 'cohort-observation') -and
+                        $_.cohortRunId -ceq [string]$ValidationRunId -and $_.cohortRunAttempt -ceq $originAttempt
+                    })
+                    if ($priorDurable.Count -gt 0) {
+                        $summary = "### Main validation partial rerun refused`n`nRun $ValidationRunId/$ValidationRunAttempt was a failed-job-only rerun of planned attempt $originAttempt; cohort workers were skipped and original immutable history from attempt $originAttempt remains preserved without writing a duplicate unavailable record.$dispatchNote"
+                        $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
+                        if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+                        return
+                    }
+                }
+            }
+        }
+    }
     $commit = Publish-TimingUnavailable $run 'Main validation ended before qualification could seal cohort history.' `
         (Join-Path $WorkingDirectory 'unavailable-history.git') $HistoryRemote -AllowLocalFixture:$AllowLocalFixture -AllowQueuedMainDispatch:$isQueuedMainDrain
     $summary = "### Main validation incomplete`n`nBaseline-ineligible unavailable attempt retained: $commit. Candidate qualification remains unavailable.$dispatchNote"
@@ -646,6 +693,9 @@ function Invoke-MainValidationRelease {
     })
     if ($claims.Count -ne 1) { throw "Queue claim #$ClaimSeq not found on ci-health-data." }
     $claim = $claims[0]
+    if ($claim.validationRunId -cne [string]$ValidationRunId -or $claim.validationRunAttempt -cne [string]$ValidationRunAttempt) {
+        throw "Queue claim #$ClaimSeq belongs to Main validation run $($claim.validationRunId)/$($claim.validationRunAttempt), not $ValidationRunId/$ValidationRunAttempt; partial reruns cannot release another attempt's claim."
+    }
     $ctrlSha = Resolve-ControllerSha $history $null
     $effDisposition = if ($Disposition) {
         $Disposition
@@ -1022,6 +1072,9 @@ if ($Stage -ceq 'Plan') {
 
 if ($Stage -ceq 'Decision') {
     if (!$Revision) { throw "Stage 'Decision' requires Revision." }
+    if ($PlanRunAttempt -gt 0 -and $PlanRunAttempt -ne $ValidationRunAttempt) {
+        throw "Failed-job-only rerun refused in Decision: plan executed on attempt $PlanRunAttempt while this job is running on attempt $ValidationRunAttempt. Higher-tier cohorts require a complete same-attempt execution and cannot reuse partial attempts."
+    }
     if ($Authority -cin @('diagnostic-nightly', 'diagnostic-manual')) {
         $cohortArgs = @{
             Stage = 'Summarize'; Revision = $Revision
@@ -1048,7 +1101,69 @@ if ($Stage -ceq 'Decision') {
 }
 
 # Stage -ceq 'Qualify'
+function Write-MainValidationQualificationFailure {
+    param(
+        [Parameter(Mandatory)][string[]]$Errors,
+        [string]$FailureReason = 'qualification-blocked',
+        [int]$OriginPlanAttempt = 0,
+        [string]$Remediation = ''
+    )
+    $status = [ordered]@{
+        qualified = $false; authoritative = $false; productionQualified = $false; authority = $Authority
+        reason = $FailureReason
+        revision = if ($Revision) { $Revision } else { '' }
+        validationRunId = [string]$ValidationRunId; validationRunAttempt = [string]$ValidationRunAttempt
+        planRunAttempt = if ($OriginPlanAttempt -gt 0) { [string]$OriginPlanAttempt } elseif ($PlanRunAttempt -gt 0) { [string]$PlanRunAttempt } else { $null }
+        claimSeq = if ($ClaimSeq -gt 0) { $ClaimSeq } else { $null }
+        ciRunId = if ($CiRunId -gt 0) { [string]$CiRunId } else { $null }
+        ciRunAttempt = if ($CiRunAttempt -gt 0) { [string]$CiRunAttempt } else { $null }
+        errors = @($Errors)
+        remediation = if ($Remediation) { $Remediation } else { $null }
+        observedAt = [DateTimeOffset]::UtcNow.ToString('O')
+    }
+    $status | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'qualification-status.json') -Encoding utf8NoBOM
+    $heading = if ($FailureReason -ceq 'partial-rerun-refused') {
+        '### Main validation partial rerun REFUSED'
+    } else {
+        '### Main validation qualification BLOCKED'
+    }
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.Add($heading)
+    $lines.Add('')
+    $lines.Add("Candidate ``$Revision`` ($Authority) did NOT pass; no qualification record was issued.")
+    $lines.Add('')
+    foreach ($err in $Errors) { $lines.Add("- $([Net.WebUtility]::HtmlEncode($err))") }
+    if ($Remediation) {
+        $lines.Add('')
+        $lines.Add('#### Next steps')
+        $lines.Add('')
+        $lines.Add($Remediation)
+    }
+    $summary = $lines -join "`n"
+    $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
+    if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+}
+
+function Invoke-MainValidationPartialRerunRefusal([int]$OriginPlanAttempt) {
+    $isDiag = $Authority -cin @('diagnostic-nightly', 'diagnostic-manual')
+    $msg = "Failed-job-only rerun refused: plan executed on attempt $OriginPlanAttempt while qualification is running on attempt $ValidationRunAttempt (run $ValidationRunId). Higher-tier Main validation cohorts forbid cross-attempt sample composition and require a same-attempt single-active-cohort plan."
+    $remediation = if ($isDiag) {
+        "Use **Re-run all jobs** on this diagnostic run (or dispatch a fresh ``diagnostic-manual`` run via ``gh workflow run main-validation.yml --ref main -f mode=diagnostic-manual``) so ``plan`` and every cohort worker execute together on the same attempt."
+    } else {
+        "Original attempt $OriginPlanAttempt verdict remains preserved immutably on ``ci-health-data`` (no retry-until-green). To verify reproducibility diagnostically without production authority, run ``gh workflow run main-validation.yml --ref main -f mode=diagnostic-manual -f revision=$Revision``. To ship, merge a newer ``main`` commit (passing descendants publish without forcing a failed ancestor to pass) or use owner-authorized manual CI release dispatch on ``release.yml``."
+    }
+    Write-MainValidationQualificationFailure -Errors @($msg) -FailureReason 'partial-rerun-refused' `
+        -OriginPlanAttempt $OriginPlanAttempt -Remediation $remediation
+    throw $msg
+}
+
+$qualifyOutputsWritten = $false
+try {
 if (!$Revision) { throw "Stage 'Qualify' requires Revision." }
+if ($PlanRunAttempt -gt 0 -and $PlanRunAttempt -ne $ValidationRunAttempt) {
+    $qualifyOutputsWritten = $true
+    Invoke-MainValidationPartialRerunRefusal -OriginPlanAttempt $PlanRunAttempt
+}
 $isDiagQualify = $Authority -cin @('diagnostic-nightly', 'diagnostic-manual')
 $collection = Invoke-HealthApi "actions/runs/$ValidationRunId/attempts/$ValidationRunAttempt"
 $jobPages = Invoke-HealthApi "actions/runs/$ValidationRunId/attempts/$ValidationRunAttempt/jobs?per_page=100" @('--paginate', '--slurp')
@@ -1077,7 +1192,18 @@ if ($isDiagQualify) {
             $_.entryKind -ceq $Authority -and $_.revision -ceq $Revision -and
             $_.validationRunId -ceq [string]$ValidationRunId -and $_.validationRunAttempt -ceq [string]$ValidationRunAttempt
         })
-        if ($matchedClaims.Count -ne 1) { throw "Diagnostic validation claim #$ClaimSeq could not be verified on ci-health-data." }
+        if ($matchedClaims.Count -ne 1) {
+            $priorDiagClaims = @($diagHist.records | Where-Object {
+                $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-claim' -and [int]$_.claimSeq -eq $ClaimSeq -and
+                $_.entryKind -ceq $Authority -and $_.revision -ceq $Revision -and
+                $_.validationRunId -ceq [string]$ValidationRunId -and [int]$_.validationRunAttempt -lt $ValidationRunAttempt
+            })
+            if ($priorDiagClaims.Count -eq 1) {
+                $qualifyOutputsWritten = $true
+                Invoke-MainValidationPartialRerunRefusal -OriginPlanAttempt ([int]$priorDiagClaims[0].validationRunAttempt)
+            }
+            throw "Diagnostic validation claim #$ClaimSeq could not be verified on ci-health-data."
+        }
         $queueClaim = $matchedClaims[0]
         $matchedEnqueues = @($diagHist.records | Where-Object {
             $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-enqueue' -and (Get-MainValidationQueuePath $_) -ceq $queueClaim.enqueuePath
@@ -1117,6 +1243,19 @@ if ($isDiagQualify) {
             ($ClaimSeq -le 0 -or [int]$_.claimSeq -eq $ClaimSeq)
         })
         if ($matchedClaims.Count -ne 1) {
+            if ($ClaimSeq -gt 0) {
+                $priorClaims = @($qHist.records | Where-Object {
+                    $_.Contains('recordType') -and $_.recordType -ceq 'main-validation-queue-claim' -and
+                    [int]$_.claimSeq -eq $ClaimSeq -and $_.entryKind -ceq 'main-push' -and
+                    $_.authority -ceq 'trusted-main-push' -and $_.revision -ceq $Revision -and
+                    $_.ciRunId -ceq [string]$CiRunId -and $_.ciRunAttempt -ceq [string]$CiRunAttempt -and
+                    $_.validationRunId -ceq [string]$ValidationRunId -and [int]$_.validationRunAttempt -lt $ValidationRunAttempt
+                })
+                if ($priorClaims.Count -eq 1) {
+                    $qualifyOutputsWritten = $true
+                    Invoke-MainValidationPartialRerunRefusal -OriginPlanAttempt ([int]$priorClaims[0].validationRunAttempt)
+                }
+            }
             throw 'Queued or claimed authoritative qualification lacks its uniquely durable trusted-main-push queue claim on ci-health-data.'
         }
         $queueClaim = $matchedClaims[0]
@@ -1257,24 +1396,8 @@ if ($cohortRecord) {
 }
 
 if ($blockingErrors.Count -gt 0) {
-    $status = [ordered]@{
-        qualified = $false; authoritative = $false; productionQualified = $false; authority = $Authority
-        revision = $Revision; validationRunId = [string]$ValidationRunId; validationRunAttempt = [string]$ValidationRunAttempt
-        ciRunId = if ($CiRunId -gt 0) { [string]$CiRunId } else { $null }
-        ciRunAttempt = if ($CiRunAttempt -gt 0) { [string]$CiRunAttempt } else { $null }
-        errors = @($blockingErrors.ToArray())
-        observedAt = [DateTimeOffset]::UtcNow.ToString('O')
-    }
-    $status | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'qualification-status.json') -Encoding utf8NoBOM
-    $summary = @(
-        '### Main validation qualification BLOCKED'
-        ''
-        "Candidate ``$Revision`` ($Authority) did NOT pass; no qualification record was issued."
-        ''
-        foreach ($err in $blockingErrors) { "- $([Net.WebUtility]::HtmlEncode($err))" }
-    ) -join "`n"
-    $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
-    if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+    Write-MainValidationQualificationFailure -Errors @($blockingErrors.ToArray())
+    $qualifyOutputsWritten = $true
     throw ($blockingErrors -join "`n")
 }
 
@@ -1354,3 +1477,10 @@ $qualRecord | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath (Join-Path $Wo
 $summary = Format-MainQualificationSummary $qualRecord $publication
 $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
 if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+$qualifyOutputsWritten = $true
+} catch {
+    if (!$qualifyOutputsWritten) {
+        Write-MainValidationQualificationFailure -Errors @($_.Exception.Message)
+    }
+    throw
+}

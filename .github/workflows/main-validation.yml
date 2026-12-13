@@ -64,6 +64,7 @@ jobs:
       ci_run_attempt: ${{ steps.plan.outputs.ci_run_attempt }}
       claim_seq: ${{ steps.plan.outputs.claim_seq }}
       queue_state: ${{ steps.plan.outputs.queue_state }}
+      plan_run_attempt: ${{ steps.plan.outputs.plan_run_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -128,6 +129,7 @@ jobs:
           "ci_run_attempt=$($plan.ciRunAttempt)" >> $env:GITHUB_OUTPUT
           "claim_seq=$(if ($null -ne $plan.claimSeq) { $plan.claimSeq } else { '' })" >> $env:GITHUB_OUTPUT
           "queue_state=$($plan.queueState)" >> $env:GITHUB_OUTPUT
+          "plan_run_attempt=$(if ($plan.PSObject.Properties['planRunAttempt'] -and $plan.planRunAttempt) { $plan.planRunAttempt } else { $env:GITHUB_RUN_ATTEMPT })" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
@@ -141,7 +143,7 @@ jobs:
   higher-tier-graph:
     name: Higher-tier graph correctness
     needs: plan
-    if: ${{ needs.plan.outputs.collect == 'true' }}
+    if: ${{ needs.plan.outputs.collect == 'true' && needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt) }}
     runs-on: windows-latest
     timeout-minutes: 13
     permissions:
@@ -176,7 +178,7 @@ jobs:
 
   rich-sample-1:
     needs: [plan, higher-tier-graph]
-    if: ${{ needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    if: ${{ needs.plan.outputs.collect == 'true' && needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt) && needs.higher-tier-graph.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -186,10 +188,11 @@ jobs:
     with:
       revision: ${{ needs.plan.outputs.candidate_revision }}
       sample: 1
+      plan_run_attempt: ${{ needs.plan.outputs.plan_run_attempt }}
 
   rich-sample-2:
     needs: [plan, higher-tier-graph, rich-sample-1]
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt) && needs.higher-tier-graph.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -199,10 +202,11 @@ jobs:
     with:
       revision: ${{ needs.plan.outputs.candidate_revision }}
       sample: 2
+      plan_run_attempt: ${{ needs.plan.outputs.plan_run_attempt }}
 
   rich-sample-3:
     needs: [plan, higher-tier-graph, rich-sample-2]
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt) && needs.higher-tier-graph.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -212,10 +216,11 @@ jobs:
     with:
       revision: ${{ needs.plan.outputs.candidate_revision }}
       sample: 3
+      plan_run_attempt: ${{ needs.plan.outputs.plan_run_attempt }}
 
   decision:
     needs: [plan, higher-tier-graph, rich-sample-1, rich-sample-2, rich-sample-3]
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt) && needs.higher-tier-graph.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 5
     permissions:
@@ -271,7 +276,7 @@ jobs:
 
   rich-sample-4:
     needs: [plan, higher-tier-graph, decision]
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' && needs.decision.result == 'success' && needs.decision.outputs.extend == 'true' }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt) && needs.higher-tier-graph.result == 'success' && needs.decision.result == 'success' && needs.decision.outputs.extend == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -281,10 +286,11 @@ jobs:
     with:
       revision: ${{ needs.plan.outputs.candidate_revision }}
       sample: 4
+      plan_run_attempt: ${{ needs.plan.outputs.plan_run_attempt }}
 
   rich-sample-5:
     needs: [plan, higher-tier-graph, decision, rich-sample-4]
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.higher-tier-graph.result == 'success' && needs.decision.result == 'success' && needs.decision.outputs.extend == 'true' }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.collect == 'true' && needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt) && needs.higher-tier-graph.result == 'success' && needs.decision.result == 'success' && needs.decision.outputs.extend == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -294,6 +300,7 @@ jobs:
     with:
       revision: ${{ needs.plan.outputs.candidate_revision }}
       sample: 5
+      plan_run_attempt: ${{ needs.plan.outputs.plan_run_attempt }}
 
   qualify:
     name: Main validation qualification
@@ -320,6 +327,7 @@ jobs:
           CI_RUN_ID: ${{ needs.plan.outputs.ci_run_id }}
           CI_RUN_ATTEMPT: ${{ needs.plan.outputs.ci_run_attempt }}
           CLAIM_SEQ: ${{ needs.plan.outputs.claim_seq }}
+          PLAN_RUN_ATTEMPT: ${{ needs.plan.outputs.plan_run_attempt }}
         run: |
           $qualArgs = @{
             Stage = 'Qualify'
@@ -337,6 +345,7 @@ jobs:
             $qualArgs.Publish = $true
           }
           if ($env:CLAIM_SEQ) { $qualArgs.ClaimSeq = [int]$env:CLAIM_SEQ }
+          if ($env:PLAN_RUN_ATTEMPT) { $qualArgs.PlanRunAttempt = [int]$env:PLAN_RUN_ATTEMPT }
           .\eng\Invoke-MainValidation.ps1 @qualArgs
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
@@ -350,7 +359,7 @@ jobs:
             .ci-results/main-validation-qualification/cohort/record.json
             .ci-results/main-validation-qualification/cohort/summary.md
       - name: Release durable cohort slot and dispatch next queued candidate
-        if: ${{ always() && needs.plan.outputs.claim_seq != '' }}
+        if: ${{ always() && needs.plan.outputs.claim_seq != '' && needs.plan.outputs.plan_run_attempt == format('{0}', github.run_attempt) }}
         env:
           GH_TOKEN: ${{ github.token }}
           CLAIM_SEQ: ${{ needs.plan.outputs.claim_seq }}

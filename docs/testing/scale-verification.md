@@ -134,10 +134,22 @@ lower-tier CI failure) from an attempted collection: the plan and every job must
 completed/skipped with zero executed steps, consistent paginated `total_count`, and
 positive integer job IDs. Entirely skipped runs emit only a visible nonexecution
 summary—zero measurements, no qualification record, and no reference baseline.
-Healthy queued `workflow_run` arrivals (`collect=false`) and already-observed skips
-are recognized cleanly without writing spurious unavailable records, while cancelled
-or interrupted attempts reap abandoned active queue claims, dispatch `queue-drain`
-for the next queued candidate, and retain baseline-ineligible unavailable history.
+Healthy queued `workflow_run` arrivals (`collect=false`), already-observed skips, and
+refused failed-job-only partial reruns whose original attempt already has durable
+history are recognized cleanly without writing spurious unavailable records, while
+cancelled or interrupted attempts reap abandoned active queue claims, dispatch
+`queue-drain` for the next queued candidate, and retain baseline-ineligible
+unavailable history.
+
+**Failed-job-only reruns are refused fail-closed:** `Main validation` requires every
+cohort worker (`higher-tier-graph`, `rich-sample-1..5`, `decision`, and `qualify`) to
+execute on the same attempt as `plan` (`plan_run_attempt == github.run_attempt`). When
+GitHub Actions "Re-run failed jobs" skips a passing `plan` from an earlier attempt,
+all measurement workers and stale `Release` steps are skipped immediately (preserving
+single-active-cohort mutual exclusion and preventing cross-attempt sample stitching or
+wasted runner execution), while `Main validation qualification` (or
+`Main validation diagnostic qualification`) runs and fails fast with a structured
+`qualification-status.json` (`reason=partial-rerun-refused`) and remediation summary.
 
 `scale-verification.yml` remains strictly manual `workflow_dispatch`-only (no
 `workflow_call`, no nightly schedule, push, PR or `workflow_run` trigger, no un-gated
