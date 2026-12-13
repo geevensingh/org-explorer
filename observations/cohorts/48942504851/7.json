@@ -1,0 +1,169 @@
+{
+  "cohortRunAttempt": "7",
+  "comparisonInputEligible": false,
+  "collectionOutcome": "failure",
+  "baselineEligible": false,
+  "timingHealth": "inconclusive",
+  "jobs": [
+    {
+      "id": 151253301625,
+      "outcome": "skipped",
+      "name": "Diagnostic validation",
+      "status": "completed"
+    },
+    {
+      "id": 151253302073,
+      "outcome": "success",
+      "name": "rich-sample-1 / Rich cohort prefix (1)",
+      "status": "completed"
+    },
+    {
+      "id": 151253302673,
+      "outcome": "success",
+      "name": "plan",
+      "status": "completed"
+    },
+    {
+      "id": 151253302810,
+      "outcome": "success",
+      "name": "rich-sample-1 / Rich cohort tail (1)",
+      "status": "completed"
+    },
+    {
+      "id": 151253302873,
+      "outcome": "success",
+      "name": "rich-sample-1 / Rich cohort union (1)",
+      "status": "completed"
+    },
+    {
+      "id": 151253303154,
+      "outcome": "success",
+      "name": "rich-sample-1 / Non-UI cohort sample (1)",
+      "status": "completed"
+    },
+    {
+      "id": 151253303835,
+      "outcome": "success",
+      "name": "rich-sample-2 / Rich cohort prefix (2)",
+      "status": "completed"
+    },
+    {
+      "id": 151253303981,
+      "outcome": "success",
+      "name": "rich-sample-2 / Non-UI cohort sample (2)",
+      "status": "completed"
+    },
+    {
+      "id": 151253304270,
+      "outcome": "success",
+      "name": "rich-sample-2 / Rich cohort union (2)",
+      "status": "completed"
+    },
+    {
+      "id": 151253304320,
+      "outcome": "success",
+      "name": "rich-sample-2 / Rich cohort tail (2)",
+      "status": "completed"
+    },
+    {
+      "id": 151253305099,
+      "outcome": "success",
+      "name": "rich-sample-3 / Rich cohort prefix (3)",
+      "status": "completed"
+    },
+    {
+      "id": 151253305532,
+      "outcome": "success",
+      "name": "rich-sample-3 / Non-UI cohort sample (3)",
+      "status": "completed"
+    },
+    {
+      "id": 151253305654,
+      "outcome": "success",
+      "name": "rich-sample-3 / Rich cohort tail (3)",
+      "status": "completed"
+    },
+    {
+      "id": 151253306261,
+      "outcome": "success",
+      "name": "rich-sample-3 / Rich cohort union (3)",
+      "status": "completed"
+    },
+    {
+      "id": 151253306336,
+      "outcome": "failure",
+      "name": "rich-sample-4 / Rich cohort tail (4)",
+      "status": "completed"
+    },
+    {
+      "id": 151253306709,
+      "outcome": "success",
+      "name": "decision",
+      "status": "completed"
+    },
+    {
+      "id": 151253306854,
+      "outcome": "success",
+      "name": "rich-sample-4 / Non-UI cohort sample (4)",
+      "status": "completed"
+    },
+    {
+      "id": 151253307011,
+      "outcome": "success",
+      "name": "rich-sample-4 / Rich cohort prefix (4)",
+      "status": "completed"
+    },
+    {
+      "id": 151253341233,
+      "outcome": "success",
+      "name": "Higher-tier graph correctness",
+      "status": "completed"
+    },
+    {
+      "id": 151253574056,
+      "outcome": "failure",
+      "name": "rich-sample-4 / Rich cohort union (4)",
+      "status": "completed"
+    },
+    {
+      "id": 151253684957,
+      "outcome": "success",
+      "name": "rich-sample-5 / Rich cohort prefix (5)",
+      "status": "completed"
+    },
+    {
+      "id": 151253685071,
+      "outcome": "success",
+      "name": "rich-sample-5 / Non-UI cohort sample (5)",
+      "status": "completed"
+    },
+    {
+      "id": 151256967720,
+      "outcome": "success",
+      "name": "rich-sample-5 / Rich cohort tail (5)",
+      "status": "completed"
+    },
+    {
+      "id": 151258906290,
+      "outcome": "success",
+      "name": "rich-sample-5 / Rich cohort union (5)",
+      "status": "completed"
+    },
+    {
+      "id": 151259044215,
+      "outcome": "failure",
+      "name": "Main validation qualification",
+      "status": "completed"
+    }
+  ],
+  "revision": null,
+  "recordType": "cohort-observation",
+  "schemaVersion": 1,
+  "observedAt": "2026-12-13T22:12:48.4172044+00:00",
+  "repository": "geevensingh/org-explorer",
+  "validation": "incomplete",
+  "authority": "trusted-controller-observation",
+  "controllerRevision": "ddd61c5da30c7674b98b5f43083832e4540b1228",
+  "cohortRunId": "48942504851",
+  "reason": "Main validation ended before qualification could seal cohort history."
+}
