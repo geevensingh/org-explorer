@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "recordType": "ci-worker-reference",
+  "contractVersion": "ci-two-tier-v2",
+  "repository": "geevensingh/org-explorer",
+  "worker": "high-resolution-reading",
+  "revision": "12162e02196f16498a37e2f9188094785b37f0dd",
+  "runId": "49215767490",
+  "runAttempt": "3",
+  "controllerRevision": "12162e02196f16498a37e2f9188094785b37f0dd",
+  "writerRevision": "12162e02196f16498a37e2f9188094785b37f0dd",
+  "producerAttempt": "1",
+  "workflowPath": ".github/workflows/ci.yml",
+  "sourceEvent": "push",
+  "sourceBranch": "main",
+  "sourceRepository": "geevensingh/org-explorer",
+  "authority": "trusted-main-push",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "measurements": null,
+  "observedAt": "2026-12-14T06:31:25.1234736+00:00",
+  "effectiveJobId": 151439484486,
+  "jobOutcome": "success",
+  "selectionArtifactId": "16723871015",
+  "originalObservation": {
+    "measuredAt": "2026-12-14T05:16:19.2363639+00:00",
+    "jobId": 151405715188,
+    "state": "retained",
+    "executionSeconds": 1187.2709672,
+    "runId": "49215767490",
+    "hosted": {
+      "seconds": 1197.0,
+      "finishedAt": "2026-12-14T05:16:26Z",
+      "steps": [
+        {
+          "seconds": 2.0,
+          "finishedAt": "2026-12-14T04:56:31Z",
+          "startedAt": "2026-12-14T04:56:29Z",
+          "name": "Set up job",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 1.0,
+          "finishedAt": "2026-12-14T04:56:32Z",
+          "startedAt": "2026-12-14T04:56:31Z",
+          "name": "Start execution budget before setup",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 6.0,
+          "finishedAt": "2026-12-14T04:56:38Z",
+          "startedAt": "2026-12-14T04:56:32Z",
+          "name": "Run actions/checkout@v4",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 44.0,
+          "finishedAt": "2026-12-14T04:57:22Z",
+          "startedAt": "2026-12-14T04:56:38Z",
+          "name": "Run actions/setup-dotnet@v4",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 1137.0,
+          "finishedAt": "2026-12-14T05:16:19Z",
+          "startedAt": "2026-12-14T04:57:22Z",
+          "name": "Run .\\eng\\Run-CiLane.ps1 high-resolution -HighResolutionPartition reading",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 2.0,
+          "finishedAt": "2026-12-14T05:16:21Z",
+          "startedAt": "2026-12-14T05:16:19Z",
+          "name": "Run actions/upload-artifact@v4",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 0.0,
+          "finishedAt": "2026-12-14T05:16:21Z",
+          "startedAt": "2026-12-14T05:16:21Z",
+          "name": "Publish successful execution receipt",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 1.0,
+          "finishedAt": "2026-12-14T05:16:22Z",
+          "startedAt": "2026-12-14T05:16:21Z",
+          "name": "Post Run actions/setup-dotnet@v4",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 2.0,
+          "finishedAt": "2026-12-14T05:16:24Z",
+          "startedAt": "2026-12-14T05:16:22Z",
+          "name": "Post Run actions/checkout@v4",
+          "clockValid": true,
+          "outcome": "success"
+        },
+        {
+          "seconds": 0.0,
+          "finishedAt": "2026-12-14T05:16:24Z",
+          "startedAt": "2026-12-14T05:16:24Z",
+          "name": "Complete job",
+          "clockValid": true,
+          "outcome": "success"
+        }
+      ],
+      "startedAt": "2026-12-14T04:56:29Z",
+      "clockValid": true,
+      "scope": "API job wall time including setup and post/upload, not product latency"
+    },
+    "artifactId": "16719731783",
+    "runAttempt": "1",
+    "revision": "12162e02196f16498a37e2f9188094785b37f0dd",
+    "artifactName": "high-resolution-reading-attempt-1",
+    "path": "lanes/49215767490/1/high-resolution-reading.json",
+    "validation": "success"
+  },
+  "diagnostics": [
+    "Reused execution: not a new timing sample or a fresh complete same-attempt cohort."
+  ],
+  "tier": "lower-tier-ci",
+  "selection": "high-resolution-reading"
+}
