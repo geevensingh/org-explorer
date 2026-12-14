@@ -38,6 +38,69 @@ function Get-ReleaseGitExecutable {
     return $script:ReleaseGitExecutable
 }
 
+function Stop-ReleaseGitProcessTree {
+    param(
+        [Parameter(Mandatory)][Diagnostics.Process]$Process,
+        [object[]]$DrainTasks = @()
+    )
+    $descendants = [Collections.Generic.List[Diagnostics.Process]]::new()
+    try {
+        if (!$Process.HasExited) {
+            # Snapshot descendant handles before Kill($true) so we can wait for every child
+            # (for example, Windows Git's bin\git.exe -> ucrt64\bin\git.exe) to finish OS handle teardown.
+            $rootId = $Process.Id
+            $rootStart = $null
+            try { $rootStart = $Process.StartTime } catch {}
+            $childrenByParent = @{}
+            try {
+                foreach ($row in @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId -ErrorAction SilentlyContinue)) {
+                    $ppid = [int]$row.ParentProcessId
+                    if (!$childrenByParent.ContainsKey($ppid)) {
+                        $childrenByParent[$ppid] = [Collections.Generic.List[int]]::new()
+                    }
+                    $childrenByParent[$ppid].Add([int]$row.ProcessId)
+                }
+            } catch {}
+            $queue = [Collections.Generic.Queue[int]]::new()
+            $seen = [Collections.Generic.HashSet[int]]::new()
+            $queue.Enqueue($rootId)
+            $null = $seen.Add($rootId)
+            while ($queue.Count -gt 0) {
+                $cur = $queue.Dequeue()
+                if ($childrenByParent.ContainsKey($cur)) {
+                    foreach ($cid in $childrenByParent[$cur]) {
+                        if ($seen.Add($cid)) {
+                            $queue.Enqueue($cid)
+                            try {
+                                $childProc = [Diagnostics.Process]::GetProcessById($cid)
+                                $keep = $true
+                                if ($null -ne $rootStart) {
+                                    try { if ($childProc.StartTime -lt $rootStart) { $keep = $false } } catch {}
+                                }
+                                if ($keep) { $descendants.Add($childProc) } else { $childProc.Dispose() }
+                            } catch {}
+                        }
+                    }
+                }
+            }
+            try { $Process.Kill($true) } catch {}
+        }
+        try { $null = $Process.WaitForExit(5000) } catch {}
+        foreach ($childProc in $descendants) {
+            try { $null = $childProc.WaitForExit(5000) } catch {}
+        }
+        foreach ($task in @($DrainTasks)) {
+            if ($null -ne $task) {
+                try { $null = $task.Wait(5000) } catch {}
+            }
+        }
+    } finally {
+        foreach ($childProc in $descendants) {
+            try { $childProc.Dispose() } catch {}
+        }
+    }
+}
+
 function Invoke-ReleaseGitLines {
     param(
         [Parameter(Mandatory)][string]$Root,
@@ -72,7 +135,10 @@ function Invoke-ReleaseGitLines {
         }
         return @()
     } finally {
-        if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        if (!$process.HasExited) {
+            try { $process.StandardOutput.Close() } catch {}
+            Stop-ReleaseGitProcessTree -Process $process -DrainTasks @($output, $errors)
+        }
         $process.Dispose()
     }
 }
@@ -108,26 +174,38 @@ function Close-ReleaseGitBatchReader {
         [AllowNull()]$Reader,
         [switch]$ThrowOnNonZero,
         [switch]$Abort,
-        [string]$FailureMessage = 'Cannot read Git objects.'
+        [string]$FailureMessage = 'Cannot read Git objects.',
+        [int]$GracefulWaitMilliseconds = 5000
     )
     if ($null -eq $Reader -or $Reader.closed) { return }
     $Reader.closed = $true
     $process = $Reader.process
     try {
+        try { $process.StandardInput.Close() } catch {}
         if ($Abort) {
-            if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+            # Close stdout as well so a mid-blob writer exits via broken pipe instead of stalling until timeout,
+            # allowing a Windows Git wrapper (bin\git.exe) to wait for its child to release -C $Root before exiting.
+            try { $process.StandardOutput.Close() } catch {}
+            if (!$process.WaitForExit($GracefulWaitMilliseconds)) {
+                Stop-ReleaseGitProcessTree -Process $process -DrainTasks @($Reader.errors)
+            }
         } else {
-            try { $process.StandardInput.Close() } catch {}
-            if (!$process.WaitForExit(5000)) {
-                $process.Kill($true)
-                $process.WaitForExit()
+            if (!$process.WaitForExit($GracefulWaitMilliseconds)) {
+                try { $process.StandardOutput.Close() } catch {}
+                Stop-ReleaseGitProcessTree -Process $process -DrainTasks @($Reader.errors)
             }
             $errorOutput = $Reader.errors.GetAwaiter().GetResult()
             if ($errorOutput) { [Console]::Error.Write($errorOutput) }
             if ($ThrowOnNonZero -and $process.ExitCode -ne 0) { throw $FailureMessage }
         }
     } finally {
-        if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        if (!$process.HasExited) {
+            try { $process.StandardInput.Close() } catch {}
+            try { $process.StandardOutput.Close() } catch {}
+            Stop-ReleaseGitProcessTree -Process $process -DrainTasks @($Reader.errors)
+        } elseif ($null -ne $Reader.errors -and !$Reader.errors.IsCompleted) {
+            try { $null = $Reader.errors.Wait(5000) } catch {}
+        }
         $process.Dispose()
     }
 }

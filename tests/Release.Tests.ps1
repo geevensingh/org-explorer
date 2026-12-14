@@ -1551,6 +1551,125 @@ $slotCompatibilityAndPr = {
         Assert ($pipeRead.Count -eq 65 -and !$pipeRead[0].missing -and !$pipeRead[64].missing -and
             $pipeRead[0].text.Contains("$padBlock-1") -and $pipeRead[64].text.Contains("$padBlock-65")) `
             'Read-ReleaseGitBatch must read >50 large blobs with long paths without pipe deadlocks.'
+
+        # Batch-reader abort cleanup regression: Close-ReleaseGitBatchReader -Abort must close stdin/stdout
+        # and wait for wrapper->child exit + stderr EOF so deleting $Root never races a terminating child git.exe.
+        $abortWrapDir = Join-Path $root ".test-workspaces\release-abort-wrap-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+        $abortGitDir = Join-Path $root ".test-workspaces\release-abort-git-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+        $abortHungDir = Join-Path $root ".test-workspaces\release-abort-hung-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+        $pwshExe = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
+        $wrapReader = $null
+        $gitReader = $null
+        $hungReader = $null
+        try {
+            New-Item -Path $abortWrapDir -ItemType Directory -Force | Out-Null
+            $gracefulMarker = Join-Path $abortWrapDir 'child-eof.marker'
+            $childScriptPath = Join-Path $prFixture 'abort-wrap-child.ps1'
+            $parentScriptPath = Join-Path $prFixture 'abort-wrap-parent.ps1'
+            @'
+param([string]$Marker)
+[Console]::Out.WriteLine('child-ready')
+[Console]::Out.Flush()
+$null = [Console]::In.ReadToEnd()
+if ($Marker) { [IO.File]::WriteAllText($Marker, 'eof') }
+'@ | Set-Content -LiteralPath $childScriptPath -Encoding utf8NoBOM
+            @'
+param([string]$PwshExe, [string]$ChildDir, [string]$ChildScriptPath, [string]$Marker)
+$psi = [Diagnostics.ProcessStartInfo]::new($PwshExe)
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $true
+$psi.WorkingDirectory = $ChildDir
+$psi.RedirectStandardInput = $true
+$psi.RedirectStandardOutput = $true
+foreach ($a in @('-NoProfile', '-File', $ChildScriptPath, $Marker)) { $psi.ArgumentList.Add($a) }
+$child = [Diagnostics.Process]::Start($psi)
+try {
+    $childReady = $child.StandardOutput.ReadLine()
+    if ($childReady -cne 'child-ready') { throw "Unexpected child readiness line: $childReady" }
+    [Console]::Out.WriteLine('ready')
+    [Console]::Out.Flush()
+    $null = [Console]::In.ReadToEnd()
+    try { $child.StandardInput.Close() } catch {}
+    $child.WaitForExit()
+} finally {
+    if (!$child.HasExited) { try { $child.Kill($true); $child.WaitForExit(5000) } catch {} }
+    $child.Dispose()
+}
+'@ | Set-Content -LiteralPath $parentScriptPath -Encoding utf8NoBOM
+            $startWrapperReader = {
+                param([string]$ChildDir, [string]$ChildScript, [string]$Marker, [string]$ReadyMessage)
+                $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                $psi.RedirectStandardInput = $true
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false, $true)
+                foreach ($a in @('-NoProfile', '-File', $parentScriptPath, $pwshExe, $ChildDir, $ChildScript, $Marker)) {
+                    $psi.ArgumentList.Add($a)
+                }
+                $proc = [Diagnostics.Process]::Start($psi)
+                $reader = @{
+                    process    = $proc
+                    stdin      = $proc.StandardInput.BaseStream
+                    stdout     = $proc.StandardOutput.BaseStream
+                    errors     = $proc.StandardError.ReadToEndAsync()
+                    utf8Strict = [Text.UTF8Encoding]::new($false, $true)
+                    closed     = $false
+                }
+                $readyLine = $proc.StandardOutput.ReadLine()
+                Assert ($readyLine -ceq 'ready') $ReadyMessage
+                return $reader
+            }
+            $wrapReader = & $startWrapperReader $abortWrapDir $childScriptPath $gracefulMarker `
+                'Wrapper regression fixture must signal readiness once child holds WorkingDirectory.'
+            Close-ReleaseGitBatchReader -Reader $wrapReader -Abort
+            Assert $wrapReader.errors.IsCompleted 'Close-ReleaseGitBatchReader -Abort must drain stderr EOF before returning.'
+            Assert (Test-Path -LiteralPath $gracefulMarker) 'Close-ReleaseGitBatchReader -Abort must close stdin so a wrapper waits for its child to exit cleanly before returning.'
+            Remove-Item -LiteralPath $abortWrapDir -Recurse -Force
+            Assert (!(Test-Path -LiteralPath $abortWrapDir)) 'Directory held by wrapper child must be removable immediately after Close-ReleaseGitBatchReader -Abort.'
+
+            # Mid-blob oversized abort against real git cat-file --batch (>128 KB exceeds Windows 64 KB pipe buffer).
+            New-Item -Path $abortGitDir -ItemType Directory -Force | Out-Null
+            $null = git -C $abortGitDir init --quiet -b main
+            $oversizeCommits = Invoke-FixtureFastImport -Root $abortGitDir -Commits @(
+                @{ name = 'oversize'; message = 'Add oversized blob'; files = @{ 'large.txt' = ('B' * 163840) } }
+            )
+            $gitReader = Open-ReleaseGitBatchReader -Root $abortGitDir
+            Rejects {
+                Read-ReleaseGitBatchObjects -Reader $gitReader -Specs @("$($oversizeCommits.oversize):large.txt") -MaxBytes 64
+            } 'Read-ReleaseGitBatchObjects must reject oversized blob mid-stream.'
+            $abortSw = [Diagnostics.Stopwatch]::StartNew()
+            Close-ReleaseGitBatchReader -Reader $gitReader -Abort
+            $abortSw.Stop()
+            Assert ($gitReader.errors.IsCompleted -and $abortSw.Elapsed.TotalMilliseconds -lt 4000) `
+                "Close-ReleaseGitBatchReader -Abort must unblock a mid-blob writer promptly and drain stderr EOF (elapsed=$($abortSw.Elapsed.TotalMilliseconds.ToString('F0'))ms)."
+            Remove-Item -LiteralPath $abortGitDir -Recurse -Force
+            Assert (!(Test-Path -LiteralPath $abortGitDir)) 'Real Git repo must be removable immediately after mid-blob Close-ReleaseGitBatchReader -Abort.'
+
+            # Forced-kill fallback: a hung wrapper->child ignoring EOF must have its descendant awaited before return.
+            New-Item -Path $abortHungDir -ItemType Directory -Force | Out-Null
+            $hungChildScriptPath = Join-Path $prFixture 'abort-hung-child.ps1'
+            @'
+param([string]$Marker)
+[Console]::Out.WriteLine('child-ready')
+[Console]::Out.Flush()
+Start-Sleep -Seconds 30
+'@ | Set-Content -LiteralPath $hungChildScriptPath -Encoding utf8NoBOM
+            $hungReader = & $startWrapperReader $abortHungDir $hungChildScriptPath '' `
+                'Hung wrapper regression fixture must signal readiness once child holds WorkingDirectory.'
+            Close-ReleaseGitBatchReader -Reader $hungReader -Abort -GracefulWaitMilliseconds 200
+            Assert $hungReader.errors.IsCompleted 'Forced-kill fallback must drain stderr EOF before returning.'
+            Remove-Item -LiteralPath $abortHungDir -Recurse -Force
+            Assert (!(Test-Path -LiteralPath $abortHungDir)) 'Directory held by hung wrapper child must be removable immediately after forced-kill fallback.'
+        } finally {
+            if ($null -ne $wrapReader -and !$wrapReader.closed) { Close-ReleaseGitBatchReader -Reader $wrapReader -Abort }
+            if ($null -ne $gitReader -and !$gitReader.closed) { Close-ReleaseGitBatchReader -Reader $gitReader -Abort }
+            if ($null -ne $hungReader -and !$hungReader.closed) { Close-ReleaseGitBatchReader -Reader $hungReader -Abort -GracefulWaitMilliseconds 200 }
+            if (Test-Path -LiteralPath $abortWrapDir) { Remove-Item -LiteralPath $abortWrapDir -Recurse -Force }
+            if (Test-Path -LiteralPath $abortGitDir) { Remove-Item -LiteralPath $abortGitDir -Recurse -Force }
+            if (Test-Path -LiteralPath $abortHungDir) { Remove-Item -LiteralPath $abortHungDir -Recurse -Force }
+        }
     } finally {
         $bridgeKey.Dispose()
         if (Test-Path $prFixture) { Remove-Item $prFixture -Recurse -Force }
