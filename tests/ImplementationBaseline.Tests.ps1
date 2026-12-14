@@ -142,11 +142,14 @@ function Get-RepoSnapshot([string]$Repository) {
     return @{ oid = $oid; worktree = $worktree }
 }
 function Check([int]$Order, [string]$Name, [string[]]$Arguments, [string]$Failure = '', $Expected = $null, [string]$Repository, [switch]$WithoutFixtureOptIn, [hashtable]$Environment = $null) {
+    if ($ctx.ContainsKey('activePath') -and $ctx.activePath) {
+        [IO.File]::WriteAllText($ctx.activePath, "$Order`: $Name")
+    }
     $before = Get-RepoSnapshot $Repository
     if (!$WithoutFixtureOptIn -and $Arguments -notcontains '-LocalBase') { $Arguments += '-AllowLocalFixture' }
     $exitCode = 0
     $text = ''
-    $infoText = ''
+    $streamText = ''
     $errorText = ''
     if ($null -ne $Environment) {
         $start = [Diagnostics.ProcessStartInfo]::new($ctx.pwsh)
@@ -180,14 +183,17 @@ function Check([int]$Order, [string]$Name, [string[]]$Arguments, [string]$Failur
             }
         }
         $captured = [Collections.Generic.List[string]]::new()
-        $capturedInfo = [Collections.Generic.List[string]]::new()
+        $capturedStreams = [Collections.Generic.List[string]]::new()
         $capturedErrors = [Collections.Generic.List[string]]::new()
         try {
-            & $ctx.scriptPath @bound 2>&1 6>&1 | ForEach-Object {
+            & $ctx.scriptPath @bound *>&1 | ForEach-Object {
                 if ($_ -is [Management.Automation.ErrorRecord]) {
                     $capturedErrors.Add([string]$_)
-                } elseif ($_ -is [Management.Automation.InformationRecord]) {
-                    $capturedInfo.Add([string]$_)
+                } elseif ($_ -is [Management.Automation.InformationRecord] -or
+                    $_ -is [Management.Automation.WarningRecord] -or
+                    $_ -is [Management.Automation.VerboseRecord] -or
+                    $_ -is [Management.Automation.DebugRecord]) {
+                    $capturedStreams.Add([string]$_)
                 } else {
                     $captured.Add([string]$_)
                 }
@@ -197,10 +203,10 @@ function Check([int]$Order, [string]$Name, [string[]]$Arguments, [string]$Failur
             $capturedErrors.Add($_.Exception.Message)
         }
         $text = ($captured.ToArray() -join "`n")
-        $infoText = ($capturedInfo.ToArray() -join "`n")
+        $streamText = ($capturedStreams.ToArray() -join "`n")
         $errorText = ($capturedErrors.ToArray() -join "`n")
     }
-    Assert (!$text.Contains('fixture-authorization-value') -and !$infoText.Contains('fixture-authorization-value') -and !$errorText.Contains('fixture-authorization-value')) "$Name exposed an Authorization header."
+    Assert (!$text.Contains('fixture-authorization-value') -and !$streamText.Contains('fixture-authorization-value') -and !$errorText.Contains('fixture-authorization-value')) "$Name exposed an Authorization header."
     if ($Failure) {
         Assert ($exitCode -ne 0 -and $errorText.Contains($Failure)) "$Name did not fail as expected: $text $errorText"
     } else {
@@ -387,25 +393,36 @@ return @($results.ToArray())
 '@
     )
 
-    # Order batches longest-first and run each batch in a real child PowerShell process.
-    $orderedBodies = @($taskBodies[4], $taskBodies[5], $taskBodies[2], $taskBodies[6], $taskBodies[0], $taskBodies[3], $taskBodies[1])
+    # Order batches longest-first and run each batch in a bounded real child PowerShell process.
+    $orderedBatches = @(
+        @{ name = 'worktree-local-base'; body = $taskBodies[4]; timeoutSeconds = 90 },
+        @{ name = 'remote-errors'; body = $taskBodies[5]; timeoutSeconds = 90 },
+        @{ name = 'stale-and-diverged'; body = $taskBodies[2]; timeoutSeconds = 90 },
+        @{ name = 'dirty-and-merge'; body = $taskBodies[6]; timeoutSeconds = 90 },
+        @{ name = 'local-and-file-url'; body = $taskBodies[0]; timeoutSeconds = 90 },
+        @{ name = 'remote-integration'; body = $taskBodies[3]; timeoutSeconds = 90 },
+        @{ name = 'auth-headers'; body = $taskBodies[1]; timeoutSeconds = 90 }
+    )
     $contextJsonPath = Join-Path $root 'context.json'
     [IO.File]::WriteAllText($contextJsonPath, ($shared | ConvertTo-Json -Depth 5 -Compress), $utf8NoBom)
     $batchScripts = [Collections.Generic.List[object]]::new()
-    for ($b = 0; $b -lt $orderedBodies.Count; $b++) {
-        $batchPath = Join-Path $root "batch-$b.ps1"
+    for ($b = 0; $b -lt $orderedBatches.Count; $b++) {
+        $batch = $orderedBatches[$b]
+        $batchPath = Join-Path $root "batch-$b-$($batch.name).ps1"
         $outPath = Join-Path $root "batch-$b-results.json"
+        $activePath = Join-Path $root "batch-$b.active"
         $scriptBody = @"
-param([string]`$ContextPath, [string]`$ResultPath)
+param([string]`$ContextPath, [string]`$ResultPath, [string]`$ActivePath)
 `$ctx = Get-Content -LiteralPath `$ContextPath -Raw | ConvertFrom-Json -AsHashtable
+`$ctx['activePath'] = `$ActivePath
 $preludeCode
 `$batchResults = & {
-$($orderedBodies[$b])
+$($batch.body)
 }
 [IO.File]::WriteAllText(`$ResultPath, (ConvertTo-Json -InputObject @(`$batchResults) -Depth 5 -Compress), [Text.UTF8Encoding]::new(`$false))
 "@
         [IO.File]::WriteAllText($batchPath, $scriptBody, $utf8NoBom)
-        $batchScripts.Add(@{ script = $batchPath; out = $outPath })
+        $batchScripts.Add(@{ name = $batch.name; script = $batchPath; out = $outPath; activePath = $activePath; timeoutSeconds = $batch.timeoutSeconds })
     }
     $maxWorkers = [Math]::Min(3, [Math]::Max(1, [Environment]::ProcessorCount))
     $active = [Collections.Generic.List[object]]::new()
@@ -420,27 +437,36 @@ $($orderedBodies[$b])
                 $pStart.CreateNoWindow = $true
                 $pStart.RedirectStandardOutput = $true
                 $pStart.RedirectStandardError = $true
-                foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $item.script, $contextJsonPath, $item.out)) {
+                foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $item.script, $contextJsonPath, $item.out, $item.activePath)) {
                     $pStart.ArgumentList.Add($arg)
                 }
                 $proc = [Diagnostics.Process]::Start($pStart)
                 $active.Add(@{
-                    proc = $proc; out = $item.out
+                    name = $item.name; proc = $proc; out = $item.out; activePath = $item.activePath
+                    timeoutSeconds = $item.timeoutSeconds; timer = [Diagnostics.Stopwatch]::StartNew()
                     stdout = $proc.StandardOutput.ReadToEndAsync(); stderr = $proc.StandardError.ReadToEndAsync()
                 })
                 $nextBatch++
             }
             foreach ($worker in @($active.ToArray())) {
-                if (!$worker.proc.HasExited) { continue }
+                if (!$worker.proc.HasExited) {
+                    if ($worker.timer.Elapsed.TotalSeconds -ge $worker.timeoutSeconds) {
+                        $activeCheck = if (Test-Path -LiteralPath $worker.activePath -PathType Leaf) {
+                            ([IO.File]::ReadAllText($worker.activePath)).Trim()
+                        } else { 'startup' }
+                        throw "Implementation baseline batch '$($worker.name)' exceeded its $($worker.timeoutSeconds)s deadline while running '$activeCheck'."
+                    }
+                    continue
+                }
                 $stdout = $worker.stdout.GetAwaiter().GetResult()
                 $stderr = $worker.stderr.GetAwaiter().GetResult()
                 $code = $worker.proc.ExitCode
                 $worker.proc.Dispose()
                 $null = $active.Remove($worker)
                 if ($stdout.Contains('fixture-authorization-value') -or $stderr.Contains('fixture-authorization-value')) {
-                    throw 'Implementation baseline batch exposed an Authorization header.'
+                    throw "Implementation baseline batch '$($worker.name)' exposed an Authorization header."
                 }
-                if ($code -ne 0) { throw "Implementation baseline batch failed (exit $code): $stdout`n$stderr" }
+                if ($code -ne 0) { throw "Implementation baseline batch '$($worker.name)' failed (exit $code): $stdout`n$stderr" }
                 $entries = Get-Content -LiteralPath $worker.out -Raw | ConvertFrom-Json -AsHashtable
                 foreach ($entry in @($entries)) { $allResults.Add($entry) }
             }
