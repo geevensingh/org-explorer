@@ -322,7 +322,8 @@ internal static partial class Program
                     {
                         if (!string.Equals(process.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase) ||
                             process.MainWindowHandle == IntPtr.Zero) continue;
-                        if (!process.MainWindowTitle.Contains($"Org explorer {version} (Windows x64 / win)"))
+                        var productVersion = FileVersionInfo.GetVersionInfo(exe).ProductVersion?.Split('+')[0];
+                        if (process.MainWindowTitle != "Org explorer" || productVersion != version)
                             throw new InvalidOperationException("Automatically launched desktop metadata did not match the installed package.");
                         var modules = new[] { "coreclr.dll", "wpfgfx_cor3.dll" }.Select(name =>
                         {

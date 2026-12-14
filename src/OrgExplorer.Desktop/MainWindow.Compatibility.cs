@@ -477,6 +477,31 @@ public partial class MainWindow
         }
     }
 
+    private void CloseSettingsToPeople(object sender, RoutedEventArgs e)
+    {
+        if (openingViewPending) return;
+        CancelPreferredNameEntry();
+        SettingsPanel.Visibility = Visibility.Collapsed;
+        if (workflow.IsImportOpen)
+        {
+            if (TryLeaveLocalEdits(browsing: true))
+            {
+                workflow.ShowPeople();
+                ClearImportPreview();
+                ClearTransientNotice(OperationalNoticeCategory.BlockedAction, OperationalNoticeCategory.NavigationOrTarget);
+                RefreshPeople();
+            }
+            ShowStatus();
+        }
+        else
+        {
+            UpdateMainViews();
+            ShowOperationalNotice();
+        }
+        FocusManager.SetFocusedElement(this, OpenSettingsButton);
+        if (IsVisible) OpenSettingsButton.Focus();
+    }
+
     private async void RetryWorkspace(object sender, RoutedEventArgs e)
     {
         if (updateHandoffPending)

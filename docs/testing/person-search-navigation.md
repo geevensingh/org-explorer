@@ -74,8 +74,15 @@ testing the opposite input. Clean local-only exit still closes without a decisio
 No input is repeated to repair routing or observation, and existing readiness
 deadlines remain unchanged.
 These authored extensions need exact-candidate hosted execution; compiled delivery
-does not prove physical mouse routing or focus. No new scenario, scale suite,
-deadline, lane selection or shared-desktop permission is implied.
+does not prove physical mouse routing or focus. The same ordinary/responsive
+search journeys also send native `Ctrl+F`/`Ctrl+K` from focused profile and note
+reading/editing controls (asserting `SearchQuery` focus, full selection, and
+`Escape` clearing ahead of `FlowDocumentScrollViewer`'s built-in Find), native
+`Alt+Left`/`Alt+Right` (`Key.System` with repeat suppression) for single-step
+bidirectional history and retained profile drafts, and blocked-state checks behind
+Settings, Import, modal profile-leave dialogs, and the exit decision; compiled
+`KeyboardShortcutsContracts` checks remain alongside them. No new scenario, scale
+suite, deadline, lane selection or shared-desktop permission is implied.
 
 Run `48666282735` failed ordinary search on immediate `PersonForward` discovery
 after a successful toolbar observation; its later abnormal-exit capture contains

@@ -30,13 +30,31 @@ internal static partial class Program
             Set(window, "PersonNoteMarkdown", "Final installed-app writing before automatic restart.");
             held.TrySetResult();
             server.HoldResponse = null;
+            var originalPid = original.Id;
+            var expectedExe = Path.GetFullPath(args[0]);
             Await(() => original.HasExited);
             AutomationElement? restartedWindow = null;
             Await(() =>
             {
-                restartedWindow = AutomationElement.RootElement.FindFirst(TreeScope.Children,
-                    new PropertyCondition(AutomationElement.NameProperty, $"Org explorer {args[4]} (Windows x64 / win)"));
-                return restartedWindow is not null;
+                foreach (AutomationElement candidate in AutomationElement.RootElement.FindAll(TreeScope.Children,
+                    new PropertyCondition(AutomationElement.NameProperty, "Org explorer")))
+                {
+                    try
+                    {
+                        var pid = candidate.Current.ProcessId;
+                        if (pid == originalPid) continue;
+                        using var candidateProcess = Process.GetProcessById(pid);
+                        if (!string.Equals(candidateProcess.MainModule?.FileName, expectedExe, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        restartedWindow = candidate;
+                        return true;
+                    }
+                    catch (Exception ex) when (ex is ElementNotAvailableException or ArgumentException or
+                        InvalidOperationException or System.ComponentModel.Win32Exception)
+                    {
+                    }
+                }
+                return false;
             });
             using var restarted = Process.GetProcessById(restartedWindow!.Current.ProcessId);
             Applications.Add(restarted);
@@ -44,6 +62,8 @@ internal static partial class Program
             {
                 window = Window(restarted);
                 ShowTechnicalSettings(window);
+                if (!Find(window, "ApplicationVersion").Current.Name.Contains($"Org explorer {args[4]} (Windows x64 / win)"))
+                    throw new InvalidOperationException("Restarted desktop version/platform/channel in Technical details did not match the updated fixture.");
                 Await(() => Find(window, "UpdateGuidance").Current.Name.Contains($"installation confirmed by running version {args[4]}"));
                 if (Find(window, "WorkspacePath").Current.Name != Path.GetFullPath(args[1]))
                     throw new InvalidOperationException("The update restart did not display the original Workspace path.");

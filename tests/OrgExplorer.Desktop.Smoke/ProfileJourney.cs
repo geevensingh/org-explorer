@@ -796,10 +796,11 @@ internal static partial class Program
 
     private static bool IsFirstScrollingTeamName(Rect row, Rect manager, Rect viewport, double scale)
     {
-        // ProfileValues' border + padding + FactSlot's top margin.
+        // PersonScroll's balanced content inset, plus ProfileValues' border + padding + FactSlot's top margin.
+        const double horizontalInset = 12;
         const double labelInset = 1 + 8 + 4;
         return !row.IsEmpty && !manager.IsEmpty && !viewport.IsEmpty && manager.Bottom <= viewport.Top + scale &&
-            Math.Abs(row.Left - viewport.Left) <= scale &&
+            Math.Abs(row.Left - viewport.Left - horizontalInset * scale) <= scale &&
             Math.Abs(row.Top - viewport.Top - labelInset * scale) <= scale;
     }
 
