@@ -1697,8 +1697,9 @@ try {
         $partialDiagStatus = Get-Content -LiteralPath (Join-Path $partialDiagDir 'qualification-status.json') -Raw | ConvertFrom-Json -AsHashtable
         $partialDiagSum = Get-Content -LiteralPath (Join-Path $partialDiagDir 'summary.md') -Raw
         Assert (!$partialDiagStatus.qualified -and $partialDiagStatus.reason -ceq 'partial-rerun-refused' -and
-            $partialDiagSum.Contains('Re-run all jobs')) `
-            'Diagnostic partial rerun refusal did not direct operator to Re-run all jobs.'
+            $partialDiagSum.Contains('Re-run all jobs') -and
+            $partialDiagSum.Contains("-f mode=diagnostic-manual -f revision=$revF")) `
+            'Diagnostic partial rerun refusal did not direct operator to Re-run all jobs or pin -f revision to the refused candidate.'
 
         # Defense-in-depth: even if -PlanRunAttempt is omitted, a stale ClaimSeq owned by attempt 1 of the same run fails closed as partial-rerun-refused.
         $claim3153 = @((Open-QueueHistory 's5-find-3153' $remoteReg).records | Where-Object {
@@ -1823,6 +1824,44 @@ try {
         })
         Assert ($obs3999.Count -eq 1 -and !$obs3999[0].baselineEligible) `
             'Observe suppressed unavailable recording when the referenced earlier plan attempt had no durable history on ci-health-data.'
+
+        # Malformed/truncated qualification-status.json in Observe must be treated as unverified and fall back to unavailable cohort-observation!
+        $partialBadJsonDir = Join-Path $fixture 's5-partial-obs-badjson-art'
+        New-Item -ItemType Directory -Path $partialBadJsonDir -Force | Out-Null
+        '{ "reason": "partial-rerun-refused", truncated' | Set-Content -LiteralPath (Join-Path $partialBadJsonDir 'qualification-status.json') -Encoding utf8NoBOM
+        $global:MvQueueE2e.evidenceById['3153003'] = $partialBadJsonDir
+        $global:MvQueueE2e.mvRuns['3153-3'] = @{
+            run = @{
+                id = 3153; run_attempt = 3; head_sha = $revD; event = 'workflow_run'; head_branch = 'main'
+                path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'failure'
+                repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+                head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+            }
+            latestRun = @{
+                id = 3153; run_attempt = 3; head_sha = $revD; event = 'workflow_run'; head_branch = 'main'
+                path = '.github/workflows/main-validation.yml'; status = 'completed'; conclusion = 'failure'
+                repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+                head_repository = @{ id = 7; full_name = 'geevensingh/org-explorer' }
+            }
+            jobs = @(@{ id = 315398; name = 'Main validation qualification'; status = 'completed'; conclusion = 'failure' })
+            artifacts = @(
+                @{
+                    id = 3153003; name = 'main-validation-qualification-3153-3'; expired = $false; size_in_bytes = 64
+                    workflow_run = @{ id = 3153; head_sha = $revD }
+                }
+            )
+        }
+        & "$root\eng\Invoke-MainValidation.ps1" -Stage Observe -TriggerEvent workflow_run `
+            -ValidationRunId 3153 -ValidationRunAttempt 3 -WorkingDirectory (Join-Path $fixture 's5-obs-partial-badjson') `
+            -ApprovedPolicyVersion ci-timing-v5 -AllowLocalFixture -HistoryRemote $remoteReg `
+            -DownloadArtifact $q3DownloadById
+        $hAfterBadJson = Open-QueueHistory 's5-after-badjson' $remoteReg
+        $obs3153BadJson = @($hAfterBadJson.records | Where-Object {
+            $_.Contains('recordType') -and $_.recordType -ceq 'cohort-observation' -and
+            $_.cohortRunId -ceq '3153' -and $_.cohortRunAttempt -ceq '3'
+        })
+        Assert ($obs3153BadJson.Count -eq 1 -and !$obs3153BadJson[0].baselineEligible) `
+            'Observe failed or skipped unavailable recording when qualification-status.json was malformed/truncated.'
 
         Write-Host "PASS: Main validation queue Slice 3 & 5 full e2e ($checks checks)."
     } finally {

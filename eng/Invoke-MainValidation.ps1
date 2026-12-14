@@ -648,31 +648,44 @@ function Invoke-MainValidationObserve {
         if ($qualArts.Count -eq 1) {
             $qualDir = Join-Path $WorkingDirectory "observe-qual-$ValidationRunId-$ValidationRunAttempt"
             if (Test-Path -LiteralPath $qualDir) { Remove-Item -LiteralPath $qualDir -Recurse -Force }
-            & $DownloadArtifact $FilesystemHealthRepository ([string]$qualArts[0].id) $qualDir
-            $hasLink = $false
-            foreach ($entry in @(Get-ChildItem -LiteralPath $qualDir -Recurse -Force)) {
-                if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { $hasLink = $true; break }
+            $downloaded = $false
+            try {
+                & $DownloadArtifact $FilesystemHealthRepository ([string]$qualArts[0].id) $qualDir
+                $downloaded = $true
+            } catch {
+                Write-Warning "Qualification status artifact download failed for run $ValidationRunId/$ValidationRunAttempt ($($_.Exception.Message)); treating as unverified and falling back to unavailable history."
             }
-            $statusFile = Join-Path $qualDir 'qualification-status.json'
-            if (!$hasLink -and (Test-Path -LiteralPath $statusFile -PathType Leaf)) {
-                $statusDoc = Get-Content -LiteralPath $statusFile -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
-                if ($statusDoc -is [Collections.IDictionary] -and
-                    $statusDoc.Contains('reason') -and $statusDoc.reason -ceq 'partial-rerun-refused' -and
-                    $statusDoc.Contains('validationRunId') -and $statusDoc.validationRunId -ceq [string]$ValidationRunId -and
-                    $statusDoc.Contains('validationRunAttempt') -and $statusDoc.validationRunAttempt -ceq [string]$ValidationRunAttempt -and
-                    $statusDoc.Contains('planRunAttempt') -and $statusDoc.planRunAttempt -is [string] -and
-                    $statusDoc.planRunAttempt -cmatch '^[1-9][0-9]*\z' -and
-                    [int]$statusDoc.planRunAttempt -lt $ValidationRunAttempt) {
-                    $originAttempt = [string]$statusDoc.planRunAttempt
-                    $priorDurable = @($history.records | Where-Object {
-                        $_.Contains('recordType') -and $_.recordType -cin @('performance-cohort', 'cohort-observation') -and
-                        $_.cohortRunId -ceq [string]$ValidationRunId -and $_.cohortRunAttempt -ceq $originAttempt
-                    })
-                    if ($priorDurable.Count -gt 0) {
-                        $summary = "### Main validation partial rerun refused`n`nRun $ValidationRunId/$ValidationRunAttempt was a failed-job-only rerun of planned attempt $originAttempt; cohort workers were skipped and original immutable history from attempt $originAttempt remains preserved without writing a duplicate unavailable record.$dispatchNote"
-                        $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
-                        if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
-                        return
+            if ($downloaded) {
+                $hasLink = $false
+                foreach ($entry in @(Get-ChildItem -LiteralPath $qualDir -Recurse -Force)) {
+                    if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { $hasLink = $true; break }
+                }
+                $statusFile = Join-Path $qualDir 'qualification-status.json'
+                if (!$hasLink -and (Test-Path -LiteralPath $statusFile -PathType Leaf)) {
+                    $statusDoc = $null
+                    try {
+                        $statusDoc = Get-Content -LiteralPath $statusFile -Raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 20
+                    } catch {
+                        Write-Warning "Qualification status artifact for run $ValidationRunId/$ValidationRunAttempt could not be parsed ($($_.Exception.Message)); treating as unverified and falling back to unavailable history."
+                    }
+                    if ($statusDoc -is [Collections.IDictionary] -and
+                        $statusDoc.Contains('reason') -and $statusDoc.reason -ceq 'partial-rerun-refused' -and
+                        $statusDoc.Contains('validationRunId') -and $statusDoc.validationRunId -ceq [string]$ValidationRunId -and
+                        $statusDoc.Contains('validationRunAttempt') -and $statusDoc.validationRunAttempt -ceq [string]$ValidationRunAttempt -and
+                        $statusDoc.Contains('planRunAttempt') -and $statusDoc.planRunAttempt -is [string] -and
+                        $statusDoc.planRunAttempt -cmatch '^[1-9][0-9]*\z' -and
+                        [int]$statusDoc.planRunAttempt -lt $ValidationRunAttempt) {
+                        $originAttempt = [string]$statusDoc.planRunAttempt
+                        $priorDurable = @($history.records | Where-Object {
+                            $_.Contains('recordType') -and $_.recordType -cin @('performance-cohort', 'cohort-observation') -and
+                            $_.cohortRunId -ceq [string]$ValidationRunId -and $_.cohortRunAttempt -ceq $originAttempt
+                        })
+                        if ($priorDurable.Count -gt 0) {
+                            $summary = "### Main validation partial rerun refused`n`nRun $ValidationRunId/$ValidationRunAttempt was a failed-job-only rerun of planned attempt $originAttempt; cohort workers were skipped and original immutable history from attempt $originAttempt remains preserved without writing a duplicate unavailable record.$dispatchNote"
+                            $summary | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'summary.md') -Encoding utf8NoBOM
+                            if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+                            return
+                        }
                     }
                 }
             }
@@ -1106,10 +1119,16 @@ function Write-MainValidationQualificationFailure {
         [Parameter(Mandatory)][string[]]$Errors,
         [string]$FailureReason = 'qualification-blocked',
         [int]$OriginPlanAttempt = 0,
-        [string]$Remediation = ''
+        [string]$Remediation = '',
+        [switch]$PublicationAttempted,
+        [string]$PublishedCommit = '',
+        [string]$PublishedPath = ''
     )
     $status = [ordered]@{
-        qualified = $false; authoritative = $false; productionQualified = $false; authority = $Authority
+        qualified = if ($PublicationAttempted) { $null } else { $false }
+        authoritative = if ($PublicationAttempted) { $null } else { $false }
+        productionQualified = if ($PublicationAttempted) { $null } else { $false }
+        authority = $Authority
         reason = $FailureReason
         revision = if ($Revision) { $Revision } else { '' }
         validationRunId = [string]$ValidationRunId; validationRunAttempt = [string]$ValidationRunAttempt
@@ -1117,6 +1136,9 @@ function Write-MainValidationQualificationFailure {
         claimSeq = if ($ClaimSeq -gt 0) { $ClaimSeq } else { $null }
         ciRunId = if ($CiRunId -gt 0) { [string]$CiRunId } else { $null }
         ciRunAttempt = if ($CiRunAttempt -gt 0) { [string]$CiRunAttempt } else { $null }
+        durableQualificationPublished = if ($PublishedCommit) { $true } elseif ($PublicationAttempted) { $null } else { $false }
+        publishedQualificationCommit = if ($PublishedCommit) { $PublishedCommit } else { $null }
+        publishedQualificationPath = if ($PublishedPath) { $PublishedPath } else { $null }
         errors = @($Errors)
         remediation = if ($Remediation) { $Remediation } else { $null }
         observedAt = [DateTimeOffset]::UtcNow.ToString('O')
@@ -1124,13 +1146,22 @@ function Write-MainValidationQualificationFailure {
     $status | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $WorkingDirectory 'qualification-status.json') -Encoding utf8NoBOM
     $heading = if ($FailureReason -ceq 'partial-rerun-refused') {
         '### Main validation partial rerun REFUSED'
+    } elseif ($PublicationAttempted) {
+        '### Main validation qualification FAILED'
     } else {
         '### Main validation qualification BLOCKED'
+    }
+    $leadLine = if ($PublishedCommit) {
+        "Main validation qualification job failed for ``$Revision`` ($Authority) after durable publication of ``$PublishedPath`` (``$PublishedCommit``) on ``ci-health-data``."
+    } elseif ($PublicationAttempted) {
+        "Main validation qualification job failed for ``$Revision`` ($Authority) during durable publication; inspect ``ci-health-data`` to verify whether a qualification record was persisted."
+    } else {
+        "Candidate ``$Revision`` ($Authority) did NOT pass; no qualification record was issued."
     }
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add($heading)
     $lines.Add('')
-    $lines.Add("Candidate ``$Revision`` ($Authority) did NOT pass; no qualification record was issued.")
+    $lines.Add($leadLine)
     $lines.Add('')
     foreach ($err in $Errors) { $lines.Add("- $([Net.WebUtility]::HtmlEncode($err))") }
     if ($Remediation) {
@@ -1148,7 +1179,7 @@ function Invoke-MainValidationPartialRerunRefusal([int]$OriginPlanAttempt) {
     $isDiag = $Authority -cin @('diagnostic-nightly', 'diagnostic-manual')
     $msg = "Failed-job-only rerun refused: plan executed on attempt $OriginPlanAttempt while qualification is running on attempt $ValidationRunAttempt (run $ValidationRunId). Higher-tier Main validation cohorts forbid cross-attempt sample composition and require a same-attempt single-active-cohort plan."
     $remediation = if ($isDiag) {
-        "Use **Re-run all jobs** on this diagnostic run (or dispatch a fresh ``diagnostic-manual`` run via ``gh workflow run main-validation.yml --ref main -f mode=diagnostic-manual``) so ``plan`` and every cohort worker execute together on the same attempt."
+        "Use **Re-run all jobs** on this diagnostic run (or dispatch a fresh ``diagnostic-manual`` run via ``gh workflow run main-validation.yml --ref main -f mode=diagnostic-manual -f revision=$Revision``) so ``plan`` and every cohort worker execute together on the same attempt."
     } else {
         "Original attempt $OriginPlanAttempt verdict remains preserved immutably on ``ci-health-data`` (no retry-until-green). To verify reproducibility diagnostically without production authority, run ``gh workflow run main-validation.yml --ref main -f mode=diagnostic-manual -f revision=$Revision``. To ship, merge a newer ``main`` commit (passing descendants publish without forcing a failed ancestor to pass) or use owner-authorized manual CI release dispatch on ``release.yml``."
     }
@@ -1158,6 +1189,9 @@ function Invoke-MainValidationPartialRerunRefusal([int]$OriginPlanAttempt) {
 }
 
 $qualifyOutputsWritten = $false
+$qualPublicationAttempted = $false
+$qualPublishedCommit = ''
+$qualPublishedPath = ''
 try {
 if (!$Revision) { throw "Stage 'Qualify' requires Revision." }
 if ($PlanRunAttempt -gt 0 -and $PlanRunAttempt -ne $ValidationRunAttempt) {
@@ -1468,8 +1502,11 @@ $qualRecord = New-MainQualificationRecord @qualArgs
 
 $publication = 'read-only qualification preview'
 if ($Publish) {
+    $qualPublicationAttempted = $true
     $qualCommit = Publish-HealthRecord $finalHistory $qualRecord
-    $publication = "durable ci-health-data commit $qualCommit ($(Get-MainQualificationPath $qualRecord))"
+    $qualPublishedCommit = $qualCommit
+    $qualPublishedPath = Get-MainQualificationPath $qualRecord
+    $publication = "durable ci-health-data commit $qualCommit ($qualPublishedPath)"
     Assert-SingleMainQualificationInHistory -History $finalHistory -Record $qualRecord
 }
 
@@ -1480,7 +1517,18 @@ if ($env:GITHUB_STEP_SUMMARY) { $summary | Add-Content -LiteralPath $env:GITHUB_
 $qualifyOutputsWritten = $true
 } catch {
     if (!$qualifyOutputsWritten) {
-        Write-MainValidationQualificationFailure -Errors @($_.Exception.Message)
+        try {
+            $failArgs = @{
+                Errors = @($_.Exception.Message)
+                FailureReason = if ($qualPublicationAttempted) { 'post-publication-error' } else { 'qualification-blocked' }
+                PublicationAttempted = [bool]$qualPublicationAttempted
+                PublishedCommit = $qualPublishedCommit
+                PublishedPath = $qualPublishedPath
+            }
+            Write-MainValidationQualificationFailure @failArgs
+        } catch {
+            Write-Warning "Failed writing fallback qualification failure summary: $($_.Exception.Message)"
+        }
     }
     throw
 }
