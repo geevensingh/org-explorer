@@ -690,7 +690,7 @@
                       Click="CreateLocalSqliteWorkspace" Margin="0,0,8,8"/>
             </WrapPanel>
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,16"
-                       Text="Workspaces save to local SQLite storage outside synchronized folders. Configure a separate synchronization folder below to exchange complete snapshots. Older readable-file Workspaces are unsupported: preserve the old folder and create a new Workspace; no migration is performed."/>
+                       Text="Workspaces are stored locally outside synchronized folders. Configure a separate synchronization folder below to exchange complete snapshots between computers. Older Workspace formats are unsupported: keep the old folder intact and create a new Workspace; no migration is performed."/>
             <Border BorderBrush="{StaticResource SeparatorBrush}" BorderThickness="0,1,0,0"/>
             <TextBlock Text="Import" FontSize="20" FontWeight="SemiBold" Margin="0,24,0,8"/>
             <TextBlock Text="Review the proposed changes before applying them." TextWrapping="Wrap"
@@ -765,6 +765,8 @@
             <Expander x:Name="TechnicalDetails" Header="Compatibility, recovery and technical details"
                       AutomationProperties.AutomationId="TechnicalDetails" IsExpanded="False" Margin="0,20,0,12">
               <StackPanel Margin="0,12,0,0">
+                <TextBlock x:Name="ApplicationVersion" AutomationProperties.AutomationId="ApplicationVersion"
+                           TextWrapping="Wrap" Focusable="True" KeyboardNavigation.IsTabStop="True" Margin="0,0,0,12"/>
                 <TextBlock x:Name="SettingsGuidance" AutomationProperties.AutomationId="SettingsGuidance" TextWrapping="Wrap" Margin="0,0,0,12"/>
                 <Button x:Name="RetryWorkspaceButton" Content="Retry local Workspace validation / recovery"
                         AutomationProperties.AutomationId="RetryWorkspace" Click="RetryWorkspace" HorizontalAlignment="Left"/>
@@ -787,12 +789,12 @@
       <DockPanel Margin="0,0,0,12">
         <Button DockPanel.Dock="Right" Content="Back to people" AutomationProperties.AutomationId="BackToPeople"
                 Click="ShowPeopleView"/>
-        <TextBlock Text="Import — review explicit Person updates" FontSize="24"/>
+        <TextBlock Text="Import — review Person updates" FontSize="24"/>
       </DockPanel>
       <DockPanel x:Name="ImportControls" Grid.Row="1" Margin="0,0,0,8">
         <Button x:Name="PreviewButton" DockPanel.Dock="Right" Content="Preview import" AutomationProperties.AutomationId="PreviewImport" Click="PreviewImport"/>
         <Button DockPanel.Dock="Right" Content="Choose JSON…" AutomationProperties.AutomationId="ChooseImportFile" Click="ChooseImport" Margin="8,0"/>
-        <TextBox x:Name="ImportPath" AutomationProperties.AutomationId="ImportPath" ToolTip="Version-1 import JSON file"
+        <TextBox x:Name="ImportPath" AutomationProperties.AutomationId="ImportPath" ToolTip="Import batch JSON file"
                  TextChanged="ChangeImportPath" KeyDown="ConfirmImportPath"/>
       </DockPanel>
       <DockPanel x:Name="ImportPreviewPanel" Grid.Row="2" Margin="0,0,0,12">
@@ -1316,8 +1318,8 @@
                   </Style>
                 </ComboBox.ItemContainerStyle>
               </ComboBox>
-              <TextBlock Text="No inferred report changes." Foreground="{StaticResource MutedBrush}"
-                         TextWrapping="Wrap" Margin="0,8,0,0"/>
+              <TextBlock Text="Changing this Person's Manager does not automatically move anyone else's reporting relationship."
+                         Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,8,0,0"/>
             </StackPanel>
             <StackPanel x:Name="TeamNameEditSlot" Margin="0,12,0,0"/>
             </StackPanel>

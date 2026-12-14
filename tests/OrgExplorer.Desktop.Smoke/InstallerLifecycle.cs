@@ -99,8 +99,11 @@ internal static partial class Program
         string fallbackEmail)
     {
         var window = Window(process);
-        if (!window.Current.Name.Contains($"Org explorer {version} (Windows x64 / win)"))
-            throw new InvalidOperationException("Real desktop version/platform/channel does not match the installed fixture.");
+        if (window.Current.Name != "Org explorer")
+            throw new InvalidOperationException($"Real desktop window title was '{window.Current.Name}', expected 'Org explorer'.");
+        ShowTechnicalSettings(window);
+        if (!Find(window, "ApplicationVersion").Current.Name.Contains($"Org explorer {version} (Windows x64 / win)"))
+            throw new InvalidOperationException("Real desktop version/platform/channel in Technical details does not match the installed fixture.");
         var applicationDirectory = Path.GetDirectoryName(Path.GetFullPath(executable))!;
         var installation = File.Exists(Path.Combine(applicationDirectory, "..", "Update.exe"))
             ? Path.GetFullPath(Path.Combine(applicationDirectory, "..")) : applicationDirectory;

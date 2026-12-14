@@ -412,6 +412,17 @@ internal static partial class Program
             failures.Add("Settings must offer one picker-and-open action, not separate Choose and Open steps.");
         if (window.FindName("WorkspaceName") is not null)
             failures.Add("Everyday chrome must omit the Workspace folder-name label; Settings retains path orientation.");
+        if (window.Title != "Org explorer")
+            failures.Add($"Window title must stay quiet as 'Org explorer' (observed '{window.Title}').");
+        var expectedVersion = window.GetType().Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];
+        var technicalDetails = (FrameworkElement)window.FindName("TechnicalDetails");
+        if (window.FindName("ApplicationVersion") is not TextBlock { Focusable: true } applicationVersion ||
+            !KeyboardNavigation.GetIsTabStop(applicationVersion) ||
+            !Contains(technicalDetails, applicationVersion) ||
+            System.Windows.Automation.AutomationProperties.GetAutomationId(applicationVersion) != "ApplicationVersion" ||
+            applicationVersion.Text != $"Org explorer {expectedVersion} (Windows x64 / win)")
+            failures.Add("Settings Technical details must expose the focusable ApplicationVersion text with version, platform, and channel.");
         if (window.FindName("WorkspaceChrome") is not GroupBox workspaceChrome || workspaceChrome.Focusable ||
             KeyboardNavigation.GetIsTabStop(workspaceChrome) ||
             UIElementAutomationPeer.CreatePeerForElement(workspaceChrome) is not { } workspaceChromePeer ||

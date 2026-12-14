@@ -69,7 +69,7 @@ public partial class MainWindow : Window
         InitializeUpdates();
         SettingsGuidance.Text = workflow.Compatibility.Guidance;
         var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];
-        Title = $"Org explorer {version} (Windows x64 / win)";
+        ApplicationVersion.Text = $"Org explorer {version} (Windows x64 / win)";
         PersonNotes.Attach(workflow, () =>
         {
             if (syncingNoteControls) return;
@@ -110,7 +110,7 @@ public partial class MainWindow : Window
     {
         if (!TryLeaveLocalEdits(forImport: true)) return;
         ClearTransientNotice(OperationalNoticeCategory.BlockedAction);
-        var dialog = new OpenFileDialog { Filter = "Import JSON|*.json", Title = "Choose a version-1 Import batch" };
+        var dialog = new OpenFileDialog { Filter = "Import JSON|*.json", Title = "Choose an Import batch" };
         if (dialog.ShowDialog(this) == true) ImportPath.Text = dialog.FileName;
     }
     private void OpenImportView(object sender, RoutedEventArgs e)
@@ -171,7 +171,7 @@ public partial class MainWindow : Window
             ImportObservationText.Visibility = Visibility.Collapsed;
         System.Windows.Automation.AutomationProperties.SetName(ImportDiagnostics, "");
         ImportImpactText.Text = ImportActionsText.Text = ImportObservationText.Text = "";
-        const string guidance = "Choose a version-1 Import batch and preview again. No data changes until Apply.";
+        const string guidance = "Choose an Import batch and preview again. No data changes until Apply.";
         PreviewText.ItemsSource = new[] { guidance };
         System.Windows.Automation.AutomationProperties.SetName(PreviewText, guidance);
     }
