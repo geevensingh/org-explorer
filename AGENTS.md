@@ -1,5 +1,11 @@
 ## Agent skills
 
+### UI and UX design
+
+For WPF interface design or critique with `impeccable` or `ui-ux-pro-max`,
+read `docs/agents/ui-design-skills.md` first. It owns platform adaptation,
+skill selection and the installed upstream revisions.
+
 ### Implementation preflight
 
 Before implementation edits, integration-branch creation or ticket dispatch,
