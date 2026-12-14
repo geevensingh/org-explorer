@@ -253,6 +253,56 @@ class PersistTokenTest(unittest.TestCase):
             self.assertEqual(forced["persistence"]["status"], "success")
             self.assertNotEqual(tokens_json.read_text(encoding="utf-8"), original)
 
+    def test_existing_master_without_tokens_skips_new_query_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            generate_design_system(
+                "fintech dashboard", "Ledgerly", persist=True, output_dir=tmp,
+            )
+            folder = Path(tmp) / "design-system" / "ledgerly"
+            master = folder / "MASTER.md"
+            original_master = master.read_text(encoding="utf-8")
+
+            skipped = generate_design_system(
+                "beauty spa", "Ledgerly", persist=True, output_dir=tmp,
+                token_format="css",
+            )
+            self.assertEqual(skipped["persistence"]["status"], "skipped_exists")
+            self.assertEqual(skipped["persistence"]["created_files"], [])
+            self.assertEqual(master.read_text(encoding="utf-8"), original_master)
+            self.assertFalse((folder / "tokens.json").exists())
+            self.assertFalse((folder / "tokens.css").exists())
+
+            forced = generate_design_system(
+                "beauty spa", "Ledgerly", persist=True, output_dir=tmp,
+                token_format="css", force=True,
+            )
+            self.assertEqual(forced["persistence"]["status"], "success")
+            self.assertTrue((folder / "tokens.json").exists())
+            self.assertTrue((folder / "tokens.css").exists())
+
+    def test_page_override_against_existing_master_skips_master_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            generate_design_system(
+                "fintech dashboard", "Ledgerly", persist=True, output_dir=tmp,
+            )
+            folder = Path(tmp) / "design-system" / "ledgerly"
+            master = folder / "MASTER.md"
+            original_master = master.read_text(encoding="utf-8")
+
+            override = generate_design_system(
+                "beauty spa", "Ledgerly", persist=True, page="dashboard",
+                output_dir=tmp, token_format="css",
+            )
+            self.assertEqual(override["persistence"]["status"], "success")
+            self.assertEqual(master.read_text(encoding="utf-8"), original_master)
+            self.assertTrue((folder / "pages" / "dashboard.md").exists())
+            self.assertFalse((folder / "tokens.json").exists())
+            self.assertFalse((folder / "tokens.css").exists())
+            self.assertEqual(
+                override["persistence"]["created_files"],
+                [str(folder / "pages" / "dashboard.md")],
+            )
+
 
 class TokenCliTest(unittest.TestCase):
     def run_search(self, *args):

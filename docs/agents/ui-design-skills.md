@@ -66,14 +66,16 @@ The installed bundles come from the pinned upstream revisions above:
   `impeccable-finish-reviewer`, `impeccable-manual-edit-applier`, and
   `impeccable-motion-reviewer`) plus upstream `LICENSE` and `NOTICE.md`.
 - **UI/UX Pro Max:** Copied from upstream `.claude/skills/ui-ux-pro-max` into
-  Copilot's discovery directory with upstream `LICENSE`, plus minimal `unittest`
-  skip guards on upstream-only repository helper lookups in
-  `scripts/tests/` so standalone Python test discovery stays clean.
+  Copilot's discovery directory with upstream `LICENSE`, plus minimal local
+  guards in `scripts/tests/` (skipping upstream-only repository helper lookups
+  so standalone Python test discovery stays clean) and `scripts/design_system.py`
+  (publishing master-level token files only when the matching `MASTER.md` is
+  written).
 
 To update, replace the corresponding skill bundle (and, for Impeccable, its
 five `.github/agents/impeccable-*.agent.md` companion profiles) from a reviewed
-upstream revision, retain licenses and notices, reapply the `ui-ux-pro-max`
-upstream-only test skip guards if still needed, and update the revision above.
+upstream revision, retain licenses and notices, reapply any `ui-ux-pro-max`
+local guards not yet fixed upstream, and update the revision above.
 Preserve this WPF adaptation and other repository skills. Verify local
 reference links, `ui-ux-pro-max` test discovery, and the WPF search command
 before handing off.

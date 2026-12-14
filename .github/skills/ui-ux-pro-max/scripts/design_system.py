@@ -1627,13 +1627,15 @@ def persist_design_system(design_system: dict, page: str = None, output_dir: str
     # Exclusive creation makes the default no-overwrite contract safe when
     # multiple agents persist the same project concurrently.
     master_content = format_master_md(design_system, token_format=token_format)
+    master_written = False
     try:
         _write_persisted_file(master_file, master_content, force)
         created_files.append(str(master_file))
+        master_written = True
     except FileExistsError:
         pass
 
-    if token_format:
+    if token_format and master_written:
         token_doc = tokens if tokens is not None else build_design_tokens(design_system)
         json_path = design_system_dir / "tokens.json"
         try:
