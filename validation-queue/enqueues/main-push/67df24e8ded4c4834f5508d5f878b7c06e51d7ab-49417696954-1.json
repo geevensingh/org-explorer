@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "recordType": "main-validation-queue-enqueue",
+  "queueVersion": "main-validation-queue-v1",
+  "repository": "geevensingh/org-explorer",
+  "authority": "trusted-main-push",
+  "entryKind": "main-push",
+  "entryId": "67df24e8ded4c4834f5508d5f878b7c06e51d7ab-49417696954-1",
+  "revision": "67df24e8ded4c4834f5508d5f878b7c06e51d7ab",
+  "sourceBranch": "main",
+  "triggerEvent": "workflow_run",
+  "triggerRunId": "49421280905",
+  "triggerRunAttempt": "1",
+  "ciRunId": "49417696954",
+  "ciRunAttempt": "1",
+  "controllerRevision": "67df24e8ded4c4834f5508d5f878b7c06e51d7ab",
+  "mainRevision": "67df24e8ded4c4834f5508d5f878b7c06e51d7ab",
+  "enqueuedAt": "2026-12-14T23:38:15.5625509+00:00",
+  "capacityLimit": 32,
+  "backlogDepthAtEnqueue": 1
+}
