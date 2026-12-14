@@ -9,6 +9,10 @@ on:
       sample:
         required: true
         type: number
+      plan_run_attempt:
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -16,6 +20,7 @@ permissions:
 jobs:
   non-ui:
     name: Non-UI cohort sample (${{ inputs.sample }})
+    if: ${{ inputs.plan_run_attempt == '' || inputs.plan_run_attempt == format('{0}', github.run_attempt) }}
     permissions:
       contents: read
       actions: read
@@ -76,6 +81,7 @@ jobs:
 
   prefix:
     name: Rich cohort prefix (${{ inputs.sample }})
+    if: ${{ inputs.plan_run_attempt == '' || inputs.plan_run_attempt == format('{0}', github.run_attempt) }}
     permissions:
       contents: read
       actions: read
@@ -83,9 +89,14 @@ jobs:
       attestations: write
     runs-on: windows-latest
     timeout-minutes: 30
+    outputs:
+      producer_attempt: ${{ steps.origin.outputs.attempt }}
     steps:
       - name: Start whole-execution budget before setup
-        run: '"SCALE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
+        id: origin
+        run: |
+          "SCALE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString('O'))" >> $env:GITHUB_ENV
+          "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.revision }}
@@ -143,6 +154,7 @@ jobs:
       id-token: write
       attestations: write
     needs: prefix
+    if: ${{ (inputs.plan_run_attempt == '' || inputs.plan_run_attempt == format('{0}', github.run_attempt)) && needs.prefix.outputs.producer_attempt == format('{0}', github.run_attempt) }}
     runs-on: windows-latest
     timeout-minutes: 13
     steps:
@@ -203,7 +215,7 @@ jobs:
   union:
     name: Rich cohort union (${{ inputs.sample }})
     needs: [non-ui, prefix, tail]
-    if: ${{ always() }}
+    if: ${{ always() && (inputs.plan_run_attempt == '' || inputs.plan_run_attempt == format('{0}', github.run_attempt)) && (needs.prefix.result != 'success' || needs.prefix.outputs.producer_attempt == format('{0}', github.run_attempt)) }}
     runs-on: windows-latest
     timeout-minutes: 13
     permissions:
