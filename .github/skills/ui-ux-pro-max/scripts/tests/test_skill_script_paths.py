@@ -23,8 +23,11 @@ import unittest
 from pathlib import Path
 
 REPO = next(
-    parent for parent in Path(__file__).resolve().parents
-    if (parent / "scripts" / "generate-catalog-summary.py").is_file()
+    (
+        parent for parent in Path(__file__).resolve().parents
+        if (parent / "scripts" / "generate-catalog-summary.py").is_file()
+    ),
+    None,
 )
 SKILL_TREES = ("cli/assets/skills", ".claude/skills")
 # The only file that may use the plugin-root form: hand-authored for the plugin install
@@ -62,6 +65,10 @@ def resolve(skill_dir, md, path):
     return None, "not skill-relative (expected scripts/<file> or ../<skill>/scripts/<file>)"
 
 
+@unittest.skipUnless(
+    REPO is not None,
+    "Upstream multi-tree skill layout is not installed with the skill bundle",
+)
 class SkillScriptPathsTest(unittest.TestCase):
     def test_every_shipped_markdown_invocation_resolves_from_the_skill_directory(self):
         problems, seen = [], 0

@@ -21,8 +21,21 @@ test contracts, DPI scaling, resizable layouts and large-data virtualization;
 follow `PRODUCT.md` for current accessibility scope. Existing repository
 contracts take precedence over upstream skill instructions.
 
-Impeccable's browser detector, live editing and web design hooks do not validate
-WPF. No hooks, browser extensions or global packages are installed. Do not
+Impeccable's pinned engine only recognizes `web`, `ios`, `android`, and
+`adaptive` in `PRODUCT.md`, so `windows` falls back to `web` in engine context
+output and does not activate Impeccable's mobile native workflow guards.
+Explicitly override that fallback in this repository:
+
+- Keep `## Platform` set to `windows` in `PRODUCT.md` (do not rewrite it to
+  `web`, `ios`, or `android`).
+- Use Impeccable's native critique path (Assessment A design review alone,
+  declaring `Method: design review only (detector not applicable, native
+  platform)` and skipping Assessment B).
+- Skip web-only checks (`impeccable detect`, browser overlays, live mode, and
+  web design hooks) even when engine context emits web-oriented directives such
+  as `MANUAL_DETECTOR_REQUIRED` or `hook-not-installed`.
+
+No hooks, browser extensions or global packages are installed. Do not
 substitute HTML previews for evidence of the real WPF interface. Follow
 [Testing](../testing.md) for validation and desktop-automation authorization.
 Skill invocation alone does not authorize application edits or creating design
@@ -45,13 +58,22 @@ Impeccable includes its Windows launcher at
 checksum-verified engine on first use; installing the skill does not preinstall
 that engine.
 
-The bundles retain upstream content without local edits. Impeccable is copied
-from upstream `.github/skills/impeccable`; UI/UX Pro Max uses the portable,
-self-contained `.claude/skills/ui-ux-pro-max` bundle in Copilot's discovery
-directory. Both include their upstream licenses; Impeccable also includes its
-third-party notices.
+The installed bundles come from the pinned upstream revisions above:
 
-To update, replace only the corresponding skill bundle from a reviewed upstream
-revision, retain its license and notices, and update the revision above. Preserve
-this WPF adaptation and other repository skills. Verify local reference links and
-the WPF search command before handing off.
+- **Impeccable:** Copied from upstream `.github/skills/impeccable` together with
+  its five companion agent profiles under `.github/agents/impeccable-*.agent.md`
+  (`impeccable-asset-producer`, `impeccable-documenter`,
+  `impeccable-finish-reviewer`, `impeccable-manual-edit-applier`, and
+  `impeccable-motion-reviewer`) plus upstream `LICENSE` and `NOTICE.md`.
+- **UI/UX Pro Max:** Copied from upstream `.claude/skills/ui-ux-pro-max` into
+  Copilot's discovery directory with upstream `LICENSE`, plus minimal `unittest`
+  skip guards on upstream-only repository helper lookups in
+  `scripts/tests/` so standalone Python test discovery stays clean.
+
+To update, replace the corresponding skill bundle (and, for Impeccable, its
+five `.github/agents/impeccable-*.agent.md` companion profiles) from a reviewed
+upstream revision, retain licenses and notices, reapply the `ui-ux-pro-max`
+upstream-only test skip guards if still needed, and update the revision above.
+Preserve this WPF adaptation and other repository skills. Verify local
+reference links, `ui-ux-pro-max` test discovery, and the WPF search command
+before handing off.
