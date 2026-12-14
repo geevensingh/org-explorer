@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "recordType": "main-validation-queue-claim",
+  "queueVersion": "main-validation-queue-v1",
+  "repository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "claimSeq": 23,
+  "entryKind": "diagnostic-nightly",
+  "entryId": "ddd61c5da30c7674b98b5f43083832e4540b1228-49195373515-1",
+  "enqueuePath": "validation-queue/enqueues/diagnostic-nightly/ddd61c5da30c7674b98b5f43083832e4540b1228-49195373515-1.json",
+  "revision": "ddd61c5da30c7674b98b5f43083832e4540b1228",
+  "sourceBranch": "main",
+  "ciRunId": null,
+  "ciRunAttempt": null,
+  "validationRunId": "49195373515",
+  "validationRunAttempt": "1",
+  "validationEvent": "schedule",
+  "controllerRevision": "ddd61c5da30c7674b98b5f43083832e4540b1228",
+  "claimedAt": "2026-12-14T02:00:03.2705777+00:00",
+  "staleAfterAt": "2026-12-14T06:00:03.2705777+00:00"
+}
