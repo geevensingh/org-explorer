@@ -179,12 +179,12 @@ function Invoke-CoreContracts([string]$Root, [string]$Results, [string]$Artifact
         }
         $launchOrder = @($orderedIndices.ToArray())
     }
-    Initialize-CoreContractProcessScopeType
     $pwshExecutable = (Get-Command pwsh -CommandType Application).Source
     $next = 0
     $expired = $false
     $schedulerFailure = $null
     try {
+        Initialize-CoreContractProcessScopeType
         while ($next -lt $launchOrder.Count -or $active.Count) {
             if (([DateTimeOffset]::UtcNow - $Started).TotalSeconds -ge $CeilingSeconds) {
                 $expired = $true

@@ -146,6 +146,7 @@ function Check([int]$Order, [string]$Name, [string[]]$Arguments, [string]$Failur
     if (!$WithoutFixtureOptIn -and $Arguments -notcontains '-LocalBase') { $Arguments += '-AllowLocalFixture' }
     $exitCode = 0
     $text = ''
+    $infoText = ''
     $errorText = ''
     if ($null -ne $Environment) {
         $start = [Diagnostics.ProcessStartInfo]::new($ctx.pwsh)
@@ -179,15 +180,27 @@ function Check([int]$Order, [string]$Name, [string[]]$Arguments, [string]$Failur
             }
         }
         $captured = [Collections.Generic.List[string]]::new()
+        $capturedInfo = [Collections.Generic.List[string]]::new()
+        $capturedErrors = [Collections.Generic.List[string]]::new()
         try {
-            & $ctx.scriptPath @bound 6>$null | ForEach-Object { $captured.Add([string]$_) }
+            & $ctx.scriptPath @bound 2>&1 6>&1 | ForEach-Object {
+                if ($_ -is [Management.Automation.ErrorRecord]) {
+                    $capturedErrors.Add([string]$_)
+                } elseif ($_ -is [Management.Automation.InformationRecord]) {
+                    $capturedInfo.Add([string]$_)
+                } else {
+                    $captured.Add([string]$_)
+                }
+            }
         } catch {
             $exitCode = 1
-            $errorText = $_.Exception.Message
+            $capturedErrors.Add($_.Exception.Message)
         }
         $text = ($captured.ToArray() -join "`n")
+        $infoText = ($capturedInfo.ToArray() -join "`n")
+        $errorText = ($capturedErrors.ToArray() -join "`n")
     }
-    Assert (!$text.Contains('fixture-authorization-value') -and !$errorText.Contains('fixture-authorization-value')) "$Name exposed an Authorization header."
+    Assert (!$text.Contains('fixture-authorization-value') -and !$infoText.Contains('fixture-authorization-value') -and !$errorText.Contains('fixture-authorization-value')) "$Name exposed an Authorization header."
     if ($Failure) {
         Assert ($exitCode -ne 0 -and $errorText.Contains($Failure)) "$Name did not fail as expected: $text $errorText"
     } else {
@@ -424,6 +437,9 @@ $($orderedBodies[$b])
                 $code = $worker.proc.ExitCode
                 $worker.proc.Dispose()
                 $null = $active.Remove($worker)
+                if ($stdout.Contains('fixture-authorization-value') -or $stderr.Contains('fixture-authorization-value')) {
+                    throw 'Implementation baseline batch exposed an Authorization header.'
+                }
                 if ($code -ne 0) { throw "Implementation baseline batch failed (exit $code): $stdout`n$stderr" }
                 $entries = Get-Content -LiteralPath $worker.out -Raw | ConvertFrom-Json -AsHashtable
                 foreach ($entry in @($entries)) { $allResults.Add($entry) }
