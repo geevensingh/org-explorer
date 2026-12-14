@@ -155,9 +155,16 @@ function gh {
             if ($global:LaneHealthFixture.ContainsKey('activeDesktopPolicy') -and $global:LaneHealthFixture.activeDesktopPolicy) {
                 $tree.tree += @{ path = 'eng/desktop-timing-policy.json'; type = 'blob'; sha = 'd' * 40 }
             }
+            if ($global:LaneHealthFixture.ContainsKey('failCoreContractsBlob') -and $global:LaneHealthFixture.failCoreContractsBlob) {
+                $tree.tree += @{ path = 'eng/CoreContracts.ps1'; type = 'blob'; sha = 'f' * 40 }
+            }
             $tree | ConvertTo-Json -Depth 8; return
         }
         '/git/blobs/[0-9a-f]{40}$' {
+            if ($arguments[1].EndsWith('/' + ('f' * 40)) -and
+                $global:LaneHealthFixture.ContainsKey('failCoreContractsBlob') -and $global:LaneHealthFixture.failCoreContractsBlob) {
+                $global:LASTEXITCODE = 1; return
+            }
             $version = if ($arguments[1].EndsWith('/' + ('e' * 40))) {
                 $global:LaneHealthFixture.highResolutionPolicy
             } elseif ($arguments[1].EndsWith('/' + ('d' * 40))) { 'desktop-reading-safety-v2' }
@@ -679,7 +686,19 @@ try {
     $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
     $downgradedV1 = Get-CoreHealthMeasurement $core @{ head_sha = $v2SourceSha; id = 51; run_attempt = 1 } -SourceGitDirectory (Join-Path $v2SourceDir '.git')
     Assert ($downgradedV1.validation -ceq 'incomplete') 'A core-contracts-v2 candidate accepted a downgraded core-contracts-v1 step list.'
+    # A source lookup failure during core-contracts-v1 fallback must fail closed, never accept v1.
+    $v1LookupFailed = $false
+    $originalTreeHook = $global:LaneHealthFixture.ContainsKey('failCoreContractsBlob')
+    $global:LaneHealthFixture['failCoreContractsBlob'] = $true
     $execution.revision = $run.head_sha
+    $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
+    try {
+        $null = Get-CoreHealthMeasurement $core $run
+    } catch { $v1LookupFailed = $true }
+    finally {
+        if (!$originalTreeHook) { $global:LaneHealthFixture.Remove('failCoreContractsBlob') }
+    }
+    Assert $v1LookupFailed 'A source lookup failure fell back to core-contracts-v1 instead of failing closed.'
     $execution.steps = $completeCoreSteps
     $execution.configuration.Remove('coreContracts')
     $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')

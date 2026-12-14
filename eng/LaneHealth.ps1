@@ -407,14 +407,11 @@ function Get-CoreHealthMeasurement([string]$Directory, $Run, [string]$SourceGitD
     } else { $null }
     $v1StepCount = @(Get-CoreHealthSteps 'core-contracts-v1').Count
     if ($claimedManifest -ceq 'core-contracts-v1' -or ($null -eq $claimedManifest -and $steps.Count -eq $v1StepCount)) {
-        $sourceCoreContracts = $null
-        try {
-            $readApi = if (!$SourceGitDirectory) {
-                { param($Endpoint, $Paginate) Invoke-HealthApi ($Endpoint -creplace '^repos/geevensingh/org-explorer/', '') }
-            } else { $null }
-            $sourceCoreContracts = Get-SourcePolicyText -Revision $Run.head_sha -Path 'eng/CoreContracts.ps1' `
-                -GitDirectory $SourceGitDirectory -ReadApi $readApi
-        } catch { $sourceCoreContracts = $null }
+        $readApi = if (!$SourceGitDirectory) {
+            { param($Endpoint, $Paginate) Invoke-HealthApi ($Endpoint -creplace '^repos/geevensingh/org-explorer/', '') }
+        } else { $null }
+        $sourceCoreContracts = Get-SourcePolicyText -Revision $Run.head_sha -Path 'eng/CoreContracts.ps1' `
+            -GitDirectory $SourceGitDirectory -ReadApi $readApi
         if ($null -eq $sourceCoreContracts -or !$sourceCoreContracts.Contains("manifest = 'core-contracts-v2'")) {
             $expectedManifest = 'core-contracts-v1'
         }
