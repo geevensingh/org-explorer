@@ -88,7 +88,7 @@ long-reporting-chain no-import-cap test (`Category!=HigherTierGraph`, selection 
 (`Category=HigherTierGraph`, selection ID `higher-tier-graph-v1`). Every other core,
 graph/import, smaller real-file timing, durability, responsiveness, filesystem
 (`Category!=Performance`), ordinary desktop smoke, high-resolution desktop smoke, and
-22-companion contract check remains merge-required in lower-tier CI.
+mandatory core companion contract checks (`core-contracts-v2`, 25 companions) remain merge-required in lower-tier CI.
 
 ### Retry receipts and selection reports
 
@@ -210,12 +210,17 @@ GitHub's actual preserved matrix outputs or grant hosted execution permission.
 Each runner isolates build artifacts. They may run in independent processes.
 After the lower-tier compiled core selection (`Category!=HigherTierGraph`, excluding only
 the single moved 10,001-Person reporting-chain test), `eng\CoreContracts.ps1`
-runs its 22 mandatory companions exactly once, including the Testing documentation
+runs its 25 mandatory companions (`core-contracts-v2`, promoting `CoreContracts.Tests.ps1`,
+`CoreContracts.Failures.Tests.ps1`, and `HigherTierGraph.Tests.ps1` out of `CiRunner.Tests.ps1`)
+exactly once, including the Testing documentation
 contract, two-tier acceptance checks, and `MainValidation` / `MainValidationQueue` core
 smoke via `Performance.Tests.ps1`. The ordered manifest uses at most four separate
 no-profile PowerShell processes, capped by actual resolved CPUs on the same worker.
-Draft-discard retains its named `-Assembly` argument; the default icon check remains
-invisible/read-only.
+`DraftDiscard.Tests.ps1` and `HigherTierGraph.Tests.ps1` retain their named `-Assembly`
+argument; `CoreContracts.Tests.ps1` runs its primary controls (`-ControlGroup Core`) while
+`CoreContracts.Failures.Tests.ps1` runs its failure/terminal controls (`-ControlGroup Failures`),
+and standalone `.\tests\CoreContracts.Tests.ps1` runs all controls together; the default icon
+check remains invisible/read-only.
 
 Each child is assigned its own Windows job before script admission. Owned
 descendants are terminated at the unchanged deadline even after a parent exits;
@@ -230,7 +235,7 @@ a product-speed claim or a change to the six-worker/four-lane topology.
 `CoreContracts.Tests.ps1` crosses the real runner and public local projection
 with compiled test/TRX output, complete serial/overlap receipts, spaced paths,
 named assembly arguments, state isolation, failures and owned-descendant expiry.
-Its separate four-CPU overlap and one-CPU serial controls preserve all22
+Its separate four-CPU overlap and one-CPU serial controls preserve all 25
 companions. The ownership fixture finishes actual restore/build/test setup
 before allocating its original synthetic eight-second queue remainder under
 the same300s ceiling/20s watchdog; other controls still reject expired setup.
@@ -287,9 +292,10 @@ execution. Controlled runner cases still explicitly exercise their original
 one-, three- and four-CPU configurations. `CoreContracts.Tests.ps1` checks the
 actual runtime CPU count in every fresh companion while preserving complete
 ordered receipts, overlap, isolation, failure and owned-descendant controls.
-The allocation is recorded as `configuration.coreContracts.runtimeProcessors`;
-it changes comparison identity, not earlier receipts or source timing policy.
-The 22 required companions and 420-second including-setup ceiling are unchanged.
+The allocation is recorded as `configuration.coreContracts.runtimeProcessors`,
+and the manifest version (`core-contracts-v2`) changes comparison identity without
+rewriting historical `core-contracts-v1` (22-companion) records or source timing policy.
+The 420-second including-setup ceiling is unchanged.
 
 `CiGate.Tests.ps1` includes `CiAcceptance.Tests.ps1`, crossing the actual final
 gate with real native validators and isolated source Git history. Only GitHub

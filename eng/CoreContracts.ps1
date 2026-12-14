@@ -20,16 +20,33 @@ if ($null -eq $_localLoadedScriptsVar) {
 }
 $script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
-function Get-CoreContractManifest([string]$ArtifactBuild) {
-    foreach ($name in @('CiGate.Tests.ps1', 'CiRunner.Tests.ps1', 'FilesystemHealth.Tests.ps1',
-        'LaneHealth.Tests.ps1', 'MixedHealth.Tests.ps1', 'ImplementationBaseline.Tests.ps1',
-        'DocumentationHandoff.Tests.ps1', 'TestingDocumentation.Tests.ps1', 'DraftDiscard.Tests.ps1', 'Performance.Tests.ps1',
-        'HostedCleanup.Tests.ps1', 'NonUiCohort.Tests.ps1', 'DesktopResults.Tests.ps1', 'UiScale.Tests.ps1',
-        'Release.Tests.ps1', 'Release.Gates.Tests.ps1', 'Release.Publication.Tests.ps1',
-        'Release.Renewal.Tests.ps1', 'Release.Workflow.Tests.ps1', 'Release.Payload.Tests.ps1',
-        'Update.TrustLifetime.Tests.ps1', 'ApplicationIcon.Tests.ps1')) {
-        $parameters = if ($name -cin @('DraftDiscard.Tests.ps1', 'CiRunner.Tests.ps1')) {
+function Get-CoreContractManifest([string]$ArtifactBuild,
+    [ValidateSet('core-contracts-v1', 'core-contracts-v2')][string]$Version = 'core-contracts-v2') {
+    $names = if ($Version -ceq 'core-contracts-v1') {
+        @('CiGate.Tests.ps1', 'CiRunner.Tests.ps1', 'FilesystemHealth.Tests.ps1',
+            'LaneHealth.Tests.ps1', 'MixedHealth.Tests.ps1', 'ImplementationBaseline.Tests.ps1',
+            'DocumentationHandoff.Tests.ps1', 'TestingDocumentation.Tests.ps1', 'DraftDiscard.Tests.ps1', 'Performance.Tests.ps1',
+            'HostedCleanup.Tests.ps1', 'NonUiCohort.Tests.ps1', 'DesktopResults.Tests.ps1', 'UiScale.Tests.ps1',
+            'Release.Tests.ps1', 'Release.Gates.Tests.ps1', 'Release.Publication.Tests.ps1',
+            'Release.Renewal.Tests.ps1', 'Release.Workflow.Tests.ps1', 'Release.Payload.Tests.ps1',
+            'Update.TrustLifetime.Tests.ps1', 'ApplicationIcon.Tests.ps1')
+    } else {
+        @('CiGate.Tests.ps1', 'CiRunner.Tests.ps1', 'CoreContracts.Tests.ps1', 'CoreContracts.Failures.Tests.ps1',
+            'HigherTierGraph.Tests.ps1', 'FilesystemHealth.Tests.ps1',
+            'LaneHealth.Tests.ps1', 'MixedHealth.Tests.ps1', 'ImplementationBaseline.Tests.ps1',
+            'DocumentationHandoff.Tests.ps1', 'TestingDocumentation.Tests.ps1', 'DraftDiscard.Tests.ps1', 'Performance.Tests.ps1',
+            'HostedCleanup.Tests.ps1', 'NonUiCohort.Tests.ps1', 'DesktopResults.Tests.ps1', 'UiScale.Tests.ps1',
+            'Release.Tests.ps1', 'Release.Gates.Tests.ps1', 'Release.Publication.Tests.ps1',
+            'Release.Renewal.Tests.ps1', 'Release.Workflow.Tests.ps1', 'Release.Payload.Tests.ps1',
+            'Update.TrustLifetime.Tests.ps1', 'ApplicationIcon.Tests.ps1')
+    }
+    foreach ($name in $names) {
+        $parameters = if ($name -ceq 'DraftDiscard.Tests.ps1' -or
+            ($Version -ceq 'core-contracts-v1' -and $name -ceq 'CiRunner.Tests.ps1') -or
+            ($Version -ceq 'core-contracts-v2' -and $name -ceq 'HigherTierGraph.Tests.ps1')) {
             @{ Assembly = Join-Path $ArtifactBuild 'bin\OrgExplorer.Core.Tests\release\OrgExplorer.Core.Tests.dll' }
+        } elseif ($Version -ceq 'core-contracts-v2' -and $name -ceq 'CoreContracts.Tests.ps1') {
+            @{ ControlGroup = 'Core' }
         } elseif ($name -ceq 'HostedCleanup.Tests.ps1') {
             $native = Join-Path $ArtifactBuild 'bin\OrgExplorer.Core.Tests\release\runtimes\win-x64\native\e_sqlite3.dll'
             if (Test-Path -LiteralPath $native -PathType Leaf) { @{ NativeLibraryPath = $native } } else { @{} }
@@ -42,11 +59,11 @@ function Get-CoreContractConfiguration {
     $parallelism = [Math]::Min(4, [Environment]::ProcessorCount)
     return @{ scheduling = 'bounded-process-queue-v1'; maxParallelism = $parallelism
         runtimeProcessors = [Math]::Max(1, [int][Math]::Floor([Environment]::ProcessorCount / $parallelism))
-        manifest = 'core-contracts-v1'; process = 'pwsh-no-profile'; ownership = 'windows-job-admission-v1'
+        manifest = 'core-contracts-v2'; process = 'pwsh-no-profile'; ownership = 'windows-job-admission-v1'
         reporting = 'per-companion-github-files-v1' }
 }
 
-function New-CoreContractProcessScope {
+function Initialize-CoreContractProcessScopeType {
     if (!('OrgExplorer.Ci.CoreContractProcessScope' -as [type])) {
         $precompiledScope = $env:ORG_EXPLORER_CORE_CONTRACT_SCOPE_DLL
         if ($precompiledScope -and (Test-Path -LiteralPath $precompiledScope -PathType Leaf)) {
@@ -115,6 +132,10 @@ namespace OrgExplorer.Ci {
 }
 '@
     }
+}
+
+function New-CoreContractProcessScope {
+    Initialize-CoreContractProcessScopeType
     return [OrgExplorer.Ci.CoreContractProcessScope]::new()
 }
 
@@ -132,13 +153,19 @@ function Invoke-CoreContracts([string]$Root, [string]$Results, [string]$Artifact
     $launchOrder = @(0..($manifest.Count - 1))
     if ($limit -gt 1) {
         $priorityNames = @(
-            'CiGate.Tests.ps1', 'CiRunner.Tests.ps1', 'NonUiCohort.Tests.ps1', 'Release.Publication.Tests.ps1',
-            'Release.Workflow.Tests.ps1', 'MixedHealth.Tests.ps1', 'LaneHealth.Tests.ps1',
-            'UiScale.Tests.ps1', 'HostedCleanup.Tests.ps1', 'Performance.Tests.ps1',
-            'ImplementationBaseline.Tests.ps1', 'FilesystemHealth.Tests.ps1', 'Release.Tests.ps1',
-            'Release.Gates.Tests.ps1', 'Release.Renewal.Tests.ps1', 'DocumentationHandoff.Tests.ps1',
-            'TestingDocumentation.Tests.ps1', 'DraftDiscard.Tests.ps1', 'DesktopResults.Tests.ps1',
-            'Update.TrustLifetime.Tests.ps1', 'Release.Payload.Tests.ps1', 'ApplicationIcon.Tests.ps1'
+            'CiGate.Tests.ps1', 'CiRunner.Tests.ps1',
+            'CoreContracts.Tests.ps1', 'CoreContracts.Failures.Tests.ps1',
+            'Release.Publication.Tests.ps1', 'HostedCleanup.Tests.ps1',
+            'NonUiCohort.Tests.ps1', 'Release.Workflow.Tests.ps1',
+            'Performance.Tests.ps1', 'HigherTierGraph.Tests.ps1',
+            'ImplementationBaseline.Tests.ps1', 'MixedHealth.Tests.ps1',
+            'LaneHealth.Tests.ps1', 'Release.Tests.ps1',
+            'FilesystemHealth.Tests.ps1', 'UiScale.Tests.ps1',
+            'Release.Gates.Tests.ps1', 'DocumentationHandoff.Tests.ps1',
+            'Release.Renewal.Tests.ps1', 'DraftDiscard.Tests.ps1',
+            'TestingDocumentation.Tests.ps1', 'Update.TrustLifetime.Tests.ps1',
+            'ApplicationIcon.Tests.ps1', 'DesktopResults.Tests.ps1',
+            'Release.Payload.Tests.ps1'
         )
         $orderedIndices = [Collections.Generic.List[int]]::new()
         $seen = [Collections.Generic.HashSet[int]]::new()
@@ -152,6 +179,7 @@ function Invoke-CoreContracts([string]$Root, [string]$Results, [string]$Artifact
         }
         $launchOrder = @($orderedIndices.ToArray())
     }
+    Initialize-CoreContractProcessScopeType
     $pwshExecutable = (Get-Command pwsh -CommandType Application).Source
     $next = 0
     $expired = $false

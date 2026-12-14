@@ -143,42 +143,66 @@ function Get-RepoSnapshot([string]$Repository) {
 }
 function Check([int]$Order, [string]$Name, [string[]]$Arguments, [string]$Failure = '', $Expected = $null, [string]$Repository, [switch]$WithoutFixtureOptIn, [hashtable]$Environment = $null) {
     $before = Get-RepoSnapshot $Repository
-    $start = [Diagnostics.ProcessStartInfo]::new($ctx.pwsh)
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    if ($null -ne $Environment) {
-        foreach ($key in $Environment.Keys) { $start.Environment[$key] = $Environment[$key] }
-    }
     if (!$WithoutFixtureOptIn -and $Arguments -notcontains '-LocalBase') { $Arguments += '-AllowLocalFixture' }
-    foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $ctx.scriptPath, '-RepositoryPath', $Repository) + $Arguments)) {
-        $start.ArgumentList.Add($argument)
+    $exitCode = 0
+    $text = ''
+    $errorText = ''
+    if ($null -ne $Environment) {
+        $start = [Diagnostics.ProcessStartInfo]::new($ctx.pwsh)
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        foreach ($key in $Environment.Keys) { $start.Environment[$key] = $Environment[$key] }
+        foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $ctx.scriptPath, '-RepositoryPath', $Repository) + $Arguments)) {
+            $start.ArgumentList.Add($argument)
+        }
+        $process = [Diagnostics.Process]::Start($start)
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
+        try {
+            if (!$process.WaitForExit(30000)) { $process.Kill($true); $process.WaitForExit(); throw "$Name timed out." }
+            $exitCode = $process.ExitCode
+            $text = $output.GetAwaiter().GetResult()
+            $errorText = $errors.GetAwaiter().GetResult()
+        } finally { $process.Dispose() }
+    } else {
+        $bound = @{ RepositoryPath = $Repository }
+        for ($i = 0; $i -lt $Arguments.Count; $i++) {
+            switch ($Arguments[$i]) {
+                '-BaseBranch' { $i++; $bound['BaseBranch'] = $Arguments[$i] }
+                '-Remote' { $i++; $bound['Remote'] = $Arguments[$i] }
+                '-ExpectedBaseRevision' { $i++; $bound['ExpectedBaseRevision'] = $Arguments[$i] }
+                '-AllowLocalFixture' { $bound['AllowLocalFixture'] = $true }
+                '-LocalBase' { $bound['LocalBase'] = $true }
+                default { throw "Unexpected baseline argument: $($Arguments[$i])" }
+            }
+        }
+        $captured = [Collections.Generic.List[string]]::new()
+        try {
+            & $ctx.scriptPath @bound 6>$null | ForEach-Object { $captured.Add([string]$_) }
+        } catch {
+            $exitCode = 1
+            $errorText = $_.Exception.Message
+        }
+        $text = ($captured.ToArray() -join "`n")
     }
-    $process = [Diagnostics.Process]::Start($start)
-    $output = $process.StandardOutput.ReadToEndAsync()
-    $errors = $process.StandardError.ReadToEndAsync()
-    try {
-        if (!$process.WaitForExit(30000)) { $process.Kill($true); $process.WaitForExit(); throw "$Name timed out." }
-        $text = $output.GetAwaiter().GetResult()
-        $errorText = $errors.GetAwaiter().GetResult()
-        Assert (!$text.Contains('fixture-authorization-value') -and !$errorText.Contains('fixture-authorization-value')) "$Name exposed an Authorization header."
-        if ($Failure) {
-            Assert ($process.ExitCode -ne 0 -and $errorText.Contains($Failure)) "$Name did not fail as expected: $text $errorText"
-        } else {
-            Assert ($process.ExitCode -eq 0) "$Name failed: $text $errorText"
-        }
-        if ($null -ne $Expected) {
-            $json = @($text -split '\r?\n' | Where-Object { $_.StartsWith('{') })
-            Assert ($json.Count -eq 1) "$Name did not produce one baseline report: $text"
-            $report = $json[0] | ConvertFrom-Json
-            foreach ($key in $Expected.Keys) { Assert ($report.$key -ceq $Expected[$key]) "$Name reported wrong $key : $text" }
-        }
-        $after = Get-RepoSnapshot $Repository
-        Assert ($after.oid -ceq $before.oid) "$Name changed the checkout tip."
-        Assert ($after.worktree -ceq $before.worktree) "$Name changed worktree contents."
-        return @{ order = $Order; message = "PASS: $Name" }
-    } finally { $process.Dispose() }
+    Assert (!$text.Contains('fixture-authorization-value') -and !$errorText.Contains('fixture-authorization-value')) "$Name exposed an Authorization header."
+    if ($Failure) {
+        Assert ($exitCode -ne 0 -and $errorText.Contains($Failure)) "$Name did not fail as expected: $text $errorText"
+    } else {
+        Assert ($exitCode -eq 0) "$Name failed: $text $errorText"
+    }
+    if ($null -ne $Expected) {
+        $json = @($text -split '\r?\n' | Where-Object { $_.StartsWith('{') })
+        Assert ($json.Count -eq 1) "$Name did not produce one baseline report: $text"
+        $report = $json[0] | ConvertFrom-Json
+        foreach ($key in $Expected.Keys) { Assert ($report.$key -ceq $Expected[$key]) "$Name reported wrong $key : $text" }
+    }
+    $after = Get-RepoSnapshot $Repository
+    Assert ($after.oid -ceq $before.oid) "$Name changed the checkout tip."
+    Assert ($after.worktree -ceq $before.worktree) "$Name changed worktree contents."
+    return @{ order = $Order; message = "PASS: $Name" }
 }
 '@
 
@@ -350,35 +374,67 @@ return @($results.ToArray())
 '@
     )
 
-    # Order batches longest-first so bounded workers finish evenly without a tail straggler.
+    # Order batches longest-first and run each batch in a real child PowerShell process.
     $orderedBodies = @($taskBodies[4], $taskBodies[5], $taskBodies[2], $taskBodies[6], $taskBodies[0], $taskBodies[3], $taskBodies[1])
+    $contextJsonPath = Join-Path $root 'context.json'
+    [IO.File]::WriteAllText($contextJsonPath, ($shared | ConvertTo-Json -Depth 5 -Compress), $utf8NoBom)
+    $batchScripts = [Collections.Generic.List[object]]::new()
+    for ($b = 0; $b -lt $orderedBodies.Count; $b++) {
+        $batchPath = Join-Path $root "batch-$b.ps1"
+        $outPath = Join-Path $root "batch-$b-results.json"
+        $scriptBody = @"
+param([string]`$ContextPath, [string]`$ResultPath)
+`$ctx = Get-Content -LiteralPath `$ContextPath -Raw | ConvertFrom-Json -AsHashtable
+$preludeCode
+`$batchResults = & {
+$($orderedBodies[$b])
+}
+[IO.File]::WriteAllText(`$ResultPath, (ConvertTo-Json -InputObject @(`$batchResults) -Depth 5 -Compress), [Text.UTF8Encoding]::new(`$false))
+"@
+        [IO.File]::WriteAllText($batchPath, $scriptBody, $utf8NoBom)
+        $batchScripts.Add(@{ script = $batchPath; out = $outPath })
+    }
     $maxWorkers = [Math]::Min(3, [Math]::Max(1, [Environment]::ProcessorCount))
-    $pool = [RunspaceFactory]::CreateRunspacePool(1, $maxWorkers)
-    $pool.Open()
-    $jobs = [Collections.Generic.List[object]]::new()
+    $active = [Collections.Generic.List[object]]::new()
+    $allResults = [Collections.Generic.List[object]]::new()
+    $nextBatch = 0
     try {
-        foreach ($body in $orderedBodies) {
-            $ps = [PowerShell]::Create()
-            $ps.RunspacePool = $pool
-            $null = $ps.AddScript("param(`$ctx)`n$preludeCode`n$body").AddArgument($shared)
-            $jobs.Add(@{ ps = $ps; ar = $ps.BeginInvoke() })
-        }
-        $allResults = [Collections.Generic.List[object]]::new()
-        foreach ($job in $jobs) {
-            try {
-                $out = $job.ps.EndInvoke($job.ar)
-                if ($job.ps.InvocationStateInfo.State -eq [Management.Automation.PSInvocationState]::Failed) {
-                    throw $job.ps.InvocationStateInfo.Reason
+        while ($nextBatch -lt $batchScripts.Count -or $active.Count -gt 0) {
+            while ($nextBatch -lt $batchScripts.Count -and $active.Count -lt $maxWorkers) {
+                $item = $batchScripts[$nextBatch]
+                $pStart = [Diagnostics.ProcessStartInfo]::new($pwsh)
+                $pStart.UseShellExecute = $false
+                $pStart.CreateNoWindow = $true
+                $pStart.RedirectStandardOutput = $true
+                $pStart.RedirectStandardError = $true
+                foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $item.script, $contextJsonPath, $item.out)) {
+                    $pStart.ArgumentList.Add($arg)
                 }
-                if ($job.ps.Streams.Error.Count -gt 0) {
-                    throw $job.ps.Streams.Error[0].Exception
-                }
-                foreach ($item in $out) { $allResults.Add($item) }
-            } finally { $job.ps.Dispose() }
+                $proc = [Diagnostics.Process]::Start($pStart)
+                $active.Add(@{
+                    proc = $proc; out = $item.out
+                    stdout = $proc.StandardOutput.ReadToEndAsync(); stderr = $proc.StandardError.ReadToEndAsync()
+                })
+                $nextBatch++
+            }
+            foreach ($worker in @($active.ToArray())) {
+                if (!$worker.proc.HasExited) { continue }
+                $stdout = $worker.stdout.GetAwaiter().GetResult()
+                $stderr = $worker.stderr.GetAwaiter().GetResult()
+                $code = $worker.proc.ExitCode
+                $worker.proc.Dispose()
+                $null = $active.Remove($worker)
+                if ($code -ne 0) { throw "Implementation baseline batch failed (exit $code): $stdout`n$stderr" }
+                $entries = Get-Content -LiteralPath $worker.out -Raw | ConvertFrom-Json -AsHashtable
+                foreach ($entry in @($entries)) { $allResults.Add($entry) }
+            }
+            if ($active.Count -gt 0) { Start-Sleep -Milliseconds 15 }
         }
     } finally {
-        $pool.Close()
-        $pool.Dispose()
+        foreach ($worker in $active) {
+            if (!$worker.proc.HasExited) { $worker.proc.Kill($true); $worker.proc.WaitForExit() }
+            $worker.proc.Dispose()
+        }
     }
     $ordered = @($allResults | Sort-Object { $_.order })
     if ($ordered.Count -ne 29) { throw "Expected 29 implementation baseline checks, got $($ordered.Count)." }
