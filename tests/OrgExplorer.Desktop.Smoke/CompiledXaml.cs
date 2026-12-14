@@ -539,6 +539,32 @@ internal static partial class Program
                     failures.Add($"{name}: an absent value must not advertise or enable copying.");
             }
         }
+        var primaryStyle = window.FindResource("PrimaryButton");
+        var destructiveStyle = window.FindResource("DestructiveButton");
+        foreach (var name in new[] { "RetryStartupWorkspaceButton", "ChooseAnotherWorkspaceButton",
+            "OpenWorkspaceButton", "CreateLocalSqliteWorkspaceButton",
+            "ConfigureSynchronizationFolderButton", "JoinSynchronizationFolderButton", "SyncNowButton",
+            "ChooseWorkspaceVersionButton", "DeleteRetainedWorkspaceVersionButton" })
+            if (window.FindName(name) is not Button { Margin: { Right: > 0, Bottom: > 0 } })
+                failures.Add($"{name}: Settings WrapPanel buttons must carry consistent horizontal and wrapped vertical spacing.");
+        if (window.FindName("ChooseWorkspaceVersionButton") is not Button chooseVersion || !ReferenceEquals(chooseVersion.Style, primaryStyle))
+            failures.Add("ChooseWorkspaceVersionButton must use PrimaryButton styling.");
+        if (window.FindName("DeleteRetainedWorkspaceVersionButton") is not Button deleteVersion || !ReferenceEquals(deleteVersion.Style, destructiveStyle))
+            failures.Add("DeleteRetainedWorkspaceVersionButton must use DestructiveButton styling.");
+        foreach (var element in new FrameworkElement?[]
+        {
+            window.FindName("PersonIdentity") as FrameworkElement,
+            window.FindName("ProfileSessionActions") as FrameworkElement,
+            readingScroll.Content as FrameworkElement
+        })
+            if (element is null || element.Margin.Left <= 0 || element.Margin.Left != element.Margin.Right)
+                failures.Add($"{element?.Name ?? "PersonScroll.Content"}: PersonWorkspace content must maintain balanced positive left/right inset.");
+        if (window.FindName("FavoritesList") is not ListBox { MaxHeight: >= 160 })
+            failures.Add("FavoritesList MaxHeight must leave comfortable vertical room for multiple favorites.");
+        if (window.FindName("ProfileCopyFeedbackChrome") is not Border { Visibility: Visibility.Collapsed, IsHitTestVisible: false } feedbackChrome ||
+            feedbackChrome.CornerRadius.TopLeft <= 0 || feedbackChrome.BorderThickness.Left <= 0 ||
+            !ReferenceEquals(feedbackChrome.Child, window.FindName("ProfileCopyFeedback")))
+            failures.Add("ProfileCopyFeedback must be wrapped in a non-hit-testable rounded bordered pill starting collapsed.");
         if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
     }
 
@@ -778,6 +804,7 @@ internal static partial class Program
             if (copied != "007B")
                 throw new InvalidOperationException("Primary activation must copy the exact office number, including leading zeroes.");
             if (realClockWindow.FindName("ProfileCopyFeedback") is not TextBlock { Visibility: Visibility.Visible } realFeedback ||
+                realClockWindow.FindName("ProfileCopyFeedbackChrome") is not Border { Visibility: Visibility.Visible, IsHitTestVisible: false } realChrome ||
                 realFeedback.Text != "Office number copied." ||
                 UIElementAutomationPeer.CreatePeerForElement(realFeedback).GetName() != "Office number copied." ||
                 realFeedback.IsHitTestVisible)
@@ -785,6 +812,8 @@ internal static partial class Program
             var lifetime = System.Diagnostics.Stopwatch.StartNew();
             using (HarnessRuntime.Measure(HarnessRuntime.Work.FeedbackExpiry))
                 PumpUntil(() => realFeedback.Visibility == Visibility.Collapsed);
+            if (realChrome.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Copy confirmation pill chrome did not collapse with ProfileCopyFeedback.");
             if (lifetime.Elapsed > TimeSpan.FromSeconds(3))
                 throw new InvalidOperationException("Copy confirmation did not return to quiet reading within three seconds.");
             if (RealControl<FrameworkElement>("OperationalNotice").Visibility != Visibility.Collapsed)
@@ -3141,6 +3170,8 @@ internal static partial class Program
         var root = (FrameworkElement)window.Content;
         var scroll = Control<ScrollViewer>("PersonScroll");
         var identity = Control<Grid>("PersonIdentity");
+        if (identity.Margin.Left <= 0 || identity.Margin.Left != identity.Margin.Right)
+            throw new InvalidOperationException($"Inline profile editing lost balanced PersonIdentity inset: {identity.Margin}.");
         Rect Bounds(FrameworkElement element) => element.TransformToAncestor(root).TransformBounds(new Rect(element.RenderSize));
         void Layout(double width, double height)
         {

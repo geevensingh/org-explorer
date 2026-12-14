@@ -28,13 +28,20 @@ public partial class MainWindow
         };
     }
 
+    private void SetProfileCopyFeedback(string text)
+    {
+        var visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ProfileCopyFeedback.Text = text;
+        ProfileCopyFeedback.Visibility = visibility;
+        ProfileCopyFeedbackChrome.Visibility = visibility;
+    }
+
     private void ClearProfileCopyFeedback()
     {
         profileCopyFeedbackGeneration++;
         profileCopyTimer?.Dispose();
         profileCopyTimer = null;
-        ProfileCopyFeedback.Visibility = Visibility.Collapsed;
-        ProfileCopyFeedback.Text = "";
+        SetProfileCopyFeedback("");
     }
 
     private void StartProfileCopyFeedbackTimer()
@@ -46,8 +53,7 @@ public partial class MainWindow
             if (generation != profileCopyFeedbackGeneration) return;
             profileCopyTimer?.Dispose();
             profileCopyTimer = null;
-            ProfileCopyFeedback.Visibility = Visibility.Collapsed;
-            ProfileCopyFeedback.Text = "";
+            SetProfileCopyFeedback("");
         }), null, TimeSpan.FromSeconds(2), Timeout.InfiniteTimeSpan);
     }
 
@@ -115,7 +121,7 @@ public partial class MainWindow
     {
         var editing = workflow.ProfileEdit is { } selectedEdit && selectedEdit.Basis.Email == selectedEmail;
         var writable = CanEditCurrentWorkspace && selectedEmail is not null && !workPending;
-        PersonIdentity.Margin = new Thickness(0, 8, 12, editing ? 8 : 16);
+        PersonIdentity.Margin = new Thickness(12, 8, 12, editing ? 8 : 16);
         EditProfileButton.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
         EditProfileButton.IsEnabled = writable;
         ProfileSessionActions.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
@@ -244,8 +250,7 @@ public partial class MainWindow
             }
             profileCopyError = null;
             ShowOperationalNotice();
-            ProfileCopyFeedback.Text = target.CopyLabel + " copied.";
-            ProfileCopyFeedback.Visibility = Visibility.Visible;
+            SetProfileCopyFeedback(target.CopyLabel + " copied.");
             StartProfileCopyFeedbackTimer();
             UIElementAutomationPeer.CreatePeerForElement(ProfileCopyFeedback)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
             e.Handled = true;
