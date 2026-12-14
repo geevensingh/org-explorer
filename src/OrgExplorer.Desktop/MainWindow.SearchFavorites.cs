@@ -262,7 +262,7 @@ public partial class MainWindow
     private void ClearSearch(object sender, RoutedEventArgs e)
     {
         SearchQuery.Clear();
-        SearchQuery.Focus();
+        FocusSearchQuery(selectAll: false);
     }
 
     private void ChangeSearchQuery(object sender, TextChangedEventArgs e)
@@ -352,6 +352,7 @@ public partial class MainWindow
         string.Equals(left.Person.Email, right.Person.Email, StringComparison.OrdinalIgnoreCase);
 
     private bool PersonHistoryViewActive =>
+        !openingViewPending &&
         ExplorerPanel.Visibility == Visibility.Visible && SettingsPanel.Visibility != Visibility.Visible &&
         !workflow.IsImportOpen && ExitDecision.Visibility != Visibility.Visible &&
         !ComponentDispatcher.IsThreadModal &&

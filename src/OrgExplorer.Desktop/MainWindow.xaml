@@ -17,7 +17,19 @@
                     CanExecute="CanCollapseSubtree" Executed="CollapseSubtree"/>
     <CommandBinding Command="{x:Static local:MainWindow.CollapseOtherBranchesCommand}"
                     CanExecute="CanCollapseOtherBranches" Executed="CollapseOtherBranches"/>
+    <CommandBinding Command="{x:Static local:MainWindow.FocusSearchCommand}"
+                    CanExecute="CanFocusSearchCommand" Executed="ExecuteFocusSearchCommand"/>
+    <CommandBinding Command="{x:Static local:MainWindow.NavigatePersonBackCommand}"
+                    CanExecute="CanNavigatePersonBackCommand" Executed="ExecuteNavigatePersonBackCommand"/>
+    <CommandBinding Command="{x:Static local:MainWindow.NavigatePersonForwardCommand}"
+                    CanExecute="CanNavigatePersonForwardCommand" Executed="ExecuteNavigatePersonForwardCommand"/>
   </Window.CommandBindings>
+  <Window.InputBindings>
+    <KeyBinding Key="F" Modifiers="Control" Command="{x:Static local:MainWindow.FocusSearchCommand}"/>
+    <KeyBinding Key="K" Modifiers="Control" Command="{x:Static local:MainWindow.FocusSearchCommand}"/>
+    <KeyBinding Key="Left" Modifiers="Alt" Command="{x:Static local:MainWindow.NavigatePersonBackCommand}"/>
+    <KeyBinding Key="Right" Modifiers="Alt" Command="{x:Static local:MainWindow.NavigatePersonForwardCommand}"/>
+  </Window.InputBindings>
   <Window.Resources>
     <DataTemplate DataType="{x:Type local:ImportUnchangedSection}">
       <Expander IsExpanded="{Binding IsExpanded, Mode=TwoWay}" Header="{Binding Summary}"
@@ -589,13 +601,13 @@
               Click="TogglePeople" Margin="0,0,12,0"/>
       <Button x:Name="PersonBackButton" DockPanel.Dock="Left" Style="{StaticResource QuietButton}"
               AutomationProperties.AutomationId="PersonBack" AutomationProperties.Name="Back"
-              Click="NavigatePersonBack" ToolTip="Back to the previous Person" IsEnabled="False"
+              Click="NavigatePersonBack" ToolTip="Back to the previous Person (Alt+Left)" IsEnabled="False"
               Width="32" Padding="6,5" Margin="0,0,2,0">
         <TextBlock Text="&#xE72B;" FontFamily="Segoe Fluent Icons"/>
       </Button>
       <Button x:Name="PersonForwardButton" DockPanel.Dock="Left" Style="{StaticResource QuietButton}"
               AutomationProperties.AutomationId="PersonForward" AutomationProperties.Name="Forward"
-              Click="NavigatePersonForward" ToolTip="Forward to the next Person" IsEnabled="False"
+              Click="NavigatePersonForward" ToolTip="Forward to the next Person (Alt+Right)" IsEnabled="False"
               Width="32" Padding="6,5" Margin="0,0,8,0">
         <TextBlock Text="&#xE72A;" FontFamily="Segoe Fluent Icons"/>
       </Button>
@@ -603,7 +615,7 @@
         <TextBox x:Name="SearchQuery" AutomationProperties.AutomationId="SearchQuery" AutomationProperties.Name="Local search"
                  Padding="32,6,36,6" VerticalContentAlignment="Center"
                  TextChanged="ChangeSearchQuery" PreviewKeyDown="ConfirmSearchQuery"
-                 ToolTip="Search profiles and private notes, including archived and historical context"/>
+                 ToolTip="Search profiles and private notes, including archived and historical context (Ctrl+F, Ctrl+K)"/>
         <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons" Foreground="{StaticResource MutedBrush}"
                    VerticalAlignment="Center" HorizontalAlignment="Left" Margin="10,0" IsHitTestVisible="False"/>
         <TextBlock Text="Search here..." Foreground="{StaticResource MutedBrush}" Margin="32,0,36,0"
@@ -621,7 +633,7 @@
         </TextBlock>
         <Button x:Name="ClearSearchButton" Content="&#xE711;" HorizontalAlignment="Right" Margin="2"
                 AutomationProperties.AutomationId="ClearSearch" AutomationProperties.Name="Clear local search"
-                Click="ClearSearch" ToolTip="Clear search and return to browsing">
+                Click="ClearSearch" ToolTip="Clear search and return to browsing (Esc)">
           <Button.Style>
             <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
               <Style.Triggers>

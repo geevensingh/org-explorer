@@ -269,6 +269,8 @@ internal static partial class Program
                 VerifyProfileSaveRefresh(window!, settings, heldPublisher!);
                 VerifyCombinedPersonNameDisplay(type, settings);
                 VerifyPeopleSearchRestoration(window!, settings);
+                HarnessRuntime.Run("compiled-keyboard-shortcuts", () =>
+                    VerifyKeyboardShortcutsContracts(type, Path.Combine(settings, "ks")));
                 break;
             case "sqlite-core":
                 HarnessRuntime.Run("compiled-sqlite", () => VerifySqliteCreationNavigation(type, settings, chooseFolder));

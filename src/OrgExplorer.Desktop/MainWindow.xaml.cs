@@ -65,7 +65,7 @@ public partial class MainWindow : Window
         PeopleList.DataContext = workflow;
         InitializeTreeExpansion();
         InitializeTreeSizing();
-        PreviewKeyDown += EscapePeople;
+        PreviewKeyDown += HandleWindowPreviewKeyDown;
         InitializeUpdates();
         SettingsGuidance.Text = workflow.Compatibility.Guidance;
         var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];

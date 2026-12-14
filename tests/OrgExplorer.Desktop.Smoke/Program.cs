@@ -62,6 +62,8 @@ internal static partial class Program
                 return VerifyHostedCutoverContracts(executable, VerifyContextualInfobarContracts);
             if (args.Length == 2 && args[1] == "--verify-unified-notices")
                 return VerifyHostedCutoverContracts(executable, VerifyUnifiedInfobarNoticesContracts);
+            if (args.Length == 2 && args[1] == "--verify-keyboard-shortcuts")
+                return VerifyHostedCutoverContracts(executable, VerifyKeyboardShortcutsContracts);
             if (args.Length == 2 && args[1] == "--verify-local-recovery-cleanup")
                 return VerifyHostedCutoverContracts(executable, VerifyLocalRecoveryCleanup);
             if (args.Length == 2 && args[1] == "--verify-independent-note-leave")

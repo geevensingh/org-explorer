@@ -228,13 +228,6 @@ public partial class MainWindow
         }, DispatcherPriority.Input);
     }
 
-    private void EscapePeople(object sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Escape || !workflow.PeopleNavigation.OverlayOpen) return;
-        e.Handled = true;
-        ClosePeople(sender, e);
-    }
-
     private void UpdatePeopleNavigation()
     {
         if (PeoplePanel is null || ReportsSection is null || ReportsList is null) return;
