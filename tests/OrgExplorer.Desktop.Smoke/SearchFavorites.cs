@@ -59,6 +59,68 @@ internal static partial class Program
         if (browsing) AssertSelectionMatchesProfile(window);
     }
 
+    private static void FocusControl(Func<AutomationElement> target)
+    {
+        var control = target();
+        control.SetFocus();
+        Await(() =>
+        {
+            var current = target();
+            return current.Current.HasKeyboardFocus ||
+                current.FindFirst(TreeScope.Subtree,
+                    new PropertyCondition(AutomationElement.HasKeyboardFocusProperty, true)) is not null;
+        });
+    }
+
+    private static void PressKeyChord(byte modifier, byte key, bool repeat = false)
+    {
+        const uint extended = 0x0001;
+        const uint keyUp = 0x0002;
+        var flags = key is 0x25 or 0x27 ? extended : 0u;
+        using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
+        keybd_event(modifier, 0, 0, 0);
+        try
+        {
+            keybd_event(key, 0, flags, 0);
+            if (repeat) keybd_event(key, 0, flags, 0);
+            keybd_event(key, 0, flags | keyUp, 0);
+        }
+        finally
+        {
+            keybd_event(modifier, 0, keyUp, 0);
+        }
+    }
+
+    private static void KeyboardPersonHistory(AutomationElement window, Func<AutomationElement> focusTarget,
+        bool forward, string email, bool browsing = true, bool repeat = false)
+    {
+        FocusControl(focusTarget);
+        PressKeyChord(0x12, forward ? (byte)0x27 : (byte)0x25, repeat);
+        ControlReadiness.AwaitMousePersonHistory(browsing, email, () => ObservePersonIdentity(window),
+            () => Value(window, "SearchQuery"), () => !focusTarget().Current.IsOffscreen, Await);
+        if (browsing) AssertSelectionMatchesProfile(window);
+    }
+
+    private static void AssertSearchShortcut(AutomationElement window, Func<AutomationElement> focusTarget,
+        byte key, string expectedQuery)
+    {
+        Set(window, "SearchQuery", expectedQuery);
+        Await(() => Value(window, "SearchQuery") == expectedQuery);
+        FocusControl(focusTarget);
+        if (Find(window, "SearchQuery").Current.HasKeyboardFocus)
+            throw new InvalidOperationException("Expected keyboard focus to leave SearchQuery before invoking the search shortcut.");
+        PressKeyChord(0x11, key);
+        Await(() =>
+        {
+            var field = Find(window, "SearchQuery");
+            if (!field.Current.HasKeyboardFocus || Value(window, "SearchQuery") != expectedQuery) return false;
+            var selection = ((TextPattern)field.GetCurrentPattern(TextPattern.Pattern)).GetSelection();
+            return selection.Length == 1 && selection[0].GetText(-1) == expectedQuery;
+        });
+        PressCopyKey(0x1B);
+        Await(() => Value(window, "SearchQuery") == "" && Find(window, "SearchQuery").Current.HasKeyboardFocus);
+    }
+
     private static void AssertRetainedPersonHistory(AutomationElement window, string email)
     {
         Await(() =>
@@ -91,6 +153,18 @@ internal static partial class Program
         AssertPersonHistoryState(window, back: false, forward: true);
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "avery@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
+        KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "avery@example.com", repeat: true);
+        AssertPersonHistoryState(window, back: true, forward: true);
+        KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "alex@example.com");
+        AssertPersonHistoryState(window, back: false, forward: true);
+        KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "alex@example.com");
+        AssertPersonHistoryState(window, back: false, forward: true);
+        KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "avery@example.com", repeat: true);
+        AssertPersonHistoryState(window, back: true, forward: true);
+        KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
+        AssertPersonHistoryState(window, back: true, forward: false);
+        KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
+        AssertPersonHistoryState(window, back: true, forward: false);
         ClickPersonHistory(window, forward: false, "avery@example.com");
         SelectTreePerson(window, "alex@example.com");
         AssertPersonHistoryState(window, back: true, forward: false);
@@ -100,6 +174,7 @@ internal static partial class Program
                 SetSettingsVisible(window, true);
                 AssertPersonHistoryState(window, back: false, forward: false);
                 MousePersonHistory(window, () => Find(window, "WorkspacePath"), forward, "alex@example.com", browsing: false);
+                KeyboardPersonHistory(window, () => Find(window, "WorkspacePath"), forward, "alex@example.com", browsing: false);
             },
             () => SetSettingsVisible(window, false),
             () => AssertRetainedPersonHistory(window, "alex@example.com"));
@@ -108,6 +183,7 @@ internal static partial class Program
             {
                 OpenImportView(window);
                 MousePersonHistory(window, () => Find(window, "ImportPath"), forward, "alex@example.com", browsing: false);
+                KeyboardPersonHistory(window, () => Find(window, "ImportPath"), forward, "alex@example.com", browsing: false);
             },
             () => ReturnToPeople(window),
             () => AssertRetainedPersonHistory(window, "alex@example.com"));
@@ -124,6 +200,14 @@ internal static partial class Program
                 Click(window, "OpenImport");
                 var dialog = ProfileLeaveWindow(window);
                 MousePersonHistory(window, () => Find(dialog, "StayOnProfile"), forward, "alex@example.com", browsing: false);
+                KeyboardPersonHistory(window, () => Find(dialog, "StayOnProfile"), forward, "alex@example.com", browsing: false);
+                if (!forward)
+                {
+                    FocusControl(() => Find(dialog, "StayOnProfile"));
+                    PressKeyChord(0x11, 0x46);
+                    Await(() => !Find(dialog, "StayOnProfile").Current.IsOffscreen &&
+                        Find(dialog, "StayOnProfile").Current.HasKeyboardFocus);
+                }
             },
             () => Click(ProfileLeaveWindow(window), "StayOnProfile"),
             () =>
@@ -136,6 +220,9 @@ internal static partial class Program
         Find(window, "OfficeNumber").SetFocus();
         MousePersonHistory(window, () => Find(window, "OfficeNumber"), forward: false, "avery@example.com");
         MousePersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "alex@example.com");
+        AssertValue(window, "OfficeNumber", "Mouse-retained profile writing");
+        KeyboardPersonHistory(window, () => Find(window, "OfficeNumber"), forward: false, "avery@example.com");
+        KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "alex@example.com");
         AssertValue(window, "OfficeNumber", "Mouse-retained profile writing");
         CancelProfileEditing(window);
         CaptureVisualEvidence(window, "search-person-history-arrows");
@@ -194,6 +281,12 @@ internal static partial class Program
                 AssertSelectedPeopleRow(window, "alex@example.com");
                 AssertPersonHistoryChrome(window);
             }
+            BeginProfileEditing(window);
+            Set(window, "OfficeNumber", "Shortcut-retained profile writing");
+            AssertSearchShortcut(window, () => Find(window, "OfficeNumber"), 0x46, "avery");
+            AssertSearchShortcut(window, () => Find(window, "OfficeNumber"), 0x4B, "morgan");
+            AssertValue(window, "OfficeNumber", "Shortcut-retained profile writing");
+            CancelProfileEditing(window);
 
             QueryAndSelect(window, "007b", "avery@example.com", "Current", "Profile:");
             Await(() => Find(window, "ProfileHeading").Current.Name == "Ave Preferred (Avery Directory)");
@@ -214,6 +307,7 @@ internal static partial class Program
             Set(window, "PersonNoteMarkdown", $"# Orchid\nPrivate Person writing\n![remote]({remote}/image.png)\n<script>fetch('{remote}')</script>" +
                 (responsive ? "\n\n" + SearchBrowsingParagraphs() : ""));
             AwaitLocalWorkIdle(window);
+            AssertSearchShortcut(window, () => Find(window, "PersonNoteMarkdown"), 0x4B, "orchid");
             Find(window, "PersonNoteMarkdown").SetFocus();
             MousePersonHistory(window, () => Find(window, "PersonNoteMarkdown"), forward: false,
                 responsive ? "alex@example.com" : "morgan@example.com");
@@ -224,6 +318,13 @@ internal static partial class Program
             AssertSearchReading(window, "Image not loaded");
             AssertNoteView(window, "Person", editing: false);
             CaptureVisualEvidence(window, "search-ordinary-person-note-read");
+            AssertSearchShortcut(window, () => Find(window, "PersonNoteReading"), 0x46, "orchid");
+            SelectTab(window, "PersonNoteEditTab");
+            KeyboardPersonHistory(window, () => Find(window, "PersonNoteMarkdown"), forward: false,
+                responsive ? "alex@example.com" : "morgan@example.com");
+            KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "avery@example.com");
+            AssertNoteView(window, "Person", editing: false);
+            AssertSearchReading(window, "Private Person writing");
             AssertQueryKeyboardNavigation(window, responsive);
             double? peopleBalance = null;
             if (responsive)
@@ -281,8 +382,16 @@ internal static partial class Program
                         process.CloseMainWindow();
                         Await(() => ExitDecisionVisible(window) && Find(window, "ExitRisk").Current.Name.Contains("may be lost"));
                         MousePersonHistory(window, () => Find(window, "CancelExit"), forward, "avery@example.com", browsing: false);
+                        KeyboardPersonHistory(window, () => Find(window, "CancelExit"), forward, "avery@example.com", browsing: false);
+                        if (!forward)
+                        {
+                            FocusControl(() => Find(window, "CancelExit"));
+                            PressKeyChord(0x11, 0x46);
+                            PressCopyKey(0x1B);
+                            Await(() => ExitDecisionVisible(window) && !Find(window, "SearchQuery").Current.HasKeyboardFocus);
+                        }
                         if (!ExitDecisionVisible(window) || Find(window, "FavoriteStatus").Current.Name.StartsWith("Marked"))
-                            throw new InvalidOperationException("Mouse history bypassed the exit decision or submitted failed Favorite writing.");
+                            throw new InvalidOperationException("History or keyboard shortcuts bypassed the exit decision or submitted failed Favorite writing.");
                     },
                     () => Click(window, "CancelExit"),
                     () =>
