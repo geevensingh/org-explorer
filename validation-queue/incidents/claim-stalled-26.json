@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "recordType": "main-validation-queue-incident",
+  "queueVersion": "main-validation-queue-v1",
+  "repository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "incidentId": "claim-stalled-26",
+  "incidentKind": "claim-stalled",
+  "entryKind": "main-push",
+  "revision": "df82646f54312e1e03d16b70de4ec105a7b14dd1",
+  "runId": "49358319223",
+  "runAttempt": "2",
+  "controllerRevision": "df82646f54312e1e03d16b70de4ec105a7b14dd1",
+  "observedAt": "2026-12-14T22:46:36.3869394+00:00",
+  "reason": "Active claim #26 (main-push df82646f54312e1e03d16b70de4ec105a7b14dd1) workflow run 49377069790/1 already completed (cancelled) without releasing the cohort slot.",
+  "details": {
+    "claimSeq": 26,
+    "stalledRunId": "49377069790",
+    "stalledRunAttempt": "1",
+    "claimedAt": "2026-12-14T19:48:53.3433108+00:00",
+    "staleAfterAt": "2026-12-14T23:48:53.3433108+00:00",
+    "ageSeconds": 10663.04,
+    "observedStatus": "completed",
+    "observedConclusion": "cancelled",
+    "slotRetained": false
+  }
+}

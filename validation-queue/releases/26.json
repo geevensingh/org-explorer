@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "recordType": "main-validation-queue-release",
+  "queueVersion": "main-validation-queue-v1",
+  "repository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "claimSeq": 26,
+  "entryKind": "main-push",
+  "entryId": "df82646f54312e1e03d16b70de4ec105a7b14dd1-49353325603-2",
+  "revision": "df82646f54312e1e03d16b70de4ec105a7b14dd1",
+  "validationRunId": "49377069790",
+  "validationRunAttempt": "1",
+  "disposition": "stalled-reaped",
+  "reason": "Active claim #26 (main-push df82646f54312e1e03d16b70de4ec105a7b14dd1) workflow run 49377069790/1 already completed (cancelled) without releasing the cohort slot.",
+  "releasedByRunId": "49358319223",
+  "releasedByRunAttempt": "2",
+  "controllerRevision": "df82646f54312e1e03d16b70de4ec105a7b14dd1",
+  "releasedAt": "2026-12-14T22:46:36.3869394+00:00"
+}
