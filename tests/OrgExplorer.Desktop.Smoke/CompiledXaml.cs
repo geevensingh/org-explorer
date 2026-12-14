@@ -1469,6 +1469,7 @@ internal static partial class Program
             VerifyCompactIdentityStates(window, folder);
             if (compactIdentityOnly) return;
             VerifyIdentityContext(window);
+            VerifyControlsAndFormPolish(window);
             VerifyAdaptiveReadingLayout(window);
             if (new WorkspaceSettings(preferences).GetPaneProportions(folder)?.ProfilePercent != 92)
                 throw new InvalidOperationException("People resizing or compact transitions erased the unused existing inner ratio.");
@@ -2815,7 +2816,9 @@ internal static partial class Program
                         !new TextBlockAutomationPeer(value).GetName().Contains("Last header line", StringComparison.Ordinal))
                         failures.Add($"Bounded {field.Value} lost its full Copy/tooltip/accessible value.");
                 }
-                if (manager.ActualHeight > lineHeight + 4 ||
+                var managerMaxHeight = lineHeight + manager.Padding.Top + manager.Padding.Bottom +
+                    manager.BorderThickness.Top + manager.BorderThickness.Bottom + 2;
+                if (manager.ActualHeight > managerMaxHeight ||
                     !new ButtonAutomationPeer(manager).GetName().Contains("Last header line", StringComparison.Ordinal))
                     failures.Add($"Multiline Manager must remain bounded with its full accessible name: {manager.ActualHeight}.");
                 var office = (FrameworkElement)Control<TextBlock>("OfficeBuildingValue").Parent;
@@ -3144,6 +3147,8 @@ internal static partial class Program
                 var manager = Control<Button>("Manager");
                 if (manager.ActualWidth > manager.DesiredSize.Width + 1)
                     throw new InvalidOperationException($"Manager's hit target stretches beyond its name at {width}: actual={manager.ActualWidth}, desired={manager.DesiredSize.Width}.");
+                if (manager.ActualHeight < 24)
+                    throw new InvalidOperationException($"Manager's vertical hit target is too small at {width}: actual={manager.ActualHeight}.");
                 if (identity.ActualHeight > Control<FrameworkElement>("Photo").ActualHeight + 1)
                     throw new InvalidOperationException($"Header context grew beyond the existing photo footprint at {width}: {identity.ActualHeight}; " +
                         string.Join("; ", new[] { "ProfileHeading", "JobTitleValue", "Email", "ManagerReadingSlot",
@@ -3162,6 +3167,90 @@ internal static partial class Program
         if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
             throw new InvalidOperationException("The identity-context regression must remain invisible without a native handle.");
         Console.WriteLine("PASS: labelled anchored Manager/Office, partial/missing office values and labelled Department facts fit the existing photo-height header.");
+    }
+
+    private static void VerifyControlsAndFormPolish(Window window)
+    {
+        T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
+        void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var root = (FrameworkElement)window.Content;
+        var workflow = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
+
+        // F7: Settings Back to people button + OpenSettings active visual state
+        var openSettings = Control<Button>("OpenSettingsButton");
+        var settingsPanel = Control<FrameworkElement>("SettingsPanel");
+        var settingsBack = Control<Button>("SettingsBackToPeopleButton");
+        if (settingsPanel.Visibility != Visibility.Collapsed ||
+            openSettings.Background is not SolidColorBrush { Color: var closedBg } || closedBg != Colors.Transparent)
+            throw new InvalidOperationException("OpenSettingsButton must start with a quiet transparent background while Settings is closed.");
+        Invoke("OpenSettingsButton");
+        root.UpdateLayout();
+        if (settingsPanel.Visibility != Visibility.Visible ||
+            !settingsPanel.IsAncestorOf(settingsBack) ||
+            System.Windows.Automation.AutomationProperties.GetAutomationId(settingsBack) != "SettingsBackToPeople" ||
+            openSettings.Background is not SolidColorBrush { Color: var openBg } || openBg != Color.FromRgb(0xE2, 0xEE, 0xFD) ||
+            openSettings.BorderBrush is not SolidColorBrush { Color: var openBorder } || openBorder != Color.FromRgb(0xB6, 0xD4, 0xFE))
+            throw new InvalidOperationException("OpenSettingsButton must show an active visual state and SettingsPanel must expose SettingsBackToPeople while open.");
+        if (LogicalDescendants(root).OfType<Button>().Count(button =>
+                System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "BackToPeople") != 1)
+            throw new InvalidOperationException("Import's BackToPeople AutomationId must remain unique.");
+        Invoke("SettingsBackToPeopleButton");
+        root.UpdateLayout();
+        if (settingsPanel.Visibility != Visibility.Collapsed ||
+            Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Visible ||
+            openSettings.Background is not SolidColorBrush { Color: var restoredBg } || restoredBg != Colors.Transparent ||
+            !ReferenceEquals(FocusManager.GetFocusedElement(window), openSettings))
+            throw new InvalidOperationException("SettingsBackToPeopleButton must close Settings, clear active chrome, and return focus to OpenSettingsButton.");
+
+        // Settings opened from Import: SettingsBackToPeopleButton returns directly to People
+        Invoke("OpenSettingsButton");
+        Invoke("OpenImportButton");
+        if (!workflow.IsImportOpen || Control<FrameworkElement>("ImportPanel").Visibility != Visibility.Visible)
+            throw new InvalidOperationException("Expected ImportPanel to open before testing Settings Back to people from Import.");
+        Invoke("OpenSettingsButton");
+        Invoke("SettingsBackToPeopleButton");
+        root.UpdateLayout();
+        if (settingsPanel.Visibility != Visibility.Collapsed || workflow.IsImportOpen ||
+            Control<FrameworkElement>("ExplorerPanel").Visibility != Visibility.Visible)
+            throw new InvalidOperationException("SettingsBackToPeopleButton must return directly to People even when Settings was opened from Import.");
+
+        // F8: Aero2 regression fixes and button hierarchy
+        if (!ReferenceEquals(Control<Button>("CancelWorkspaceOpeningButton").Style?.BasedOn, window.Resources[typeof(Button)]))
+            throw new InvalidOperationException("CancelWorkspaceOpeningButton must inherit the window's custom Button style.");
+        if (!ReferenceEquals(Control<MenuItem>("PersonMoreMenu").Style, window.Resources["QuietMenuButton"]) ||
+            !ReferenceEquals(Control<MenuItem>("ArchivePersonMenuItem").Style, window.Resources["QuietDropdownMenuItem"]) ||
+            !ReferenceEquals(Control<MenuItem>("ReactivatePersonMenuItem").Style, window.Resources["QuietDropdownMenuItem"]))
+            throw new InvalidOperationException("PersonMoreMenu and its items must use the QuietMenuButton / QuietDropdownMenuItem styles.");
+        if (!ReferenceEquals(Control<Button>("ApplyButton").Style, window.Resources["PrimaryButton"]))
+            throw new InvalidOperationException("ApplyButton must use PrimaryButton styling.");
+        if (!ReferenceEquals(Control<Button>("CancelExitButton").Style, window.Resources["PrimaryButton"]) ||
+            !ReferenceEquals(Control<Button>("ExitAnywayButton").Style, window.Resources["DestructiveButton"]))
+            throw new InvalidOperationException("ExitDecision must differentiate safe Cancel (PrimaryButton) from destructive Exit anyway (DestructiveButton).");
+
+        // F10: No redundant ApplyManagerChange button, SelectionChanged stages Manager directly, Save | Cancel order matches
+        if (LogicalDescendants(root).Any(node =>
+                System.Windows.Automation.AutomationProperties.GetAutomationId(node) == "ApplyManagerChange"))
+            throw new InvalidOperationException("Redundant ApplyManagerChange button should be removed.");
+        var preferredActions = LogicalDescendants(Control<FrameworkElement>("PreferredNameEditorPanel")).OfType<Button>()
+            .Select(System.Windows.Automation.AutomationProperties.GetAutomationId).ToArray();
+        if (!preferredActions.SequenceEqual(new[] { "SavePreferredName", "CancelPreferredName" }))
+            throw new InvalidOperationException("PreferredNamePopup must keep Save | Cancel order: " + string.Join(", ", preferredActions));
+        Invoke("EditProfileButton");
+        try
+        {
+            var managerChoices = Control<ComboBox>("ManagerChoices");
+            var originalManager = workflow.ProfileEdit?.Draft.ManagerEmail;
+            var alternateIndex = Enumerable.Range(0, managerChoices.Items.Count)
+                .First(index => index != managerChoices.SelectedIndex);
+            managerChoices.SelectedIndex = alternateIndex;
+            if (workflow.ProfileEdit is null || workflow.ProfileEdit.Draft.ManagerEmail == originalManager || !workflow.ProfileEdit.IsDirty)
+                throw new InvalidOperationException("Changing ManagerChoices must stage the Manager edit directly without a separate stage button.");
+        }
+        finally { Invoke("CancelProfileButton"); }
+
+        if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
+            throw new InvalidOperationException("The controls-and-form-polish regression must remain invisible without a native handle.");
+        Console.WriteLine("PASS: F7/F8/F10 Settings navigation, custom control styles, Manager staging, and Save | Cancel ordering verified.");
     }
 
     private static void VerifyInlineProfileLayout(Window window)
@@ -3204,9 +3293,9 @@ internal static partial class Program
         var actions = (FrameworkElement)Control<Border>("ProfileSessionActions").Child;
         var actionOrder = new FrameworkElementAutomationPeer(actions).GetChildren()?
             .Select(peer => peer.GetAutomationId())
-            .Where(id => id is "ChoosePhoto" or "ClearPhoto" or "CancelProfile" or "SaveProfile").ToArray() ?? [];
+            .Where(id => id is "ChoosePhoto" or "ClearPhoto" or "SaveProfile" or "CancelProfile").ToArray() ?? [];
         var actionFailures = new List<string>();
-        if (!actionOrder.SequenceEqual(new[] { "ChoosePhoto", "ClearPhoto", "CancelProfile", "SaveProfile" }))
+        if (!actionOrder.SequenceEqual(new[] { "ChoosePhoto", "ClearPhoto", "SaveProfile", "CancelProfile" }))
             actionFailures.Add("Profile action automation order differs from visual order: " + string.Join(", ", actionOrder));
         foreach (var name in new[] { "CancelProfileButton", "SaveProfileButton" })
         {

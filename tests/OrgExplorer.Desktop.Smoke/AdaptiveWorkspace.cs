@@ -1415,10 +1415,10 @@ internal static partial class Program
             var actionOrder = window.FindAll(TreeScope.Descendants, new OrCondition(
                 new PropertyCondition(AutomationElement.AutomationIdProperty, "ChoosePhoto"),
                 new PropertyCondition(AutomationElement.AutomationIdProperty, "ClearPhoto"),
-                new PropertyCondition(AutomationElement.AutomationIdProperty, "CancelProfile"),
-                new PropertyCondition(AutomationElement.AutomationIdProperty, "SaveProfile")))
+                new PropertyCondition(AutomationElement.AutomationIdProperty, "SaveProfile"),
+                new PropertyCondition(AutomationElement.AutomationIdProperty, "CancelProfile")))
                 .Cast<AutomationElement>().Select(element => element.Current.AutomationId);
-            if (!actionOrder.SequenceEqual(new[] { "ChoosePhoto", "ClearPhoto", "CancelProfile", "SaveProfile" }))
+            if (!actionOrder.SequenceEqual(new[] { "ChoosePhoto", "ClearPhoto", "SaveProfile", "CancelProfile" }))
                 throw new InvalidOperationException("Profile action accessibility traversal must match its visual order.");
             CaptureVisualEvidence(window, state + "-top");
             Find(window, "DirectoryNameEditor").SetFocus();

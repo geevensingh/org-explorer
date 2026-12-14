@@ -229,7 +229,6 @@ internal static partial class Program
 
             BeginProfileEditing(window);
             SelectManagerChoice(window, "(explicit no-Manager — clear relationship)");
-            Click(window, "ApplyManagerChange");
             SaveProfileEditing(window);
             if (Find(window, "NavigateManager").Current.Name != "—" || Find(window, "NavigateManager").Current.IsEnabled)
                 throw new InvalidOperationException("Explicit in-app Manager clear was not applied.");

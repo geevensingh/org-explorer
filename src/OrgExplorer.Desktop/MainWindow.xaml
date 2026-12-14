@@ -184,6 +184,81 @@
       <Setter Property="FontFamily" Value="Segoe Fluent Icons"/>
       <Setter Property="HorizontalContentAlignment" Value="Center"/>
     </Style>
+    <Style x:Key="QuietMenuButton" TargetType="MenuItem">
+      <Setter Property="Padding" Value="10,5"/>
+      <Setter Property="MinHeight" Value="30"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="MenuItem">
+            <Grid>
+              <Border x:Name="Chrome" Background="{TemplateBinding Background}"
+                      BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                      CornerRadius="4" Padding="{TemplateBinding Padding}">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                  <Path Data="M 0,0 L 4,4 L 8,0" Stroke="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"
+                        StrokeThickness="1.3" Width="8" Height="5" Stretch="Uniform" Margin="6,1,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+              </Border>
+              <Popup x:Name="PART_Popup" AllowsTransparency="True" Placement="Bottom" VerticalOffset="2"
+                     IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
+                     Focusable="False" PopupAnimation="{DynamicResource {x:Static SystemParameters.MenuPopupAnimationKey}}">
+                <Border Background="White" BorderBrush="{StaticResource SeparatorBrush}" BorderThickness="1"
+                        CornerRadius="6" Padding="4">
+                  <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                </Border>
+              </Popup>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="#EAF3FF"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="#EAF3FF"/>
+              </Trigger>
+              <Trigger Property="IsSubmenuOpen" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="#D8E9FC"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="#738294"/>
+                <Setter TargetName="Chrome" Property="Opacity" Value="0.65"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="QuietDropdownMenuItem" TargetType="MenuItem">
+      <Setter Property="Padding" Value="10,6"/>
+      <Setter Property="Foreground" Value="#24292F"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="MenuItem">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="4"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="#EAF3FF"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="#738294"/>
+                <Setter TargetName="Chrome" Property="Opacity" Value="0.65"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style TargetType="TextBox">
       <Setter Property="Padding" Value="6,4"/>
       <Setter Property="BorderBrush" Value="{StaticResource SeparatorBrush}"/>
@@ -485,9 +560,19 @@
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
     <DockPanel Grid.Row="0" Margin="0,0,0,12">
-      <Button x:Name="OpenSettingsButton" DockPanel.Dock="Right" Style="{StaticResource QuietButton}"
+      <Button x:Name="OpenSettingsButton" DockPanel.Dock="Right"
               AutomationProperties.AutomationId="OpenSettings" AutomationProperties.Name="Settings"
               Click="ToggleSettings" HorizontalAlignment="Right">
+        <Button.Style>
+          <Style TargetType="Button" BasedOn="{StaticResource QuietButton}">
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding Visibility, ElementName=SettingsPanel}" Value="Visible">
+                <Setter Property="Background" Value="#E2EEFD"/>
+                <Setter Property="BorderBrush" Value="#B6D4FE"/>
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </Button.Style>
         <StackPanel Orientation="Horizontal">
           <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons" Margin="0,0,8,0" VerticalAlignment="Center"/>
           <AccessText Text="_Settings"/>
@@ -552,8 +637,14 @@
     <Border x:Name="SettingsPanel" Grid.Row="2" Visibility="Collapsed" BorderBrush="#D0D7DE" BorderThickness="0,1,0,0"
             Background="White" Padding="12">
       <DockPanel>
-        <TextBlock x:Name="SettingsTitle" DockPanel.Dock="Top" Text="Settings" FontSize="28" FontWeight="SemiBold"
-                   AutomationProperties.AutomationId="SettingsTitle"/>
+        <DockPanel DockPanel.Dock="Top">
+          <Button x:Name="SettingsBackToPeopleButton" DockPanel.Dock="Right" Content="Back to people"
+                  VerticalAlignment="Center"
+                  AutomationProperties.AutomationId="SettingsBackToPeople"
+                  Click="CloseSettingsToPeople"/>
+          <TextBlock x:Name="SettingsTitle" Text="Settings" FontSize="28" FontWeight="SemiBold"
+                     AutomationProperties.AutomationId="SettingsTitle"/>
+        </DockPanel>
         <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <StackPanel MaxWidth="840" HorizontalAlignment="Left">
             <StackPanel x:Name="WorkspaceStartupPanel" Visibility="Collapsed" Margin="0,16,0,12">
@@ -705,7 +796,8 @@
                  TextChanged="ChangeImportPath" KeyDown="ConfirmImportPath"/>
       </DockPanel>
       <DockPanel x:Name="ImportPreviewPanel" Grid.Row="2" Margin="0,0,0,12">
-        <Button x:Name="ApplyButton" DockPanel.Dock="Bottom" Content="Apply reviewed import" AutomationProperties.AutomationId="ApplyImport"
+        <Button x:Name="ApplyButton" DockPanel.Dock="Bottom" Content="Apply reviewed import"
+                Style="{StaticResource PrimaryButton}" AutomationProperties.AutomationId="ApplyImport"
                 IsEnabled="False" Click="ApplyImport" HorizontalAlignment="Right" Margin="0,8,0,0"/>
         <TextBlock DockPanel.Dock="Top" Text="Reviewed changes — no data changes until Apply." Margin="0,0,0,4"/>
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
@@ -922,10 +1014,11 @@
                          Visibility="Collapsed" TextWrapping="NoWrap" Foreground="#8A3B12" FontWeight="SemiBold"
                          Margin="8,0,0,0" VerticalAlignment="Center" Focusable="True"/>
             </Grid>
-            <DockPanel x:Name="ManagerReadingSlot" Margin="0,2,0,0">
-              <TextBlock Text="Manager:" Foreground="{StaticResource MutedBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+            <DockPanel x:Name="ManagerReadingSlot">
+              <TextBlock Text="Manager:" Foreground="{StaticResource MutedBrush}" Margin="0,0,2,0" VerticalAlignment="Center"/>
               <Button x:Name="Manager" AutomationProperties.AutomationId="NavigateManager" Click="NavigateManager"
-                      Style="{StaticResource QuietButton}" Padding="0" MinHeight="0" HorizontalAlignment="Left" HorizontalContentAlignment="Left" IsEnabled="False">
+                      Style="{StaticResource QuietButton}" Padding="4,2" MinHeight="24" Margin="0,-1,0,-1"
+                      HorizontalAlignment="Left" HorizontalContentAlignment="Left" IsEnabled="False">
                 <Button.ContentTemplate><DataTemplate><TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" MaxHeight="20"/></DataTemplate></Button.ContentTemplate>
                 <Button.ContextMenu><ContextMenu><MenuItem Header="Copy value" Tag="{Binding PlacementTarget.Content, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Click="CopyProfileValue"/></ContextMenu></Button.ContextMenu>
               </Button>
@@ -988,10 +1081,13 @@
                       Click="ChangeFavorite" IsEnabled="False" Margin="0,0,4,0"/>
               <Button x:Name="EditProfileButton" Content="Edit profile" Style="{StaticResource QuietButton}"
                       AutomationProperties.AutomationId="EditProfile" Click="BeginProfileEdit" IsEnabled="False"/>
-              <Menu VerticalAlignment="Center" Margin="4,0" Background="Transparent">
-                <MenuItem x:Name="PersonMoreMenu" Header="More" AutomationProperties.AutomationId="PersonMore" IsEnabled="False">
-                  <MenuItem x:Name="ArchivePersonMenuItem" Header="Archive Person…" AutomationProperties.AutomationId="ArchivePerson" Click="ArchivePerson"/>
-                  <MenuItem x:Name="ReactivatePersonMenuItem" Header="Reactivate Person…" AutomationProperties.AutomationId="ReactivatePerson"
+              <Menu VerticalAlignment="Center" Margin="4,0,0,0" Background="Transparent">
+                <MenuItem x:Name="PersonMoreMenu" Header="More" Style="{StaticResource QuietMenuButton}"
+                          AutomationProperties.AutomationId="PersonMore" IsEnabled="False">
+                  <MenuItem x:Name="ArchivePersonMenuItem" Header="Archive Person…" Style="{StaticResource QuietDropdownMenuItem}"
+                            AutomationProperties.AutomationId="ArchivePerson" Click="ArchivePerson"/>
+                  <MenuItem x:Name="ReactivatePersonMenuItem" Header="Reactivate Person…" Style="{StaticResource QuietDropdownMenuItem}"
+                            AutomationProperties.AutomationId="ReactivatePerson"
                             Click="ReactivatePerson" Visibility="Collapsed"/>
                 </MenuItem>
               </Menu>
@@ -1011,10 +1107,10 @@
               <WrapPanel x:Name="ProfilePhotoActions"/>
             </WrapPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
-              <Button x:Name="CancelProfileButton" Content="Cancel" AutomationProperties.AutomationId="CancelProfile"
-                      Click="CancelProfileEdit" Margin="0,0,8,0"/>
               <Button x:Name="SaveProfileButton" Content="Save profile" Style="{StaticResource PrimaryButton}"
-                      AutomationProperties.AutomationId="SaveProfile" Click="SaveProfileEdit"/>
+                      AutomationProperties.AutomationId="SaveProfile" Click="SaveProfileEdit" Margin="0,0,8,0"/>
+              <Button x:Name="CancelProfileButton" Content="Cancel" AutomationProperties.AutomationId="CancelProfile"
+                      Click="CancelProfileEdit"/>
             </StackPanel>
           </Grid>
         </Border>
@@ -1220,8 +1316,6 @@
                   </Style>
                 </ComboBox.ItemContainerStyle>
               </ComboBox>
-              <Button Content="Stage Manager change" AutomationProperties.AutomationId="ApplyManagerChange"
-                      Click="ChangePersonManager" HorizontalAlignment="Left" Margin="0,8,0,0"/>
               <TextBlock Text="No inferred report changes." Foreground="{StaticResource MutedBrush}"
                          TextWrapping="Wrap" Margin="0,8,0,0"/>
             </StackPanel>
@@ -1437,11 +1531,11 @@
               </Style>
             </TextBlock.Style>
           </TextBlock>
-          <Button x:Name="CancelWorkspaceOpeningButton" Content="_Cancel" HorizontalAlignment="Left"
+          <Button x:Name="CancelWorkspaceOpeningButton" Content="_Cancel" HorizontalAlignment="Left" Margin="0,8,0,0"
                   IsEnabled="{Binding Attempt.CanCancel}" Click="CancelWorkspaceOpening"
                   AutomationProperties.AutomationId="CancelWorkspaceOpening">
             <Button.Style>
-              <Style TargetType="Button">
+              <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
                 <Setter Property="Visibility" Value="Collapsed"/>
                 <Style.Triggers>
                   <DataTrigger Binding="{Binding ShowCancel}" Value="True">
@@ -1483,8 +1577,10 @@
         </ScrollViewer>
         <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
           <Button x:Name="CancelExitButton" Content="_Cancel" Click="CancelExit"
+                  Style="{StaticResource PrimaryButton}"
                   AutomationProperties.AutomationId="CancelExit" Margin="0,0,8,0"/>
           <Button x:Name="ExitAnywayButton" Content="Exit _anyway" Click="ExitAnyway"
+                  Style="{StaticResource DestructiveButton}"
                   AutomationProperties.AutomationId="ExitAnyway"/>
         </StackPanel>
       </StackPanel>

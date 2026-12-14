@@ -141,11 +141,6 @@ public partial class MainWindow
 
     private void StagePersonManager(object sender, SelectionChangedEventArgs e)
     {
-        if (!loading) ChangePersonManager(sender, e);
-    }
-
-    private void ChangePersonManager(object sender, RoutedEventArgs e)
-    {
         if (loading || workPending || workflow.ProfileEdit is null ||
             ManagerChoices.SelectedItem is not ManagerChoice choice) return;
         workflow.StageProfileManager(choice.Email);
