@@ -7,7 +7,7 @@ namespace OrgExplorer.Desktop;
 
 public partial class MainWindow
 {
-    private sealed record ManagerChoice(string? Email, string Label);
+    internal sealed record ManagerChoice(string? Email, string Label);
     private readonly Dictionary<string, bool> unsavedArchivals = new(StringComparer.OrdinalIgnoreCase);
     private bool? unsavedArchived
     {

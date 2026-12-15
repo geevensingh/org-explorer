@@ -25,27 +25,42 @@ public partial class MainWindow
     private Version? installedVersion;
     private string? updateRecoveryError;
 
-    private void InitializeUpdates()
+    private void InitializeUpdates(
+        Func<UpdateTrust>? loadUpdateTrust = null,
+        Func<HttpClient, UpdateTrust, IReleaseFeed>? createReleaseFeed = null,
+        Func<HttpClient, IReleasePackageTransport>? createUpdateTransport = null,
+        Func<UpdateRestartJournal, IUpdateRestart>? createUpdateRestart = null)
     {
         try
         {
-            using var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("OrgExplorer.UpdateTrust.json")
-                ?? throw new IOException("Embedded update trust is missing.");
-            using var reader = new StreamReader(resource);
-            var trust = UpdateTrust.Parse(reader.ReadToEnd());
+            UpdateTrust trust;
+            if (loadUpdateTrust is not null)
+            {
+                trust = loadUpdateTrust();
+            }
+            else
+            {
+                using var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("OrgExplorer.UpdateTrust.json")
+                    ?? throw new IOException("Embedded update trust is missing.");
+                using var reader = new StreamReader(resource);
+                trust = UpdateTrust.Parse(reader.ReadToEnd());
+            }
             var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()!
                 .InformationalVersion.Split('+')[0];
             var directory = SettingsDirectory;
             installedVersion = Version.Parse(version);
             updateJournal = new(Path.Combine(directory, "update-attempt.json"));
-            updateInstaller = new(UpdateEffects.Transport(updateHttp), UpdateEffects.Restart(updateJournal),
+            var transport = createUpdateTransport?.Invoke(updateHttp) ?? UpdateEffects.Transport(updateHttp);
+            var restart = createUpdateRestart?.Invoke(updateJournal) ?? UpdateEffects.Restart(updateJournal);
+            updateInstaller = new(transport, restart,
                 Path.Combine(directory, "staged-updates"), installedVersion);
             updateInstaller.Changed += (_, _) =>
             {
                 Interlocked.Increment(ref updateInstallNoticeGeneration);
                 if (!updateLifetime.IsCancellationRequested) _ = Dispatcher.BeginInvoke(ShowUpdates);
             };
-            updates = new(new UpdateChecker(new HttpReleaseFeed(updateHttp, trust.ManifestUrl), trust, installedVersion),
+            var feed = createReleaseFeed?.Invoke(updateHttp, trust) ?? new HttpReleaseFeed(updateHttp, trust.ManifestUrl);
+            updates = new(new UpdateChecker(feed, trust, installedVersion),
                 Path.Combine(directory, "update-settings.json"), async (release, token) =>
                 {
                     if (!manualUpdateCheck && !updateJournal.AllowAutomatic(release)) return;

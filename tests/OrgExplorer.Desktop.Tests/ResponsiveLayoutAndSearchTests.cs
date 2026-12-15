@@ -1,0 +1,663 @@
+using System.ComponentModel;
+using System.IO;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using OrgExplorer.Workflow;
+using Xunit;
+
+namespace OrgExplorer.Desktop.Tests;
+
+[Collection("WpfSta")]
+public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
+{
+    private static readonly (string Email, string DirectoryName, string? PreferredName, bool Archived, bool ArchivedManager, string? ExpectedBadge, string ExpectedHeading)[] CompactIdentityStateCases =
+    [
+        ("header-directory@example.com", "Avery\r\nExample", null, false, false, null, "Avery\r\nExample"),
+        ("header-preferred@example.com", "Preferred Directory", "Preferred\r\nPerson", false, false, null, "Preferred\r\nPerson (Preferred Directory)"),
+        ("header-archived@example.com", "Archived Example", null, true, false, null, "Archived Example"),
+        ("header-archived-name@example.com", "Archived Directory", "Archived\r\nPreferred", true, true, null, "Archived\r\nPreferred (Archived Directory)"),
+        ("V-header@example.com", "Vendor\r\nExample", null, false, false, "Vendor", "Vendor\r\nExample"),
+        ("v-header-archived@example.com", "Archived Vendor", null, true, true, "Vendor", "Archived Vendor")
+    ];
+
+    private static JsonArray BuildCompactIdentityPeople()
+    {
+        var people = new JsonArray(
+            new JsonObject { ["email"] = "header-manager@example.com", ["displayName"] = "ZZZ Header Manager", ["managerEmail"] = null },
+            new JsonObject { ["email"] = "header-archived-manager@example.com", ["displayName"] = "ZZZ Archived Header Manager", ["managerEmail"] = null, ["archived"] = true });
+        foreach (var state in CompactIdentityStateCases)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = state.Email,
+                ["displayName"] = state.DirectoryName,
+                ["preferredName"] = state.PreferredName,
+                ["archived"] = state.Archived,
+                ["managerEmail"] = state.ArchivedManager ? "header-archived-manager@example.com" : "header-manager@example.com",
+                ["jobTitle"] = "Engineer",
+                ["department"] = "Research",
+                ["officeBuilding"] = "Juniper",
+                ["officeNumber"] = "009C",
+                ["officeState"] = "Ontario",
+                ["officeCountry"] = "Canada"
+            });
+        }
+        return people;
+    }
+
+    private static void DragPeopleDivider(MainWindow window, double delta, double width = 1920, double height = 1040)
+    {
+        window.PeopleDivider.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+        window.PeopleDivider.RaiseEvent(new DragDeltaEventArgs(delta, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+        WpfTestHost.Layout(window, width, height);
+        window.PeopleDivider.RaiseEvent(new DragCompletedEventArgs(delta, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+        WpfTestHost.Layout(window, width, height);
+    }
+
+    private static void AssertCategoryBadgeAndGeometry(MainWindow window, string? expectedBadge, string context)
+    {
+        var root = (FrameworkElement)window.Content;
+        var identity = window.PersonIdentity;
+        var heading = window.ProfileHeading;
+        var preferred = window.PreferredNameContext;
+        var badgeContainer = window.PersonCategoryBadge;
+        var category = window.PersonCategoryLabel;
+        var peer = new TextBlockAutomationPeer(category);
+
+        var headingTabStops = WpfTestHost.LogicalDescendants(window.ProfileHeadingRow).OfType<UIElement>()
+            .Where(e => e.Visibility == Visibility.Visible && e.IsEnabled && e.Focusable && KeyboardNavigation.GetIsTabStop(e))
+            .OrderBy(KeyboardNavigation.GetTabIndex)
+            .ToArray();
+        UIElement[] expectedStops = expectedBadge is null
+            ? [heading, window.EditPreferredNameButton]
+            : [heading, category, window.EditPreferredNameButton];
+        Assert.Equal(expectedStops, headingTabStops);
+
+        if (expectedBadge is null)
+        {
+            Assert.Equal(Visibility.Collapsed, badgeContainer.Visibility);
+            Assert.Equal(Visibility.Collapsed, category.Visibility);
+            Assert.Equal("", category.Text);
+            Assert.Equal("", peer.GetName());
+            Assert.False(category.Focusable);
+            Assert.Equal(0, badgeContainer.ActualWidth);
+            Assert.True(WpfTestHost.BoundsIn(root, preferred).Left - WpfTestHost.BoundsIn(root, heading).Right <= 1, context);
+            Assert.True(identity.ActualHeight <= window.Photo.ActualHeight + 1, context);
+            Assert.Equal(0, window.PersonScroll.ScrollableWidth);
+            return;
+        }
+
+        Assert.Equal(Visibility.Visible, badgeContainer.Visibility);
+        Assert.Equal(Visibility.Visible, category.Visibility);
+        Assert.Equal(expectedBadge, category.Text);
+        Assert.Equal($"Person category: {expectedBadge}", peer.GetName());
+        Assert.True(category.Focusable && KeyboardNavigation.GetIsTabStop(category));
+        Assert.Contains("classification", peer.GetHelpText(), StringComparison.Ordinal);
+        Assert.Contains("not verified", peer.GetHelpText(), StringComparison.Ordinal);
+
+        var badgeBounds = WpfTestHost.BoundsIn(root, category);
+        var nameBounds = WpfTestHost.BoundsIn(root, heading);
+        Assert.True(badgeBounds.Width > 0, context);
+        Assert.True(badgeBounds.Left >= nameBounds.Right - 1, context);
+        Assert.True(badgeBounds.Right <= WpfTestHost.BoundsIn(root, identity).Right + 1, context);
+        Assert.True(identity.ActualHeight <= window.Photo.ActualHeight + 1, context);
+        Assert.Equal(0, window.PersonScroll.ScrollableWidth);
+    }
+
+    [Fact]
+    public Task Six_compact_identity_states_preserve_category_badge_header_height_narrow_archived_pane_and_all_ten_editors_across_seven_sizes() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("compact-identity-6x7");
+        var folder = Path.Combine(host.Root, "workspace");
+        var syncFolder = Path.Combine(host.Root, "sync");
+        Directory.CreateDirectory(syncFolder);
+        WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = Guid.NewGuid(),
+            observedAt = "2026-11-01T17:00:00Z",
+            people = BuildCompactIdentityPeople()
+        }), seed =>
+        {
+            Assert.True(seed.ConfigureSynchronizationFolder(syncFolder));
+            Assert.True(seed.SyncNow());
+        });
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            var root = (FrameworkElement)window.Content;
+            var sevenSizes = new[]
+            {
+                (684d, 461d), (700d, 500d), (959d, 900d), (960d, 900d),
+                (961d, 900d), (1100d, 900d), (1920d, 1040d)
+            };
+
+            foreach (var state in CompactIdentityStateCases)
+            {
+                window.SearchQuery.Text = state.Email;
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    window.SearchResults.Items.Cast<PersonSearchResult>().Any(r => r.Person.Email == state.Email));
+                window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>()
+                    .Single(r => r.Person.Email == state.Email);
+                WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
+                await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == state.Email);
+                WpfTestHost.Layout(window, 684, 461);
+
+                var managerEmail = state.ArchivedManager ? "header-archived-manager@example.com" : "header-manager@example.com";
+                var relation = Assert.IsType<string>(window.Manager.Content);
+                if (state.Archived) Assert.StartsWith("Last stored: ", relation, StringComparison.Ordinal);
+                if (state.ArchivedManager) Assert.Contains("\u2014 Archived", relation, StringComparison.Ordinal);
+                Assert.Equal($"{relation} ({managerEmail})", window.Manager.ToolTip as string);
+
+                Assert.Equal(state.ExpectedHeading, window.ProfileHeading.Text);
+                Assert.Equal(state.ExpectedHeading, window.ProfileHeading.ToolTip as string);
+                Assert.True(window.ProfileHeading.ActualHeight <=
+                    window.ProfileHeading.FontSize * window.ProfileHeading.FontFamily.LineSpacing + 1);
+
+                foreach (var (w, h) in sevenSizes)
+                {
+                    WpfTestHost.Layout(window, w, h);
+                    AssertCategoryBadgeAndGeometry(window, state.ExpectedBadge, $"{state.Email} at {w}x{h}");
+                }
+
+                WpfTestHost.Layout(window, 684, 461);
+                Assert.Equal(state.Archived, window.PersonArchivalStatus.Visibility == Visibility.Visible);
+                if (state.Archived)
+                {
+                    Assert.Equal("Archived Person", window.PersonArchivalStatus.Text);
+                    WpfTestHost.Layout(window, 1920, 1040);
+                    var originalPeopleWidth = window.PeoplePanel.ActualWidth;
+                    DragPeopleDivider(window, window.ExplorerPanel.ActualWidth - originalPeopleWidth);
+                    Assert.True(Math.Abs(window.PersonScroll.ActualWidth - 408) <= 2);
+                    Assert.True(window.PersonIdentity.ActualHeight <= window.Photo.ActualHeight + 1);
+                    Assert.True(window.PersonArchivalStatus.ActualWidth > 0);
+                    AssertCategoryBadgeAndGeometry(window, state.ExpectedBadge, $"{state.Email} narrow archived");
+                    DragPeopleDivider(window, originalPeopleWidth - window.PeoplePanel.ActualWidth);
+                    WpfTestHost.Layout(window, 684, 461);
+                }
+
+                // Dirty compact inline editing keeps all 10 editors reachable inside PersonScroll without expanding PersonIdentity.
+                WpfTestHost.Click(window.EditProfileButton);
+                await WpfTestHost.WaitUntilAsync(window, () => window.ProfileSessionActions.Visibility == Visibility.Visible);
+                try
+                {
+                    window.OfficeNumber.Text = "Unsaved compact-state office";
+                    WpfTestHost.Layout(window, 684, 461);
+                    Assert.True(window.PersonIdentity.ActualHeight <= window.Photo.ActualHeight + 1);
+                    AssertCategoryBadgeAndGeometry(window, state.ExpectedBadge, $"{state.Email} inline edit");
+                    foreach (var editor in new Control[]
+                    {
+                        window.DirectoryNameEditor, window.Alias, window.JobTitle, window.Department,
+                        window.OfficeBuilding, window.OfficeNumber, window.OfficeState, window.OfficeCountry,
+                        window.LinkedInProfileUrl, window.ManagerChoices
+                    })
+                    {
+                        editor.BringIntoView();
+                        WpfTestHost.Layout(window, 684, 461);
+                        var bounds = WpfTestHost.BoundsIn(root, editor);
+                        var viewport = WpfTestHost.BoundsIn(root, window.PersonScroll);
+                        Assert.True(bounds.Top >= viewport.Top - 1 && bounds.Bottom <= viewport.Bottom + 1,
+                            $"Editor '{editor.Name}' clipped for {state.Email}: editor={bounds}, viewport={viewport}.");
+                    }
+                }
+                finally { WpfTestHost.Click(window.CancelProfileButton); }
+            }
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Team_name_editor_bounds_fit_cleanly_across_all_seven_responsive_sizes_and_hidden_on_non_manager() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("team-editor-7sizes");
+        var folder = Path.Combine(host.Root, "workspace");
+        const string longTeamName = "Platform engineering and developer experience across the current reporting subtree";
+        WpfTestHost.SeedWorkspace(folder, """
+            {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000301",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"alex@example.com","displayName":"Alex Example","managerEmail":null},
+             {"email":"morgan@example.com","displayName":"Morgan Example","managerEmail":"alex@example.com"},
+             {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"morgan@example.com"}]}
+            """, seed =>
+        {
+            foreach (var owner in new[] { "alex@example.com", "morgan@example.com" })
+            {
+                Assert.True(seed.BeginProfileEdit(owner));
+                Assert.True(seed.StageProfileTeamName(longTeamName));
+                Assert.True(seed.SaveProfileEdit());
+            }
+        });
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            var root = (FrameworkElement)window.Content;
+            WpfTestHost.SelectTreePerson(window, "morgan@example.com");
+
+            void AssertEditorAt(double width, double height, string label)
+            {
+                WpfTestHost.Layout(window, width, height);
+                var segments = WpfTestHost.VisualDescendants(window.TeamNames).OfType<TextBlock>()
+                    .Where(t => AutomationProperties.GetAutomationId(t) == "TeamNameSegment").ToArray();
+                Assert.Equal([longTeamName, longTeamName], segments.Select(s => s.Text).ToArray());
+
+                WpfTestHost.Click(window.EditProfileButton);
+                try
+                {
+                    window.TeamNameEditor.BringIntoView();
+                    WpfTestHost.Layout(window, width, height);
+                    Assert.True(window.TeamNameEditor.IsEnabled, label);
+                    Assert.Equal(longTeamName, window.TeamNameEditor.Text);
+                    var bounds = WpfTestHost.BoundsIn(root, window.TeamNameEditor);
+                    var viewport = WpfTestHost.BoundsIn(root, window.PersonScroll);
+                    Assert.True(bounds.Width >= 180, $"{label}: TeamNameEditor width {bounds.Width} < 180.");
+                    Assert.True(bounds.Left >= viewport.Left - 1 && bounds.Right <= viewport.Right + 1 &&
+                                bounds.Top >= viewport.Top - 1 && bounds.Bottom <= viewport.Bottom + 1,
+                        $"{label}: TeamNameEditor clipped ({bounds} vs viewport {viewport}).");
+                    Assert.Equal(Visibility.Visible, window.SaveProfileButton.Visibility);
+                    Assert.Equal(Visibility.Visible, window.CancelProfileButton.Visibility);
+                }
+                finally { WpfTestHost.Click(window.CancelProfileButton); }
+            }
+
+            // All 6 explicit window sizes + 7th narrow-Person (408 DIP) divider state.
+            AssertEditorAt(700, 500, "minimum-700x500");
+            AssertEditorAt(1100, 900, "ordinary-1100x900");
+            AssertEditorAt(959, 900, "boundary-959");
+            AssertEditorAt(960, 900, "boundary-960");
+            AssertEditorAt(961, 900, "boundary-961");
+            AssertEditorAt(1920, 1040, "maximized-1920x1040");
+
+            WpfTestHost.Layout(window, 1920, 1040);
+            var originalWidth = window.PeoplePanel.ActualWidth;
+            DragPeopleDivider(window, window.ExplorerPanel.ActualWidth - originalWidth);
+            Assert.True(Math.Abs(window.PersonScroll.ActualWidth - 408) <= 2);
+            AssertEditorAt(1920, 1040, "narrow-person-408");
+            DragPeopleDivider(window, originalWidth - window.PeoplePanel.ActualWidth);
+
+            // Non-manager direct report hides owned TeamNameEditor.
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+            WpfTestHost.Click(window.EditProfileButton);
+            Assert.Equal(Visibility.Collapsed, window.TeamNameEditorRow.Visibility);
+            WpfTestHost.Click(window.CancelProfileButton);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Missing_and_long_facts_keep_stable_slot_alignment_600_dip_prose_cap_anchored_identity_and_divider_nudge() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("missing-fact-slots");
+        var folder = Path.Combine(host.Root, "workspace");
+        WpfTestHost.SeedWorkspace(folder, """
+            {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000302",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"avery@example.com","displayName":"Avery Directory","alias":"avhandle",
+              "jobTitle":"Scientist","department":"Research","officeBuilding":"Juniper",
+              "officeNumber":"007B","officeState":"Ontario","officeCountry":"Canada",
+              "linkedInProfileUrl":"https://www.linkedin.com/in/fictitious-avery","managerEmail":null},
+             {"email":"v-longread@example.com",
+              "displayName":"Alexandra Reference with a deliberately long Directory name for accessible Person reading",
+              "jobTitle":"Lead researcher",
+              "officeBuilding":"South campus research and collaboration building with a deliberately long descriptive location",
+              "officeState":"A long state or province description that must wrap without shrinking the ordinary reading type",
+              "managerEmail":null}]}
+            """, seed => Assert.NotNull(seed.CreatePersonNote("avery@example.com", "Long note",
+            string.Join("\n\n", Enumerable.Range(1, 35).Select(i => $"Paragraph {i}: anchored identity stays visible while scrolling.")))));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+
+            // Stable labelled slot alignment across responsive widths (populated vs missing facts).
+            foreach (var (width, height) in new[] { (700d, 500d), (959d, 900d), (960d, 900d), (1100d, 900d), (1920d, 1040d) })
+            {
+                WpfTestHost.SelectTreePerson(window, "avery@example.com");
+                WpfTestHost.Layout(window, width, height);
+                var slots = window.FactsGrid.Children.Cast<FrameworkElement>().ToArray();
+                Assert.Equal(7, slots.Length);
+                var populatedLefts = slots.Select(s => s.TransformToAncestor(window.FactsGrid).Transform(new Point()).X).ToArray();
+
+                WpfTestHost.SelectTreePerson(window, "v-longread@example.com");
+                WpfTestHost.Layout(window, width, height);
+                var missingLefts = slots.Select(s => s.TransformToAncestor(window.FactsGrid).Transform(new Point()).X).ToArray();
+                for (var i = 0; i < slots.Length; i++)
+                {
+                    Assert.Equal(Visibility.Visible, slots[i].Visibility);
+                    Assert.True(Math.Abs(populatedLefts[i] - missingLefts[i]) <= 1,
+                        $"Slot {i} repacked at {width}x{height}: {populatedLefts[i]} -> {missingLefts[i]}.");
+                }
+                Assert.Equal("—", window.DepartmentValue.Text);
+                Assert.Equal("—", window.OfficeCountryValue.Text);
+                Assert.Equal("—", window.LinkedInProfileUrlValue.Text);
+                Assert.Equal("AR", window.Photo.Placeholder.Text);
+                Assert.Equal(0, window.PersonScroll.ScrollableWidth);
+            }
+
+            // 600-DIP prose cap, anchored identity during scroll, headerless opaque #FAFBFC PeoplePanel, and 10-DIP keyboard divider nudge.
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+            WpfTestHost.Layout(window, 1920, 1040);
+            Assert.True(window.PersonNotes.Reading.ActualWidth <= 600);
+            Assert.True(window.PersonScroll.ScrollableHeight > 0);
+            var identityBefore = WpfTestHost.BoundsIn(window.ExplorerPanel, window.PersonIdentity);
+            var factsBefore = WpfTestHost.BoundsIn(window.ExplorerPanel, window.ProfileSummary);
+            window.PersonScroll.ScrollToVerticalOffset(240);
+            WpfTestHost.Layout(window, 1920, 1040);
+            Assert.Equal(identityBefore, WpfTestHost.BoundsIn(window.ExplorerPanel, window.PersonIdentity));
+            Assert.True(Math.Abs(factsBefore.Top - WpfTestHost.BoundsIn(window.ExplorerPanel, window.ProfileSummary).Top - 240) <= 1);
+            Assert.Contains(WpfTestHost.VisualDescendants(window.PeoplePanel).OfType<Border>(),
+                b => (b.Background as SolidColorBrush)?.Color == Color.FromRgb(0xFA, 0xFB, 0xFC));
+
+            var peopleBefore = window.PeoplePanel.ActualWidth;
+            WpfTestHost.RaiseKey(window, window.PeopleDivider, Key.Right);
+            WpfTestHost.Layout(window, 1920, 1040);
+            Assert.True(Math.Abs(window.PeoplePanel.ActualWidth - (peopleBefore + 10)) <= 1);
+            WpfTestHost.RaiseKey(window, window.PeopleDivider, Key.Left);
+            WpfTestHost.Layout(window, 1920, 1040);
+            Assert.True(Math.Abs(window.PeoplePanel.ActualWidth - peopleBefore) <= 1);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Theory]
+    [InlineData(1100, 900, false)]
+    [InlineData(700, 500, true)]
+    public Task Forty_item_search_arrow_boundary_clamps_highlights_without_mutating_reading_and_activates_on_enter(
+        double width, double height, bool compact) => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("search-40-arrows");
+        var folder = Path.Combine(host.Root, "workspace");
+        var people = Enumerable.Range(1, 40).Select(i => new
+        {
+            email = $"browse{i:00}@example.com",
+            displayName = $"Browse Person {i:00}",
+            managerEmail = (string?)null
+        }).Append(new { email = "owner@example.com", displayName = "Owner Anchor", managerEmail = (string?)null });
+        WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = Guid.NewGuid(),
+            observedAt = "2026-11-01T17:00:00Z",
+            people
+        }));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.SelectTreePerson(window, "owner@example.com");
+            WpfTestHost.Layout(window, width, height);
+
+            window.SearchQuery.Text = "browse";
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.SearchCount.Text == "People found: 40 — local profiles and notes");
+            Assert.Equal("browse01@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+
+            // Up at top clamps at browse01; Down advances to browse02.
+            WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Up);
+            Assert.Equal("browse01@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+            WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Down);
+            Assert.Equal("browse02@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+
+            // Narrowing resets highlight to browse01 across 9 matches.
+            window.SearchQuery.Text = "browse0";
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.SearchCount.Text == "People found: 9 — local profiles and notes");
+            Assert.Equal("browse01@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+
+            // Full 40-item Down walk clamps at browse40, Up returns to browse39 without changing open profile.
+            window.SearchQuery.Text = "browse";
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.SearchCount.Text == "People found: 40 — local profiles and notes");
+            for (var i = 2; i <= 40; i++)
+            {
+                WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Down);
+                Assert.Equal($"browse{i:00}@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+            }
+            WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Down);
+            Assert.Equal("browse40@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+            WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Up);
+            Assert.Equal("browse39@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+            Assert.Equal("owner@example.com", window.Email.Text);
+
+            // Enter activates browse39, clears query, and dismisses compact overlay.
+            WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Enter);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.Email.Text == "browse39@example.com" && window.SearchQuery.Text == "");
+            WpfTestHost.Layout(window, width, height);
+            if (compact) Assert.Equal(Visibility.Collapsed, window.PeoplePanel.Visibility);
+
+            // Empty-result Enter retains query and current Person.
+            window.SearchQuery.Text = "no-person-matches-this-query";
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.SearchCount.Text == "People found: 0 — local profiles and notes" &&
+                window.SearchResults.Items.Count == 0);
+            WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Enter);
+            Assert.Equal("no-person-matches-this-query", window.SearchQuery.Text);
+            Assert.Equal("browse39@example.com", window.Email.Text);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Single_enter_grouped_search_and_mouse_history_work_during_held_profile_save_without_rebasing_newer_edits() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("search-during-save");
+        var path = Path.Combine(host.Root, "workspace");
+        WpfTestHost.SeedRecoveryWorkspace(path);
+
+        using var commitGate = new PhaseGateObserver();
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(
+            application: ApplicationWorkflow.CreateFileBacked(fileObserver: commitGate),
+            chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, path);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.Layout(window, 1100, 900);
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+
+            WpfTestHost.Click(window.EditProfileButton);
+            var basis = model.ProfileEdit!.Basis;
+            window.OfficeNumber.Text = "Submitted owner writing";
+            commitGate.Hold("local-sqlite-commit");
+            try
+            {
+                WpfTestHost.Click(window.SaveProfileButton);
+                await commitGate.EnteredTask.WaitAsync(WpfTestHost.DefaultTimeout);
+                window.OfficeNumber.Text = "Newer retained owner writing";
+
+                window.SearchQuery.Text = "morgan@example.com";
+                WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Enter);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    window.Email.Text == "morgan@example.com" && window.SearchQuery.Text == "");
+
+                window.SearchQuery.Text = "avery@example.com";
+                WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Enter);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    window.Email.Text == "avery@example.com" && window.SearchQuery.Text == "");
+
+                WpfTestHost.RaiseHistoryMouse(window.OfficeNumber, forward: false);
+                await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "morgan@example.com");
+                WpfTestHost.RaiseHistoryMouse(window.OfficeNumber, forward: true);
+                await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "avery@example.com");
+
+                Assert.True(model.LocalSave.OutstandingRequests > 0);
+                Assert.Same(basis, model.ProfileEdit?.Basis);
+                Assert.Equal("Newer retained owner writing", window.OfficeNumber.Text);
+            }
+            finally { commitGate.Release(); }
+
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.LocalSave.OutstandingRequests == 0 && window.CancelProfileButton.IsEnabled);
+            Assert.Equal("Newer retained owner writing", window.OfficeNumber.Text);
+            Assert.False(model.CanSafelyClose);
+            using (var reopened = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(reopened.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly));
+                Assert.Equal("Submitted owner writing", reopened.GetRelationships("avery@example.com")!.Person.OfficeNumber);
+            }
+            WpfTestHost.Click(window.CancelProfileButton);
+        }
+        finally
+        {
+            commitGate.Release();
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    public class SearchFenceProxy : DispatchProxy
+    {
+        public IApplicationWorkflow Inner = null!;
+        public volatile bool HoldSearch;
+        public string? Query;
+        public int SearchEntries;
+        public TaskCompletionSource SearchEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim ReleaseSearch { get; } = new(true);
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            object? result;
+            try { result = targetMethod!.Invoke(Inner, args); }
+            catch (TargetInvocationException error) when (error.InnerException is { } inner)
+            {
+                ExceptionDispatchInfo.Capture(inner).Throw();
+                throw;
+            }
+            if (HoldSearch && targetMethod.Name == nameof(IApplicationWorkflow.SearchPeople) && args?[0] as string == Query)
+            {
+                Interlocked.Increment(ref SearchEntries);
+                SearchEntered.TrySetResult();
+                if (!ReleaseSearch.Wait(TimeSpan.FromSeconds(15)))
+                    throw new TimeoutException("SearchFenceProxy was not released.");
+            }
+            return result;
+        }
+    }
+
+    [Theory]
+    [InlineData("PendingSelection")]
+    [InlineData("QueryAwayAndBack")]
+    [InlineData("WorkspaceReplacement")]
+    [InlineData("BrowsingAwayAndBack")]
+    public Task Compact_search_activation_fences_prevent_stale_enter_from_overriding_intervening_navigation(string scenario) => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("search-fence-" + scenario);
+        var path = Path.Combine(host.Root, "workspace");
+        var replacement = Path.Combine(host.Root, "replacement");
+        var target = CompactIdentityStateCases[0].Email;
+        var batchJson = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = Guid.NewGuid(),
+            observedAt = "2026-11-01T17:00:00Z",
+            people = new JsonArray(
+                new JsonObject { ["email"] = "morgan@example.com", ["displayName"] = "Morgan", ["managerEmail"] = null },
+                new JsonObject { ["email"] = "avery@example.com", ["displayName"] = "Avery", ["managerEmail"] = "morgan@example.com" },
+                new JsonObject { ["email"] = target, ["displayName"] = "Target Person", ["managerEmail"] = null })
+        });
+        WpfTestHost.SeedWorkspace(path, batchJson);
+        if (scenario == "WorkspaceReplacement") WpfTestHost.SeedWorkspace(replacement, batchJson);
+
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SearchFenceProxy>();
+        var boundary = (SearchFenceProxy)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked();
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(application: proxy, chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, path);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+
+            if (scenario != "PendingSelection")
+            {
+                window.SearchQuery.Text = target;
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    window.SearchResults.Items.Cast<PersonSearchResult>().Any(r => r.Person.Email == target));
+                window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>()
+                    .Single(r => r.Person.Email == target);
+            }
+
+            boundary.Query = target;
+            boundary.ReleaseSearch.Reset();
+            boundary.HoldSearch = true;
+            if (scenario == "PendingSelection")
+            {
+                window.SearchQuery.Text = target;
+                await boundary.SearchEntered.Task.WaitAsync(WpfTestHost.DefaultTimeout);
+                Assert.Null(window.SearchResults.SelectedItem);
+            }
+
+            WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
+            await boundary.SearchEntered.Task.WaitAsync(WpfTestHost.DefaultTimeout);
+
+            if (scenario == "QueryAwayAndBack")
+            {
+                window.SearchQuery.Text = "morgan@example.com";
+                window.SearchQuery.Text = target;
+            }
+            else if (scenario == "WorkspaceReplacement")
+            {
+                await WpfTestHost.OpenWorkspaceAsync(window, choices, replacement);
+            }
+            else if (scenario == "BrowsingAwayAndBack")
+            {
+                WpfTestHost.Click(window.Manager);
+                Assert.Equal("morgan@example.com", window.Email.Text);
+                window.ReportsList.SelectedItem = window.ReportsList.Items.Cast<PersonProfile>()
+                    .Single(p => p.Email == "avery@example.com");
+                Assert.Equal("avery@example.com", window.Email.Text);
+            }
+
+            var expectedEmail = scenario == "PendingSelection" ? target : window.Email.Text;
+            boundary.HoldSearch = false;
+            boundary.ReleaseSearch.Set();
+            await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+            if (scenario == "PendingSelection")
+                await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == target);
+            Assert.Equal(expectedEmail, window.Email.Text);
+            Assert.Equal(scenario == "WorkspaceReplacement" ? replacement : path, model.Compatibility.WorkspacePath);
+        }
+        finally
+        {
+            boundary.HoldSearch = false;
+            boundary.ReleaseSearch.Set();
+            boundary.ReleaseSearch.Dispose();
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+}
