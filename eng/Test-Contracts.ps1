@@ -16,7 +16,11 @@ function Invoke-ContractStep([string] $Name, [scriptblock] $Action) {
     Write-Host $header
     Add-Content -LiteralPath $logPath -Value $header -Encoding utf8
     try {
-        & $Action
+        & $Action 2>&1 6>&1 | ForEach-Object {
+            $text = "$_"
+            Write-Host $text
+            Add-Content -LiteralPath $logPath -Value $text -Encoding utf8
+        }
         $footer = "=== PASS: $Name ($([Math]::Round($timer.Elapsed.TotalSeconds, 2))s) ==="
         Write-Host $footer
         Add-Content -LiteralPath $logPath -Value $footer -Encoding utf8
