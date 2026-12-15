@@ -6,7 +6,7 @@ on:
     types: [completed]
     branches: [main]
   schedule:
-    # Once-daily signed metadata renewal check on main (14-day signed manifest, renewed when <=7 days remain).
+    # Once-daily main sweep: recovers any coalesced qualified product release, otherwise checks 14-day signed metadata renewal (<=7 days remaining).
     - cron: '17 9 * * *'
   workflow_dispatch:
     inputs:
@@ -40,7 +40,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: org-explorer-production-release
+  group: ${{ (github.event_name == 'workflow_run' && (github.event.workflow_run.event != 'push' || github.event.workflow_run.head_repository.full_name != github.repository || github.event.workflow_run.conclusion != 'success' || github.event.workflow_run.head_branch != 'main')) && format('org-explorer-production-release-ignored-{0}', github.run_id) || 'org-explorer-production-release' }}
   cancel-in-progress: false
 
 jobs:
@@ -52,6 +52,8 @@ jobs:
          github.event.workflow_run.head_repository.full_name == github.repository &&
          github.event.workflow_run.conclusion == 'success' &&
          github.event.workflow_run.head_branch == 'main') ||
+        (github.event_name == 'schedule' &&
+         github.ref == 'refs/heads/main') ||
         (github.event_name == 'workflow_dispatch' &&
          github.ref == 'refs/heads/main')
       )
@@ -87,6 +89,8 @@ jobs:
         run: |
           if ($env:EVENT_NAME -ceq 'workflow_run') {
             .\eng\Invoke-Release.ps1 -Mode Plan -CiRunId $env:TRIGGER_CI_RUN_ID -CiRunAttempt $env:TRIGGER_CI_RUN_ATTEMPT -Candidate $env:TRIGGER_CANDIDATE
+          } elseif ($env:EVENT_NAME -ceq 'schedule') {
+            .\eng\Invoke-Release.ps1 -Mode Plan
           } else {
             .\eng\Invoke-Release.ps1 -Mode Plan -CiRunId $env:DISPATCH_CI_RUN_ID -CiRunAttempt $env:DISPATCH_CI_RUN_ATTEMPT -Candidate $env:DISPATCH_CANDIDATE -SkipScale:($env:DISPATCH_SKIP_SCALE -ceq 'true') -HotfixReason $env:DISPATCH_HOTFIX_REASON
           }
@@ -141,10 +145,13 @@ jobs:
           .\controller\eng\Invoke-Release.ps1 -Mode Publish -CandidateRoot candidate -Candidate $env:CANDIDATE -CiRunId $env:CI_RUN_ID -CiRunAttempt $env:CI_RUN_ATTEMPT -ExpectedVersion $env:EXPECTED_VERSION -SkipScale:($env:SKIP_SCALE -ceq 'true') -HotfixReason $env:HOTFIX_REASON
 
   renewal-plan:
+    needs: [plan, scale, publish]
     if: >-
+      !cancelled() &&
       github.event_name == 'schedule' &&
       github.repository == 'geevensingh/org-explorer' &&
-      github.ref == 'refs/heads/main'
+      github.ref == 'refs/heads/main' &&
+      needs.publish.result != 'success'
     runs-on: windows-latest
     timeout-minutes: 5
     outputs:

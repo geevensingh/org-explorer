@@ -49,7 +49,7 @@ foreach ($wfName in $allWorkflows.Keys) {
 $release = $allWorkflows['release.yml']
 foreach ($required in @(
     'workflows: [Continuous integration]', 'types: [completed]', 'branches: [main]',
-    'group: org-explorer-production-release', 'cancel-in-progress: false',
+    "'org-explorer-production-release'", 'org-explorer-production-release-ignored-', 'cancel-in-progress: false',
     "github.event_name == 'workflow_run'",
     "github.event.workflow_run.event == 'push'",
     'github.event.workflow_run.head_repository.full_name == github.repository',
@@ -82,9 +82,17 @@ Assert (!$release.Contains('Main validation')) 'release.yml must not reference r
 $scaleJobBlock = [regex]::Match($release, '(?ms)^  scale:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
 Assert ($scaleJobBlock -and $scaleJobBlock.Contains('contents: read') -and !$scaleJobBlock.Contains('secrets') -and !$scaleJobBlock.Contains('contents: write')) `
     'release.yml scale job must run with read-only permissions and zero signing secrets.'
+$planBlock = [regex]::Match($release, '(?ms)^  plan:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+Assert ($planBlock.Contains("github.event_name == 'schedule'") -and $planBlock.Contains("github.ref == 'refs/heads/main'") -and
+    $planBlock.Contains('.\eng\Invoke-Release.ps1 -Mode Plan')) `
+    'plan job must run on main schedule to recover coalesced qualified main candidates.'
 $renewalPlanBlock = [regex]::Match($release, '(?ms)^  renewal-plan:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
-Assert ($renewalPlanBlock.Contains("github.event_name == 'schedule'") -and $renewalPlanBlock.Contains("github.ref == 'refs/heads/main'")) `
-    'renewal-plan must run on main schedule.'
+Assert ($renewalPlanBlock.Contains('needs: [plan, scale, publish]') -and
+    $renewalPlanBlock.Contains('!cancelled()') -and
+    $renewalPlanBlock.Contains("github.event_name == 'schedule'") -and
+    $renewalPlanBlock.Contains("github.ref == 'refs/heads/main'") -and
+    $renewalPlanBlock.Contains("needs.publish.result != 'success'")) `
+    'renewal-plan must run on main schedule after plan/scale/publish whenever product publication did not succeed.'
 
 # 3. scale-verification.yml unified reusable + nightly + manual contract
 $scaleWf = $allWorkflows['scale-verification.yml']
@@ -237,6 +245,8 @@ $global:ReleaseWorkflowTestApiState = @{
     ciHeadSha = $shaProd
     ciRunId = 500
     ciAttempt = 1
+    extraCiRuns = @{}
+    workflowRuns = @()
     relRunId = 900
     relAttempt = 1
     relEvent = 'workflow_run'
@@ -280,17 +290,8 @@ function gh {
                 manualCiDispatch = @{ source = 'manual-ci-dispatch' }
             } | ConvertTo-Json -Depth 6 -Compress; return
         }
-        "/actions/runs/$($st.ciRunId)(/attempts/$($st.ciAttempt))?$" {
-            @{
-                id = $st.ciRunId; run_attempt = $st.ciAttempt; event = 'push'
-                head_branch = 'main'; head_sha = $st.ciHeadSha; status = 'completed'; conclusion = 'success'
-                path = '.github/workflows/ci.yml'
-                repository = @{ full_name = 'geevensingh/org-explorer' }
-                head_repository = @{ full_name = 'geevensingh/org-explorer' }
-            } | ConvertTo-Json -Depth 8 -Compress; return
-        }
-        "/actions/runs/$($st.ciRunId)(/attempts/$($st.ciAttempt))?/jobs\?per_page=100$" {
-            ConvertTo-Json -InputObject @(@{ jobs = $st.ciJobs }) -Depth 8 -Compress; return
+        '/actions/workflows/ci\.yml/runs\?branch=main&event=push&status=success&per_page=100$' {
+            @{ workflow_runs = @($st.workflowRuns) } | ConvertTo-Json -Depth 10 -Compress; return
         }
         "/actions/runs/$($st.relRunId)$" {
             @{
@@ -306,6 +307,32 @@ function gh {
                 throw 'Release scale job validation must inspect every jobs page.'
             }
             ConvertTo-Json -InputObject @(@{ jobs = @($st.relJobs) }) -Depth 8 -Compress; return
+        }
+        '/actions/runs/([0-9]+)(/attempts/([0-9]+))?$' {
+            $rid = [long]$Matches[1]
+            if ($st.extraCiRuns.ContainsKey($rid)) {
+                $st.extraCiRuns[$rid].run | ConvertTo-Json -Depth 8 -Compress; return
+            }
+            if ($rid -eq $st.ciRunId) {
+                @{
+                    id = $st.ciRunId; run_attempt = $st.ciAttempt; event = 'push'
+                    head_branch = 'main'; head_sha = $st.ciHeadSha; status = 'completed'; conclusion = 'success'
+                    path = '.github/workflows/ci.yml'
+                    repository = @{ full_name = 'geevensingh/org-explorer' }
+                    head_repository = @{ full_name = 'geevensingh/org-explorer' }
+                } | ConvertTo-Json -Depth 8 -Compress; return
+            }
+            throw "Unexpected CI run ID: $rid"
+        }
+        '/actions/runs/([0-9]+)(/attempts/([0-9]+))?/jobs\?per_page=100$' {
+            $rid = [long]$Matches[1]
+            if ($st.extraCiRuns.ContainsKey($rid)) {
+                ConvertTo-Json -InputObject @(@{ jobs = $st.extraCiRuns[$rid].jobs }) -Depth 8 -Compress; return
+            }
+            if ($rid -eq $st.ciRunId) {
+                ConvertTo-Json -InputObject @(@{ jobs = $st.ciJobs }) -Depth 8 -Compress; return
+            }
+            throw "Unexpected CI jobs run ID: $rid"
         }
         default { throw "Unexpected workflow test API endpoint: $ep" }
     }
@@ -372,19 +399,71 @@ try {
     Assert ($resHotfix.outputs['publish'] -ceq 'true' -and $resHotfix.outputs['skip_scale'] -ceq 'true' -and
         $resHotfix.outputs['hotfix_reason'] -ceq 'Critical crash fix' -and !$resHotfix.plan.scaleVerified) 'Hotfix workflow_dispatch plan failed.'
 
-    # Refusals: skip_scale on workflow_run, skip_scale with empty reason, schedule invoking Invoke-Release.ps1
+    # Case E: coalesced workflow_run recovery — older commit ($shaBase or $shaDocs) finishing CI late recovers newer qualified $shaProd (CI run 501/2)
+    $newerProdRun = @{
+        id = 501L; run_attempt = 2; event = 'push'; head_branch = 'main'; head_sha = $shaProd
+        status = 'completed'; conclusion = 'success'; path = '.github/workflows/ci.yml'
+        repository = @{ full_name = 'geevensingh/org-explorer' }
+        head_repository = @{ full_name = 'geevensingh/org-explorer' }
+    }
+    $docsRun = @{
+        id = 502L; run_attempt = 1; event = 'push'; head_branch = 'main'; head_sha = $shaDocs
+        status = 'completed'; conclusion = 'success'; path = '.github/workflows/ci.yml'
+        repository = @{ full_name = 'geevensingh/org-explorer' }
+        head_repository = @{ full_name = 'geevensingh/org-explorer' }
+    }
+    $global:ReleaseWorkflowTestApiState.extraCiRuns = @{
+        501L = @{ run = $newerProdRun; jobs = $ciJobs }
+        502L = @{ run = $docsRun; jobs = $ciJobs }
+    }
+    $global:ReleaseWorkflowTestApiState.workflowRuns = @($docsRun, $newerProdRun)
+    foreach ($olderTrigger in @($shaBase, $shaDocs)) {
+        $resCoalesced = Invoke-ReleasePlanCase 'workflow_run' @{ CiRunId = '500'; CiRunAttempt = '1'; Candidate = $olderTrigger } $olderTrigger
+        Assert ($resCoalesced.outputs['publish'] -ceq 'true' -and $resCoalesced.outputs['version'] -ceq '0.1.25' -and
+            $resCoalesced.outputs['candidate'] -ceq $shaProd -and $resCoalesced.outputs['ci_run_id'] -ceq '501' -and
+            $resCoalesced.outputs['ci_run_attempt'] -ceq '2' -and $resCoalesced.outputs['skip_scale'] -ceq 'false') `
+            "Coalesced workflow_run from older trigger $olderTrigger must recover newer qualified main candidate $shaProd."
+    }
+
+    # Case F: workflow_dispatch MUST stay pinned to its explicit requested candidate (never auto-advance to $shaProd!)
+    $resPinnedDispatch = Invoke-ReleasePlanCase 'workflow_dispatch' @{ CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaDocs } $shaDocs
+    Assert ($resPinnedDispatch.outputs['publish'] -ceq 'false' -and $resPinnedDispatch.outputs['candidate'] -ceq $shaDocs -and
+        $resPinnedDispatch.outputs['ci_run_id'] -ceq '500') `
+        'Manual workflow_dispatch must honor its explicit candidate instead of substituting a newer commit.'
+
+    # Case G: scheduled sweep recovers coalesced qualified product candidate ($shaProd), and cleanly no-ops when none or docs-only!
+    $resSchedRecover = Invoke-ReleasePlanCase 'schedule' @{} $shaProd
+    Assert ($resSchedRecover.outputs['publish'] -ceq 'true' -and $resSchedRecover.outputs['version'] -ceq '0.1.25' -and
+        $resSchedRecover.outputs['candidate'] -ceq $shaProd -and $resSchedRecover.outputs['ci_run_id'] -ceq '501' -and
+        $resSchedRecover.outputs['ci_run_attempt'] -ceq '2' -and $resSchedRecover.plan.triggerEvent -ceq 'schedule' -and
+        $resSchedRecover.plan.scaleVerified) 'Scheduled sweep must recover coalesced qualified main product candidate.'
+
+    $global:ReleaseWorkflowTestApiState.workflowRuns = @($docsRun)
+    $resSchedDocsOnly = Invoke-ReleasePlanCase 'schedule' @{} $shaDocs
+    Assert ($resSchedDocsOnly.outputs['publish'] -ceq 'false' -and $resSchedDocsOnly.outputs['candidate'] -ceq $shaDocs) `
+        'Scheduled sweep with only docs-only qualified commits must exit as clean publish=false no-op so renewal-plan can run.'
+
+    $global:ReleaseWorkflowTestApiState.workflowRuns = @()
+    $resSchedNone = Invoke-ReleasePlanCase 'schedule' @{} $shaBase
+    Assert ($resSchedNone.outputs['publish'] -ceq 'false' -and $resSchedNone.plan.noQualifiedMainCandidate) `
+        'Scheduled sweep with no newer qualified main candidate must exit as clean publish=false no-op so renewal-plan can run.'
+
+    # Refusals: skip_scale on workflow_run/schedule, skip_scale with empty reason, manual inputs on schedule Plan, untrusted pull_request event
     Rejects { Invoke-ReleasePlanCase 'workflow_run' @{ CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; SkipScale = $true; HotfixReason = 'No' } $shaProd } 'skip_scale on workflow_run'
+    Rejects { Invoke-ReleasePlanCase 'schedule' @{ SkipScale = $true; HotfixReason = 'No' } $shaProd } 'skip_scale on schedule'
     Rejects { Invoke-ReleasePlanCase 'workflow_dispatch' @{ CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; SkipScale = $true; HotfixReason = '' } $shaProd } 'skip_scale with blank hotfix_reason'
-    Rejects { Invoke-ReleasePlanCase 'schedule' @{ CiRunId = '500'; CiRunAttempt = '1' } $shaProd } 'schedule calling Invoke-Release.ps1'
+    Rejects { Invoke-ReleasePlanCase 'schedule' @{ CiRunId = '500'; CiRunAttempt = '1' } $shaProd } 'manual ci_run_id passed to schedule Plan'
+    Rejects { Invoke-ReleasePlanCase 'pull_request' @{ CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd } $shaProd } 'pull_request calling Invoke-Release.ps1'
 
     # 7. Invoke-Release.ps1 -Mode Publish HEAD verification (with and without -CandidateRoot) and Assert-ReleaseScaleJobs gate
-    function Invoke-ReleasePublishExpectFailure([string]$EventName, [hashtable]$Params, [string]$CandidateSha, [string]$WorkflowSha = $shaProd) {
+    function Invoke-ReleasePublishExpectFailure([string]$EventName, [hashtable]$Params, [string]$CandidateSha, [string]$WorkflowSha = $shaProd, [string]$EventSha = '') {
         $st = $global:ReleaseWorkflowTestApiState
+        $evSha = if ($EventSha) { $EventSha } else { $CandidateSha }
         $evPath = Join-Path $work ('ev-pub-' + [guid]::NewGuid().ToString('N') + '.json')
         @{
             workflow_run = @{
                 id = $st.ciRunId; run_attempt = $st.ciAttempt; event = 'push'
-                conclusion = 'success'; head_branch = 'main'; head_sha = $CandidateSha
+                conclusion = 'success'; head_branch = 'main'; head_sha = $evSha
                 path = '.github/workflows/ci.yml'; head_repository = @{ full_name = 'geevensingh/org-explorer' }
             }
         } | ConvertTo-Json -Depth 6 | Set-Content $evPath -Encoding utf8NoBOM
@@ -463,6 +542,34 @@ try {
 
     $global:ReleaseWorkflowTestApiState.extraReservedTags = @()
     $global:ReleaseWorkflowTestApiState.relAttempt = 1
+
+    # Coalesced Publish: workflow_run triggered by older $shaDocs (CI 500) publishes newer qualified $shaProd (CI 501/2) cleanly,
+    # while swapping CI run ID on the same SHA or rolling back behind the triggering SHA fails closed!
+    $global:ReleaseWorkflowTestApiState.relAttempt = 1
+    $global:ReleaseWorkflowTestApiState.relJobs = $relScaleJobs
+    $msgCoalescedPub = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CandidateRoot = $repo; CiRunId = '501'; CiRunAttempt = '2'; Candidate = $shaProd; ExpectedVersion = '0.1.25' } $shaProd $shaProd $shaDocs
+    Assert ($msgCoalescedPub.Contains('Release signing is not configured')) "Coalesced workflow_run Publish did not advance to signing: $msgCoalescedPub"
+
+    $msgSameShaWrongCi = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CandidateRoot = $repo; CiRunId = '501'; CiRunAttempt = '2'; Candidate = $shaProd; ExpectedVersion = '0.1.25' } $shaProd $shaProd $shaProd
+    Assert ($msgSameShaWrongCi.Contains('differs from its triggering main-push Continuous integration workflow_run event')) "Publish must reject different CI run ID for the same triggering SHA: $msgSameShaWrongCi"
+
+    git -C $repo checkout --quiet $shaDocs
+    try {
+        $msgRollbackTrigger = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CandidateRoot = $repo; CiRunId = '502'; CiRunAttempt = '1'; Candidate = $shaDocs; ExpectedVersion = '0.1.25' } $shaDocs $shaDocs $shaProd
+        Assert ($msgRollbackTrigger.Contains('differs from its triggering main-push Continuous integration workflow_run event')) "Publish must reject rolling back behind the triggering workflow_run SHA: $msgRollbackTrigger"
+    } finally {
+        git -C $repo checkout --quiet main
+    }
+
+    # Scheduled catch-up Publish authenticates schedule run + CI 501/2 + all 4 scale jobs and reaches signing-key load!
+    $msgSchedPub = Invoke-ReleasePublishExpectFailure 'schedule' @{ CandidateRoot = $repo; CiRunId = '501'; CiRunAttempt = '2'; Candidate = $shaProd; ExpectedVersion = '0.1.25' } $shaProd
+    Assert ($msgSchedPub.Contains('Release signing is not configured')) "Scheduled catch-up Publish did not advance to signing: $msgSchedPub"
+
+    $msgSchedHotfix = Invoke-ReleasePublishExpectFailure 'schedule' @{ CandidateRoot = $repo; CiRunId = '501'; CiRunAttempt = '2'; Candidate = $shaProd; ExpectedVersion = '0.1.25'; SkipScale = $true; HotfixReason = 'No' } $shaProd
+    Assert ($msgSchedHotfix.Contains('only permitted on trusted main workflow_dispatch runs')) "Scheduled Publish must reject SkipScale: $msgSchedHotfix"
+
+    $global:ReleaseWorkflowTestApiState.extraCiRuns = @{}
+    $global:ReleaseWorkflowTestApiState.workflowRuns = @()
 
     # Run-UiScale.ps1 must align GITHUB_SHA with checked-out candidate and clear stale worker evidence without touching handoff
     $uiScaleScript = Get-Content -LiteralPath (Join-Path $root 'eng\Run-UiScale.ps1') -Raw

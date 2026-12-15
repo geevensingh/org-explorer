@@ -206,7 +206,7 @@ function Publish-Release {
         [ValidateRange(1, [int]::MaxValue)][int]$CiRunAttempt = 1,
         [ValidateRange(1, [long]::MaxValue)][long]$ReleaseRunId,
         [ValidateRange(1, [int]::MaxValue)][int]$ReleaseRunAttempt = 1,
-        [ValidateSet('workflow_run', 'workflow_dispatch')][string]$TriggerEvent = 'workflow_run',
+        [ValidateSet('workflow_run', 'workflow_dispatch', 'schedule')][string]$TriggerEvent = 'workflow_run',
         [bool]$ScaleVerified = $true,
         [AllowEmptyString()][string]$HotfixReason = '',
         [Security.Cryptography.ECDsa]$Key,

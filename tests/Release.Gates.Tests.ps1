@@ -154,7 +154,7 @@ foreach ($badCi in @(
 }
 
 # 2. Assert-ReleaseExecutionRun
-foreach ($ev in @('workflow_run', 'workflow_dispatch')) {
+foreach ($ev in @('workflow_run', 'workflow_dispatch', 'schedule')) {
     $sExec = New-GateState -ReleaseEvent $ev
     $sExec.relRun.status = 'in_progress'
     $sExec.relRun.conclusion = $null
@@ -182,11 +182,97 @@ Assert ($qAuto.candidate -ceq $revA -and $qAuto.ciRunId -eq 420 -and $qAuto.ciRu
     $qAuto.triggerEvent -ceq 'workflow_run' -and $qAuto.scaleVerified -and $qAuto.hotfixReason -ceq '') `
     'Automatic workflow_run CI qualification did not produce expected single-schema record.'
 
-# workflow_run can NEVER bypass scale!
+# workflow_run and schedule can NEVER bypass scale!
+foreach ($autoEv in @('workflow_run', 'schedule')) {
+    Rejects {
+        $null = Assert-ReleaseCiQualification -CiRunId 420 -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1 `
+            -TriggerEvent $autoEv -SkipScale $true -HotfixReason 'Not permitted on automatic runs' -ReadApi (New-GateReadApi $sAuto)
+    } "skip_scale=true on $autoEv"
+}
+
+$qSched = Assert-ReleaseCiQualification -CiRunId 420 -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1 `
+    -TriggerEvent 'schedule' -ReadApi (New-GateReadApi $sAuto)
+Assert ($qSched.triggerEvent -ceq 'schedule' -and $qSched.scaleVerified -and $qSched.hotfixReason -ceq '') `
+    'Scheduled catch-up CI qualification must produce clean scaleVerified=true record.'
+
+# 3a. Resolve-NewestQualifiedMainCandidate (coalesced recovery, mainline ordering, CI auth fallback, anti-rollback, API fail-closed)
+$mainline3 = [ordered]@{
+    mainRevision = $revC
+    commits = @($revA, $revB, $revC)
+    order = @{ $revA = 0; $revB = 1; $revC = 2 }
+}
+$fastPathCalled = $false
+$fastPathRes = Resolve-NewestQualifiedMainCandidate -Mainline $mainline3 -AfterMainlineIndex 2 `
+    -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'workflow_run' -ReadApi {
+        $script:fastPathCalled = $true
+        throw 'Fast path must not call GitHub API when already at main tip.'
+    }
+Assert ($null -eq $fastPathRes -and !$fastPathCalled) 'Resolve-NewestQualifiedMainCandidate must short-circuit at main tip.'
+
+# Out-of-order CI completion: older revB has a higher run ID (600) than newer revC (501); must pick newer mainline commit revC!
+$run501 = @{
+    id = 501; run_attempt = 2; event = 'push'; head_branch = 'main'; head_sha = $revC
+    status = 'completed'; conclusion = 'success'; path = '.github/workflows/ci.yml'
+    repository = @{ full_name = 'geevensingh/org-explorer' }; head_repository = @{ full_name = 'geevensingh/org-explorer' }
+}
+$run600 = @{
+    id = 600; run_attempt = 1; event = 'push'; head_branch = 'main'; head_sha = $revB
+    status = 'completed'; conclusion = 'success'; path = '.github/workflows/ci.yml'
+    repository = @{ full_name = 'geevensingh/org-explorer' }; head_repository = @{ full_name = 'geevensingh/org-explorer' }
+}
+$run499 = @{
+    id = 499; run_attempt = 1; event = 'push'; head_branch = 'main'; head_sha = $revA
+    status = 'completed'; conclusion = 'success'; path = '.github/workflows/ci.yml'
+    repository = @{ full_name = 'geevensingh/org-explorer' }; head_repository = @{ full_name = 'geevensingh/org-explorer' }
+}
+$resolveState = @{
+    runs = @($run600, $run501, $run499)
+    byId = @{ 499 = $run499; 501 = $run501; 600 = $run600 }
+    jobsById = @{ 499 = @(New-CiJobs); 501 = @(New-CiJobs); 600 = @(New-CiJobs) }
+    apiErrorOnId = $null
+}
+$resolveApi = {
+    param([string]$Endpoint, [bool]$Paginate)
+    if ($Endpoint -ceq 'repos/geevensingh/org-explorer/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=100') {
+        return @{ workflow_runs = $resolveState.runs }
+    }
+    if ($Endpoint -match '^repos/geevensingh/org-explorer/actions/runs/([0-9]+)(/attempts/([0-9]+))?$') {
+        $rid = [int]$Matches[1]
+        if ($resolveState.apiErrorOnId -eq $rid) { throw 'GitHub release API failed. Publication remains incomplete; do not overwrite existing tags/assets to recover.' }
+        return $resolveState.byId[$rid]
+    }
+    if ($Endpoint -match '^repos/geevensingh/org-explorer/actions/runs/([0-9]+)(/attempts/([0-9]+))?/jobs\?per_page=100$') {
+        $rid = [int]$Matches[1]
+        return @(@{ jobs = $resolveState.jobsById[$rid] })
+    }
+    throw "Unexpected Resolve-NewestQualifiedMainCandidate API endpoint: $Endpoint"
+}.GetNewClosure()
+
+$pickedNewest = Resolve-NewestQualifiedMainCandidate -Mainline $mainline3 -AfterMainlineIndex 0 `
+    -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'workflow_run' -ReadApi $resolveApi
+Assert ($null -ne $pickedNewest -and $pickedNewest.candidate -ceq $revC -and $pickedNewest.ciRunId -eq 501 -and $pickedNewest.ciRunAttempt -eq 2) `
+    'Resolve-NewestQualifiedMainCandidate must select newest mainline commit even when older commit has a higher CI run ID.'
+
+# When revC's CI run fails Assert-TrustedCi (missing required job), skip it and recover genuinely qualified revB!
+$resolveState.jobsById[501] = @((New-CiJobs) | Where-Object { $_.name -cne 'High-resolution Windows smoke (context)' })
+$pickedFallback = Resolve-NewestQualifiedMainCandidate -Mainline $mainline3 -AfterMainlineIndex 0 `
+    -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'schedule' -ReadApi $resolveApi -WarningAction SilentlyContinue
+Assert ($null -ne $pickedFallback -and $pickedFallback.candidate -ceq $revB -and $pickedFallback.ciRunId -eq 600 -and $pickedFallback.triggerEvent -ceq 'schedule') `
+    'Resolve-NewestQualifiedMainCandidate must skip an unauthenticated newer CI run and recover the newest genuinely qualified commit.'
+
+# Anti-rollback: never return revB or revA when AfterMainlineIndex is already at revB (1) and revC lacks valid CI!
+$pickedNone = Resolve-NewestQualifiedMainCandidate -Mainline $mainline3 -AfterMainlineIndex 1 `
+    -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'schedule' -ReadApi $resolveApi -WarningAction SilentlyContinue
+Assert ($null -eq $pickedNone) 'Resolve-NewestQualifiedMainCandidate must not roll back to commits at or behind AfterMainlineIndex.'
+
+# API transport error during qualification MUST fail closed (never silently fall back to an older commit)!
+$resolveState.jobsById[501] = @(New-CiJobs)
+$resolveState.apiErrorOnId = 501
 Rejects {
-    $null = Assert-ReleaseCiQualification -CiRunId 420 -CiRunAttempt 2 -ReleaseRunId 780 -ReleaseRunAttempt 1 `
-        -TriggerEvent 'workflow_run' -SkipScale $true -HotfixReason 'Not permitted on automatic runs' -ReadApi (New-GateReadApi $sAuto)
-} 'skip_scale=true on workflow_run'
+    $null = Resolve-NewestQualifiedMainCandidate -Mainline $mainline3 -AfterMainlineIndex 0 `
+        -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'schedule' -ReadApi $resolveApi
+} 'GitHub API failure swallowed during newest-candidate qualification'
+$resolveState.apiErrorOnId = $null
 
 # Manual workflow_dispatch with normal scale gate
 $sManual = New-GateState -ReleaseEvent 'workflow_dispatch'
@@ -287,6 +373,18 @@ Assert ($oqAuto.source -ceq 'github-actions-release' -and $oqAuto.authoritative 
     $oqAuto.originalReleaseRunId -eq 780 -and $oqAuto.originalReleaseRunAttempt -eq 2 -and
     $oqAuto.scaleVerified -and !$oqAuto.Contains('hotfixReason')) `
     'Actions-API renewal failed to authenticate valid workflow_run product release (attempt 2 rerun).'
+
+# Scheduled catch-up original release (triggerEvent: schedule, scaleVerified: true) authenticates cleanly for renewal
+$prodSched = [ordered]@{
+    schemaVersion = 1; kind = 'product-release'; sourceSha = $revA; version = '0.1.25'; tag = 'v0.1.25'
+    ciRunId = 420; ciRunAttempt = 1; verificationRunId = 780; verificationRunAttempt = 1
+    triggerEvent = 'schedule'; scaleVerified = $true
+}
+$sRenSched = New-GateState -ReleaseEvent 'schedule'
+$oqSched = Assert-RenewalOriginalQualification -Product $prodSched -ReadApi (New-GateReadApi $sRenSched)
+Assert ($oqSched.source -ceq 'github-actions-release' -and $oqSched.triggerEvent -ceq 'schedule' -and
+    $oqSched.scaleVerified -and !$oqSched.Contains('hotfixReason')) `
+    'Actions-API renewal failed to authenticate valid schedule catch-up product release.'
 
 # Hotfix bypass original release (scaleVerified: false) authenticates honestly with skipped scale
 $prodHotfix = [ordered]@{

@@ -386,6 +386,27 @@ try {
             'Renewal release body must describe Actions-API qualification without Main validation.'
     } finally { Remove-Item Function:\gh }
 
+    $oqSched = [ordered]@{
+        source = 'github-actions-release'; authoritative = $true; productionQualified = $true
+        triggerEvent = 'schedule'; ciWorkflowPath = '.github/workflows/ci.yml'
+        ciRunId = 420; ciRunAttempt = 1; originalReleaseWorkflowPath = '.github/workflows/release.yml'
+        originalReleaseRunId = 780; originalReleaseRunAttempt = 1; scaleVerified = $true
+    }
+    $prodSched = [ordered]@{
+        schemaVersion = 1; kind = 'product-release'; sourceSha = $revA; version = '0.1.25'; tag = 'v0.1.25'
+        ciRunId = 420; ciRunAttempt = 1; verificationRunId = 780; verificationRunAttempt = 1
+        triggerEvent = 'schedule'; scaleVerified = $true
+    }
+    Assert-RenewalOriginalQualificationProvenance -OriginalQualification $oqSched -Product $prodSched
+    $checks++
+    $oqSchedBad = [ordered]@{
+        source = 'github-actions-release'; authoritative = $true; productionQualified = $true
+        triggerEvent = 'schedule'; ciWorkflowPath = '.github/workflows/ci.yml'
+        ciRunId = 420; ciRunAttempt = 1; originalReleaseWorkflowPath = '.github/workflows/release.yml'
+        originalReleaseRunId = 780; originalReleaseRunAttempt = 1; scaleVerified = $false; hotfixReason = 'No'
+    }
+    Rejects { Assert-RenewalOriginalQualificationProvenance -OriginalQualification $oqSchedBad } 'schedule renewal provenance with scaleVerified=false'
+
     Write-Host "PASS: $checks single-schema metadata renewal checks."
 } finally {
     if ($key) { $key.Dispose() }

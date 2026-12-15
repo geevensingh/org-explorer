@@ -333,6 +333,29 @@ try {
     $script:relRun.run_attempt = 1
     $script:uploadDirectory = $fixture
 
+    # 2b. Scheduled catch-up publication (triggerEvent: schedule, scaleVerified: true)
+    $schedDir = "$fixture-schedule"
+    New-PackageDir $schedDir '0.1.0'
+    $script:relRun.event = 'schedule'
+    $script:relJobs = @(New-LiveRelScaleJobs)
+    New-ReleaseProvenance -Plan $plan -ReleaseDirectory $schedDir -CiRunId 420 -CiRunAttempt 2 `
+        -VerificationRunId 780 -VerificationRunAttempt 1 -TriggerEvent 'schedule' -ScaleVerified $true
+    Assert-ReleaseInventory -ReleaseDirectory $schedDir -Version '0.1.0' -Key $key -KeyId 'prod-key'
+    $schedProv = Get-Content (Join-Path $schedDir 'release-provenance.json') -Raw | ConvertFrom-Json
+    Assert ($schedProv.triggerEvent -ceq 'schedule' -and $schedProv.scaleVerified -and
+        !($schedProv.PSObject.Properties.Name -ccontains 'hotfixReason')) `
+        'Scheduled catch-up provenance must record triggerEvent=schedule and scaleVerified=true.'
+    $script:effects.Clear()
+    $script:uploadDirectory = $schedDir
+    Publish-Release -Plan $plan -ReleaseDirectory $schedDir -CiRunId 420 -CiRunAttempt 2 `
+        -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'schedule' -ScaleVerified $true `
+        -Key $key -KeyId 'prod-key' -Root $history
+    Assert (($script:effects -join ',') -ceq 'tag,draft,upload,publish') 'Scheduled catch-up publication failed.'
+    Rejects {
+        New-ReleaseProvenance -Plan $plan -ReleaseDirectory "$fixture-schedule-bad" -CiRunId 420 -CiRunAttempt 2 `
+            -VerificationRunId 780 -VerificationRunAttempt 1 -TriggerEvent 'schedule' -ScaleVerified $false -HotfixReason 'Not allowed'
+    } 'schedule provenance with scaleVerified=false'
+
     # 3. Emergency hotfix workflow_dispatch publication (scaleVerified: false + hotfixReason)
     $hotfixDir = "$fixture-hotfix"
     New-PackageDir $hotfixDir '0.1.0'
@@ -430,7 +453,7 @@ try {
 } finally {
     Remove-Item Function:\gh -ErrorAction SilentlyContinue
     if ($key) { $key.Dispose() }
-    foreach ($dir in @($fixture, $history, "$fixture-attempt2", "$fixture-hotfix")) {
+    foreach ($dir in @($fixture, $history, "$fixture-attempt2", "$fixture-schedule", "$fixture-hotfix")) {
         if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
     }
 }

@@ -106,7 +106,7 @@ function Assert-ReleaseProductProvenance($Provenance, [switch]$AllowLegacyBaseli
     if (!(Test-ReleaseProperty $Provenance 'kind') -or $Provenance.kind -cne 'product-release' -or
         !(Test-ReleaseProperty $Provenance 'ciRunAttempt') -or [int]$Provenance.ciRunAttempt -lt 1 -or
         !(Test-ReleaseProperty $Provenance 'verificationRunAttempt') -or [int]$Provenance.verificationRunAttempt -lt 1 -or
-        !(Test-ReleaseProperty $Provenance 'triggerEvent') -or $Provenance.triggerEvent -cnotin @('workflow_run', 'workflow_dispatch') -or
+        !(Test-ReleaseProperty $Provenance 'triggerEvent') -or $Provenance.triggerEvent -cnotin @('workflow_run', 'workflow_dispatch', 'schedule') -or
         !(Test-ReleaseProperty $Provenance 'scaleVerified') -or $Provenance.scaleVerified -isnot [bool]) {
         throw 'Product release provenance in release-provenance.json is invalid or incomplete.'
     }
@@ -259,7 +259,7 @@ function New-ReleaseProvenance(
     [long]$VerificationRunId,
     [ValidateRange(1, [int]::MaxValue)][int]$CiRunAttempt = 1,
     [ValidateRange(1, [int]::MaxValue)][int]$VerificationRunAttempt = 1,
-    [ValidateSet('workflow_run', 'workflow_dispatch')][string]$TriggerEvent = 'workflow_run',
+    [ValidateSet('workflow_run', 'workflow_dispatch', 'schedule')][string]$TriggerEvent = 'workflow_run',
     [bool]$ScaleVerified = $true,
     [AllowEmptyString()][string]$HotfixReason = ''
 ) {

@@ -20,7 +20,7 @@ $ReleaseScaleJobNames = @(
 
 function Assert-ReleaseHotfixReason {
     param(
-        [Parameter(Mandatory)][ValidateSet('workflow_run', 'workflow_dispatch')][string]$TriggerEvent,
+        [Parameter(Mandatory)][ValidateSet('workflow_run', 'workflow_dispatch', 'schedule')][string]$TriggerEvent,
         [bool]$SkipScale = $false,
         [AllowEmptyString()][string]$HotfixReason = ''
     )
@@ -32,7 +32,7 @@ function Assert-ReleaseHotfixReason {
         return ''
     }
     if ($TriggerEvent -cne 'workflow_dispatch') {
-        throw 'skip_scale emergency hotfix bypass is only permitted on main workflow_dispatch runs, never on automatic workflow_run.'
+        throw 'skip_scale emergency hotfix bypass is only permitted on main workflow_dispatch runs, never on automatic workflow_run or schedule runs.'
     }
     $trimmed = $raw.Trim()
     if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.Length -gt 500 -or
@@ -46,7 +46,7 @@ function Assert-ReleaseExecutionRun {
     param(
         [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ReleaseRunId,
         [ValidateRange(1, [int]::MaxValue)][int]$ReleaseRunAttempt = 1,
-        [Parameter(Mandatory)][ValidateSet('workflow_run', 'workflow_dispatch')][string]$TriggerEvent,
+        [Parameter(Mandatory)][ValidateSet('workflow_run', 'workflow_dispatch', 'schedule')][string]$TriggerEvent,
         [string]$Repository = $ReleaseRepository,
         [scriptblock]$ReadApi
     )
@@ -79,7 +79,7 @@ function Assert-ReleaseCiQualification {
         [AllowEmptyString()][string]$Candidate = '',
         [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ReleaseRunId,
         [ValidateRange(1, [int]::MaxValue)][int]$ReleaseRunAttempt = 1,
-        [Parameter(Mandatory)][ValidateSet('workflow_run', 'workflow_dispatch')][string]$TriggerEvent,
+        [Parameter(Mandatory)][ValidateSet('workflow_run', 'workflow_dispatch', 'schedule')][string]$TriggerEvent,
         [bool]$SkipScale = $false,
         [AllowEmptyString()][string]$HotfixReason = '',
         [string]$Repository = $ReleaseRepository,
@@ -149,6 +149,75 @@ function Assert-ReleaseCiQualification {
         scaleVerified = (!$SkipScale)
         hotfixReason = $validatedHotfixReason
     }
+}
+
+function Resolve-NewestQualifiedMainCandidate {
+    param(
+        [Parameter(Mandatory)]$Mainline,
+        [int]$AfterMainlineIndex = -1,
+        [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ReleaseRunId,
+        [ValidateRange(1, [int]::MaxValue)][int]$ReleaseRunAttempt = 1,
+        [Parameter(Mandatory)][ValidateSet('workflow_run', 'schedule')][string]$TriggerEvent,
+        [string]$Repository = $ReleaseRepository,
+        [scriptblock]$ReadApi
+    )
+    if ($Repository -cne $ReleaseRepository) {
+        throw "Product release requires repository $Repository to match $ReleaseRepository."
+    }
+    $mainTipIndex = @($Mainline.commits).Count - 1
+    if ($mainTipIndex -lt 0 -or $AfterMainlineIndex -ge $mainTipIndex) {
+        return $null
+    }
+    $read = {
+        param([string]$Endpoint, [bool]$Paginate = $false)
+        if ($ReadApi) { return & $ReadApi $Endpoint $Paginate }
+        if ($Paginate) { return Invoke-ReleaseApi $Endpoint @('--paginate', '--slurp') }
+        return Invoke-ReleaseApi $Endpoint
+    }
+    $runsResponse = & $read "repos/$Repository/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=100" $false
+    $rawRuns = if ($null -ne $runsResponse -and (Test-ReleaseProperty $runsResponse 'workflow_runs') -and $null -ne $runsResponse.workflow_runs) {
+        @($runsResponse.workflow_runs)
+    } else {
+        @()
+    }
+    $eligible = @($rawRuns | Where-Object {
+        $null -ne $_ -and
+        (Test-ReleaseProperty $_ 'head_sha') -and $Mainline.order.ContainsKey([string]$_.head_sha) -and
+        $Mainline.order[[string]$_.head_sha] -gt $AfterMainlineIndex -and
+        $_.event -ceq 'push' -and $_.head_branch -ceq 'main' -and
+        $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' -and
+        (!(Test-ReleaseProperty $_ 'path') -or $_.path -ceq '.github/workflows/ci.yml') -and
+        (Test-ReleaseProperty $_ 'head_repository') -and $_.head_repository.full_name -ceq $Repository -and
+        (!(Test-ReleaseProperty $_ 'repository') -or $_.repository.full_name -ceq $Repository) -and
+        [long]$_.id -gt 0 -and [long]$_.id -ne $ReleaseRunId
+    } | Sort-Object @{ Expression = { $Mainline.order[[string]$_.head_sha] }; Descending = $true },
+        @{ Expression = { [long]$_.id }; Descending = $true })
+
+    foreach ($run in $eligible) {
+        $attempt = if ((Test-ReleaseProperty $run 'run_attempt') -and [int]$run.run_attempt -ge 1) {
+            [int]$run.run_attempt
+        } else { 1 }
+        $qualArgs = @{
+            CiRunId = [long]$run.id
+            CiRunAttempt = $attempt
+            Candidate = [string]$run.head_sha
+            ReleaseRunId = $ReleaseRunId
+            ReleaseRunAttempt = $ReleaseRunAttempt
+            TriggerEvent = $TriggerEvent
+            SkipScale = $false
+            Repository = $Repository
+        }
+        if ($ReadApi) { $qualArgs.ReadApi = $ReadApi }
+        try {
+            return (Assert-ReleaseCiQualification @qualArgs)
+        } catch {
+            if ($_.Exception.Message.StartsWith('GitHub release API failed.', [StringComparison]::Ordinal)) {
+                throw
+            }
+            Write-Warning "Skipping ineligible main CI run $($run.id) attempt $attempt for $($run.head_sha): $($_.Exception.Message)"
+        }
+    }
+    return $null
 }
 
 function Assert-ReleaseScaleJobs {
@@ -231,7 +300,7 @@ function Assert-RenewalOriginalQualification {
     $relRunAttempt = [int]$Product.verificationRunAttempt
     $triggerEvent = [string]$Product.triggerEvent
     if ($ciRunAttempt -lt 1 -or $relRunAttempt -lt 1 -or $relRunId -eq $ciRunId -or
-        $triggerEvent -cnotin @('workflow_run', 'workflow_dispatch') -or
+        $triggerEvent -cnotin @('workflow_run', 'workflow_dispatch', 'schedule') -or
         $Product.scaleVerified -isnot [bool]) {
         throw "Original product release provenance for $($Product.tag) has invalid execution or scale fields."
     }

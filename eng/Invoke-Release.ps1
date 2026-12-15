@@ -36,25 +36,34 @@ Push-Location $candidateDir
 $key = $null
 try {
     $triggerEvent = [string]$env:GITHUB_EVENT_NAME
-    if ($triggerEvent -cnotin @('workflow_run', 'workflow_dispatch') -or
+    if ($triggerEvent -cnotin @('workflow_run', 'workflow_dispatch', 'schedule') -or
         $env:GITHUB_REPOSITORY -cne $ReleaseRepository -or
         $env:GITHUB_REF -cne 'refs/heads/main') {
-        throw 'Production release runs only on main in the trusted workflow_run or owner workflow_dispatch path; use standalone release-verification.yml before merge.'
+        throw 'Production release runs only on main in the trusted workflow_run, schedule, or owner workflow_dispatch path; use standalone release-verification.yml before merge.'
     }
     $trimmedCandidate = if ($null -ne $Candidate) { $Candidate.Trim() } else { '' }
     if ($trimmedCandidate -and $trimmedCandidate -cnotmatch '^[0-9a-f]{40}\z') {
         throw 'Release candidate must be an exact 40-character lowercase commit SHA or blank.'
     }
     $trimmedCiId = if ($null -ne $CiRunId) { $CiRunId.Trim() } else { '' }
-    if ($trimmedCiId -cnotmatch '^[1-9][0-9]*\z') {
-        throw "Release requires a positive integer ci_run_id, not '$CiRunId'."
-    }
     $trimmedCiAttempt = if ([string]::IsNullOrWhiteSpace($CiRunAttempt)) { '1' } else { $CiRunAttempt.Trim() }
-    if ($trimmedCiAttempt -cnotmatch '^[1-9][0-9]*\z') {
-        throw "Release requires a positive integer ci_run_attempt, not '$CiRunAttempt'."
+    $isScheduledPlan = $triggerEvent -ceq 'schedule' -and $Mode -eq 'Plan'
+    if ($isScheduledPlan) {
+        if (![string]::IsNullOrWhiteSpace($trimmedCiId) -or ![string]::IsNullOrWhiteSpace($trimmedCandidate)) {
+            throw 'Scheduled release planning discovers the newest qualified main candidate from GitHub Actions and does not accept manual ci_run_id or candidate inputs.'
+        }
+        $ciRunIdNum = 0L
+        $ciRunAttemptNum = 0
+    } else {
+        if ($trimmedCiId -cnotmatch '^[1-9][0-9]*\z') {
+            throw "Release requires a positive integer ci_run_id, not '$CiRunId'."
+        }
+        if ($trimmedCiAttempt -cnotmatch '^[1-9][0-9]*\z') {
+            throw "Release requires a positive integer ci_run_attempt, not '$CiRunAttempt'."
+        }
+        $ciRunIdNum = [long]$trimmedCiId
+        $ciRunAttemptNum = [int]$trimmedCiAttempt
     }
-    $ciRunIdNum = [long]$trimmedCiId
-    $ciRunAttemptNum = [int]$trimmedCiAttempt
     if (!$env:GITHUB_RUN_ID -or $env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]*\z' -or
         !$env:GITHUB_RUN_ATTEMPT -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*\z') {
         throw 'Product release requires an authenticated GitHub Actions run ID and attempt.'
@@ -62,6 +71,7 @@ try {
     $releaseRunId = [long]$env:GITHUB_RUN_ID
     $releaseRunAttempt = [int]$env:GITHUB_RUN_ATTEMPT
 
+    $event = $null
     if ($triggerEvent -ceq 'workflow_run') {
         if ($SkipScale -or ![string]::IsNullOrWhiteSpace($HotfixReason)) {
             throw 'skip_scale and hotfix_reason are only permitted on trusted main workflow_dispatch runs.'
@@ -71,15 +81,26 @@ try {
         }
         $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
         if (!$event.workflow_run -or
-            [long]$event.workflow_run.id -ne $ciRunIdNum -or
-            [int]$event.workflow_run.run_attempt -ne $ciRunAttemptNum -or
+            [long]$event.workflow_run.id -le 0 -or
+            [int]$event.workflow_run.run_attempt -lt 1 -or
+            !(Test-ReleaseProperty $event.workflow_run 'head_sha') -or
+            $event.workflow_run.head_sha -cnotmatch '^[0-9a-f]{40}\z' -or
             $event.workflow_run.event -cne 'push' -or
             $event.workflow_run.conclusion -cne 'success' -or
             $event.workflow_run.head_branch -cne 'main' -or
             $event.workflow_run.head_repository.full_name -cne $ReleaseRepository -or
-            ($trimmedCandidate -and $event.workflow_run.head_sha -cne $trimmedCandidate) -or
             ((Test-ReleaseProperty $event.workflow_run 'path') -and $event.workflow_run.path -cne '.github/workflows/ci.yml')) {
             throw 'Release invocation differs from its triggering main-push Continuous integration workflow_run event.'
+        }
+        if ($Mode -eq 'Plan' -and (
+            [long]$event.workflow_run.id -ne $ciRunIdNum -or
+            [int]$event.workflow_run.run_attempt -ne $ciRunAttemptNum -or
+            ($trimmedCandidate -and $event.workflow_run.head_sha -cne $trimmedCandidate))) {
+            throw 'Release invocation differs from its triggering main-push Continuous integration workflow_run event.'
+        }
+    } elseif ($triggerEvent -ceq 'schedule') {
+        if ($SkipScale -or ![string]::IsNullOrWhiteSpace($HotfixReason)) {
+            throw 'skip_scale and hotfix_reason are only permitted on trusted main workflow_dispatch runs.'
         }
     }
 
@@ -106,18 +127,12 @@ try {
         throw 'Release planning requires a clean checkout of the trusted main controller.'
     }
 
-    $qual = Assert-ReleaseCiQualification -CiRunId $ciRunIdNum -CiRunAttempt $ciRunAttemptNum `
-        -Candidate $trimmedCandidate -ReleaseRunId $releaseRunId -ReleaseRunAttempt $releaseRunAttempt `
-        -TriggerEvent $triggerEvent -SkipScale ([bool]$SkipScale) -HotfixReason $HotfixReason
-    $resolvedCandidate = $qual.candidate
     $mainHead = (Invoke-ReleaseApi "repos/$ReleaseRepository/git/ref/heads/main").object.sha
     $mainline = Get-MainlineRevisionOrder -Root $candidateDir -MainRevision $mainHead
     $last = Get-LastSuccessfulRelease
-
-    if ($Mode -eq 'Plan' -and $null -ne $last) {
-        if (!$mainline.order.ContainsKey($resolvedCandidate)) {
-            throw "Candidate $resolvedCandidate is not on the first-parent mainline of trusted main ($mainHead). Off-mainline, side-parent, or force-pushed candidates cannot publish."
-        }
+    $lastSource = ''
+    $lastIndex = -1
+    if ($null -ne $last) {
         $lastSource = [string]$last.sourceSha
         if ($lastSource -cnotmatch '^[0-9a-f]{40}\z') {
             throw 'Last publication has invalid source provenance.'
@@ -125,24 +140,34 @@ try {
         if (!$mainline.order.ContainsKey($lastSource)) {
             throw "Last published app release $($last.tag) ($lastSource) is not on the first-parent mainline of trusted main ($mainHead). Owner must reconcile release history."
         }
-        if ($mainline.order[$resolvedCandidate] -le $mainline.order[$lastSource]) {
+        $lastIndex = $mainline.order[$lastSource]
+    }
+
+    if ($isScheduledPlan) {
+        $qual = Resolve-NewestQualifiedMainCandidate -Mainline $mainline -AfterMainlineIndex $lastIndex `
+            -ReleaseRunId $releaseRunId -ReleaseRunAttempt $releaseRunAttempt -TriggerEvent 'schedule'
+        if ($null -eq $qual) {
             $releasePrivateValue = $null
-            $noopReason = "Already published or superseded by a newer published release on main — expected no-op (candidate $resolvedCandidate; current published release $($last.tag) at $lastSource)."
+            $noopReason = if ($null -ne $last) {
+                "No newer qualified main candidate ahead of $($last.tag) ($lastSource) — expected no-op."
+            } else {
+                'No qualified main-push CI candidate available on main — expected no-op.'
+            }
             New-Item (Join-Path $root '.artifacts') -ItemType Directory -Force | Out-Null
             [ordered]@{
-                schemaVersion = 1; publish = $false; alreadyPublishedOrSuperseded = $true
-                triggerEvent = $triggerEvent; sourceSha = $resolvedCandidate
-                lastSourceSha = $lastSource; lastTag = [string]$last.tag; mainRevision = $mainHead
-                ciRunId = $ciRunIdNum; ciRunAttempt = $ciRunAttemptNum
+                schemaVersion = 1; publish = $false; noQualifiedMainCandidate = $true
+                triggerEvent = $triggerEvent; sourceSha = ''
+                lastSourceSha = $lastSource; lastTag = if ($null -ne $last) { [string]$last.tag } else { '' }
+                mainRevision = $mainHead; ciRunId = $null; ciRunAttempt = $null
                 releaseRunId = $releaseRunId; releaseRunAttempt = $releaseRunAttempt
-                scaleVerified = $qual.scaleVerified; reason = $noopReason
+                scaleVerified = $true; reason = $noopReason
             } | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $root '.artifacts\release-plan.json') -Encoding utf8NoBOM
             if ($env:GITHUB_OUTPUT) {
                 'publish=false' >> $env:GITHUB_OUTPUT
                 'version=' >> $env:GITHUB_OUTPUT
-                "candidate=$resolvedCandidate" >> $env:GITHUB_OUTPUT
-                "ci_run_id=$ciRunIdNum" >> $env:GITHUB_OUTPUT
-                "ci_run_attempt=$ciRunAttemptNum" >> $env:GITHUB_OUTPUT
+                'candidate=' >> $env:GITHUB_OUTPUT
+                'ci_run_id=' >> $env:GITHUB_OUTPUT
+                'ci_run_attempt=' >> $env:GITHUB_OUTPUT
                 'skip_scale=false' >> $env:GITHUB_OUTPUT
                 'hotfix_reason=' >> $env:GITHUB_OUTPUT
             }
@@ -158,6 +183,79 @@ try {
             }
             return
         }
+        $resolvedCandidate = $qual.candidate
+        $ciRunIdNum = [long]$qual.ciRunId
+        $ciRunAttemptNum = [int]$qual.ciRunAttempt
+        Write-Host "Scheduled sweep selected newest qualified main candidate $resolvedCandidate (CI run $ciRunIdNum/$ciRunAttemptNum)."
+    } else {
+        $qual = Assert-ReleaseCiQualification -CiRunId $ciRunIdNum -CiRunAttempt $ciRunAttemptNum `
+            -Candidate $trimmedCandidate -ReleaseRunId $releaseRunId -ReleaseRunAttempt $releaseRunAttempt `
+            -TriggerEvent $triggerEvent -SkipScale ([bool]$SkipScale) -HotfixReason $HotfixReason
+        $resolvedCandidate = $qual.candidate
+        if (!$mainline.order.ContainsKey($resolvedCandidate)) {
+            throw "Candidate $resolvedCandidate is not on the first-parent mainline of trusted main ($mainHead). Off-mainline, side-parent, or force-pushed candidates cannot publish."
+        }
+        if ($Mode -eq 'Plan' -and $triggerEvent -ceq 'workflow_run') {
+            $searchAfterIndex = [Math]::Max($mainline.order[$resolvedCandidate], $lastIndex)
+            $newerQual = Resolve-NewestQualifiedMainCandidate -Mainline $mainline -AfterMainlineIndex $searchAfterIndex `
+                -ReleaseRunId $releaseRunId -ReleaseRunAttempt $releaseRunAttempt -TriggerEvent 'workflow_run'
+            if ($null -ne $newerQual) {
+                $triggerCandidate = $resolvedCandidate
+                $triggerCiId = $ciRunIdNum
+                $triggerCiAttempt = $ciRunAttemptNum
+                $qual = $newerQual
+                $resolvedCandidate = $qual.candidate
+                $ciRunIdNum = [long]$qual.ciRunId
+                $ciRunAttemptNum = [int]$qual.ciRunAttempt
+                Write-Host "Recovered newer qualified main candidate $resolvedCandidate (CI run $ciRunIdNum/$ciRunAttemptNum) ahead of triggering candidate $triggerCandidate (CI run $triggerCiId/$triggerCiAttempt)."
+            }
+        } elseif ($Mode -eq 'Publish' -and $triggerEvent -ceq 'workflow_run') {
+            $triggerSha = [string]$event.workflow_run.head_sha
+            if (!$mainline.order.ContainsKey($triggerSha)) {
+                throw 'Release invocation differs from its triggering main-push Continuous integration workflow_run event.'
+            }
+            $matchesExactTrigger = $resolvedCandidate -ceq $triggerSha -and
+                [long]$event.workflow_run.id -eq $ciRunIdNum -and
+                [int]$event.workflow_run.run_attempt -eq $ciRunAttemptNum
+            $isCoalescedNewer = $mainline.order[$resolvedCandidate] -gt $mainline.order[$triggerSha]
+            if (!$matchesExactTrigger -and !$isCoalescedNewer) {
+                throw 'Release invocation differs from its triggering main-push Continuous integration workflow_run event.'
+            }
+        }
+    }
+
+    if ($Mode -eq 'Plan' -and $null -ne $last -and $mainline.order[$resolvedCandidate] -le $lastIndex) {
+        $releasePrivateValue = $null
+        $noopReason = "Already published or superseded by a newer published release on main — expected no-op (candidate $resolvedCandidate; current published release $($last.tag) at $lastSource)."
+        New-Item (Join-Path $root '.artifacts') -ItemType Directory -Force | Out-Null
+        [ordered]@{
+            schemaVersion = 1; publish = $false; alreadyPublishedOrSuperseded = $true
+            triggerEvent = $triggerEvent; sourceSha = $resolvedCandidate
+            lastSourceSha = $lastSource; lastTag = [string]$last.tag; mainRevision = $mainHead
+            ciRunId = $ciRunIdNum; ciRunAttempt = $ciRunAttemptNum
+            releaseRunId = $releaseRunId; releaseRunAttempt = $releaseRunAttempt
+            scaleVerified = $qual.scaleVerified; reason = $noopReason
+        } | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $root '.artifacts\release-plan.json') -Encoding utf8NoBOM
+        if ($env:GITHUB_OUTPUT) {
+            'publish=false' >> $env:GITHUB_OUTPUT
+            'version=' >> $env:GITHUB_OUTPUT
+            "candidate=$resolvedCandidate" >> $env:GITHUB_OUTPUT
+            "ci_run_id=$ciRunIdNum" >> $env:GITHUB_OUTPUT
+            "ci_run_attempt=$ciRunAttemptNum" >> $env:GITHUB_OUTPUT
+            'skip_scale=false' >> $env:GITHUB_OUTPUT
+            'hotfix_reason=' >> $env:GITHUB_OUTPUT
+        }
+        Write-Host $noopReason
+        if ($env:GITHUB_STEP_SUMMARY) {
+            @(
+                '## Product release planning'
+                ''
+                '**No release published - expected no-op.**'
+                ''
+                $noopReason
+            ) -join "`n" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+        }
+        return
     }
 
     $reserved = @(Get-ReservedReleaseVersions)

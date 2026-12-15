@@ -154,7 +154,7 @@ function Assert-RenewalOriginalQualificationProvenance {
     if (!$scaleVerified) { $expectedProps += 'hotfixReason' }
     if ($actualProps.Count -ne $expectedProps.Count -or
         (Compare-Object @($expectedProps | Sort-Object) @($actualProps | Sort-Object) -CaseSensitive) -or
-        $oq.triggerEvent -cnotin @('workflow_run', 'workflow_dispatch') -or
+        $oq.triggerEvent -cnotin @('workflow_run', 'workflow_dispatch', 'schedule') -or
         $oq.ciWorkflowPath -cne '.github/workflows/ci.yml' -or
         ($oq.ciRunId -isnot [int] -and $oq.ciRunId -isnot [long]) -or [long]$oq.ciRunId -le 0 -or
         ($oq.ciRunAttempt -isnot [int] -and $oq.ciRunAttempt -isnot [long]) -or [int]$oq.ciRunAttempt -lt 1 -or
