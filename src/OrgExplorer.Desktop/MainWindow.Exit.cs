@@ -21,6 +21,7 @@ public partial class MainWindow
         !HasUnsavedWindowChanges && workflow.ExitStatus.CanClose;
 
     internal bool IsClosedForTest => windowClosed;
+    internal Action? AfterExitPreparationForTest { get; set; }
 
     internal void ForceCloseForTest()
     {
@@ -32,7 +33,8 @@ public partial class MainWindow
             Close();
         }
         DisposeUpdateLifetime();
-        updateInstaller?.Dispose();
+        if (!updateCheckPending && activeUpdateCheck is not { IsCompleted: false })
+            updateInstaller?.Dispose();
     }
 
     private void InitializeExit()
@@ -95,6 +97,7 @@ public partial class MainWindow
                 var preparation = workflow.PrepareForExitAsync(token);
                 await WaitForLocalWork().WaitAsync(token);
                 await preparation;
+                AfterExitPreparationForTest?.Invoke();
                 await Dispatcher.Yield(DispatcherPriority.Background);
                 token.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(exitIntent, intent)) return;

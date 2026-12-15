@@ -429,13 +429,14 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
             displayName = $"Browse Person {i:00}",
             managerEmail = (string?)null
         }).Append(new { email = "owner@example.com", displayName = "Owner Anchor", managerEmail = (string?)null });
+        Guid ownerNoteId = Guid.Empty;
         WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
             batchId = Guid.NewGuid(),
             observedAt = "2026-11-01T17:00:00Z",
             people
-        }));
+        }), seed => ownerNoteId = seed.CreatePersonNote("owner@example.com", "Anchor reading note", "# Anchor note body")!.Id);
 
         var choices = new Queue<string?>();
         var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
@@ -448,6 +449,10 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
             var model = WpfTestHost.ModelOf(window);
             WpfTestHost.SelectTreePerson(window, "owner@example.com");
             WpfTestHost.Layout(window, width, height);
+            Assert.Equal(ownerNoteId, model.PersonNotesView.SelectedNote?.Id);
+            Assert.False(model.PersonNotesView.IsEditing);
+            Assert.Same(window.PersonNotes.ReadTab, window.PersonNotes.Views.SelectedItem);
+            Assert.Equal(ownerNoteId.ToString(), AutomationProperties.GetHelpText(window.PersonNotes.NoteHeading));
 
             async Task<ScrollViewer> AssertHighlightVisibleAsync(string expectedEmail)
             {
@@ -523,6 +528,13 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
             WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Up);
             await AssertHighlightVisibleAsync("browse39@example.com");
             Assert.Equal("owner@example.com", window.Email.Text);
+            Assert.Equal(ownerNoteId, model.PersonNotesView.SelectedNote?.Id);
+            Assert.False(model.PersonNotesView.IsEditing);
+            Assert.Same(window.PersonNotes.ReadTab, window.PersonNotes.Views.SelectedItem);
+            Assert.Equal(ownerNoteId.ToString(), AutomationProperties.GetHelpText(window.PersonNotes.NoteHeading));
+            Assert.Contains("Anchor note body", new TextRange(
+                window.PersonNotes.Reading.Document.ContentStart,
+                window.PersonNotes.Reading.Document.ContentEnd).Text, StringComparison.Ordinal);
 
             // Enter activates browse39, clears query, and dismisses compact overlay.
             WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Enter);

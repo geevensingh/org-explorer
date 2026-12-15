@@ -702,20 +702,17 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
             Assert.Equal(latest, model.Synchronization.PublishedRevision);
             Assert.Null(model.Synchronization.Error);
 
-            // Probe both pre-PrepareForExitAsync and post-PrepareForExitAsync/pre-Close yield gaps via dispatcher barrier.
-            var exitVerified = 0;
-            var gapProbePosted = 0;
+            // Probe both pre-PrepareForExitAsync and post-PrepareForExitAsync/pre-Close yield gaps deterministically.
+            var preparationCompleted = 0;
             var gapProbed = false;
             Exception? probeFailure = null;
 
-            void OnOperationPosted(object? sender, DispatcherHookEventArgs e)
+            supWindow.AfterExitPreparationForTest = () =>
             {
-                // ContinueExitAsync yields at DispatcherPriority.Background immediately after PrepareForExitAsync finishes
-                // and before Close() runs. Posting at Input (higher than Background) deterministically intercepts that gap.
-                if (Volatile.Read(ref exitVerified) == 0 ||
-                    e.Operation.Priority != DispatcherPriority.Background ||
-                    Interlocked.Exchange(ref gapProbePosted, 1) != 0)
-                    return;
+                // Signaled immediately after 'await preparation' finishes (inner suppression disposed) and right
+                // before 'await Dispatcher.Yield(DispatcherPriority.Background)' queues Close(). Posting at Input
+                // (higher than Background) deterministically intercepts that final gap before Close() executes.
+                if (Interlocked.Exchange(ref preparationCompleted, 1) != 0) return;
                 _ = supWindow.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
                 {
                     try
@@ -732,10 +729,7 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
                         probeFailure = error;
                     }
                 });
-            }
-
-            supWindow.Dispatcher.Hooks.OperationPosted += OnOperationPosted;
-            boundary.AfterExitVerification = () => Volatile.Write(ref exitVerified, 1);
+            };
             try
             {
                 supWindow.Close();
@@ -748,11 +742,10 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
             }
             finally
             {
-                supWindow.Dispatcher.Hooks.OperationPosted -= OnOperationPosted;
-                boundary.AfterExitVerification = null;
+                supWindow.AfterExitPreparationForTest = null;
             }
             if (probeFailure is not null) ExceptionDispatchInfo.Capture(probeFailure).Throw();
-            Assert.Equal(1, Volatile.Read(ref exitVerified));
+            Assert.Equal(1, Volatile.Read(ref preparationCompleted));
             Assert.True(gapProbed, "Post-PrepareForExitAsync/pre-Close dispatcher barrier probe did not execute.");
             Assert.True(supClosed);
             Assert.Equal(1, Volatile.Read(ref syncCalls));

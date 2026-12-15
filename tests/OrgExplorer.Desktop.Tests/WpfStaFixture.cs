@@ -93,6 +93,8 @@ public sealed class WpfStaFixture : IAsyncLifetime
                 await shutdown;
         }
         await threadExited.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        if (Volatile.Read(ref staFailure) is { } failure)
+            failure.Throw();
     }
 
     public Task RunAsync(Action action) => RunAsync(() =>

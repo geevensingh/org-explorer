@@ -389,6 +389,30 @@ public sealed class QuietSaveStatusTests(WpfStaFixture sta)
             await WpfTestHost.WaitUntilAsync(window, () => !model.IsSynchronizing && window.SyncNowButton.IsEnabled);
             WpfTestHost.Click(window.OpenSettingsButton);
 
+            // Manual SynchronizeAsync joining an in-flight automatic Checking promotes immediately (before 1s grace).
+            observer.Hold("snapshot.local-read");
+            Task<bool>? promotedSync = null;
+            try
+            {
+                host.SyncClock.Advance(TimeSpan.FromSeconds(60));
+                await observer.EnteredTask.WaitAsync(WpfTestHost.DefaultTimeout);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    model.IsSynchronizing && model.Synchronization.Phase == WorkspaceSynchronizationPhase.Checking);
+                host.SyncClock.Advance(TimeSpan.FromMilliseconds(300));
+                await WpfTestHost.SettleAsync();
+                AssertSyncGlyph(window.WorkspaceSyncStatus, "Published",
+                    "Published to synchronization folder (delivery to other computers depends on your sync provider)");
+
+                promotedSync = model.SynchronizeAsync();
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    AutomationProperties.GetItemStatus(window.WorkspaceSyncStatus) == "Syncing");
+                AssertSyncGlyph(window.WorkspaceSyncStatus, "Syncing", "Checking synchronization folder...");
+            }
+            finally { observer.Release(); }
+            Assert.True(await promotedSync!.WaitAsync(WpfTestHost.DefaultTimeout));
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                !model.IsSynchronizing && AutomationProperties.GetItemStatus(window.WorkspaceSyncStatus) == "Published");
+
             // Non-diverged sync error keeps Save=Saved while Sync=Warning.
             Directory.Delete(syncFolder, recursive: true);
             File.WriteAllText(syncFolder, "blocking sync folder");
@@ -440,6 +464,45 @@ public sealed class QuietSaveStatusTests(WpfStaFixture sta)
             AssertStatusControl(window.WorkspaceSaveStatus, "Saved", "All local changes saved");
             AssertSyncGlyph(window.WorkspaceSyncStatus, "WaitingToPublish",
                 "Saved locally — waiting to publish to synchronization folder");
+
+            // Publish resolved version so an empty SQLite Workspace can exercise held Join and spinner stop/reset on hide.
+            Assert.True(model.SyncNow());
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                !model.IsSynchronizing && AutomationProperties.GetItemStatus(window.WorkspaceSyncStatus) == "Published");
+
+            var emptyWorkspace = Path.Combine(host.Root, "empty-join");
+            Directory.CreateDirectory(emptyWorkspace);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, emptyWorkspace);
+            Assert.Empty(model.People);
+            AssertSyncGlyph(window.WorkspaceSyncStatus, "NotConfigured",
+                "No synchronization folder configured — changes stay on this computer only");
+
+            choices.Enqueue(syncFolder);
+            if (window.SettingsPanel.Visibility != Visibility.Visible)
+                WpfTestHost.Click(window.OpenSettingsButton);
+            observer.Hold("local-sqlite-read-snapshot");
+            try
+            {
+                WpfTestHost.Click(window.JoinSynchronizationFolderButton);
+                await observer.EnteredTask.WaitAsync(WpfTestHost.DefaultTimeout);
+                await WpfTestHost.SettleAsync();
+                AssertSyncGlyph(window.WorkspaceSyncStatus, "Syncing", "Configuring synchronization folder...");
+                Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+
+                // Hiding the indicator stops and resets its spinner animation.
+                window.WorkspaceSyncStatus.Visibility = Visibility.Collapsed;
+                var spinnerRotation = Assert.IsType<RotateTransform>(window.WorkspaceSyncStatus.FindName("SpinnerRotation"));
+                Assert.False(spinnerRotation.HasAnimatedProperties);
+                Assert.True(Math.Abs(spinnerRotation.Angle) <= 0.001,
+                    $"Expected spinner angle reset on hide, got {spinnerRotation.Angle}.");
+                window.WorkspaceSyncStatus.Visibility = Visibility.Visible;
+            }
+            finally { observer.Release(); }
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.Synchronization.Folder == syncFolder && window.SyncNowButton.IsEnabled);
+            AssertSyncGlyph(window.WorkspaceSyncStatus, "WaitingToPublish",
+                "Saved locally — waiting to publish to synchronization folder");
+            Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
         }
         finally
         {

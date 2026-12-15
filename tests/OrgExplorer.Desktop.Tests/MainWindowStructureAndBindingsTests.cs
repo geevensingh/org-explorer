@@ -128,6 +128,25 @@ public sealed class MainWindowStructureAndBindingsTests(WpfStaFixture sta)
             foreach (var surface in new UIElement[]
                 { window.WorkspaceSurface, window.WorkspaceStartPanel, window.PeoplePanel, window.ProfileSummary, window.NotesPane, window.OperationalNotice })
                 Assert.NotNull(UIElementAutomationPeer.CreatePeerForElement(surface));
+
+            // Notes & History distinct automation identities and collapsed-disclosure invariants (CompiledXaml.cs:519-538).
+            var personNotesPeer = UIElementAutomationPeer.CreatePeerForElement(window.PersonNotes)!;
+            var personNotesListPeer = UIElementAutomationPeer.CreatePeerForElement(window.PersonNotes.NotesList)!;
+            Assert.NotEqual(personNotesPeer.GetAutomationId(), personNotesListPeer.GetAutomationId());
+
+            Assert.False(window.TeamNotes.OtherNotes.IsExpanded);
+            Assert.True(WpfTestHost.ContainsLogical(window.TeamNotes.OtherNotes, window.TeamNotes.NotesList));
+
+            Assert.False(window.TeamNotes.CurrentTeamContext.IsExpanded);
+            Assert.False(WpfTestHost.ContainsLogical(window.TeamNotes.CurrentTeamContext, window.TeamNotes.InheritedReviewWarnings));
+
+            Assert.False(window.HistoryAccess.IsExpanded);
+            foreach (var historyElement in new DependencyObject[]
+            {
+                window.ProfileTimelineText, window.FieldConfirmationsText, window.ProfileObservationsText,
+                window.HistoricalTeamSummary, window.HistoricalTeamReading
+            })
+                Assert.True(WpfTestHost.ContainsLogical(window.HistoryAccess, historyElement));
         }
         finally
         {

@@ -129,7 +129,7 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
             Assert.True(model.EditFavorite("old@example.com", false));
             window.ImportPath.Text = WriteBatch("1002A");
             var gateEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var gateRelease = new ManualResetEventSlim();
+            var gateRelease = host.Track(new ManualResetEventSlim());
             boundary.BeforePreviewImportFile = () =>
             {
                 gateEntered.TrySetResult();
@@ -901,7 +901,7 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
             Assert.True(triggerButton.IsEnabled);
 
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var release = new ManualResetEventSlim();
+            var release = host.Track(new ManualResetEventSlim());
             boundary.BeforeConfigure = () =>
             {
                 entered.TrySetResult();

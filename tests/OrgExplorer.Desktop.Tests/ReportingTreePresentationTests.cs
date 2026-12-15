@@ -193,6 +193,40 @@ public sealed class ReportingTreePresentationTests(WpfStaFixture sta)
             await WpfTestHost.SettleAsync();
             Assert.Equal("avery@example.com", model.PeopleNavigation.SelectedEmail);
             WpfTestHost.AssertWorkspaceBytesUnchanged(path, originalBytes);
+
+            // Constrained reporting names ellipsize within the tree viewport without horizontal scrolling
+            // and retain full accessible/tooltip identity in both wide and compact layouts (CompiledXaml.cs:4978-4996).
+            foreach (var compact in new[] { false, true })
+            {
+                WpfTestHost.Layout(window, compact ? 700 : 1100, 900);
+                if (compact && window.PeoplePanel.Visibility != Visibility.Visible)
+                    WpfTestHost.Click(window.OpenPeopleButton);
+                WpfTestHost.Layout(window, compact ? 700 : 1100, 900);
+
+                var treeScroll = WpfTestHost.VisualDescendants(window.PeopleList).OfType<ScrollViewer>().First();
+                var scrollPeer = Assert.IsAssignableFrom<IScrollProvider>(
+                    UIElementAutomationPeer.CreatePeerForElement(treeScroll)!.GetPattern(PatternInterface.Scroll));
+                var header = (FrameworkElement)longRootItem.Template.FindName("PART_Header", longRootItem);
+                var nameBlock = WpfTestHost.VisualDescendants(header).OfType<TextBlock>().Single();
+                var fullName = UIElementAutomationPeer.CreatePeerForElement(longRootItem)!.GetName();
+                var nameBounds = nameBlock.TransformToAncestor(window.PeopleList)
+                    .TransformBounds(new Rect(nameBlock.RenderSize));
+
+                Assert.False(scrollPeer.HorizontallyScrollable);
+                Assert.Equal(0, treeScroll.ScrollableWidth);
+                Assert.Equal(0, treeScroll.HorizontalOffset);
+                Assert.Equal(longRoot.Person.Heading, nameBlock.Text);
+                Assert.Equal(TextTrimming.CharacterEllipsis, nameBlock.TextTrimming);
+                Assert.True(nameBlock.ActualWidth > 0 && nameBounds.Left >= 0 &&
+                    nameBounds.Right <= treeScroll.ViewportWidth + 1,
+                    $"Reporting name overflowed viewport (compact={compact}): bounds={nameBounds}, viewport={treeScroll.ViewportWidth}.");
+                Assert.Contains(longRoot.Person.Heading, fullName, StringComparison.Ordinal);
+                Assert.NotNull(longRoot.Person.DirectoryName);
+                Assert.Contains(longRoot.Person.DirectoryName!, fullName, StringComparison.Ordinal);
+                Assert.Contains(longRoot.Person.Email, fullName, StringComparison.Ordinal);
+                Assert.Equal(fullName, longRootItem.ToolTip);
+            }
+            WpfTestHost.Layout(window, layoutWidth, 1009);
         }
         finally
         {

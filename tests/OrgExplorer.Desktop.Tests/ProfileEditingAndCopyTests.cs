@@ -100,6 +100,8 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
             var checkedThreshold = false;
             foreach (var (value, expected, label) in fields)
             {
+                Assert.True(value.Focusable, $"{label} Copy field must be focusable.");
+                Assert.True(KeyboardNavigation.GetIsTabStop(value), $"{label} Copy field must be a keyboard Tab stop.");
                 var menu = value.ContextMenu!;
                 var copyItem = menu.Items.OfType<MenuItem>().Single();
                 BindingOperations.GetBindingExpression(copyItem, UIElement.IsEnabledProperty)!.UpdateTarget();
@@ -245,15 +247,30 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
             Assert.Empty(window.ManagerChoices.Items);
 
             // Duplicate owned/inherited Team-name segments keep distinct owner attribution and bind only segment text to Copy.
-            WpfTestHost.Layout(window, 1100, 900);
-            var segments = WpfTestHost.VisualDescendants(window.TeamNames).OfType<TextBlock>()
+            TextBlock[] TeamSegments() => WpfTestHost.VisualDescendants(window.TeamNames).OfType<TextBlock>()
                 .Where(t => AutomationProperties.GetAutomationId(t) == "TeamNameSegment").ToArray();
+            TextBlock[] VisibleTeamSeparators() => WpfTestHost.VisualDescendants(window.TeamNames).OfType<TextBlock>()
+                .Where(t => AutomationProperties.GetAutomationId(t) == "TeamNameSeparator" && t.Visibility == Visibility.Visible)
+                .ToArray();
+            async Task AssertLiveTeamPeersAsync(params (string Name, string Help)[] expected)
+            {
+                await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+                var namesPeer = UIElementAutomationPeer.CreatePeerForElement(window.TeamNames)!;
+                namesPeer.ResetChildrenCache();
+                var peers = WpfTestHost.AutomationPeerDescendants(namesPeer)
+                    .OfType<UIElementAutomationPeer>()
+                    .Where(p => p.GetAutomationId() == "TeamNameSegment")
+                    .ToArray();
+                Assert.Equal(expected, peers.Select(p => (p.GetName(), p.GetHelpText())).ToArray());
+                Assert.All(peers, p => Assert.True(p.Owner.IsDescendantOf(window.TeamNames)));
+            }
+
+            WpfTestHost.Layout(window, 1100, 900);
+            var segments = TeamSegments();
             Assert.Equal(
                 [("Platform", "Owned by Morgan (morgan@example.com)"), ("Platform", "Owned by Rowan (rowan@example.com)")],
                 segments.Select(s => (s.Text, AutomationProperties.GetHelpText(s))).ToArray());
-            var separators = WpfTestHost.VisualDescendants(window.TeamNames).OfType<TextBlock>()
-                .Where(t => AutomationProperties.GetAutomationId(t) == "TeamNameSeparator" && t.Visibility == Visibility.Visible)
-                .ToArray();
+            var separators = VisibleTeamSeparators();
             Assert.Single(separators);
             Assert.Equal(" > ", separators[0].Text);
             Assert.False(separators[0].Focusable);
@@ -269,6 +286,62 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
                 Assert.IsAssignableFrom<IInvokeProvider>(
                     UIElementAutomationPeer.CreatePeerForElement(segment)!.GetPattern(PatternInterface.Invoke));
             }
+            await AssertLiveTeamPeersAsync(
+                ("Platform", "Owned by Morgan (morgan@example.com)"),
+                ("Platform", "Owned by Rowan (rowan@example.com)"));
+
+            // Rename -> Save (reopen + live peer tree) -> Edit/Cancel (live peer tree) -> Clear (removes owned segment & separator, keeps inherited).
+            WpfTestHost.Click(window.EditProfileButton);
+            Assert.Equal(Visibility.Visible, window.TeamNameEditorRow.Visibility);
+            Assert.Equal("Platform", window.TeamNameEditor.Text);
+            Assert.True(window.TeamNameEditor.IsEnabled);
+            window.TeamNameEditor.Text = "Renamed platform";
+            WpfTestHost.Click(window.SaveProfileButton);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.ProfileEdit is null && window.EditProfileButton.IsEnabled &&
+                window.StatusText.Text.StartsWith("Profile saved locally.", StringComparison.Ordinal));
+            using (var reopenedRename = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(reopenedRename.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), reopenedRename.Status);
+                Assert.Equal("Renamed platform", reopenedRename.GetRelationships("morgan@example.com")!.Person.TeamName);
+            }
+            WpfTestHost.Layout(window, 700, 500);
+            Assert.Equal(
+                [("Renamed platform", "Owned by Morgan (morgan@example.com)"), ("Platform", "Owned by Rowan (rowan@example.com)")],
+                TeamSegments().Select(s => (s.Text, AutomationProperties.GetHelpText(s))).ToArray());
+            await AssertLiveTeamPeersAsync(
+                ("Renamed platform", "Owned by Morgan (morgan@example.com)"),
+                ("Platform", "Owned by Rowan (rowan@example.com)"));
+
+            WpfTestHost.Click(window.EditProfileButton);
+            WpfTestHost.Layout(window, 700, 500);
+            window.TeamNameEditor.Text = "Cancelled team name";
+            WpfTestHost.Click(window.CancelProfileButton);
+            WpfTestHost.Layout(window, 1100, 900);
+            Assert.Equal(
+                [("Renamed platform", "Owned by Morgan (morgan@example.com)"), ("Platform", "Owned by Rowan (rowan@example.com)")],
+                TeamSegments().Select(s => (s.Text, AutomationProperties.GetHelpText(s))).ToArray());
+            await AssertLiveTeamPeersAsync(
+                ("Renamed platform", "Owned by Morgan (morgan@example.com)"),
+                ("Platform", "Owned by Rowan (rowan@example.com)"));
+
+            WpfTestHost.Click(window.EditProfileButton);
+            window.TeamNameEditor.Clear();
+            WpfTestHost.Click(window.SaveProfileButton);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.ProfileEdit is null && window.EditProfileButton.IsEnabled &&
+                window.StatusText.Text.StartsWith("Profile saved locally.", StringComparison.Ordinal));
+            WpfTestHost.Layout(window, 700, 500);
+            Assert.Equal("Platform", Assert.Single(TeamSegments()).Text);
+            Assert.Empty(VisibleTeamSeparators());
+            await AssertLiveTeamPeersAsync(("Platform", "Owned by Rowan (rowan@example.com)"));
+            using (var reopenedClear = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(reopenedClear.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), reopenedClear.Status);
+                Assert.Null(reopenedClear.GetRelationships("morgan@example.com")!.Person.TeamName);
+                Assert.Equal("Platform", reopenedClear.GetRelationships("rowan@example.com")!.Person.TeamName);
+            }
+            WpfTestHost.Layout(window, 1100, 900);
 
             // On-demand Edit populates ManagerChoices, stages explicit no-Manager across A-B-A, and Cancel does not mutate or rebind.
             WpfTestHost.Click(window.EditProfileButton);
