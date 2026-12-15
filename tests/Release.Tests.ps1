@@ -135,7 +135,7 @@ foreach ($version in @('01.2.3', '1.2.3-beta', '1.2.3.4', ' 1.2.3', "1.2.3`n", '
     Rejects { Get-NextReleaseVersion -InitialVersion $version } "Noncanonical version accepted: $version"
 }
 
-# Live repository Compatibility contract & PR guardrail checks (runs before isolated fixtures mutate PR env vars).
+# Live repository Compatibility contract manifest checks (PR diff guardrail runs in its own CI step).
 Assert (Test-ProductImpact @('eng/CompatibilityContracts.ps1') @()) 'CompatibilityContracts.ps1 is part of production release scripts and must publish.'
 Assert (!(Test-ProductImpact @('eng/compatibility-contracts.json') @())) 'eng/compatibility-contracts.json alone must not be an independent product trigger.'
 $expectedContractIds = @(
@@ -191,8 +191,6 @@ foreach ($badManifestJson in @(
 )) {
     Rejects { Read-CompatibilityContractsManifest -Json $badManifestJson } "Malformed compatibility-contracts manifest must fail closed: $badManifestJson"
 }
-$liveGuardrail = Assert-ReleasePrGuardrail -Root $root -FromCiEnvironment
-Assert (@($liveGuardrail.contractIds).Count -eq 10) 'Live repository PR guardrail must verify all 10 tracked Compatibility contracts.'
 
 $slotCoreAndVersioning = {
     param([string]$root)

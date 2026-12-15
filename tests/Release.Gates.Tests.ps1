@@ -21,10 +21,12 @@ function New-CiJobs {
     @(
         @{ name = 'Core and view models'; status = 'completed'; conclusion = 'success' },
         @{ name = 'Real filesystem persistence'; status = 'completed'; conclusion = 'success' },
-        @{ name = 'Actual Windows desktop smoke (people)'; status = 'completed'; conclusion = 'success' },
-        @{ name = 'Actual Windows desktop smoke (workspace)'; status = 'completed'; conclusion = 'success' },
-        @{ name = 'High-resolution Windows smoke (reading)'; status = 'completed'; conclusion = 'success' },
-        @{ name = 'High-resolution Windows smoke (context)'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Release, packaging, and repo contracts'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Desktop XAML and layout'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Desktop smoke (profile)'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Desktop smoke (notes-search)'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Desktop smoke (lifecycle-updates)'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Desktop smoke (responsive)'; status = 'completed'; conclusion = 'success' },
         @{ name = 'CI'; status = 'completed'; conclusion = 'success' }
     )
 }
@@ -118,7 +120,7 @@ function New-GateReadApi($State) {
     }.GetNewClosure()
 }
 
-# 1. Assert-TrustedCi (single current layout, no blob-SHA switch, tolerates PR 3 non-native Desktop XAML and layout)
+# 1. Assert-TrustedCi (exact final 8-worker + CI layout, no blob-SHA switch)
 $trustedParams = (Get-Command Assert-TrustedCi).Parameters.Keys
 Assert ($trustedParams -cnotcontains 'RequireCurrentLayout') 'Assert-TrustedCi must drop legacy RequireCurrentLayout branching.'
 
@@ -126,16 +128,24 @@ $s = New-GateState
 Assert-TrustedCi -Candidate $revA -CiRunId 420 -RunAttempt 1 -ReadApi (New-GateReadApi $s)
 $checks++
 
-# PR 3 additive non-native job passes cleanly.
-$sPr3 = New-GateState
-$sPr3.ciJobs += @{ name = 'Desktop XAML and layout'; status = 'completed'; conclusion = 'success' }
-Assert-TrustedCi -Candidate $revA -CiRunId 420 -RunAttempt 1 -ReadApi (New-GateReadApi $sPr3)
-$checks++
-
-# Unexpected extra native desktop job is still rejected.
+# Unexpected extra native desktop job is rejected.
 $sExtraNative = New-GateState
-$sExtraNative.ciJobs += @{ name = 'Actual Windows desktop smoke (extra)'; status = 'completed'; conclusion = 'success' }
-Rejects { Assert-TrustedCi -Candidate $revA -CiRunId 420 -RunAttempt 1 -ReadApi (New-GateReadApi $sExtraNative) } 'unexpected extra native desktop partition'
+$sExtraNative.ciJobs += @{ name = 'Desktop smoke (extra)'; status = 'completed'; conclusion = 'success' }
+Rejects { Assert-TrustedCi -Candidate $revA -CiRunId 420 -RunAttempt 1 -ReadApi (New-GateReadApi $sExtraNative) } 'unexpected extra native desktop journey'
+
+# Legacy pre-PR4 desktop layout is rejected.
+$sLegacy = New-GateState
+$sLegacy.ciJobs = @(
+    @{ name = 'Core and view models'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'Real filesystem persistence'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'Desktop XAML and layout'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'Actual Windows desktop smoke (people)'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'Actual Windows desktop smoke (workspace)'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'High-resolution Windows smoke (reading)'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'High-resolution Windows smoke (context)'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'CI'; status = 'completed'; conclusion = 'success' }
+)
+Rejects { Assert-TrustedCi -Candidate $revA -CiRunId 420 -RunAttempt 1 -ReadApi (New-GateReadApi $sLegacy) } 'legacy pre-PR4 desktop layout'
 
 foreach ($badCi in @(
     @{ name = 'pr-event'; mutate = { param($x) $x.ciExact.event = 'pull_request' } },
@@ -145,8 +155,10 @@ foreach ($badCi in @(
     @{ name = 'fork-repo'; mutate = { param($x) $x.ciExact.head_repository = @{ full_name = 'attacker/org-explorer' } } },
     @{ name = 'wrong-workflow'; mutate = { param($x) $x.ciExact.path = '.github/workflows/scale-verification.yml' } },
     @{ name = 'failed-conclusion'; mutate = { param($x) $x.ciExact.conclusion = 'failure' } },
-    @{ name = 'missing-high-res-context'; mutate = { param($x) $x.ciJobs = @($x.ciJobs | Where-Object { $_.name -cne 'High-resolution Windows smoke (context)' }) } },
-    @{ name = 'skipped-ci-aggregator'; mutate = { param($x) $x.ciJobs[6].conclusion = 'skipped' } }
+    @{ name = 'missing-contracts'; mutate = { param($x) $x.ciJobs = @($x.ciJobs | Where-Object { $_.name -cne 'Release, packaging, and repo contracts' }) } },
+    @{ name = 'missing-desktop-xaml'; mutate = { param($x) $x.ciJobs = @($x.ciJobs | Where-Object { $_.name -cne 'Desktop XAML and layout' }) } },
+    @{ name = 'missing-desktop-smoke-responsive'; mutate = { param($x) $x.ciJobs = @($x.ciJobs | Where-Object { $_.name -cne 'Desktop smoke (responsive)' }) } },
+    @{ name = 'skipped-ci-aggregator'; mutate = { param($x) $x.ciJobs[8].conclusion = 'skipped' } }
 )) {
     $mut = New-GateState
     & $badCi.mutate $mut
@@ -254,7 +266,7 @@ Assert ($null -ne $pickedNewest -and $pickedNewest.candidate -ceq $revC -and $pi
     'Resolve-NewestQualifiedMainCandidate must select newest mainline commit even when older commit has a higher CI run ID.'
 
 # When revC's CI run fails Assert-TrustedCi (missing required job), skip it and recover genuinely qualified revB!
-$resolveState.jobsById[501] = @((New-CiJobs) | Where-Object { $_.name -cne 'High-resolution Windows smoke (context)' })
+$resolveState.jobsById[501] = @((New-CiJobs) | Where-Object { $_.name -cne 'Desktop smoke (responsive)' })
 $pickedFallback = Resolve-NewestQualifiedMainCandidate -Mainline $mainline3 -AfterMainlineIndex 0 `
     -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'schedule' -ReadApi $resolveApi -WarningAction SilentlyContinue
 Assert ($null -ne $pickedFallback -and $pickedFallback.candidate -ceq $revB -and $pickedFallback.ciRunId -eq 600 -and $pickedFallback.triggerEvent -ceq 'schedule') `

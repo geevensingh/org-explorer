@@ -15,8 +15,50 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - name: Start execution budget before setup
-        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Restore Core and view model tests
+        run: dotnet restore tests\OrgExplorer.Core.Tests --locked-mode
+      - name: Run Core and view model tests
+        run: dotnet test tests\OrgExplorer.Core.Tests -c Release --no-restore --filter Category!=HigherTierGraph --logger trx --results-directory .ci-results\core
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: core-attempt-${{ github.run_attempt }}
+          retention-days: 14
+          path: .ci-results/core/*.trx
+
+  filesystem:
+    name: Real filesystem persistence
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Restore Real filesystem persistence tests
+        run: dotnet restore tests\OrgExplorer.Persistence.Tests --locked-mode
+      - name: Run Real filesystem persistence tests
+        run: dotnet test tests\OrgExplorer.Persistence.Tests -c Release --no-restore --filter Category!=Performance --logger trx --results-directory .ci-results\filesystem
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: filesystem-attempt-${{ github.run_attempt }}
+          retention-days: 14
+          path: .ci-results/filesystem/*.trx
+
+  contracts:
+    name: Release, packaging, and repo contracts
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -25,43 +67,26 @@ jobs:
           dotnet-version: 10.0.x
           cache: true
           cache-dependency-path: '**/packages.lock.json'
-      - env:
+      - name: Verify ADR 0009 release PR guardrail
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
-        run: .\eng\Run-CiLane.ps1 core
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . .\eng\Release.ps1
+          $guardrail = Assert-ReleasePrGuardrail -Root (Get-Location).Path -FromCiEnvironment
+          Write-Host "PASS: ADR 0009 PR guardrail verified $(@($guardrail.contractIds).Count) Compatibility contracts."
+      - name: Run release, trust, icon, and publish-isolation contracts
+        run: .\eng\Test-Contracts.ps1
       - uses: actions/upload-artifact@v4
         if: ${{ failure() }}
         with:
-          name: core-attempt-${{ github.run_attempt }}
+          name: contracts-attempt-${{ github.run_attempt }}
           retention-days: 14
           path: |
-            .ci-results/core/*.json
-            .ci-results/core/*.log
-            .ci-results/core/*.trx
-
-  filesystem:
-    name: Real filesystem persistence
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - name: Start execution budget before setup
-        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
-      - run: .\eng\Run-CiLane.ps1 filesystem
-      - uses: actions/upload-artifact@v4
-        if: ${{ failure() }}
-        with:
-          name: filesystem-attempt-${{ github.run_attempt }}
-          retention-days: 14
-          path: |
-            .ci-results/filesystem/*.json
-            .ci-results/filesystem/*.log
-            .ci-results/filesystem/*.trx
+            .ci-results/contracts/*.log
+            .ci-results/contracts/*.json
 
   desktop-xaml:
     name: Desktop XAML and layout
@@ -85,66 +110,53 @@ jobs:
           retention-days: 14
           path: .ci-results/desktop-xaml/*.trx
 
-  desktop:
-    name: Actual Windows desktop smoke (${{ matrix.partition }})
+  desktop-smoke:
+    name: Desktop smoke (${{ matrix.journey }})
     runs-on: windows-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        partition: [people, workspace]
+        include:
+          - journey: profile
+            scenario: smoke-profile-and-pixels
+            controlled_updates: false
+            high_resolution: false
+          - journey: notes-search
+            scenario: smoke-notes-search-and-refresh
+            controlled_updates: false
+            high_resolution: false
+          - journey: lifecycle-updates
+            scenario: smoke-lifecycle-and-updates
+            controlled_updates: true
+            high_resolution: false
+          - journey: responsive
+            scenario: smoke-responsive-layout
+            controlled_updates: false
+            high_resolution: true
     steps:
-      - name: Start execution budget before setup
-        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
           cache: true
           cache-dependency-path: '**/packages.lock.json'
-      - run: .\eng\Run-CiLane.ps1 desktop -DesktopPartition ${{ matrix.partition }}
+      - name: Run ${{ matrix.scenario }}
+        run: .\eng\Invoke-DesktopSmoke.ps1 -Scenario ${{ matrix.scenario }} -ControlledUpdates:('${{ matrix.controlled_updates }}' -ceq 'true') -HighResolution:('${{ matrix.high_resolution }}' -ceq 'true') -ResultsDirectory .ci-results\desktop-smoke-${{ matrix.journey }}
       - uses: actions/upload-artifact@v4
         if: ${{ failure() }}
         with:
-          name: desktop-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
+          name: desktop-smoke-${{ matrix.journey }}-attempt-${{ github.run_attempt }}
           retention-days: 14
           path: |
-            .ci-results/desktop-${{ matrix.partition }}/*.json
-            .ci-results/desktop-${{ matrix.partition }}/*.log
-            .ci-results/desktop-${{ matrix.partition }}/*.png
-
-  high-resolution:
-    name: High-resolution Windows smoke (${{ matrix.partition }})
-    runs-on: windows-latest
-    timeout-minutes: ${{ matrix.partition == 'reading' && 35 || 30 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: [reading, context]
-    steps:
-      - name: Start execution budget before setup
-        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
-      - run: .\eng\Run-CiLane.ps1 high-resolution -HighResolutionPartition ${{ matrix.partition }}
-      - uses: actions/upload-artifact@v4
-        if: ${{ failure() }}
-        with:
-          name: high-resolution-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
-          retention-days: 14
-          path: |
-            .ci-results/high-resolution-${{ matrix.partition }}/*.json
-            .ci-results/high-resolution-${{ matrix.partition }}/*.log
-            .ci-results/high-resolution-${{ matrix.partition }}/*.png
+            .ci-results/desktop-smoke-${{ matrix.journey }}/*.json
+            .ci-results/desktop-smoke-${{ matrix.journey }}/*.log
+            .ci-results/desktop-smoke-${{ matrix.journey }}/*.png
 
   ci:
     name: CI
     if: ${{ always() }}
-    needs: [core, filesystem, desktop-xaml, desktop, high-resolution]
+    needs: [core, filesystem, contracts, desktop-xaml, desktop-smoke]
     runs-on: windows-latest
     timeout-minutes: 5
     steps:
@@ -153,11 +165,11 @@ jobs:
           $results = @(
             '${{ needs.core.result }}',
             '${{ needs.filesystem.result }}',
+            '${{ needs.contracts.result }}',
             '${{ needs.desktop-xaml.result }}',
-            '${{ needs.desktop.result }}',
-            '${{ needs.high-resolution.result }}'
+            '${{ needs.desktop-smoke.result }}'
           )
           if ($results | Where-Object { $_ -cne 'success' }) {
-            throw "Required CI lanes did not all succeed: core=${{ needs.core.result }}, filesystem=${{ needs.filesystem.result }}, desktop-xaml=${{ needs.desktop-xaml.result }}, desktop=${{ needs.desktop.result }}, high-resolution=${{ needs.high-resolution.result }}"
+            throw "Required CI lanes did not all succeed: core=${{ needs.core.result }}, filesystem=${{ needs.filesystem.result }}, contracts=${{ needs.contracts.result }}, desktop-xaml=${{ needs.desktop-xaml.result }}, desktop-smoke=${{ needs.desktop-smoke.result }}"
           }
           Write-Host 'PASS: all required CI lanes succeeded.'

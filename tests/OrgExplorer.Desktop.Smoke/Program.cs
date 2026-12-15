@@ -3,8 +3,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
+using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Threading;
+using OrgExplorer.TestFixtures;
+using OrgExplorer.Workflow;
+using Condition = System.Windows.Automation.Condition;
 
 namespace OrgExplorer.Desktop.Smoke;
 
@@ -20,19 +24,10 @@ internal static partial class Program
     {
         try
         {
-            BoundedProcessRunner.WaitForAdmissionGateIfPresent();
-            if (args.Length == 3 && args[0] == "--profile-refresh-shard")
-                return RunProfileRefreshShard(Path.GetFullPath(args[2]), args[1]);
-            if (args.Length > 0 && args[0] == "--local-save-recovery-fixture")
-                return RunLocalSaveRecoveryFixture(args);
-            if (args.Length > 0 && args[0] is "--automatic-snapshot-fixture" or "--rich-scale-snapshot-fixture")
-                return RunAutomaticSnapshotFixture(args);
-            if (args.Length > 0 && args[0] == "--workspace-exit-fixture")
-                return RunWorkspaceExitFixture(args);
+            if (args.Length > 0 && args[0] == "--rich-scale-snapshot-fixture")
+                return RunRichScaleSnapshotFixture(args);
             if (args.Length > 0 && args[0] == "--workspace-opening-fixture")
                 return RunWorkspaceOpeningFixture(args);
-            if (args.Length > 0 && args[0] == "--held-snapshot-fixture")
-                return RunHeldSnapshotFixture(args);
             if (args.Length == 1 && args[0] is "--prepare-high-resolution" or "--verify-high-resolution" or "--verify-standard-display")
                 return ConfigureDisplay(args[0]);
             var installer = args.Length == 4 && args[2] is "create" or "reopen" ||
@@ -40,131 +35,13 @@ internal static partial class Program
             if ((!installer && args.Length is < 1 or > 2) || !File.Exists(args[0]))
                 throw new ArgumentException("Supply the normal built WPF executable path, optionally one named scenario.");
             var executable = Path.GetFullPath(args[0]);
-            if (args.Length == 2 && args[1] == "--verify-ui-scale-handoff")
-                return VerifyUiScaleLogicalHandoff(executable);
-            if (args.Length == 2 && args[1] == "--verify-cutover-publication")
-                return VerifyHostedCutoverContracts(executable, VerifyHostedPublicationContract);
-            if (args.Length == 2 && args[1] == "--verify-cutover-note-modes")
-                return VerifyHostedCutoverContracts(executable, VerifyHostedNoteModeContracts);
-            if (args.Length == 2 && args[1] == "--verify-cutover-acknowledgment")
-                return VerifyHostedCutoverContracts(executable, VerifyHostedAcknowledgmentContract);
-            if (args.Length == 2 && args[1] == "--verify-cutover-failure-feedback")
-                return VerifyHostedCutoverContracts(executable, VerifyHostedMutationFeedbackContracts);
-            if (args.Length == 2 && args[1] == "--verify-cutover-incoming")
-                return VerifyHostedCutoverContracts(executable, VerifyHostedIncomingContract);
-            if (args.Length == 2 && args[1] == "--verify-cutover-close-publication")
-                return VerifyHostedCutoverContracts(executable, VerifyHostedClosePublicationContracts);
-            if (args.Length == 2 && args[1] == "--verify-cutover-recovery-copy")
-                return VerifyHostedCutoverContracts(executable, VerifyRecoveredCopyContract);
-            if (args.Length == 2 && args[1] == "--verify-quiet-save-status")
-                return VerifyHostedCutoverContracts(executable, VerifyQuietSaveStatusContracts);
-            if (args.Length == 2 && args[1] == "--verify-contextual-infobar")
-                return VerifyHostedCutoverContracts(executable, VerifyContextualInfobarContracts);
-            if (args.Length == 2 && args[1] == "--verify-unified-notices")
-                return VerifyHostedCutoverContracts(executable, VerifyUnifiedInfobarNoticesContracts);
-            if (args.Length == 2 && args[1] == "--verify-keyboard-shortcuts")
-                return VerifyHostedCutoverContracts(executable, VerifyKeyboardShortcutsContracts);
-            if (args.Length == 2 && args[1] == "--verify-local-recovery-cleanup")
-                return VerifyHostedCutoverContracts(executable, VerifyLocalRecoveryCleanup);
-            if (args.Length == 2 && args[1] == "--verify-independent-note-leave")
-                return VerifyHostedCutoverContracts(executable, VerifyIndependentNoteLeaveContract);
-            if (args.Length == 2 && args[1] == "--verify-import-recovery-admission")
-                return VerifyHostedCutoverContracts(executable, VerifyImportRecoveryAdmission);
-            if (args.Length == 2 && args[1] == "--verify-import-preview-sync")
-                return VerifyHostedCutoverContracts(executable, VerifyImportPreviewSynchronization);
-            if (args.Length == 2 && args[1] == "--verify-import-apply-observation")
-                return VerifyHostedCutoverContracts(executable, VerifyImportApplyObservation);
-            if (args.Length == 2 && args[1] == "--verify-import-apply-failure-cleanup")
-                return VerifyHostedCutoverContracts(executable, VerifyImportObservationFailureCleanup);
-            if (args.Length == 2 && args[1] == "--verify-import-review")
-                return VerifyHostedCutoverContracts(executable, VerifyCompiledImportReview);
-            if (args.Length == 2 && args[1] == "--verify-import-review-reused")
-                return VerifyHostedCutoverContracts(executable, VerifyCompiledReusedImportReview);
-            if (args.Length == 2 && args[1] == "--diagnose-rich-navigation")
-                return VerifyHostedCutoverContracts(executable, DiagnoseCompiledRichNavigation);
-            if (args.Length == 2 && args[1] == "--verify-manager-choice-demand")
-                return VerifyHostedCutoverContracts(executable, VerifyManagerChoiceDemand);
-            if (args.Length == 2 && args[1] == "--verify-current-search-storage")
-                return VerifyHostedCutoverContracts(executable, VerifyCurrentSearchStorage);
-            if (args.Length == 2 && args[1] == "--verify-inherited-note-mode")
-                return VerifyHostedCutoverContracts(executable, VerifyRetainedInheritedTeamNoteMode);
-            if (args.Length == 2 && args[1] == "--verify-people-opening")
-                return VerifyHostedCutoverContracts(executable, VerifyAutomaticPeopleReading);
-            if (args.Length == 2 && args[1] == "--verify-actual39-functional")
-                return VerifyHostedCutoverContracts(executable, VerifyActual39FunctionalContracts);
-            if (args.Length == 2 && args[1] == "--verify-note-read-demand")
-                return VerifyHostedCutoverContracts(executable, VerifyNoteReadDemand);
-            if (args.Length == 2 && args[1] == "--verify-normal-close-publication-preparation")
-                return VerifyHostedCutoverContracts(executable, VerifyNormalClosePublicationPreparation);
-            if (args.Length == 2 && args[1] == "--verify-rich-host-restoration")
-                return VerifyHostedCutoverContracts(executable, VerifyRichHostRestoration);
-            if (args.Length == 2 && args[1] == "--verify-compact-identity")
-                return VerifyHostedCutoverContracts(executable, VerifyCompactIdentityReplay);
-            if (args.Length == 2 && args[1] == "--verify-incoming-smoke-publication")
-                return VerifyHostedCutoverContracts(executable, VerifyIncomingSmokePublication);
-            if (args.Length == 2 && args[1] == "--verify-actualc38-note-readiness")
-                return VerifyHostedCutoverContracts(executable, VerifyActualC38NoteReadinessContracts);
-            if (args.Length == 2 && args[1] == "--verify-current1eee-note-contexts")
-                return VerifyHostedCutoverContracts(executable, VerifyCurrent1eeeNoteContracts);
-            if (args.Length == 2 && args[1] == "--verify-person-search-integration")
-                return VerifyHostedCutoverContracts(executable, VerifyPersonSearchIntegration);
-            if (args.Length == 2 && args[1] == "--verify-retained-search-overlay")
-                return VerifyHostedCutoverContracts(executable,
-                    (type, root) => VerifyPersonSearchIntegration(type, root, retainedOnly: true));
-            if (args.Length == 2 && args[1] == "--verify-cutover-ordinary-fixture-state")
-                return VerifyHostedCutoverContracts(executable, VerifyHostedOrdinaryFixtureStateContracts);
-            if (args.Length == 2 && args[1] == "--verify-xaml") return VerifyCompiledXaml(executable);
-            if (args.Length == 2 && args[1] == "--verify-workspace-opening")
-                return VerifyCompiledXaml(executable, verifyWorkspaceOpening: true);
-            if (args.Length == 2 && args[1] == "--verify-profile-submission") return VerifyProfileSubmissionDeadline();
-            if (args.Length == 2 && args[1] == "--verify-team-name-copy")
-                return VerifyHostedCutoverContracts(executable, VerifyCompiledOwnedTeamNameProfile);
-            if (args.Length == 2 && args[1] == "--verify-exit") return VerifyCompiledXaml(executable, verifyExit: true);
-            if (args.Length == 2 && args[1] == "--verify-exit-host-startup")
-                return VerifyCompiledXaml(executable, verifyExitStartup: true);
-            if (args.Length == 2 && args[1] == "--verify-snapshot-adoption")
-                return VerifyCompiledXaml(executable, verifySnapshotAdoption: true);
-            if (args.Length == 2 && args[1] == "--verify-legacy-save-feedback")
-                return VerifyCompiledXaml(executable, verifyLegacySaveFeedback: true);
-            if (args.Length == 2 && args[1] == "--verify-preferred-name-retention")
-                return VerifyCompiledXaml(executable, verifyPreferredNameRetention: true);
-            if (args.Length == 2 && args[1] == "--verify-preferred-name-snapshot-deferral")
-                return VerifyCompiledXaml(executable, verifyPreferredSnapshotDeferral: true);
-            if (args.Length == 2 && args[1] == "--verify-profile-note-refresh")
-                return HarnessRuntime.Run("compiled-profile-note-refresh",
-                    () => VerifyCompiledXaml(executable, verifyProfileNoteRefresh: true));
-            if (args.Length == 2 && args[1] == "--verify-profile-refresh")
-                return HarnessRuntime.Run("compiled-profile-refresh",
-                    () => RunCompiledProfileRefresh(executable));
-            if (args.Length == 2 && args[1] == "--verify-tree-presentation")
-                return HarnessRuntime.Run("compiled-tree-presentation",
-                    () => VerifyCompiledXaml(executable, verifyTreePresentation: true));
-            if (args.Length == 2 && args[1] == "--verify-reporting-live-refresh")
-                return VerifyHostedCutoverContracts(executable, (type, root) =>
-                {
-                    VerifyReportingLiveNameRefresh(type, root);
-                    VerifyReopenedPeoplePreference(type, Path.Combine(root, "short-root"), shortenRoot: true);
-                    VerifyReopenedPeoplePreference(type, Path.Combine(root, "reopen"));
-                    VerifyReopenedPeoplePreference(type, Path.Combine(root, "reopen-ceiling"), layoutWidth: 1100);
-                });
-            if (args.Length == 2 && args[1] == "--verify-update-yield")
-                return HarnessRuntime.Run("compiled-update-yield",
-                    () => VerifyCompiledXaml(executable, verifyUpdateYield: true));
             var selection = new DesktopScenarioSelection(AppContext.BaseDirectory);
             var actions = new Dictionary<string, Action<string>>
             {
-                ["profile-journey"] = root => RunProfileJourney(executable, root),
-                ["draft-navigation"] = root => RunNavigationFeedbackFlow(executable, root),
-                ["person-note-rendering"] = root => RunPersonNoteFlow(executable, root),
-                ["team-context-history"] = root => RunTeamContextFlow(executable, root),
-                ["search-favorites"] = root => RunSearchFavoriteFlow(executable, root),
-                ["archival-navigation"] = root => RunPersonArchivalFlow(executable, root),
-                ["compatibility-settings"] = root => RunWorkspaceCompatibilityFlow(executable, root),
-                ["update-settings"] = root => RunUpdateSettingsFlow(executable, root),
-                ["external-refresh"] = root => RunExternalRefreshFlow(executable, root),
-                ["responsive-workspace"] = root => RunSearchFavoriteFlow(executable, root, responsive: true),
-                ["responsive-draft-navigation"] = root => RunNavigationFeedbackFlow(executable, root, responsive: true),
-                ["responsive-team-history"] = root => RunTeamContextFlow(executable, root, responsive: true),
+                ["smoke-profile-and-pixels"] = root => RunSmokeProfileAndPixels(executable, root),
+                ["smoke-notes-search-and-refresh"] = root => RunSmokeNotesSearchAndRefresh(executable, root),
+                ["smoke-lifecycle-and-updates"] = root => RunSmokeLifecycleAndUpdates(executable, root),
+                ["smoke-responsive-layout"] = root => RunSmokeResponsiveLayout(executable, root),
                 ["scale-navigation-rendering"] = root => RunScaleNavigationFlow(executable, root),
                 ["scale-mutation-save-prefix"] = root => RunScaleMutationPrefix(executable, root),
                 ["scale-mutation-delivery-tail"] = root => RunScaleMutationTail(executable, root)
@@ -189,6 +66,20 @@ internal static partial class Program
                 var previousSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
                 Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", Path.Combine(root, "app-settings"));
                 try { actions[name](root); }
+                catch
+                {
+                    foreach (var process in Applications)
+                    {
+                        try
+                        {
+                            process.Refresh();
+                            if (!process.HasExited)
+                                CaptureFailureEvidence(FindWindow(process, allowOpening: true), "failure-frame-" + process.Id);
+                        }
+                        catch { /* Best-effort failure screenshot must never obscure the primary assertion. */ }
+                    }
+                    throw;
+                }
                 finally
                 {
                     foreach (var process in Applications) { StopApplication(process); process.Dispose(); }
@@ -199,6 +90,45 @@ internal static partial class Program
             return new SmokeScenarioRunner(scenarios).Run(fixtures, Path.Combine(results, "scenarios.json")) ? 0 : 1;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
+    }
+
+    private sealed class ControlObservation
+    {
+        private readonly Dictionary<string, AutomationElement> controls = new(StringComparer.Ordinal);
+
+        private ControlObservation(AutomationElementCollection elements)
+        {
+            foreach (AutomationElement element in elements)
+                controls.TryAdd(element.Cached.AutomationId, element);
+        }
+
+        internal static ControlObservation Capture(AutomationElement window, params string[] ids) =>
+            Capture(window, new CacheRequest { TreeScope = TreeScope.Element }, ids);
+
+        internal static ControlObservation Capture(AutomationElement window, CacheRequest request, params string[] ids)
+        {
+            var conditions = ids.Distinct(StringComparer.Ordinal)
+                .Select(id => (Condition)new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray();
+            if (conditions.Length == 0) throw new ArgumentException("Supply the controls to observe.", nameof(ids));
+            foreach (var property in new[] { AutomationElement.AutomationIdProperty, AutomationElement.NameProperty,
+                AutomationElement.ControlTypeProperty, AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty,
+                AutomationElement.IsKeyboardFocusableProperty, AutomationElement.HasKeyboardFocusProperty,
+                AutomationElement.BoundingRectangleProperty, AutomationElement.HelpTextProperty, AutomationElement.ItemStatusProperty })
+                request.Add(property);
+            using (request.Activate())
+                return new(window.FindAll(TreeScope.Descendants,
+                    conditions.Length == 1 ? conditions[0] : new OrCondition(conditions)));
+        }
+
+        internal AutomationElement this[string id] => controls.TryGetValue(id, out var control)
+            ? control : throw new InvalidOperationException("Missing actual UI control: " + id);
+
+        internal bool Contains(string id) => controls.ContainsKey(id);
+
+        internal bool IsVisible(string id) =>
+            controls.TryGetValue(id, out var control) && !control.Cached.IsOffscreen;
+
+        internal Rect Bounds(string id) => this[id].Cached.BoundingRectangle;
     }
 
     internal static Process Launch(string path)
@@ -482,7 +412,6 @@ internal static partial class Program
         }
         catch (InvalidOperationException)
         {
-            /* A using-scoped scenario already disposed this process. */
             return;
         }
 
@@ -597,7 +526,7 @@ internal static partial class Program
         WindowVisualState? actualState = null;
         WindowInteractionState? interactionState = null;
         bool? canMaximize = null, isModal = null, nativeMaximized = null;
-        System.Windows.Rect? observedBounds = null;
+        Rect? observedBounds = null;
         var handle = IntPtr.Zero;
         try
         {
@@ -641,16 +570,13 @@ internal static partial class Program
                     try { pattern.SetWindowVisualState(WindowVisualState.Maximized); }
                     catch (ElementNotAvailableException error)
                     {
-                        // Await may retry unavailable observations, never a refused maximize action.
                         throw new InvalidOperationException("Actual application window refused maximize.", error);
                     }
                 }, Await);
         }
         catch (TimeoutException error)
         {
-            var nativeBounds = handle != IntPtr.Zero
-                ? NativeResizeBounds(handle)
-                : "nativeWindowHandle=0";
+            var nativeBounds = handle != IntPtr.Zero ? NativeResizeBounds(handle) : "nativeWindowHandle=0";
             throw new TimeoutException(
                 "Application window did not reach maximized state within 20 seconds. " +
                 $"requestedState=Maximized; patternObserved={patternObserved}; maximizeRequested={maximizeRequested}; " +
@@ -659,13 +585,6 @@ internal static partial class Program
         }
     }
 
-    private static string DescribeWindowState(AutomationElement window)
-    {
-        var handle = (IntPtr)window.Current.NativeWindowHandle;
-        var visualState = window.TryGetCurrentPattern(WindowPattern.Pattern, out var pattern)
-            ? ((WindowPattern)pattern).Current.WindowVisualState.ToString() : "unavailable";
-        return $"visualState={visualState}; nativeMaximized={handle != IntPtr.Zero && IsZoomed(handle)}";
-    }
     internal static AutomationElement Find(AutomationElement window, string id, ControlType? controlType = null)
     {
         using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery);
@@ -675,6 +594,7 @@ internal static partial class Program
         return window.FindFirst(TreeScope.Descendants, condition)
             ?? throw new InvalidOperationException("Missing actual UI control: " + id);
     }
+
     internal static void Set(AutomationElement window, string id, string value)
     {
         var pattern = ControlReadiness.AwaitPattern(() => Find(window, id), control => control.Current.IsEnabled,
@@ -682,6 +602,7 @@ internal static partial class Program
         using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.NativeSetValue);
         pattern.SetValue(value);
     }
+
     internal static void Click(AutomationElement window, string id, ControlType? controlType = null)
     {
         var pattern = ControlReadiness.AwaitPattern(() => Find(window, id, controlType), control => control.Current.IsEnabled,
@@ -689,10 +610,17 @@ internal static partial class Program
         using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
         pattern.Invoke();
     }
+
+    private static string Value(AutomationElement window, string id) =>
+        ((ValuePattern)Find(window, id).GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
+
+    private static bool IsVisible(AutomationElement window, string id) =>
+        window.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, id)) is { } element &&
+        !element.Current.IsOffscreen;
+
     private static string Status(AutomationElement window) => window.Current.HelpText;
     private static string Activity(AutomationElement window) => window.Current.ItemStatus;
-    private static string NoteFeedback(AutomationElement window, string scope) =>
-        Find(window, scope + "NotesSurface").Current.ItemStatus;
+    private static string NoteFeedback(AutomationElement window, string scope) => Find(window, scope + "NotesSurface").Current.ItemStatus;
     private static string Freshness(AutomationElement window) => Find(window, "WorkspaceChrome").Current.ItemStatus;
     private static string WorkspacePath(AutomationElement window) => Find(window, "WorkspaceChrome").Current.HelpText;
 
@@ -711,10 +639,10 @@ internal static partial class Program
         AwaitCompactPeopleOverlayDismissed(window, requireOpenPeopleFocus);
     }
 
-    private static void PickWorkspaceFolder(AutomationElement window, string? folder,
-        string action = "OpenWorkspace", Action? observePicker = null)
+    private static void PickWorkspaceFolder(AutomationElement window, string? folder, string action = "OpenWorkspace")
     {
-        RequireSmokeSelectableFolder(folder);
+        if (folder is not null && !Directory.Exists(folder))
+            throw new InvalidOperationException("The scenario must explicitly prepare a selectable folder before opening the native picker: " + folder);
         ControlReadiness.AwaitPattern(() => Find(window, action),
             control => control.Current.IsEnabled && !control.Current.IsOffscreen,
             control => (InvokePattern)control.GetCurrentPattern(InvokePattern.Pattern), Await).Invoke();
@@ -729,7 +657,6 @@ internal static partial class Program
         }
         AutomationElement? picker = null;
         Await(() => (picker = FindPicker()) is not null && !picker.Current.IsOffscreen);
-        observePicker?.Invoke();
         if (folder is not null)
         {
             AutomationElement FolderEntry() => Find(picker!, "1152", ControlType.Edit);
@@ -743,12 +670,6 @@ internal static partial class Program
         Await(() => FindPicker() is null);
     }
 
-    private static void RequireSmokeSelectableFolder(string? folder)
-    {
-        if (folder is not null && !Directory.Exists(folder))
-            throw new InvalidOperationException("The scenario must explicitly prepare a selectable folder before opening the native picker: " + folder);
-    }
-
     private static void ShowTechnicalSettings(AutomationElement window)
     {
         SetSettingsVisible(window, true);
@@ -757,6 +678,7 @@ internal static partial class Program
         if (expansion.Current.ExpandCollapseState != ExpandCollapseState.Expanded) expansion.Expand();
         Await(() => expansion.Current.ExpandCollapseState == ExpandCollapseState.Expanded);
     }
+
     private static void SetSettingsVisible(AutomationElement window, bool visible)
     {
         bool IsOpen()
@@ -769,38 +691,96 @@ internal static partial class Program
         Click(window, "OpenSettings");
         Await(() => IsOpen() == visible);
     }
-    private static void AwaitLocalWorkIdle(AutomationElement window)
-    {
-        Await(() => IsLocalWorkIdle(window));
-    }
-    private static bool IsLocalWorkIdle(AutomationElement window) =>
-        LocalWorkObservation.Observe(() => Activity(window), () => Status(window), () => ReadIdleControls(window));
 
-    private static IReadOnlyList<LocalWorkObservation.Control> ReadIdleControls(AutomationElement window)
+    private static void AwaitLocalWorkIdle(AutomationElement window) => Await(() => IsLocalWorkIdle(window));
+
+    private static bool IsLocalWorkIdle(AutomationElement window)
     {
+        if (Activity(window) != "Ready" || Status(window).StartsWith("Pending", StringComparison.Ordinal)) return false;
         using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery);
-        var cache = new CacheRequest { TreeScope = TreeScope.Element };
-        cache.Add(AutomationElement.AutomationIdProperty);
-        cache.Add(AutomationElement.NameProperty);
-        cache.Add(AutomationElement.ItemStatusProperty);
-        cache.Add(AutomationElement.IsOffscreenProperty);
-        cache.Add(AutomationElement.IsEnabledProperty);
-        AutomationElementCollection controls;
-        using (cache.Activate())
-            controls = window.FindAll(TreeScope.Descendants, new OrCondition(
-                new[] { "Email", "WorkspaceStart", "PersonNotesSurface", "TeamNotesSurface",
-                    "SettingsTitle", "WorkspaceStartupStatus", "RetryStartupWorkspace", "ChooseAnotherWorkspace",
-                    "NoticeSummary", "NoticeChooseWorkspace", "NoticeRetry", "WorkspaceSaveStatus" }
-                    .Select(id => new PropertyCondition(AutomationElement.AutomationIdProperty, id)).ToArray()));
-        return controls.Cast<AutomationElement>().Select(control => new LocalWorkObservation.Control(
-            control.Cached.AutomationId, control.Cached.Name, control.Cached.ItemStatus,
-            control.Cached.IsOffscreen, control.Cached.IsEnabled)).ToArray();
+        var state = ControlObservation.Capture(window,
+            "Email", "WorkspaceStart", "PersonNotesSurface", "TeamNotesSurface",
+            "SettingsTitle", "WorkspaceStartupStatus", "RetryStartupWorkspace", "ChooseAnotherWorkspace",
+            "NoticeSummary", "NoticeChooseWorkspace", "NoticeRetry", "WorkspaceSaveStatus");
+        if (!state.Contains("Email"))
+        {
+            if (state.IsVisible("WorkspaceStart")) return true;
+            if (state.IsVisible("WorkspaceStartupStatus") && state["WorkspaceStartupStatus"].Cached.Name.Length > 0)
+                return state.IsVisible("SettingsTitle") &&
+                    state.IsVisible("RetryStartupWorkspace") && state["RetryStartupWorkspace"].Cached.IsEnabled &&
+                    state.IsVisible("ChooseAnotherWorkspace") && state["ChooseAnotherWorkspace"].Cached.IsEnabled;
+            if (state.IsVisible("NoticeSummary") &&
+                state["NoticeSummary"].Cached.Name.StartsWith("Workspace unavailable.", StringComparison.Ordinal))
+                return state.IsVisible("SettingsTitle") &&
+                    state.IsVisible("NoticeChooseWorkspace") && state["NoticeChooseWorkspace"].Cached.IsEnabled &&
+                    state.IsVisible("NoticeRetry") && state["NoticeRetry"].Cached.IsEnabled;
+            if (state.IsVisible("SettingsTitle"))
+                return state.IsVisible("WorkspaceSaveStatus") &&
+                    state["WorkspaceSaveStatus"].Cached.Name == "Workspace save status: All local changes saved";
+            if (!state.Contains("WorkspaceStart")) throw new InvalidOperationException("Missing actual UI control: WorkspaceStart");
+            throw new InvalidOperationException("Startup has neither a Person identity nor a purposeful starting view.");
+        }
+        return state["Email"].Cached.Name.Length == 0 ||
+            !state["PersonNotesSurface"].Cached.ItemStatus.StartsWith("Pending", StringComparison.Ordinal) &&
+            !state["TeamNotesSurface"].Cached.ItemStatus.StartsWith("Pending", StringComparison.Ordinal);
     }
+
+    private static string CurrentPersonEmail(AutomationElement window) =>
+        ControlReadiness.AwaitPersonIdentity(() => ObservePersonIdentity(window), Await);
+
+    private static bool HasObservedPersonIdentity(AutomationElement window) =>
+        ControlReadiness.HasObservedPersonIdentity(() => ObservePersonIdentity(window), Await);
+
+    private static ControlReadiness.PersonIdentity ObservePersonIdentity(AutomationElement window)
+    {
+        var observed = ControlObservation.Capture(window, "Email", "WorkspaceStart");
+        return new(
+            observed.Contains("Email") ? observed["Email"].Cached.Name : null,
+            observed.Contains("WorkspaceStart") ? observed["WorkspaceStart"].Cached.IsOffscreen : null);
+    }
+
+    private static void AwaitRestoredWorkspace(AutomationElement window, string workspace, string expectedEmail = "",
+        Action<Func<bool>>? awaitState = null)
+    {
+        var expectedPath = Path.GetFullPath(workspace);
+        bool? recoveryOffscreen = null;
+        (awaitState ?? Await)(() =>
+        {
+            if (Activity(window) != "Ready") return false;
+            var state = ControlObservation.Capture(window, "WorkspaceChrome", "Email", "WorkspaceStart",
+                "WorkspaceStartupStatus", "NoticeSummary");
+            if (!state.Contains("WorkspaceChrome")) return false;
+            var chrome = state["WorkspaceChrome"].Cached;
+            if (chrome.HelpText != expectedPath || chrome.ItemStatus != "Current validated local Workspace.") return false;
+            var email = state.Contains("Email") ? state["Email"].Cached.Name : (state.IsVisible("WorkspaceStart") ? "" : null);
+            if (email != expectedEmail) return false;
+            var noticeRecovery = state.IsVisible("NoticeSummary") &&
+                (state["NoticeSummary"].Cached.Name.Contains("remembered", StringComparison.OrdinalIgnoreCase) ||
+                 state["NoticeSummary"].Cached.Name.Contains("no replacement was opened", StringComparison.OrdinalIgnoreCase));
+            recoveryOffscreen = noticeRecovery ? false : state.Contains("WorkspaceStartupStatus")
+                ? state["WorkspaceStartupStatus"].Cached.IsOffscreen : null;
+            return true;
+        });
+        if (recoveryOffscreen == false)
+            throw new InvalidOperationException("Opening restored the Workspace path but retained a startup recovery error.");
+    }
+
+    private static void AwaitRememberedWorkspace(AutomationElement window, string workspace,
+        WorkspaceSettings preferences, Action<Func<bool>> awaitState)
+    {
+        if (preferences.PreferenceError is { } error) throw new InvalidOperationException(error);
+        var expectedPath = Path.GetFullPath(workspace);
+        var view = preferences.GetLastView(expectedPath) ??
+            throw new InvalidOperationException("The reopen fixture has no independently remembered Person.");
+        AwaitRestoredWorkspace(window, expectedPath, view.PersonEmail, awaitState);
+    }
+
     private static void AssertValue(AutomationElement window, string id, string expected)
     {
         var actual = Value(window, id);
         if (actual != expected) throw new InvalidOperationException($"{id}: expected '{expected}', got '{actual}'.");
     }
+
     internal static void OpenPerson(AutomationElement window, params string[] ancestors)
     {
         AwaitLocalWorkIdle(window);
@@ -820,22 +800,42 @@ internal static partial class Program
         SelectTreePerson(window, "avery@example.com");
         Await(() => Find(window, "EditPreferredName").Current.IsEnabled);
     }
+
     private static void NavigateToManager(AutomationElement window, string email)
     {
         AwaitLocalWorkIdle(window);
         Click(window, "NavigateManager");
         Await(() => Find(window, "Email").Current.Name == email);
     }
+
     internal static void Close(Process process)
     {
         AwaitLocalWorkIdle(FindWindow(process));
         process.CloseMainWindow();
         if (!process.WaitForExit(10000)) throw new TimeoutException("App did not close normally.");
     }
+
+    private static void CloseLocalOnlyWorkspace(Process process)
+    {
+        var window = FindWindow(process);
+        AwaitLocalWorkIdle(window);
+        Await(() => Find(window, "WorkspaceSyncStatus").Current.ItemStatus == "NotConfigured");
+        if (!process.CloseMainWindow())
+            throw new InvalidOperationException("The owned local-only app did not accept its native close request.");
+        if (!process.WaitForExit(10000))
+            throw new TimeoutException(ExitDecisionVisible(window)
+                ? "Local-only Workspace unexpectedly showed ExitDecision instead of closing cleanly."
+                : "Local-only Workspace did not close normally.");
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException("Local-only normal close failed: " + ReadProcessStandardError(process));
+    }
+
+    // Adaptive 20 ms -> 50 ms -> 100 ms polling keeps fast UIA transitions snappy while avoiding busy-spinning.
     internal static void Await(Func<bool> condition)
     {
         using var waiting = HarnessRuntime.Measure(HarnessRuntime.Work.NativeWait);
         var timer = Stopwatch.StartNew();
+        var poll = 0;
         while (timer.Elapsed < TimeSpan.FromSeconds(20))
         {
             try
@@ -845,8 +845,371 @@ internal static partial class Program
             }
             catch (ElementNotAvailableException) { }
             catch (InvalidOperationException error) when (error.Message.StartsWith("Missing actual UI control:", StringComparison.Ordinal)) { }
-            Thread.Sleep(100);
+            poll++;
+            Thread.Sleep(poll <= 10 ? 20 : poll <= 30 ? 50 : 100);
         }
         throw new TimeoutException("Actual UI condition did not become true within 20 seconds.");
     }
+
+    private static void PumpUntil(Func<bool> complete)
+    {
+        using var waiting = HarnessRuntime.Measure(HarnessRuntime.Work.DispatcherWait);
+        bool Observe()
+        {
+            using var observation = HarnessRuntime.Measure(HarnessRuntime.Work.Observation);
+            return complete();
+        }
+        var frame = new DispatcherFrame();
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(10) };
+        timer.Tick += (_, _) => { if (Observe() || DateTime.UtcNow >= deadline) frame.Continue = false; };
+        timer.Start();
+        try { Dispatcher.PushFrame(frame); }
+        finally { timer.Stop(); }
+        if (!Observe()) throw new TimeoutException("The dispatcher wait did not complete within 20 seconds.");
+    }
+
+    private static IApplicationWorkflow OpenSmokeWorkspace(string folder)
+    {
+        var workflow = ApplicationWorkflow.CreateFileBacked();
+        if (workflow.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly)) return workflow;
+        var status = workflow.Status;
+        workflow.Dispose();
+        throw new InvalidOperationException(status);
+    }
+
+    private static PersonNote ReadSmokePersonNote(string folder, Guid id)
+    {
+        using var workflow = OpenSmokeWorkspace(folder);
+        return workflow.People.SelectMany(person => workflow.GetPersonNotes(person.Email, includeArchived: true))
+            .Single(note => note.Id == id);
+    }
+
+    private static Guid SmokeNoteId(string folder, string owner, string title, bool team = false)
+    {
+        using var workflow = OpenSmokeWorkspace(folder);
+        return team ? workflow.GetTeamNotes(owner, includeArchived: true).Single(note => note.Title == title).Id :
+            workflow.GetPersonNotes(owner, includeArchived: true).Single(note => note.Title == title).Id;
+    }
+
+    private static string SmokeSnapshotFolder(string workspace) =>
+        Path.Combine(Path.GetDirectoryName(workspace)!, Path.GetFileName(workspace) + "-snapshots");
+
+    private static string SmokePublicationFolder(string workspace, string? requested = null)
+    {
+        if (requested is not null) return requested;
+        using var current = OpenSmokeWorkspace(workspace);
+        return current.Synchronization.Folder ?? SmokeSnapshotFolder(workspace);
+    }
+
+    private static void ClosePublishedWorkspace(Process process, string workspace)
+    {
+        var window = FindWindow(process);
+        PrepareSmokeNormalClose(workspace, () => PublishSmokeWorkspace(window, workspace));
+        Close(process);
+    }
+
+    private static void PublishSmokeWorkspace(AutomationElement window, string workspace, string? synchronizationFolder = null)
+    {
+        PublishSmokeWorkspace(workspace, () =>
+        {
+            SetSettingsVisible(window, true);
+            var transport = SmokePublicationFolder(workspace, synchronizationFolder);
+            if (Find(window, "SynchronizationFolder").Current.Name != transport)
+            {
+                Directory.CreateDirectory(transport);
+                PickWorkspaceFolder(window, transport, "ConfigureSynchronizationFolder");
+            }
+            Await(() => Find(window, "SynchronizationFolder").Current.Name == transport);
+            Click(window, "SyncNow");
+            Await(() => Find(window, "SyncNow").Current.IsEnabled &&
+                Find(window, "SynchronizationStatus").Current.Name.Contains("Locally saved and published.", StringComparison.Ordinal));
+        });
+        SetSettingsVisible(window, false);
+    }
+
+    private static void PublishSmokeWorkspace(string workspace, Action synchronize)
+    {
+        Guid? identity;
+        using (var before = OpenSmokeWorkspace(workspace))
+            identity = before.Synchronization.WorkspaceId;
+        synchronize();
+        using var published = OpenSmokeWorkspace(workspace);
+        if (published.Synchronization.WorkspaceId != identity ||
+            published.Synchronization.PublishedRevision != published.Synchronization.LocalRevision ||
+            published.Synchronization.HasUnpublishedChanges)
+            throw new InvalidOperationException("Synchronization did not publish the exact independently reopened current revision.");
+    }
+
+    private static void PrepareSmokeNormalClose(string workspace, Action publish)
+    {
+        Guid? identity, revision;
+        string? configuredFolder;
+        using (var before = OpenSmokeWorkspace(workspace))
+        {
+            identity = before.Synchronization.WorkspaceId;
+            revision = before.Synchronization.LocalRevision;
+            configuredFolder = before.Synchronization.Folder;
+        }
+        publish();
+        using (var published = OpenSmokeWorkspace(workspace))
+            if (published.Synchronization.WorkspaceId != identity || published.Synchronization.LocalRevision != revision ||
+                published.Synchronization.PublishedRevision != revision || published.Synchronization.HasUnpublishedChanges ||
+                configuredFolder is not null && published.Synchronization.Folder != configuredFolder)
+                throw new InvalidOperationException("Normal-close preparation changed or failed to publish the exact independently reopened local revision.");
+    }
+
+    private static void PublishSmokeWorkspaceForClose(string workspace, string folder, Action publish)
+    {
+        using (var current = OpenSmokeWorkspace(workspace))
+            if (current.Synchronization.Folder == folder &&
+                current.Synchronization.LocalRevision is { } revision &&
+                current.Synchronization.PublishedRevision == revision &&
+                !current.Synchronization.HasUnpublishedChanges && current.CanSafelyClose)
+                return;
+        PublishSmokeWorkspace(workspace, publish);
+    }
+
+    private static void ReconcileSmokeLocalSaves(AutomationElement window)
+    {
+        Click(window, "NoticeRetry");
+        Await(() => !Activity(window).Contains("Editing is paused", StringComparison.Ordinal) &&
+            !Activity(window).Contains("Reconciling", StringComparison.Ordinal));
+    }
+
+    private sealed class SmokeSnapshotPeer : IDisposable
+    {
+        internal IApplicationWorkflow Workflow { get; }
+        internal string Transport { get; }
+
+        internal SmokeSnapshotPeer(string workspace)
+        {
+            Transport = SmokeSnapshotFolder(workspace);
+            using var source = OpenSmokeWorkspace(workspace);
+            Workflow = ApplicationWorkflow.CreateFileBacked();
+            var peer = Path.Combine(Path.GetDirectoryName(workspace)!, "peer-" + Guid.NewGuid().ToString("N"));
+            if (!Workflow.OpenWorkspace(peer))
+                throw new InvalidOperationException(Workflow.Status);
+            WorkspaceFixtures.JoinSnapshot(source, Workflow, Transport);
+        }
+
+        internal void Publish(Func<IApplicationWorkflow, bool> change)
+        {
+            if (!change(Workflow) || !Workflow.SyncNow())
+                throw new InvalidOperationException(Workflow.Status + "\n" + Workflow.Synchronization.Summary);
+        }
+
+        public void Dispose() => Workflow.Dispose();
+    }
+
+    private static void AssertWorkspaceBytes(string root, Dictionary<string, byte[]> expected)
+    {
+        var actual = WorkspaceFixtures.Bytes(root);
+        if (!expected.Keys.Order().SequenceEqual(actual.Keys.Order()))
+            throw new InvalidOperationException("Workspace created or removed unexpected files.");
+        foreach (var (path, bytes) in expected)
+            if (!bytes.AsSpan().SequenceEqual(actual[path]))
+                throw new InvalidOperationException("Workspace unexpectedly modified " + path);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ResizeRect
+    {
+        public int Left, Top, Right, Bottom;
+        public override readonly string ToString() =>
+            $"[{Left},{Top}..{Right},{Bottom}; {Right - Left}x{Bottom - Top} px]";
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ResizeMonitorInfo
+    {
+        public int Size;
+        public ResizeRect Monitor, WorkArea;
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CopyCursorInfo
+    {
+        public int Size, Flags;
+        public IntPtr Cursor;
+        public DisplayPoint Position;
+    }
+
+    private static double DpiScale(AutomationElement window) =>
+        GetDpiForWindow((IntPtr)window.Current.NativeWindowHandle) / 96d;
+
+    private static void ResizeWindow(AutomationElement window, double width, double height)
+    {
+        var scale = DpiScale(window);
+        var handle = (IntPtr)window.Current.NativeWindowHandle;
+        var state = (WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern);
+        var transform = (TransformPattern)window.GetCurrentPattern(TransformPattern.Pattern);
+        var observed = window.Current.BoundingRectangle;
+        var before = observed;
+        state.SetWindowVisualState(WindowVisualState.Normal);
+        transform.Resize(width * scale, height * scale);
+        try
+        {
+            Await(() =>
+            {
+                observed = window.Current.BoundingRectangle;
+                return Math.Abs(observed.Width / scale - width) < 2 && Math.Abs(observed.Height / scale - height) < 2;
+            });
+        }
+        catch (TimeoutException error)
+        {
+            throw new TimeoutException(
+                $"Responsive resize did not reach {width}x{height} DIP within 20s; before={before}; last={observed}; {NativeResizeBounds(handle)}", error);
+        }
+    }
+
+    private static string NativeResizeBounds(IntPtr handle)
+    {
+        var window = GetWindowRect(handle, out var bounds) ? bounds.ToString() : $"Win32={Marshal.GetLastWin32Error()}";
+        var client = GetClientRect(handle, out var clientBounds) ? clientBounds.ToString() : $"Win32={Marshal.GetLastWin32Error()}";
+        var monitor = MonitorFromWindow(handle, 2);
+        var info = new ResizeMonitorInfo { Size = Marshal.SizeOf<ResizeMonitorInfo>() };
+        var screen = monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info)
+            ? $"monitorPx={info.Monitor}; workAreaPx={info.WorkArea}" : "monitor unavailable";
+        return $"nativeWindowPx={window}; nativeMaximized={IsZoomed(handle)}; clientLocalPx={client}; currentDpi={GetDpiForWindow(handle)}; {screen}; primaryDesktopPx={GetSystemMetrics(0)}x{GetSystemMetrics(1)}";
+    }
+
+    private static double RenderedPeoplePercent(AutomationElement window)
+    {
+        var scale = DpiScale(window);
+        var state = ControlObservation.Capture(window, "PeopleNavigation", "AdaptiveWorkspace");
+        return 100 * state.Bounds("PeopleNavigation").Width / (state.Bounds("AdaptiveWorkspace").Width - 8 * scale);
+    }
+
+    private static void DragDivider(AutomationElement window, string id, double targetX)
+    {
+        Rect divider = default, viewport = default;
+        Await(() =>
+        {
+            var controls = ControlObservation.Capture(window, id, "ProfileScroll", "AdaptiveWorkspace");
+            if (!controls.Contains(id) || !controls.Contains("ProfileScroll") || !controls.Contains("AdaptiveWorkspace"))
+                return false;
+            divider = controls.Bounds(id);
+            viewport = controls.Bounds("ProfileScroll");
+            var host = controls.Bounds("AdaptiveWorkspace");
+            var y = (int)Math.Max(divider.Top + 20, viewport.Top + 20);
+            return controls[id].Cached.IsEnabled && !controls[id].Cached.IsOffscreen && !divider.IsEmpty && divider.Width > 0 &&
+                !viewport.IsEmpty && !host.IsEmpty && y >= divider.Top && y < divider.Bottom &&
+                targetX >= host.Left && targetX < host.Right;
+        });
+        var x = (int)(divider.Left + divider.Width / 2);
+        var dragY = (int)Math.Max(divider.Top + 20, viewport.Top + 20);
+        if (!SetCursorPos(x, dragY))
+            throw new InvalidOperationException("The hosted interactive desktop could not position the divider pointer.");
+        mouse_event(2, 0, 0, 0, 0);
+        try
+        {
+            Thread.Sleep(100);
+            if (!SetCursorPos((int)targetX, dragY)) throw new InvalidOperationException("Hosted divider drag could not move.");
+            Thread.Sleep(100);
+        }
+        finally { mouse_event(4, 0, 0, 0, 0); }
+    }
+
+    private static void PressCopyKey(byte key)
+    {
+        using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
+        keybd_event(key, 0, 0, 0);
+        keybd_event(key, 0, 2, 0);
+    }
+
+    private static void PressKeyChord(byte modifier, byte key, bool repeat = false)
+    {
+        const uint extended = 0x0001;
+        const uint keyUp = 0x0002;
+        var flags = key is 0x25 or 0x27 ? extended : 0u;
+        using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
+        keybd_event(modifier, 0, 0, 0);
+        try
+        {
+            keybd_event(key, 0, flags, 0);
+            if (repeat) keybd_event(key, 0, flags, 0);
+            keybd_event(key, 0, flags | keyUp, 0);
+        }
+        finally { keybd_event(modifier, 0, keyUp, 0); }
+    }
+
+    private static Point AwaitClickablePoint(Func<AutomationElement> find, bool requireEnabled = true)
+    {
+        var point = new Point();
+        ControlReadiness.AwaitControl(find,
+            candidate => (!requireEnabled || candidate.Current.IsEnabled) && !candidate.Current.IsOffscreen &&
+                candidate.TryGetClickablePoint(out point), Await);
+        return point;
+    }
+
+    private static void PrimaryClick(Func<AutomationElement> find, bool requireEnabled = true)
+    {
+        var point = AwaitClickablePoint(find, requireEnabled);
+        using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
+        if (!SetCursorPos((int)point.X, (int)point.Y))
+            throw new InvalidOperationException("The hosted desktop could not primary-click the target.");
+        mouse_event(2, 0, 0, 0, 0);
+        mouse_event(4, 0, 0, 0, 0);
+    }
+
+    private static void HoverCopyValue(AutomationElement value, bool requireEnabled = true) =>
+        MoveAbsolutePointer(AwaitClickablePoint(() => value, requireEnabled));
+
+    private static void AssertCopyCursor(bool copyable)
+    {
+        var cursor = new CopyCursorInfo { Size = Marshal.SizeOf<CopyCursorInfo>() };
+        static void Read(ref CopyCursorInfo info)
+        {
+            info.Size = Marshal.SizeOf<CopyCursorInfo>();
+            if (!GetCursorInfo(ref info))
+                throw new InvalidOperationException("Hosted cursor observation failed: Win32 " + Marshal.GetLastWin32Error());
+        }
+        Read(ref cursor);
+        var hand = LoadCursor(IntPtr.Zero, (IntPtr)32649);
+        if (hand == IntPtr.Zero) throw new InvalidOperationException("The hosted hand cursor is unavailable.");
+        Await(() => { Read(ref cursor); return cursor.Flags == 1 && (cursor.Cursor == hand) == copyable; });
+    }
+
+    private static AutomationElement? FindCopyTooltip(AutomationElement window)
+    {
+        var condition = new AndCondition(
+            new PropertyCondition(AutomationElement.ProcessIdProperty, window.Current.ProcessId),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ToolTip));
+        return AutomationElement.RootElement.FindFirst(TreeScope.Children, condition) ??
+            AutomationElement.RootElement.FindFirst(TreeScope.Descendants, condition);
+    }
+
+    private static void AwaitCopiedText(string expected) =>
+        ClipboardObservation.AwaitText(expected, System.Windows.Clipboard.GetText, PumpUntil);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetWindowRect(IntPtr window, out ResizeRect rect);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetClientRect(IntPtr window, out ResizeRect rect);
+    [DllImport("user32.dll")]
+    private static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", SetLastError = true)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref ResizeMonitorInfo info);
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")]
+    private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")]
+    private static extern void mouse_event(uint flags, uint x, uint y, uint data, nuint extra);
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte key, byte scan, uint flags, nuint extra);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetCursorInfo(ref CopyCursorInfo info);
+    [DllImport("user32.dll", EntryPoint = "LoadCursorW")]
+    private static extern IntPtr LoadCursor(IntPtr instance, IntPtr name);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool OpenClipboard(IntPtr owner);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseClipboard();
 }

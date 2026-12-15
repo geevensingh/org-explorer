@@ -311,10 +311,12 @@ try {
     $ciJobs = @(
         @{ name = 'Core and view models'; status = 'completed'; conclusion = 'success' },
         @{ name = 'Real filesystem persistence'; status = 'completed'; conclusion = 'success' },
-        @{ name = 'Actual Windows desktop smoke (people)'; status = 'completed'; conclusion = 'success' },
-        @{ name = 'Actual Windows desktop smoke (workspace)'; status = 'completed'; conclusion = 'success' },
-        @{ name = 'High-resolution Windows smoke (reading)'; status = 'completed'; conclusion = 'success' },
-        @{ name = 'High-resolution Windows smoke (context)'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Release, packaging, and repo contracts'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Desktop XAML and layout'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Desktop smoke (profile)'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Desktop smoke (notes-search)'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Desktop smoke (lifecycle-updates)'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'Desktop smoke (responsive)'; status = 'completed'; conclusion = 'success' },
         @{ name = 'CI'; status = 'completed'; conclusion = 'success' }
     )
     $relJobs = @(

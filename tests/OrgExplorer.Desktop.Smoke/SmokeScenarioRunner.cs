@@ -39,7 +39,7 @@ internal sealed class SmokeScenarioRunner(IReadOnlyList<SmokeScenario> scenarios
                 if (Directory.Exists(result.Fixture))
                     throw new InvalidOperationException("Scenario fixture already exists; refusing to reuse state.");
                 Directory.CreateDirectory(result.Fixture);
-                if (result.Name is not ("update-settings" or "installer-update"))
+                if (result.Name is not ("smoke-lifecycle-and-updates" or "installer-update"))
                     DisableStartupUpdates(Path.Combine(result.Fixture, "app-settings"));
                 HarnessRuntime.Run("native-" + result.Name, () => scenarios[index].Execute(result.Fixture));
                 Console.WriteLine("SCALE BEGIN fixture-cleanup");

@@ -11,7 +11,6 @@ if (![Environment]::UserInteractive) {
     throw 'UI scale requires an interactive, unlocked hosted or dedicated isolated Windows desktop. No rendering checks may be skipped.'
 }
 $root = Split-Path $PSScriptRoot -Parent
-. "$PSScriptRoot\DesktopResults.ps1"
 
 Push-Location $root
 $envKeys = @('GITHUB_SHA', 'UI_SCALE_REVISION', 'GITHUB_RUN_ID', 'UI_SCALE_HANDOFF_DIRECTORY', 'DESKTOP_RESULTS_DIRECTORY', 'SCALE_TIMING_FILE', 'SCALE_DEADLINE_AT')
@@ -82,9 +81,23 @@ try {
     & dotnet run --project tests\OrgExplorer.Desktop.Smoke -c Release --no-build --no-restore --artifacts-path $buildDir -- $desktopExe "--ui-scale-$Worker"
     if ($LASTEXITCODE -ne 0) { throw "UI scale worker '$Worker' failed." }
 
-    Assert-DesktopResults (Join-Path $results 'scenarios.json') $requiredScenarios
+    $reportPath = Join-Path $results 'scenarios.json'
+    if (!(Test-Path -LiteralPath $reportPath -PathType Leaf)) { throw "Missing UI scale scenario results: $reportPath" }
+    $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+    $scenarios = @($report.scenarios)
+    if ($report.schemaVersion -ne 1 -or $scenarios.Count -ne $requiredScenarios.Count -or
+        @($scenarios.name | Select-Object -Unique).Count -ne $requiredScenarios.Count -or
+        (Compare-Object @($requiredScenarios | Sort-Object) @($scenarios.name | Sort-Object) -CaseSensitive)) {
+        throw "UI scale scenario results do not match the required '$Worker' worker selection."
+    }
+    foreach ($scenario in $scenarios) {
+        if ($scenario.status -cne 'Passed' -or $scenario.error -or !$scenario.startedAt -or !$scenario.finishedAt -or
+            $null -eq $scenario.seconds -or $scenario.seconds -lt 0 -or
+            [DateTimeOffset]$scenario.finishedAt -lt [DateTimeOffset]$scenario.startedAt) {
+            throw "UI scale scenario '$($scenario.name)' did not finish successfully: $($scenario.status) $($scenario.error)"
+        }
+    }
 
-    $scenarios = @((Get-Content -LiteralPath (Join-Path $results 'scenarios.json') -Raw | ConvertFrom-Json).scenarios)
     $latencies = [Collections.Generic.List[object]]::new()
     foreach ($file in @(Get-ChildItem -LiteralPath $results -Filter '*-latency*.json' -File | Sort-Object Name)) {
         $doc = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
