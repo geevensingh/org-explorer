@@ -1,0 +1,79 @@
+{
+  "controllerRevision": "08fdb44689195b901dc83f6d01b8be063f4c1732",
+  "authority": "trusted-controller-observation",
+  "repository": "geevensingh/org-explorer",
+  "comparisonInputEligible": false,
+  "observedAt": "2026-12-15T03:01:54.6207218+00:00",
+  "collectionOutcome": "cancelled",
+  "validation": "incomplete",
+  "revision": null,
+  "schemaVersion": 1,
+  "cohortRunAttempt": "1",
+  "recordType": "cohort-observation",
+  "jobs": [
+    {
+      "id": 152156496867,
+      "status": "completed",
+      "outcome": "cancelled",
+      "name": "plan"
+    },
+    {
+      "id": 152156499164,
+      "status": "completed",
+      "outcome": "skipped",
+      "name": "Diagnostic validation"
+    },
+    {
+      "id": 152159251698,
+      "status": "completed",
+      "outcome": "skipped",
+      "name": "rich-sample-1"
+    },
+    {
+      "id": 152159252027,
+      "status": "completed",
+      "outcome": "skipped",
+      "name": "Higher-tier graph correctness"
+    },
+    {
+      "id": 152159253062,
+      "status": "completed",
+      "outcome": "skipped",
+      "name": "rich-sample-3"
+    },
+    {
+      "id": 152159253194,
+      "status": "completed",
+      "outcome": "skipped",
+      "name": "rich-sample-2"
+    },
+    {
+      "id": 152159253509,
+      "status": "completed",
+      "outcome": "skipped",
+      "name": "decision"
+    },
+    {
+      "id": 152159253920,
+      "status": "completed",
+      "outcome": "skipped",
+      "name": "rich-sample-5"
+    },
+    {
+      "id": 152159253987,
+      "status": "completed",
+      "outcome": "skipped",
+      "name": "rich-sample-4"
+    },
+    {
+      "id": 152159255287,
+      "status": "completed",
+      "outcome": "skipped",
+      "name": "Main validation qualification"
+    }
+  ],
+  "cohortRunId": "49431194140",
+  "baselineEligible": false,
+  "reason": "Main validation run 49431194140/1 ended (cancelled) before qualification could seal cohort history.",
+  "timingHealth": "inconclusive"
+}
