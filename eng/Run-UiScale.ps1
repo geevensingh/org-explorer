@@ -14,7 +14,7 @@ $root = Split-Path $PSScriptRoot -Parent
 . "$PSScriptRoot\DesktopResults.ps1"
 
 Push-Location $root
-$envKeys = @('UI_SCALE_REVISION', 'GITHUB_RUN_ID', 'UI_SCALE_HANDOFF_DIRECTORY', 'DESKTOP_RESULTS_DIRECTORY', 'SCALE_TIMING_FILE')
+$envKeys = @('UI_SCALE_REVISION', 'GITHUB_RUN_ID', 'UI_SCALE_HANDOFF_DIRECTORY', 'DESKTOP_RESULTS_DIRECTORY', 'SCALE_TIMING_FILE', 'SCALE_DEADLINE_AT')
 $previous = @{}
 foreach ($k in $envKeys) { $previous[$k] = [Environment]::GetEnvironmentVariable($k) }
 try {
@@ -56,6 +56,9 @@ try {
     $env:UI_SCALE_HANDOFF_DIRECTORY = $handoffDir
     $env:DESKTOP_RESULTS_DIRECTORY = $results
     $env:SCALE_TIMING_FILE = Join-Path $results 'scale-measurements.log'
+    if ([string]::IsNullOrWhiteSpace($env:SCALE_DEADLINE_AT)) {
+        $env:SCALE_DEADLINE_AT = [DateTimeOffset]::UtcNow.AddMinutes(25).ToString('O')
+    }
 
     $timer = [Diagnostics.Stopwatch]::StartNew()
     & dotnet restore src\OrgExplorer.Desktop --locked-mode --artifacts-path $buildDir

@@ -79,7 +79,8 @@ function Assert-RenewalOriginalQualificationProvenance {
     param(
         [Parameter(Mandatory)]$OriginalQualification,
         $Product = $null,
-        [switch]$AllowRehearsal
+        [switch]$AllowRehearsal,
+        [switch]$AllowLegacyBaseline
     )
     if ($null -eq $OriginalQualification -or !(Test-ReleaseProperty $OriginalQualification 'source')) {
         throw 'Metadata renewal requires authenticated originalQualification provenance.'
@@ -99,6 +100,36 @@ function Assert-RenewalOriginalQualificationProvenance {
             $oq.productionQualified -isnot [bool] -or $oq.productionQualified -or
             [long]$oq.rehearsalRunId -le 0 -or [int]$oq.rehearsalRunAttempt -lt 1) {
             throw 'Rehearsal originalQualification provenance is invalid or claims unauthorized production authority.'
+        }
+        return
+    }
+
+    if ($AllowLegacyBaseline -and $source -cin @('main-validation', 'manual-ci-dispatch', 'historical-pre-cutover-release')) {
+        if (!(Test-ReleaseProperty $oq 'authoritative') -or $oq.authoritative -isnot [bool] -or !$oq.authoritative -or
+            !(Test-ReleaseProperty $oq 'productionQualified') -or $oq.productionQualified -isnot [bool] -or !$oq.productionQualified) {
+            throw "Legacy metadata renewal originalQualification provenance for source '$source' is invalid."
+        }
+        if ((Test-ReleaseProperty $oq 'ciRunId') -and
+            (($oq.ciRunId -isnot [int] -and $oq.ciRunId -isnot [long]) -or [long]$oq.ciRunId -le 0)) {
+            throw "Legacy metadata renewal originalQualification provenance for source '$source' has an invalid ciRunId."
+        }
+        if ($null -ne $Product) {
+            Assert-ReleaseProductProvenance $Product -AllowLegacyBaseline
+            if ((Test-ReleaseProperty $oq 'ciRunId') -and [long]$oq.ciRunId -ne [long]$Product.ciRunId) {
+                throw 'Legacy renewal originalQualification disagrees with the original product release provenance.'
+            }
+            if ($source -ceq 'manual-ci-dispatch' -and !(Test-ReleaseProperty $Product 'manualCiDispatch')) {
+                throw 'Legacy manual-ci-dispatch renewal originalQualification requires a product release carrying manualCiDispatch provenance.'
+            }
+            if ($source -ceq 'main-validation' -and !(Test-ReleaseProperty $Product 'upstreamQualification')) {
+                throw 'Legacy main-validation renewal originalQualification requires a product release carrying upstreamQualification provenance.'
+            }
+            if ($source -ceq 'historical-pre-cutover-release' -and
+                ((Test-ReleaseProperty $Product 'upstreamQualification') -or
+                 (Test-ReleaseProperty $Product 'manualCiDispatch') -or
+                 (Test-ReleaseProperty $Product 'scaleVerified'))) {
+                throw 'Legacy historical-pre-cutover-release renewal originalQualification disagrees with the original product release provenance.'
+            }
         }
         return
     }

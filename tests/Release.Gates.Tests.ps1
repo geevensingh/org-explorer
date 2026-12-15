@@ -216,6 +216,64 @@ $sLatestFail.ciLatest.run_attempt = 2
 $sLatestFail.ciLatest.conclusion = 'failure'
 Rejects { $null = Assert-ReleaseCiQualification -CiRunId 420 -CiRunAttempt 1 -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'workflow_run' -ReadApi (New-GateReadApi $sLatestFail) } 'latest CI attempt failing'
 
+# 3b. Assert-ReleaseScaleJobs (live Publish attempt 1, attempt 2 carried-over rerun, hotfix bypass, and fail-closed checks)
+foreach ($attemptNum in @(1, 2)) {
+    $sScaleLive = New-GateState -ReleaseAttempt $attemptNum -ReleaseEvent 'workflow_run'
+    $sScaleLive.relJobs = @($sScaleLive.relJobs | ForEach-Object {
+        if ($_.name -ceq 'publish') { @{ name = 'publish'; status = 'in_progress'; conclusion = $null } } else { $_ }
+    })
+    $returnedJobs = @(Assert-ReleaseScaleJobs -ReleaseRunId 780 -ReleaseRunAttempt $attemptNum -ScaleVerified $true -ReadApi (New-GateReadApi $sScaleLive))
+    Assert ($returnedJobs.Count -eq $sScaleLive.relJobs.Count) "Assert-ReleaseScaleJobs failed for passing attempt $attemptNum."
+}
+
+# Hotfix bypass (ScaleVerified=$false): passes when scale is skipped OR completely absent
+$sHotfixSkipped = New-GateState -ReleaseAttempt 1 -ReleaseEvent 'workflow_dispatch' -ScaleSkipped
+$null = Assert-ReleaseScaleJobs -ReleaseRunId 780 -ReleaseRunAttempt 1 -ScaleVerified $false -ReadApi (New-GateReadApi $sHotfixSkipped)
+$checks++
+
+$sHotfixAbsent = New-GateState -ReleaseAttempt 1 -ReleaseEvent 'workflow_dispatch' -ScaleSkipped
+$sHotfixAbsent.relJobs = @($sHotfixAbsent.relJobs | Where-Object { $_.name -cne 'scale' })
+$null = Assert-ReleaseScaleJobs -ReleaseRunId 780 -ReleaseRunAttempt 1 -ScaleVerified $false -ReadApi (New-GateReadApi $sHotfixAbsent)
+$checks++
+
+# Reject missing, failed, skipped, in_progress, or duplicate scale jobs when ScaleVerified=$true
+foreach ($scaleJob in $ReleaseScaleJobNames) {
+    $sMiss = New-GateState -ReleaseAttempt 1 -ReleaseEvent 'workflow_run'
+    $sMiss.relJobs = @($sMiss.relJobs | Where-Object { $_.name -cne $scaleJob })
+    Rejects { $null = Assert-ReleaseScaleJobs -ReleaseRunId 780 -ReleaseRunAttempt 1 -ScaleVerified $true -ReadApi (New-GateReadApi $sMiss) } "Assert-ReleaseScaleJobs missing '$scaleJob'"
+
+    foreach ($badJob in @(
+        @{ label = 'failed'; status = 'completed'; conclusion = 'failure' },
+        @{ label = 'skipped'; status = 'completed'; conclusion = 'skipped' },
+        @{ label = 'in_progress'; status = 'in_progress'; conclusion = $null }
+    )) {
+        $sBad = New-GateState -ReleaseAttempt 1 -ReleaseEvent 'workflow_run'
+        $sBad.relJobs = @($sBad.relJobs | ForEach-Object {
+            if ($_.name -ceq $scaleJob) { @{ name = $scaleJob; status = $badJob.status; conclusion = $badJob.conclusion } } else { $_ }
+        })
+        Rejects { $null = Assert-ReleaseScaleJobs -ReleaseRunId 780 -ReleaseRunAttempt 1 -ScaleVerified $true -ReadApi (New-GateReadApi $sBad) } "Assert-ReleaseScaleJobs $($badJob.label) '$scaleJob'"
+    }
+
+    $sDup = New-GateState -ReleaseAttempt 1 -ReleaseEvent 'workflow_run'
+    $sDup.relJobs += @{ name = $scaleJob; status = 'completed'; conclusion = 'success' }
+    Rejects { $null = Assert-ReleaseScaleJobs -ReleaseRunId 780 -ReleaseRunAttempt 1 -ScaleVerified $true -ReadApi (New-GateReadApi $sDup) } "Assert-ReleaseScaleJobs duplicate '$scaleJob'"
+}
+
+# Reject unexpected passing, failed, or in-progress scale jobs when ScaleVerified=$false
+foreach ($badHotfixJob in @(
+    @{ label = 'passing nested scale job'; job = @{ name = 'scale / Higher-tier reporting graph'; status = 'completed'; conclusion = 'success' } },
+    @{ label = 'failed nested scale job'; job = @{ name = 'scale / UI 10K scale (prefix)'; status = 'completed'; conclusion = 'failure' } },
+    @{ label = 'in-progress scale job'; job = @{ name = 'scale / Non-UI 10K performance'; status = 'in_progress'; conclusion = $null } }
+)) {
+    $sBadHotfix = New-GateState -ReleaseAttempt 1 -ReleaseEvent 'workflow_dispatch' -ScaleSkipped
+    $sBadHotfix.relJobs = @($sBadHotfix.relJobs | Where-Object { $_.name -cne 'scale' }) + @($badHotfixJob.job)
+    Rejects { $null = Assert-ReleaseScaleJobs -ReleaseRunId 780 -ReleaseRunAttempt 1 -ScaleVerified $false -ReadApi (New-GateReadApi $sBadHotfix) } "Assert-ReleaseScaleJobs hotfix with $($badHotfixJob.label)"
+}
+
+$sEmptyJobs = New-GateState -ReleaseAttempt 1 -ReleaseEvent 'workflow_run'
+$sEmptyJobs.relJobs = @()
+Rejects { $null = Assert-ReleaseScaleJobs -ReleaseRunId 780 -ReleaseRunAttempt 1 -ScaleVerified $false -ReadApi (New-GateReadApi $sEmptyJobs) } 'Assert-ReleaseScaleJobs empty jobs list'
+
 # 4. Assert-RenewalOriginalQualification (strictly Actions API; zero legacy branches)
 $prodAuto = [ordered]@{
     schemaVersion = 1; kind = 'product-release'; sourceSha = $revA; version = '0.1.25'; tag = 'v0.1.25'

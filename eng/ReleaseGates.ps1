@@ -151,6 +151,50 @@ function Assert-ReleaseCiQualification {
     }
 }
 
+function Assert-ReleaseScaleJobs {
+    param(
+        [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$ReleaseRunId,
+        [ValidateRange(1, [int]::MaxValue)][int]$ReleaseRunAttempt = 1,
+        [Parameter(Mandatory)][bool]$ScaleVerified,
+        [string]$Repository = $ReleaseRepository,
+        [scriptblock]$ReadApi
+    )
+    if ($Repository -cne $ReleaseRepository) {
+        throw "Product release scale verification requires repository $Repository to match $ReleaseRepository."
+    }
+    $read = {
+        param([string]$Endpoint, [bool]$Paginate = $false)
+        if ($ReadApi) { return & $ReadApi $Endpoint $Paginate }
+        if ($Paginate) { return Invoke-ReleaseApi $Endpoint @('--paginate', '--slurp') }
+        return Invoke-ReleaseApi $Endpoint
+    }
+    $pages = & $read "repos/$Repository/actions/runs/$ReleaseRunId/attempts/$ReleaseRunAttempt/jobs?per_page=100" $true
+    $relJobs = @($pages | ForEach-Object { $_.jobs } | Where-Object { $null -ne $_ })
+    if ($relJobs.Count -eq 0) {
+        throw "Release workflow run $ReleaseRunId attempt $ReleaseRunAttempt has no jobs."
+    }
+    if ($ScaleVerified) {
+        foreach ($scaleJob in $ReleaseScaleJobNames) {
+            $matched = @($relJobs | Where-Object { $_.name -ceq $scaleJob })
+            if ($matched.Count -ne 1 -or $matched[0].status -cne 'completed' -or $matched[0].conclusion -cne 'success') {
+                throw "Release workflow run $ReleaseRunId attempt $ReleaseRunAttempt lacks completed passing required scale job '$scaleJob'."
+            }
+        }
+        foreach ($job in @($relJobs | Where-Object { $_.name -cmatch '^scale / ' -and $_.name -cnotin $ReleaseScaleJobNames })) {
+            if ($job.status -cne 'completed' -or $job.conclusion -cne 'success') {
+                throw "Release workflow run $ReleaseRunId attempt $ReleaseRunAttempt contains non-passing scale job '$($job.name)' ($($job.status)/$($job.conclusion))."
+            }
+        }
+    } else {
+        foreach ($job in @($relJobs | Where-Object { $_.name -ceq 'scale' -or $_.name -cmatch '^scale / ' -or $_.name -cin $ReleaseScaleJobNames })) {
+            if ($job.status -cne 'completed' -or $job.conclusion -cne 'skipped') {
+                throw "Hotfix release workflow run $ReleaseRunId attempt $ReleaseRunAttempt recorded non-skipped scale job '$($job.name)' ($($job.status)/$($job.conclusion)) despite scaleVerified=false."
+            }
+        }
+    }
+    return $relJobs
+}
+
 function Assert-RenewalOriginalQualification {
     param(
         [Parameter(Mandatory)]$Product,
@@ -230,11 +274,14 @@ function Assert-RenewalOriginalQualification {
             ((Test-ReleaseProperty $relRun 'repository') -and $relRun.repository.full_name -cne $Repository)) {
             throw "Original release.yml run $relRunId attempt $relRunAttempt is missing, failed, or mismatched."
         }
-        $relPages = & $read "$relRunPath/jobs?per_page=100" $true
-        $relJobs = @($relPages | ForEach-Object { $_.jobs })
-        if ($relJobs.Count -eq 0) {
-            throw "Original release.yml run $relRunId attempt $relRunAttempt has no jobs."
+        $scaleArgs = @{
+            ReleaseRunId = $relRunId
+            ReleaseRunAttempt = $relRunAttempt
+            ScaleVerified = $scaleVerified
+            Repository = $Repository
         }
+        if ($ReadApi) { $scaleArgs.ReadApi = $ReadApi }
+        $relJobs = @(Assert-ReleaseScaleJobs @scaleArgs)
         foreach ($job in $relJobs) {
             if ($job.status -cne 'completed' -or $job.conclusion -cnotin @('success', 'skipped')) {
                 throw "Original release.yml run $relRunId attempt $relRunAttempt contains non-passing job '$($job.name)' ($($job.status)/$($job.conclusion))."
@@ -247,20 +294,6 @@ function Assert-RenewalOriginalQualification {
             $matched = @($relJobs | Where-Object { $_.name -ceq $requiredJob })
             if ($matched.Count -ne 1 -or $matched[0].conclusion -cne 'success') {
                 throw "Original release.yml run $relRunId attempt $relRunAttempt lacks passing required job '$requiredJob'."
-            }
-        }
-        if ($scaleVerified) {
-            foreach ($scaleJob in $ReleaseScaleJobNames) {
-                $matched = @($relJobs | Where-Object { $_.name -ceq $scaleJob })
-                if ($matched.Count -ne 1 -or $matched[0].conclusion -cne 'success') {
-                    throw "Original release.yml run $relRunId attempt $relRunAttempt lacks passing required scale job '$scaleJob'."
-                }
-            }
-        } else {
-            foreach ($job in @($relJobs | Where-Object { $_.name -ceq 'scale' -or $_.name -cmatch '^scale / ' })) {
-                if ($job.conclusion -cne 'skipped') {
-                    throw "Original hotfix release.yml run $relRunId attempt $relRunAttempt recorded non-skipped scale job '$($job.name)' despite scaleVerified=false."
-                }
             }
         }
 

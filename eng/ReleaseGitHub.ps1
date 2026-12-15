@@ -86,7 +86,7 @@ function Get-ReleasePublicationState {
             "sha256:$($publication.originalProvenanceSha256)" -cne $original.digest -or
             $publication.controllerSha -cnotmatch '^[0-9a-f]{40}\z' -or $publication.controllerCiRunId -le 0) { throw 'Metadata publication does not reference the exact original app/provenance.' }
         if (Test-ReleaseProperty $publication 'originalQualification') {
-            Assert-RenewalOriginalQualificationProvenance -OriginalQualification $publication.originalQualification -Product $product
+            Assert-RenewalOriginalQualificationProvenance -OriginalQualification $publication.originalQualification -Product $product -AllowLegacyBaseline
         }
     }
     return @{ product = $product; productRelease = $productRelease; publication = $publication; publicationRelease = $latest }
@@ -103,7 +103,7 @@ function Get-PublishedReleaseProvenance($Release) {
     Assert-ReleaseVersionDecisionProvenance $provenance
     if ((Test-ReleaseProperty $provenance 'kind') -and $provenance.kind -ceq 'metadata-renewal' -and
         (Test-ReleaseProperty $provenance 'originalQualification')) {
-        Assert-RenewalOriginalQualificationProvenance -OriginalQualification $provenance.originalQualification
+        Assert-RenewalOriginalQualificationProvenance -OriginalQualification $provenance.originalQualification -AllowLegacyBaseline
     }
     Assert-ReleaseVersion $provenance.version
     $tag = Invoke-ReleaseApi "repos/$ReleaseRepository/git/ref/tags/$($Release.tag_name)"
@@ -318,6 +318,13 @@ function Publish-Release {
                 $liveQual.ciRunAttempt -ne $CiRunAttempt) {
                 throw 'Authenticated live main CI run changed or disagrees with packaged release-provenance.json.'
             }
+            $scaleArgs = @{
+                ReleaseRunId = $ReleaseRunId
+                ReleaseRunAttempt = $ReleaseRunAttempt
+                ScaleVerified = $ScaleVerified
+            }
+            if ($ReadApi) { $scaleArgs.ReadApi = $ReadApi }
+            $null = Assert-ReleaseScaleJobs @scaleArgs
         }
 }
 

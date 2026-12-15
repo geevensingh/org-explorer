@@ -63,7 +63,8 @@ foreach ($required in @(
     'candidate: ${{ needs.plan.outputs.candidate }}',
     "needs.plan.outputs.publish == 'true' && needs.plan.outputs.skip_scale != 'true'",
     'needs: [plan, scale]',
-    "always() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' && (needs.scale.result == 'success' || (needs.plan.outputs.skip_scale == 'true' && needs.scale.result == 'skipped'))",
+    "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' && (needs.scale.result == 'success' || (needs.plan.outputs.skip_scale == 'true' && needs.scale.result == 'skipped'))",
+    "!cancelled() && needs.renewal-plan.result == 'success' && needs.renewal-plan.outputs.renew == 'true'",
     'ref: ${{ github.workflow_sha }}', 'ref: ${{ needs.plan.outputs.candidate }}', 'fetch-depth: 0', 'persist-credentials: false',
     'path: controller', 'path: candidate',
     'secrets.ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', 'vars.ORG_EXPLORER_UPDATE_KEY_ID',
@@ -74,6 +75,7 @@ foreach ($required in @(
 )) {
     Assert ($release.Contains($required)) "release.yml missing required contract: $required"
 }
+Assert (!$release.Contains('always()')) 'release.yml must use !cancelled() instead of always() on publish and renew-metadata.'
 Assert ($release -notmatch '(?m)^  (pull_request|push):') 'release.yml must have no PR/push trigger.'
 Assert ($release -notmatch '(?m)^\s+environment:') 'release.yml must have no post-merge manual approval pause.'
 Assert (!$release.Contains('Main validation')) 'release.yml must not reference retired Main validation.'
@@ -102,6 +104,27 @@ foreach ($forbidden in @('probe-guard', 'cleanup_signing_probe', 'prefix_only_di
     'UI_SCALE_SOURCE_TREE', 'UI_SCALE_ENG_TREE', 'UI_SCALE_WORKFLOW_BLOB', 'Invoke-ScaleWorker', 'Assert-UiScaleUnion')) {
     Assert (!$scaleWf.Contains($forbidden)) "scale-verification.yml must not retain retired plumbing: $forbidden"
 }
+
+$uiScalePath = Join-Path $root 'eng\Run-UiScale.ps1'
+$uiScaleText = Get-Content -LiteralPath $uiScalePath -Raw
+$usTokens = $null; $usErrors = $null
+$usAst = [Management.Automation.Language.Parser]::ParseFile($uiScalePath, [ref]$usTokens, [ref]$usErrors)
+Assert ($usErrors.Count -eq 0) "Parse errors in Run-UiScale.ps1: $($usErrors -join '; ')"
+$envKeysAssign = $usAst.Find({
+    param($n)
+    $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ceq '$envKeys'
+}, $true)
+Assert ($null -ne $envKeysAssign -and $envKeysAssign.Right.Extent.Text.Contains("'SCALE_DEADLINE_AT'")) `
+    'Run-UiScale.ps1 must include SCALE_DEADLINE_AT in $envKeys so it is restored/cleared in finally.'
+Assert ($uiScaleText.Contains("if ([string]::IsNullOrWhiteSpace(`$env:SCALE_DEADLINE_AT))") -and
+    $uiScaleText.Contains("`$env:SCALE_DEADLINE_AT = [DateTimeOffset]::UtcNow.AddMinutes(25).ToString('O')")) `
+    'Run-UiScale.ps1 must supply a 25-minute round-trip SCALE_DEADLINE_AT before launching OrgExplorer.Desktop.Smoke.'
+Assert ($uiScaleText.IndexOf('$env:SCALE_DEADLINE_AT =') -lt $uiScaleText.IndexOf('OrgExplorer.Desktop.Smoke')) `
+    'Run-UiScale.ps1 must set SCALE_DEADLINE_AT before invoking OrgExplorer.Desktop.Smoke.'
+$parsedDeadline = [DateTimeOffset]::MinValue
+Assert ([DateTimeOffset]::TryParseExact([DateTimeOffset]::UtcNow.AddMinutes(25).ToString('O'), 'O',
+    [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsedDeadline)) `
+    'Run-UiScale.ps1 SCALE_DEADLINE_AT format must parse with exact round-trip format O.'
 
 # 4. Standalone release-verification.yml + Test-ReleaseCandidate.ps1 isolation contract
 $verification = $allWorkflows['release-verification.yml']
@@ -201,6 +224,14 @@ $ciJobs = @(
     @{ name = 'High-resolution Windows smoke (context)'; status = 'completed'; conclusion = 'success' },
     @{ name = 'CI'; status = 'completed'; conclusion = 'success' }
 )
+$relScaleJobs = @(
+    @{ name = 'plan'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'scale / Higher-tier reporting graph'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'scale / Non-UI 10K performance'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'scale / UI 10K scale (prefix)'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'scale / UI 10K scale (tail)'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'publish'; status = 'in_progress'; conclusion = $null }
+)
 $global:ReleaseWorkflowTestApiState = @{
     mainHead = $shaProd
     ciHeadSha = $shaProd
@@ -213,6 +244,7 @@ $global:ReleaseWorkflowTestApiState = @{
     lastPublishedVersion = '0.1.24'
     lastPublishedTag = 'v0.1.24'
     ciJobs = $ciJobs
+    relJobs = $relScaleJobs
 }
 function gh {
     $arguments = @($args)
@@ -260,13 +292,20 @@ function gh {
                 head_repository = @{ full_name = 'geevensingh/org-explorer' }
             } | ConvertTo-Json -Depth 8 -Compress; return
         }
+        "/actions/runs/$($st.relRunId)/attempts/$($st.relAttempt)/jobs\?per_page=100$" {
+            if ($arguments -cnotcontains '--paginate' -or $arguments -cnotcontains '--slurp') {
+                throw 'Release scale job validation must inspect every jobs page.'
+            }
+            ConvertTo-Json -InputObject @(@{ jobs = @($st.relJobs) }) -Depth 8 -Compress; return
+        }
         default { throw "Unexpected workflow test API endpoint: $ep" }
     }
 }
 
 $savedEnv = @{}
 foreach ($k in @('GITHUB_EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REF', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT',
-    'GITHUB_WORKFLOW_SHA', 'GITHUB_EVENT_PATH', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY')) {
+    'GITHUB_WORKFLOW_SHA', 'GITHUB_EVENT_PATH', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY',
+    'ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8', 'ORG_EXPLORER_UPDATE_KEY_ID')) {
     $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k)
 }
 function Invoke-ReleasePlanCase([string]$EventName, [hashtable]$Params, [string]$CandidateSha) {
@@ -328,6 +367,74 @@ try {
     Rejects { Invoke-ReleasePlanCase 'workflow_run' @{ CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; SkipScale = $true; HotfixReason = 'No' } $shaProd } 'skip_scale on workflow_run'
     Rejects { Invoke-ReleasePlanCase 'workflow_dispatch' @{ CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; SkipScale = $true; HotfixReason = '' } $shaProd } 'skip_scale with blank hotfix_reason'
     Rejects { Invoke-ReleasePlanCase 'schedule' @{ CiRunId = '500'; CiRunAttempt = '1' } $shaProd } 'schedule calling Invoke-Release.ps1'
+
+    # 7. Invoke-Release.ps1 -Mode Publish HEAD verification (with and without -CandidateRoot) and Assert-ReleaseScaleJobs gate
+    function Invoke-ReleasePublishExpectFailure([string]$EventName, [hashtable]$Params, [string]$CandidateSha, [string]$WorkflowSha = $shaProd) {
+        $st = $global:ReleaseWorkflowTestApiState
+        $evPath = Join-Path $work ('ev-pub-' + [guid]::NewGuid().ToString('N') + '.json')
+        @{
+            workflow_run = @{
+                id = $st.ciRunId; run_attempt = $st.ciAttempt; event = 'push'
+                conclusion = 'success'; head_branch = 'main'; head_sha = $CandidateSha
+                path = '.github/workflows/ci.yml'; head_repository = @{ full_name = 'geevensingh/org-explorer' }
+            }
+        } | ConvertTo-Json -Depth 6 | Set-Content $evPath -Encoding utf8NoBOM
+        $env:GITHUB_EVENT_NAME = $EventName
+        $env:GITHUB_REPOSITORY = 'geevensingh/org-explorer'
+        $env:GITHUB_REF = 'refs/heads/main'
+        $env:GITHUB_RUN_ID = [string]$st.relRunId
+        $env:GITHUB_RUN_ATTEMPT = [string]$st.relAttempt
+        $env:GITHUB_WORKFLOW_SHA = $WorkflowSha
+        $env:GITHUB_EVENT_PATH = $evPath
+        $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 = $null
+        $env:ORG_EXPLORER_UPDATE_KEY_ID = $null
+        $st.relEvent = $EventName
+        $st.ciHeadSha = $CandidateSha
+        $invokeParams = @{ Mode = 'Publish'; RepositoryRoot = $repo; AllowLocalFixture = $true } + $Params
+        try {
+            & "$root\eng\Invoke-Release.ps1" @invokeParams
+            throw 'Expected Publish invocation to stop before signing/packaging.'
+        } catch {
+            return $_.Exception.Message
+        }
+    }
+
+    # Without -CandidateRoot, mismatched HEAD and blank Candidate MUST be rejected immediately!
+    $msgWrongHead = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaDocs; ExpectedVersion = '0.1.25' } $shaDocs
+    Assert ($msgWrongHead -ceq 'Release publication requires a clean checkout of the exact qualified candidate.') "Publish without -CandidateRoot did not enforce HEAD match: $msgWrongHead"
+
+    $msgBlankCand = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CiRunId = '500'; CiRunAttempt = '1'; Candidate = ''; ExpectedVersion = '0.1.25' } $shaProd
+    Assert ($msgBlankCand -ceq 'Release publication requires a clean checkout of the exact qualified candidate.') "Publish without -CandidateRoot accepted blank Candidate: $msgBlankCand"
+
+    # With -CandidateRoot, mismatched controller GITHUB_WORKFLOW_SHA MUST be rejected!
+    $msgWrongCtrl = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CandidateRoot = $repo; CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; ExpectedVersion = '0.1.25' } $shaProd $shaDocs
+    Assert ($msgWrongCtrl -ceq 'Release publication requires a clean checkout of the trusted main controller.') "Publish with -CandidateRoot did not verify controller revision: $msgWrongCtrl"
+
+    # Publish mode MUST API-verify all 4 scale jobs before opening signing keys!
+    $global:ReleaseWorkflowTestApiState.relAttempt = 1
+    $global:ReleaseWorkflowTestApiState.relJobs = @($relScaleJobs | Where-Object { $_.name -cne 'scale / UI 10K scale (prefix)' })
+    $msgMissingScale = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CandidateRoot = $repo; CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; ExpectedVersion = '0.1.25' } $shaProd
+    Assert ($msgMissingScale.Contains("lacks completed passing required scale job 'scale / UI 10K scale (prefix)'")) "Publish mode did not reject missing scale job: $msgMissingScale"
+
+    $global:ReleaseWorkflowTestApiState.relJobs = @($relScaleJobs | ForEach-Object {
+        if ($_.name -ceq 'scale / Non-UI 10K performance') { @{ name = $_.name; status = 'completed'; conclusion = 'failure' } } else { $_ }
+    })
+    $msgFailedScale = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CandidateRoot = $repo; CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; ExpectedVersion = '0.1.25' } $shaProd
+    Assert ($msgFailedScale.Contains("lacks completed passing required scale job 'scale / Non-UI 10K performance'")) "Publish mode did not reject failed scale job: $msgFailedScale"
+
+    # Hotfix (SkipScale) MUST reject unexpected passing scale jobs!
+    $global:ReleaseWorkflowTestApiState.relJobs = $relScaleJobs
+    $msgHotfixScale = Invoke-ReleasePublishExpectFailure 'workflow_dispatch' @{ CandidateRoot = $repo; CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; ExpectedVersion = '0.1.25'; SkipScale = $true; HotfixReason = 'Emergency fix' } $shaProd
+    Assert ($msgHotfixScale.Contains('recorded non-skipped scale job')) "Hotfix Publish mode did not reject unexpected passing scale job: $msgHotfixScale"
+
+    # Passing scale jobs on BOTH attempt 1 and attempt 2 (Re-run failed jobs) clear Assert-ReleaseScaleJobs and reach signing-key validation!
+    foreach ($att in @(1, 2)) {
+        $global:ReleaseWorkflowTestApiState.relAttempt = $att
+        $global:ReleaseWorkflowTestApiState.relJobs = $relScaleJobs
+        $msgAfterScale = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CandidateRoot = $repo; CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; ExpectedVersion = '0.1.25' } $shaProd
+        Assert (!$msgAfterScale.Contains('scale job') -and !$msgAfterScale.Contains('clean checkout')) "Publish mode attempt $att unexpectedly failed before signing-key load: $msgAfterScale"
+    }
+    $global:ReleaseWorkflowTestApiState.relAttempt = 1
 
     Write-Host "PASS: $checks single-hop release, unified scale, standalone rehearsal, simplified CI, and Invoke-Release checks."
 } finally {

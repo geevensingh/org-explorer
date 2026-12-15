@@ -88,13 +88,17 @@ try {
     $rootState = Get-ReleaseCheckoutState $root
     $revision = $rootState.revision
     if ($rootState.dirty) { throw 'Release requires a clean checkout.' }
-    if ($Mode -eq 'Publish' -and $CandidateRoot) {
-        if ($env:GITHUB_WORKFLOW_SHA -and $revision -cne $env:GITHUB_WORKFLOW_SHA) {
-            throw 'Release publication requires a clean checkout of the trusted main controller.'
+    if ($Mode -eq 'Publish') {
+        if ($CandidateRoot) {
+            if ($env:GITHUB_WORKFLOW_SHA -and $revision -cne $env:GITHUB_WORKFLOW_SHA) {
+                throw 'Release publication requires a clean checkout of the trusted main controller.'
+            }
+            $candState = Get-ReleaseCheckoutState $candidateDir
+            if ($candState.dirty) { throw 'Release publication requires a clean candidate checkout.' }
+            $candidateRevision = $candState.revision
+        } else {
+            $candidateRevision = $revision
         }
-        $candState = Get-ReleaseCheckoutState $candidateDir
-        $candidateRevision = $candState.revision
-        if ($candState.dirty) { throw 'Release publication requires a clean candidate checkout.' }
         if (!$trimmedCandidate -or $candidateRevision -cne $trimmedCandidate) {
             throw 'Release publication requires a clean checkout of the exact qualified candidate.'
         }
@@ -192,6 +196,7 @@ try {
     if (!$plan.publish -or $ExpectedVersion -cne $plan.version -or $resolvedCandidate -cne $trimmedCandidate) {
         throw 'The publication plan, version, or qualified candidate changed; obtain fresh planning for the current candidate.'
     }
+    $null = Assert-ReleaseScaleJobs -ReleaseRunId $releaseRunId -ReleaseRunAttempt $releaseRunAttempt -ScaleVerified $qual.scaleVerified
 
     $key = Open-ReleaseSigningKey -TrustFile (Join-Path $candidateDir 'src\OrgExplorer.Desktop\update-trust.json') `
         -KeyId $env:ORG_EXPLORER_UPDATE_KEY_ID -PrivateKeyBase64 $releasePrivateValue

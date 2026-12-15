@@ -138,6 +138,110 @@ try {
     }
     $published = @($metadataRelease)
     Rejects { Get-ReleasePublicationState } 'orphan metadata with no app release'
+
+    # Legacy pre-cutover metadata-renewal baselines (manual-ci-dispatch, main-validation, historical-pre-cutover-release)
+    # must NOT deadlock Get-LastSuccessfulRelease / Get-ReleasePublicationState, while new renewal planning remains strict!
+    $savedProduct = $script:product
+    $savedMetadata = $script:metadataProvenance
+    foreach ($legacyCase in @(
+        @{
+            name = 'manual-ci-dispatch (v0.1.24)'
+            version = '0.1.24'; tag = 'v0.1.24'; metaTag = 'metadata-v0.1.24-900-1'; runId = 900
+            prod = [ordered]@{
+                schemaVersion = 1; kind = 'product-release'; sourceSha = $revA; version = '0.1.24'; tag = 'v0.1.24'
+                ciRunId = 410; verificationRunId = 710
+                manualCiDispatch = [ordered]@{ source = 'manual-ci-dispatch'; releaseRunId = 710; ciRunId = 410 }
+            }
+            oq = [ordered]@{
+                source = 'manual-ci-dispatch'; relabeledAsMainValidation = $false; authoritative = $true; productionQualified = $true
+                durableHistoryUsed = $false; authority = 'owner-manual-ci-dispatch'; ciWorkflowPath = '.github/workflows/ci.yml'
+                ciRunId = 410; ciRunAttempt = 1; originalReleaseWorkflowPath = '.github/workflows/release.yml'
+                originalReleaseRunId = 710; originalReleaseRunAttempt = 1; mainValidationRun = $false
+            }
+        },
+        @{
+            name = 'main-validation (v0.1.22)'
+            version = '0.1.22'; tag = 'v0.1.22'; metaTag = 'metadata-v0.1.22-901-1'; runId = 901
+            prod = [ordered]@{
+                schemaVersion = 1; kind = 'product-release'; sourceSha = $revA; version = '0.1.22'; tag = 'v0.1.22'
+                ciRunId = 411; verificationRunId = 711
+                upstreamQualification = [ordered]@{ source = 'main-validation'; validationRunId = 711; ciRunId = 411 }
+            }
+            oq = [ordered]@{
+                source = 'main-validation'; relabeledAsMainValidation = $false; authoritative = $true; productionQualified = $true
+                durableHistoryUsed = $true; ciRunId = 411; validationRunId = 711
+            }
+        },
+        @{
+            name = 'historical-pre-cutover-release (v0.1.14)'
+            version = '0.1.14'; tag = 'v0.1.14'; metaTag = 'metadata-v0.1.14-902-1'; runId = 902
+            prod = [ordered]@{
+                schemaVersion = 1; sourceSha = $revA; version = '0.1.14'; tag = 'v0.1.14'
+                ciRunId = 412; verificationRunId = 712
+            }
+            oq = [ordered]@{
+                source = 'historical-pre-cutover-release'; relabeledAsMainValidation = $false; authoritative = $true; productionQualified = $true
+                durableHistoryUsed = $false; ciRunId = 412; originalVerificationRunId = 712
+                originalVerificationWorkflowPath = '.github/workflows/release.yml'; originalVerificationLayout = 'isolated-workers'
+            }
+        }
+    )) {
+        $script:product = $legacyCase.prod
+        $script:metadataProvenance = [ordered]@{
+            schemaVersion = 1; kind = 'metadata-renewal'; sourceSha = $revA; version = $legacyCase.version; tag = $legacyCase.tag
+            publicationTag = $legacyCase.metaTag; originalReleaseId = 1; originalProvenanceSha256 = 'b' * 64
+            controllerSha = $revC; controllerCiRunId = 421; ciRunId = $legacyCase.prod.ciRunId; verificationRunId = $legacyCase.runId
+            originalQualification = $legacyCase.oq
+        }
+        $legOrigRel = @{ id = 1; draft = $false; prerelease = $false; tag_name = $legacyCase.tag; published_at = '2026-12-01T00:00:00Z'
+            assets = @(@{ id = 10; name = 'release-provenance.json'; digest = 'sha256:' + ('b' * 64) }) }
+        $legMetaRel = @{ id = 2; draft = $false; prerelease = $false; tag_name = $legacyCase.metaTag; published_at = '2026-12-09T00:00:00Z'
+            assets = @(@{ id = 20; name = 'release-provenance.json'; digest = 'sha256:' + ('e' * 64) }) }
+        $published = @($legOrigRel, $legMetaRel)
+
+        $legLast = Get-LastSuccessfulRelease
+        Assert ($legLast.tag -ceq $legacyCase.tag -and $legLast.version -ceq $legacyCase.version -and $legLast.sourceSha -ceq $revA) `
+            "Get-LastSuccessfulRelease deadlocked on legacy renewal $($legacyCase.name)."
+        $legState = Get-ReleasePublicationState
+        Assert ($legState.product.tag -ceq $legacyCase.tag -and $legState.publicationRelease.tag_name -ceq $legacyCase.metaTag) `
+            "Get-ReleasePublicationState lost product or legacy renewal for $($legacyCase.name)."
+
+        # Strict renewal planning (no -AllowLegacyBaseline) MUST still refuse legacy sources!
+        Rejects {
+            Get-MetadataRenewalPlan -State $legState -Authorization @{ expiresAt = $now.AddDays(3).ToString('O') } `
+                -ControllerRevision $revC -RunId 999 -Attempt 1 -Now $now -OriginalQualification $legacyCase.oq
+        } "new renewal planning with legacy source $($legacyCase.name)"
+    }
+
+    # Even with -AllowLegacyBaseline on read-only inspection, rehearsal/tampered/mismatched renewals must fail closed!
+    $script:product = [ordered]@{
+        schemaVersion = 1; kind = 'product-release'; sourceSha = $revA; version = '0.1.24'; tag = 'v0.1.24'
+        ciRunId = 410; verificationRunId = 710
+        manualCiDispatch = [ordered]@{ source = 'manual-ci-dispatch'; releaseRunId = 710; ciRunId = 410 }
+    }
+    $badLegOrigRel = @{ id = 1; draft = $false; prerelease = $false; tag_name = 'v0.1.24'; published_at = '2026-12-01T00:00:00Z'
+        assets = @(@{ id = 10; name = 'release-provenance.json'; digest = 'sha256:' + ('b' * 64) }) }
+    $badLegMetaRel = @{ id = 2; draft = $false; prerelease = $false; tag_name = 'metadata-v0.1.24-900-1'; published_at = '2026-12-09T00:00:00Z'
+        assets = @(@{ id = 20; name = 'release-provenance.json'; digest = 'sha256:' + ('e' * 64) }) }
+    $published = @($badLegOrigRel, $badLegMetaRel)
+    foreach ($badLegacyOq in @(
+        @{ name = 'diagnostic-rehearsal'; oq = @{ source = 'diagnostic-rehearsal'; authoritative = $false; productionQualified = $false } },
+        @{ name = 'rehearsal'; oq = @{ source = 'rehearsal'; authoritative = $false; productionQualified = $false; rehearsalRunId = 900; rehearsalRunAttempt = 1 } },
+        @{ name = 'non-authoritative legacy'; oq = @{ source = 'manual-ci-dispatch'; authoritative = $false; productionQualified = $true; ciRunId = 410 } },
+        @{ name = 'mismatched legacy schema (main-validation on manualCiDispatch product)'; oq = @{ source = 'main-validation'; authoritative = $true; productionQualified = $true; ciRunId = 410 } },
+        @{ name = 'mismatched legacy ciRunId'; oq = @{ source = 'manual-ci-dispatch'; authoritative = $true; productionQualified = $true; ciRunId = 999 } }
+    )) {
+        $script:metadataProvenance = [ordered]@{
+            schemaVersion = 1; kind = 'metadata-renewal'; sourceSha = $revA; version = '0.1.24'; tag = 'v0.1.24'
+            publicationTag = 'metadata-v0.1.24-900-1'; originalReleaseId = 1; originalProvenanceSha256 = 'b' * 64
+            controllerSha = $revC; controllerCiRunId = 421; ciRunId = 410; verificationRunId = 900
+            originalQualification = $badLegacyOq.oq
+        }
+        Rejects { Get-LastSuccessfulRelease } "baseline read with $($badLegacyOq.name)"
+    }
+    $script:product = $savedProduct
+    $script:metadataProvenance = $savedMetadata
+
     $published = @()
     Assert ($null -eq (Get-ReleasePublicationState)) 'No releases must remain no-op.'
 } finally { Remove-Item Function:\gh }

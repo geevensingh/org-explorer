@@ -50,6 +50,24 @@ $relRun = @{
     repository = @{ full_name = 'geevensingh/org-explorer' }
     head_repository = @{ full_name = 'geevensingh/org-explorer' }
 }
+function New-LiveRelScaleJobs([switch]$ScaleSkipped, [switch]$ScaleAbsent) {
+    $jobs = @(
+        @{ name = 'plan'; status = 'completed'; conclusion = 'success' },
+        @{ name = 'publish'; status = 'in_progress'; conclusion = $null }
+    )
+    if ($ScaleSkipped) {
+        if (!$ScaleAbsent) { $jobs += @{ name = 'scale'; status = 'completed'; conclusion = 'skipped' } }
+    } else {
+        $jobs += @(
+            @{ name = 'scale / Higher-tier reporting graph'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'scale / Non-UI 10K performance'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'scale / UI 10K scale (prefix)'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'scale / UI 10K scale (tail)'; status = 'completed'; conclusion = 'success' }
+        )
+    }
+    return $jobs
+}
+$relJobs = @(New-LiveRelScaleJobs)
 $main = $candidate
 $effects = [Collections.Generic.List[string]]::new()
 $releases = @()
@@ -61,6 +79,7 @@ $failUpload = $false
 $moveMainTargetOnUpload = $null
 $publishNewerOnUpload = $false
 $failLiveCiOnUpload = $false
+$failScaleOnUpload = $false
 $badDigest = $false
 $missingRemoteAsset = $false
 $currentTag = 'v0.1.0'
@@ -85,6 +104,11 @@ function gh {
             $script:ciLatest.run_attempt = 3
             $script:ciLatest.conclusion = 'failure'
         }
+        if ($script:failScaleOnUpload) {
+            $script:relJobs = @($script:relJobs | ForEach-Object {
+                if ($_.name -ceq 'scale / UI 10K scale (tail)') { @{ name = $_.name; status = 'completed'; conclusion = 'failure' } } else { $_ }
+            })
+        }
         $directory = if ($script:uploadDirectory) { $script:uploadDirectory } else { $fixture }
         $script:remoteAssets = @(Get-ChildItem $directory -File | ForEach-Object {
             @{ name = $_.Name; size = $_.Length; digest = 'sha256:' + (Get-FileHash $_.FullName).Hash.ToLowerInvariant() }
@@ -108,6 +132,15 @@ function gh {
             ConvertTo-Json -InputObject @(@{ jobs = @($script:ciJobs) }) -Depth 10 -Compress; return
         }
         '/actions/runs/780$' { $script:relRun | ConvertTo-Json -Depth 10 -Compress; return }
+        '/actions/runs/780/attempts/([1-9][0-9]*)/jobs\?per_page=100$' {
+            if ($arguments -cnotcontains '--paginate' -or $arguments -cnotcontains '--slurp') {
+                throw 'Release scale validation must inspect every jobs page.'
+            }
+            if ([int]$Matches[1] -ne [int]$script:relRun.run_attempt) {
+                throw "Requested release attempt $($Matches[1]) does not match active attempt $($script:relRun.run_attempt)."
+            }
+            ConvertTo-Json -InputObject @(@{ jobs = @($script:relJobs) }) -Depth 10 -Compress; return
+        }
         '/git/ref/heads/main$' { @{ object = @{ sha = $script:main } } | ConvertTo-Json -Compress; return }
         '/git/ref/tags/(.+)$' {
             $tagName = $Matches[1]
@@ -285,10 +318,26 @@ try {
     $script:moveMainTargetOnUpload = $null
     $script:main = $candidate
 
+    # Re-run failed jobs (attempt 2): GitHub Actions carries over passing scale jobs in /attempts/2/jobs!
+    $script:effects.Clear()
+    $script:relRun.run_attempt = 2
+    $attempt2Dir = Join-Path $fixture 'attempt2'
+    New-PackageDir $attempt2Dir '0.1.0'
+    New-ReleaseProvenance -Plan $plan -ReleaseDirectory $attempt2Dir -CiRunId 420 -CiRunAttempt 2 `
+        -VerificationRunId 780 -VerificationRunAttempt 2 -TriggerEvent 'workflow_run' -ScaleVerified $true
+    $script:uploadDirectory = $attempt2Dir
+    Publish-Release -Plan $plan -ReleaseDirectory $attempt2Dir -CiRunId 420 -CiRunAttempt 2 `
+        -ReleaseRunId 780 -ReleaseRunAttempt 2 -TriggerEvent 'workflow_run' -ScaleVerified $true `
+        -Key $key -KeyId 'prod-key' -Root $history
+    Assert (($script:effects -join ',') -ceq 'tag,draft,upload,publish') 'Attempt 2 rerun with carried-over passing scale jobs must publish cleanly.'
+    $script:relRun.run_attempt = 1
+    $script:uploadDirectory = $fixture
+
     # 3. Emergency hotfix workflow_dispatch publication (scaleVerified: false + hotfixReason)
     $hotfixDir = Join-Path $fixture 'hotfix'
     New-PackageDir $hotfixDir '0.1.0'
     $script:relRun.event = 'workflow_dispatch'
+    $script:relJobs = @(New-LiveRelScaleJobs -ScaleSkipped)
     $hotfixReason = 'Emergency fix for `crash` on startup (#999)'
     New-ReleaseProvenance -Plan $plan -ReleaseDirectory $hotfixDir -CiRunId 420 -CiRunAttempt 2 `
         -VerificationRunId 780 -VerificationRunAttempt 1 -TriggerEvent 'workflow_dispatch' `
@@ -309,15 +358,38 @@ try {
         $script:createdBody.Contains('Emergency fix for `crash` on startup (#999)')) `
         'Hotfix GitHub Release body must record scaleVerified: false and escaped hotfixReason.'
 
-    # Fail closed on upload failure, missing digest, baseline change during upload, live CI failure during upload!
+    # Hotfix bypass also succeeds when scale jobs are completely absent, and rejects unexpected passing scale jobs!
+    $script:effects.Clear()
+    $script:relJobs = @(New-LiveRelScaleJobs -ScaleSkipped -ScaleAbsent)
+    Publish-Release -Plan $plan -ReleaseDirectory $hotfixDir -CiRunId 420 -CiRunAttempt 2 `
+        -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'workflow_dispatch' `
+        -ScaleVerified $false -HotfixReason $hotfixReason `
+        -Key $key -KeyId 'prod-key' -Root $history
+    Assert (($script:effects -join ',') -ceq 'tag,draft,upload,publish') 'Hotfix bypass with absent scale jobs failed.'
+
+    $script:effects.Clear()
+    $script:relJobs = @(New-LiveRelScaleJobs)
+    Rejects {
+        Publish-Release -Plan $plan -ReleaseDirectory $hotfixDir -CiRunId 420 -CiRunAttempt 2 `
+            -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'workflow_dispatch' `
+            -ScaleVerified $false -HotfixReason $hotfixReason `
+            -Key $key -KeyId 'prod-key' -Root $history
+    } 'hotfix bypass with unexpected passing scale jobs'
+    Assert ($script:effects.Count -eq 0) 'Rejected hotfix bypass with unexpected scale jobs must not create tags or drafts.'
+
+    # Fail closed on upload failure, missing digest, baseline change during upload, live CI failure, and missing/failed scale jobs!
     $script:relRun.event = 'workflow_run'
+    $script:relJobs = @(New-LiveRelScaleJobs)
     $script:uploadDirectory = $fixture
     foreach ($failCase in @(
         @{ name = 'upload-failure'; set = { $script:failUpload = $true }; reset = { $script:failUpload = $false } },
         @{ name = 'missing-digest'; set = { $script:badDigest = $true }; reset = { $script:badDigest = $false } },
         @{ name = 'missing-asset'; set = { $script:missingRemoteAsset = $true }; reset = { $script:missingRemoteAsset = $false } },
         @{ name = 'baseline-drift'; set = { $script:publishNewerOnUpload = $true }; reset = { $script:publishNewerOnUpload = $false; $script:releases = @($script:releases | Where-Object { $_.id -ne 555 }) } },
-        @{ name = 'live-ci-failed'; set = { $script:failLiveCiOnUpload = $true }; reset = { $script:failLiveCiOnUpload = $false; $script:ciLatest.run_attempt = 2; $script:ciLatest.conclusion = 'success' } }
+        @{ name = 'live-ci-failed'; set = { $script:failLiveCiOnUpload = $true }; reset = { $script:failLiveCiOnUpload = $false; $script:ciLatest.run_attempt = 2; $script:ciLatest.conclusion = 'success' } },
+        @{ name = 'missing-scale-job'; set = { $script:relJobs = @($script:relJobs | Where-Object { $_.name -cne 'scale / UI 10K scale (prefix)' }) }; reset = { $script:relJobs = @(New-LiveRelScaleJobs) } },
+        @{ name = 'failed-scale-job'; set = { $script:relJobs = @($script:relJobs | ForEach-Object { if ($_.name -ceq 'scale / Higher-tier reporting graph') { @{ name = $_.name; status = 'completed'; conclusion = 'failure' } } else { $_ } }) }; reset = { $script:relJobs = @(New-LiveRelScaleJobs) } },
+        @{ name = 'scale-failed-before-promotion'; set = { $script:failScaleOnUpload = $true }; reset = { $script:failScaleOnUpload = $false; $script:relJobs = @(New-LiveRelScaleJobs) } }
     )) {
         $script:effects.Clear()
         & $failCase.set

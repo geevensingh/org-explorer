@@ -94,6 +94,15 @@ function Assert-ReleaseProductProvenance($Provenance, [switch]$AllowLegacyBaseli
     if ((Test-ReleaseProperty $Provenance 'kind') -and $Provenance.kind -ceq 'metadata-renewal') {
         return
     }
+    $hasSingleSchemaField = (Test-ReleaseProperty $Provenance 'ciRunAttempt') -or
+        (Test-ReleaseProperty $Provenance 'verificationRunAttempt') -or
+        (Test-ReleaseProperty $Provenance 'triggerEvent') -or
+        (Test-ReleaseProperty $Provenance 'scaleVerified') -or
+        (Test-ReleaseProperty $Provenance 'hotfixReason')
+    if ($AllowLegacyBaseline -and !$hasSingleSchemaField -and
+        (!(Test-ReleaseProperty $Provenance 'kind') -or $Provenance.kind -ceq 'product-release')) {
+        return
+    }
     if (!(Test-ReleaseProperty $Provenance 'kind') -or $Provenance.kind -cne 'product-release' -or
         !(Test-ReleaseProperty $Provenance 'ciRunAttempt') -or [int]$Provenance.ciRunAttempt -lt 1 -or
         !(Test-ReleaseProperty $Provenance 'verificationRunAttempt') -or [int]$Provenance.verificationRunAttempt -lt 1 -or

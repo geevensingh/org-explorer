@@ -102,7 +102,7 @@ jobs:
 
   publish:
     needs: [plan, scale]
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' && (needs.scale.result == 'success' || (needs.plan.outputs.skip_scale == 'true' && needs.scale.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' && (needs.scale.result == 'success' || (needs.plan.outputs.skip_scale == 'true' && needs.scale.result == 'skipped')) }}
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
@@ -167,7 +167,7 @@ jobs:
 
   renew-metadata:
     needs: [renewal-plan]
-    if: ${{ always() && needs.renewal-plan.result == 'success' && needs.renewal-plan.outputs.renew == 'true' }}
+    if: ${{ !cancelled() && needs.renewal-plan.result == 'success' && needs.renewal-plan.outputs.renew == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
