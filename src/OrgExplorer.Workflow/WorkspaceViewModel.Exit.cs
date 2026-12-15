@@ -62,7 +62,7 @@ public sealed partial class WorkspaceViewModel
             attempted = (state.WorkspaceId, state.Folder, state.LocalRevision);
             publishing = SynchronizeAsync();
         }
-        await FlushNoteDraftsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        await FlushNoteDraftsAsync(cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();

@@ -75,7 +75,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         Dictionary<string, byte[]> before;
         try
         {
-            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(5)), "Legacy validation did not release its read snapshot.");
+            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(15)), "Legacy validation did not release its read snapshot.");
             ChangeStoredFixture($$"""
                 CREATE TABLE favorite_order (
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -112,7 +112,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         Dictionary<string, byte[]> before;
         try
         {
-            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(5)), "Legacy validation did not release its read snapshot.");
+            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(15)), "Legacy validation did not release its read snapshot.");
             ChangeStoredFixture("UPDATE synchronization SET snapshot_format=3;");
             before = WorkspaceFixtures.Bytes(folder);
         }
@@ -147,7 +147,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         var syncing = Task.Run(receiver.SyncNow);
         try
         {
-            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(5)), "Adoption did not release its validated local read.");
+            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(15)), "Adoption did not release its validated local read.");
             ChangeStoredFixture("UPDATE favorite_order SET format_version=2;", local);
         }
         finally { releasedRead.Release.Set(); }

@@ -99,8 +99,9 @@ public sealed partial class WorkspaceViewModel
                 ? new(draft.Basis, draft.Title, draft.Markdown, draft.Saving, draft.Error) : null;
     }
 
-    public async Task<bool> FlushNoteDraftsAsync()
+    public async Task<bool> FlushNoteDraftsAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (LocalSave.EditsPaused) return false;
         Task? saving;
         lock (noteDraftGate)
@@ -112,12 +113,20 @@ public sealed partial class WorkspaceViewModel
         {
             while (!saving.IsCompleted)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var nextState = CaptureStateSignal();
                 if (LocalSave.EditsPaused) return false;
                 if (saving.IsCompleted) break;
-                await Task.WhenAny(saving, nextState).ConfigureAwait(false);
+                using var fallback = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var fallbackTick = Task.Delay(TimeSpan.FromMilliseconds(50), noteAutosaveClock, fallback.Token);
+                var winner = await Task.WhenAny(saving, nextState, fallbackTick).ConfigureAwait(false);
+                fallback.Cancel();
+                if (ReferenceEquals(winner, fallbackTick))
+                    await fallbackTick.ConfigureAwait(false);
+                else
+                    cancellationToken.ThrowIfCancellationRequested();
             }
-            await saving.ConfigureAwait(false);
+            await saving.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         return !HasLocalNoteDrafts;
     }

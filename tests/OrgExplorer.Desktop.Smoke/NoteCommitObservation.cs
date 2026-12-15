@@ -11,7 +11,9 @@ internal sealed class NoteCommitObservation
     private readonly TimeProvider clock;
     private readonly long startedAt;
     private readonly CancellationTokenSource stopped = new();
-    private TaskCompletionSource pollWaiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object pollGate = new();
+    private Task? activeDelay;
+    private TaskCompletionSource? pollWaiting;
     private readonly Task<double?> observed;
 
     private NoteCommitObservation(Func<bool> committed, TimeProvider? clock = null)
@@ -36,10 +38,16 @@ internal sealed class NoteCommitObservation
                     return (double?)ElapsedMs;
                 }
                 var delay = Task.Delay(TimeSpan.FromMilliseconds(5), this.clock, stopped.Token);
-                Volatile.Read(ref pollWaiting).TrySetResult();
+                TaskCompletionSource? notify;
+                lock (pollGate)
+                {
+                    activeDelay = delay;
+                    notify = pollWaiting;
+                    pollWaiting = null;
+                }
+                notify?.TrySetResult();
                 try { await delay.ConfigureAwait(false); }
                 catch (OperationCanceledException) when (stopped.IsCancellationRequested) { return null; }
-                Interlocked.Exchange(ref pollWaiting, new(TaskCreationOptions.RunContinuationsAsynchronously));
             }
             if (stopped.IsCancellationRequested) return null;
             throw new TimeoutException("The requested note writing did not become observably durable within 20 seconds. " +
@@ -48,10 +56,37 @@ internal sealed class NoteCommitObservation
         });
     }
 
-    internal async Task WaitUntilWaitingForPollAsync(TimeSpan? timeout = null)
+    internal async Task<bool> AdvancePollAsync(Action<TimeSpan> advance, TimeSpan? timeout = null)
     {
-        var current = Volatile.Read(ref pollWaiting).Task;
-        await Task.WhenAny(observed, current).WaitAsync(timeout ?? TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+        var limit = timeout ?? TimeSpan.FromSeconds(15);
+        var started = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            if (observed.IsCompleted) return false;
+            Task? waiter = null;
+            lock (pollGate)
+            {
+                if (activeDelay is { IsCompleted: false })
+                {
+                    activeDelay = null;
+                }
+                else
+                {
+                    pollWaiting ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    waiter = pollWaiting.Task;
+                }
+            }
+            if (waiter is null)
+            {
+                advance(TimeSpan.FromMilliseconds(5));
+                return true;
+            }
+            var remaining = limit - Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+                throw new TimeoutException($"NoteCommitObservation did not reach a poll wait within {limit.TotalSeconds:F1} seconds.");
+            var winner = await Task.WhenAny(observed, waiter).WaitAsync(remaining).ConfigureAwait(false);
+            if (ReferenceEquals(winner, observed) || observed.IsCompleted) return false;
+        }
     }
 
     internal double RequestMs { get; private set; }

@@ -1419,11 +1419,7 @@ public sealed partial class SqliteWorkspaceTests : IDisposable
                     Assert.True(app.NavigatePerson("report@example.com"), app.Status);
                     Assert.True(app.NavigatePerson("manager@example.com"), app.Status);
                 }
-                while (!observation.Completion.IsCompleted)
-                {
-                    await observation.WaitUntilWaitingForPollAsync(TimeSpan.FromSeconds(15));
-                    if (!observation.Completion.IsCompleted) clock.Advance(TimeSpan.FromMilliseconds(5));
-                }
+                while (await observation.AdvancePollAsync(clock.Advance, TimeSpan.FromSeconds(15))) { }
                 var observedMs = Assert.IsType<double>(await observation.Completion.WaitAsync(TimeSpan.FromSeconds(15)));
                 clock.Advance(TimeSpan.FromMilliseconds(1100));
                 var collectedMs = observation.ElapsedMs;
@@ -1493,11 +1489,7 @@ public sealed partial class SqliteWorkspaceTests : IDisposable
                 }, advance: clock.Advance);
                 Assert.True(await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15)), app.Status);
                 Volatile.Write(ref typingFinished, true);
-                while (!observation.Completion.IsCompleted)
-                {
-                    await observation.WaitUntilWaitingForPollAsync(TimeSpan.FromSeconds(15));
-                    if (!observation.Completion.IsCompleted) clock.Advance(TimeSpan.FromMilliseconds(5));
-                }
+                while (await observation.AdvancePollAsync(clock.Advance, TimeSpan.FromSeconds(15))) { }
                 var observedMs = observation.Complete();
                 Console.WriteLine("NOTE-SUSTAINED-TYPING-REOPEN " + System.Text.Json.JsonSerializer.Serialize(new
                 {

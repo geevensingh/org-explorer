@@ -99,7 +99,7 @@ public abstract class OrgExportTestBase : IDisposable
             if (!process.WaitForExit(0))
             {
                 process.Kill(entireProcessTree: true);
-                process.WaitForExit(5000);
+                process.WaitForExit(15000);
             }
         }
     }

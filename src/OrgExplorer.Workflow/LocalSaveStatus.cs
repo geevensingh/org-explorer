@@ -20,10 +20,13 @@ public sealed record LocalSaveStatus(LocalSavePhase Phase, LocalSaveOutcome Outc
 
 internal sealed class LocalSaveRequests(TimeProvider clock, Action changed) : IDisposable
 {
+    private static readonly TimeSpan StallThreshold = TimeSpan.FromSeconds(3);
     private readonly object gate = new();
     private readonly Dictionary<long, long> requests = [];
     private long sequence;
+    private long timerVersion;
     private bool stalled;
+    private bool disposed;
     private ITimer? timer;
 
     public LocalSaveStatus Status
@@ -34,7 +37,7 @@ internal sealed class LocalSaveRequests(TimeProvider clock, Action changed) : ID
             {
                 if (requests.Count == 0)
                     return new(stalled ? LocalSavePhase.Recovered : LocalSavePhase.Ready, LocalSaveOutcome.None);
-                if (clock.GetElapsedTime(requests.Values.Min()) >= TimeSpan.FromSeconds(3))
+                if (clock.GetElapsedTime(requests.Values.Min()) >= StallThreshold)
                 {
                     stalled = true;
                     return new(LocalSavePhase.Stalled, LocalSaveOutcome.Unknown, requests.Count);
@@ -51,7 +54,7 @@ internal sealed class LocalSaveRequests(TimeProvider clock, Action changed) : ID
             var id = ++sequence;
             if (requests.Count == 0) stalled = false;
             requests.Add(id, clock.GetTimestamp());
-            ArmTimer();
+            ArmTimerLocked();
             return id;
         }
     }
@@ -62,21 +65,55 @@ internal sealed class LocalSaveRequests(TimeProvider clock, Action changed) : ID
         {
             _ = Status;
             requests.Remove(id);
-            ArmTimer();
+            ArmTimerLocked();
         }
     }
 
-    private void ArmTimer()
+    private void ArmTimerLocked()
     {
         timer?.Dispose();
         timer = null;
-        if (requests.Count == 0) return;
-        var due = TimeSpan.FromSeconds(3) - clock.GetElapsedTime(requests.Values.Min());
-        timer = clock.CreateTimer(_ => changed(), null, due > TimeSpan.Zero ? due : TimeSpan.Zero,
-            Timeout.InfiniteTimeSpan);
+        var version = ++timerVersion;
+        if (disposed || requests.Count == 0) return;
+        var remaining = StallThreshold - clock.GetElapsedTime(requests.Values.Min());
+        var due = remaining > TimeSpan.Zero
+            ? TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling(remaining.TotalMilliseconds)))
+            : TimeSpan.Zero;
+        var created = clock.CreateTimer(_ => OnTimerFired(version), null, due, Timeout.InfiniteTimeSpan);
+        if (disposed || version != timerVersion) created.Dispose();
+        else timer = created;
     }
 
-    public void Dispose() { lock (gate) { timer?.Dispose(); timer = null; } }
+    private void OnTimerFired(long version)
+    {
+        var notify = false;
+        lock (gate)
+        {
+            if (disposed || version != timerVersion || requests.Count == 0) return;
+            if (clock.GetElapsedTime(requests.Values.Min()) < StallThreshold)
+            {
+                ArmTimerLocked();
+                return;
+            }
+            stalled = true;
+            timerVersion++;
+            timer?.Dispose();
+            timer = null;
+            notify = true;
+        }
+        if (notify) changed();
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            disposed = true;
+            timerVersion++;
+            timer?.Dispose();
+            timer = null;
+        }
+    }
 }
 
 public partial interface IApplicationWorkflow

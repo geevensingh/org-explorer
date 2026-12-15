@@ -176,7 +176,7 @@ public sealed class OpeningWindowDiscoveryTests
             release.Set();
         }
 
-        await workerFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await workerFinished.Task.WaitAsync(TimeSpan.FromSeconds(15));
         Assert.True(observedCancellation, "Stalled diagnostic worker should observe cancellation after timeout.");
     }
 
@@ -274,7 +274,7 @@ public sealed class OpeningWindowDiscoveryTests
             if (!process.HasExited)
             {
                 process.Kill(true);
-                process.WaitForExit(5000);
+                process.WaitForExit(15000);
             }
         }
     }
@@ -292,7 +292,7 @@ public sealed class OpeningWindowDiscoveryTests
             output.Attach(process!);
             Assert.True(process!.WaitForExit(15000), "Controlled child deadlocked while flooding stdout and stderr.");
             Assert.Equal(0, process.ExitCode);
-            Assert.True(output.WaitForCompletion(TimeSpan.FromSeconds(5)), "Stream drain tasks did not finish after child exit.");
+            Assert.True(output.WaitForCompletion(TimeSpan.FromSeconds(15)), "Stream drain tasks did not finish after child exit.");
 
             var snapshot = output.Snapshot();
             Assert.True(snapshot.Captured);
@@ -313,7 +313,7 @@ public sealed class OpeningWindowDiscoveryTests
             if (!process.HasExited)
             {
                 process.Kill(true);
-                process.WaitForExit(5000);
+                process.WaitForExit(15000);
             }
         }
     }

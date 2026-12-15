@@ -3976,18 +3976,6 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.Equal("Incoming after Person commit", second.GetRelationships("report@example.com")!.Person.PreferredName);
     }
 
-    private sealed class TimerSignalFakeTimeProvider : FakeTimeProvider
-    {
-        private TaskCompletionSource nextTimer = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal Task CaptureNextTimer() => Volatile.Read(ref nextTimer).Task;
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            Interlocked.Exchange(ref nextTimer, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
-            return timer;
-        }
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

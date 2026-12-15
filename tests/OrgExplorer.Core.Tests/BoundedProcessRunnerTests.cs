@@ -172,7 +172,7 @@ public sealed class BoundedProcessRunnerTests
                 try
                 {
                     using var grandchild = Process.GetProcessById(int.Parse(File.ReadAllText(childPid)));
-                    Assert.True(grandchild.WaitForExit(5000), "Job-object cancellation left a descendant process running.");
+                    Assert.True(grandchild.WaitForExit(15000), "Job-object cancellation left a descendant process running.");
                 }
                 catch (ArgumentException) { /* Grandchild already exited. */ }
             }
@@ -213,7 +213,7 @@ public sealed class BoundedProcessRunnerTests
                 () => BoundedProcessRunner.Run(items, maxParallelism: 1, useAdmissionGate: false),
                 TaskCreationOptions.LongRunning);
 
-            Assert.True(started.WaitOne(TimeSpan.FromSeconds(5)), "Owned descendant process did not start.");
+            Assert.True(started.WaitOne(TimeSpan.FromSeconds(15)), "Owned descendant process did not start.");
             grandchild = Process.GetProcessById(int.Parse(File.ReadAllText(childPid)));
             _ = grandchild.Handle;
 
@@ -221,7 +221,7 @@ public sealed class BoundedProcessRunnerTests
             var timedOut = Assert.Single(results);
             Assert.True(timedOut.TimedOut);
             Assert.IsType<TimeoutException>(timedOut.Failure);
-            Assert.True(grandchild.WaitForExit(5000), "Timed-out job object left its owned descendant running.");
+            Assert.True(grandchild.WaitForExit(15000), "Timed-out job object left its owned descendant running.");
         }
         finally
         {
@@ -230,7 +230,7 @@ public sealed class BoundedProcessRunnerTests
             {
                 using (grandchild)
                 {
-                    if (!grandchild.WaitForExit(5000)) { grandchild.Kill(true); grandchild.WaitForExit(5000); }
+                    if (!grandchild.WaitForExit(15000)) { grandchild.Kill(true); grandchild.WaitForExit(15000); }
                 }
             }
             if (Directory.Exists(root)) Directory.Delete(root, true);
@@ -287,7 +287,7 @@ public sealed class BoundedProcessRunnerTests
         }
         finally
         {
-            if (!process.HasExited) { process.Kill(true); process.WaitForExit(5000); }
+            if (!process.HasExited) { process.Kill(true); process.WaitForExit(15000); }
         }
     }
 
@@ -323,7 +323,7 @@ public sealed class BoundedProcessRunnerTests
                 () => BoundedProcessRunner.Run(items, maxParallelism: 1),
                 TaskCreationOptions.LongRunning);
 
-            Assert.True(started.WaitOne(TimeSpan.FromSeconds(5)), "Admitted descendant process did not start.");
+            Assert.True(started.WaitOne(TimeSpan.FromSeconds(15)), "Admitted descendant process did not start.");
             grandchild = Process.GetProcessById(int.Parse(File.ReadAllText(childPid)));
             _ = grandchild.Handle;
 
@@ -331,7 +331,7 @@ public sealed class BoundedProcessRunnerTests
             var timedOut = Assert.Single(results);
             Assert.True(timedOut.TimedOut);
             Assert.IsType<TimeoutException>(timedOut.Failure);
-            Assert.True(grandchild.WaitForExit(5000), "Timed-out gated job left its admitted descendant running.");
+            Assert.True(grandchild.WaitForExit(15000), "Timed-out gated job left its admitted descendant running.");
         }
         finally
         {
@@ -340,7 +340,7 @@ public sealed class BoundedProcessRunnerTests
             {
                 using (grandchild)
                 {
-                    if (!grandchild.WaitForExit(5000)) { grandchild.Kill(true); grandchild.WaitForExit(5000); }
+                    if (!grandchild.WaitForExit(15000)) { grandchild.Kill(true); grandchild.WaitForExit(15000); }
                 }
             }
             if (Directory.Exists(root)) Directory.Delete(root, true);

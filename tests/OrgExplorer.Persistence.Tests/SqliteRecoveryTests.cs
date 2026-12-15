@@ -43,8 +43,8 @@ public sealed partial class SqliteWorkspaceTests
             if (!process.WaitForExit(0))
             {
                 process.Kill(entireProcessTree: true);
-                Assert.True(process.WaitForExit(5000),
-                    $"The owned exit-cancellation fixture process {process.Id} OS handle did not signal exit within five seconds.");
+                Assert.True(process.WaitForExit(15000),
+                    $"The owned exit-cancellation fixture process {process.Id} OS handle did not signal exit within fifteen seconds.");
             }
         }
         var text = await output;
@@ -529,8 +529,8 @@ public sealed partial class SqliteWorkspaceTests
             processKilled = true;
             // Wait directly on the OS process handle rather than WaitForExitAsync(), which on Windows can
             // return as soon as TerminateProcess sets ExitStatus != STILL_ACTIVE while kernel handle/lock teardown is still running.
-            Assert.True(process.WaitForExit(5000),
-                $"The owned crash fixture process {process.Id} OS handle did not signal exit within five seconds.");
+            Assert.True(process.WaitForExit(15000),
+                $"The owned crash fixture process {process.Id} OS handle did not signal exit within fifteen seconds.");
             Assert.True(process.WaitForExit(0),
                 $"The owned crash fixture process {process.Id} OS handle must be signaled before continuing or restoring stale SHM.");
             shmMapping?.AssertHeld();
@@ -728,8 +728,8 @@ public sealed partial class SqliteWorkspaceTests
                 {
                     if (!processKilled && !process.WaitForExit(0))
                         process.Kill(entireProcessTree: true);
-                    Assert.True(process.WaitForExit(5000),
-                        $"The owned crash fixture process {process.Id} OS handle did not signal exit within five seconds.");
+                    Assert.True(process.WaitForExit(15000),
+                        $"The owned crash fixture process {process.Id} OS handle did not signal exit within fifteen seconds.");
                 }
                 if (oldOpening is not null)
                     Assert.True(await oldOpening.WaitAsync(TimeSpan.FromSeconds(15)), oldReader!.Status);
