@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
@@ -101,7 +102,7 @@ internal static partial class Program
         var nextFolder = (string?)workspace;
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => nextFolder),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
             ?? throw new InvalidOperationException("Missing control: " + name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -200,7 +201,7 @@ internal static partial class Program
         Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", archivedPersonSettings);
         var archivedPersonWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => archivedPersonWorkspace),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T CtrlP<T>(string name) where T : FrameworkElement => (T)archivedPersonWindow.FindName(name);
         var archivedModel = (WorkspaceViewModel)CtrlP<TreeView>("PeopleList").DataContext;
         try
@@ -253,7 +254,7 @@ internal static partial class Program
 
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
             ?? throw new InvalidOperationException("Missing control: " + name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -427,7 +428,7 @@ internal static partial class Program
         Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", corruptUpdateDir);
         var corruptWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => null),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         try
         {
             AssertUnifiedNoticeState(corruptWindow, "corrupt-update-prefs-startup",
@@ -485,7 +486,7 @@ internal static partial class Program
         }));
         var unconfirmedWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         try
         {
             unconfirmedWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
@@ -515,7 +516,7 @@ internal static partial class Program
         }));
         var recoveryErrWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         try
         {
             recoveryErrWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
@@ -541,7 +542,7 @@ internal static partial class Program
         }));
         var confirmedWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         try
         {
             confirmedWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));

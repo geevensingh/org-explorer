@@ -34,7 +34,7 @@ public sealed class WalWorkspaceTests(ITestOutputHelper output) : IDisposable
         });
         try
         {
-            Assert.True(SpinWait.SpinUntil(() => control.Read()?.Held == true, TimeSpan.FromSeconds(5)));
+            await control.WaitForStateAsync(state => state.Held, TimeSpan.FromSeconds(15));
             using var mapping = MemoryMappedFile.OpenExisting(control.ArmName + "-state");
             using var view = mapping.CreateViewAccessor();
             var committed = view.ReadInt32(0);
@@ -45,7 +45,7 @@ public sealed class WalWorkspaceTests(ITestOutputHelper output) : IDisposable
             Assert.Equal(Environment.ProcessId, stillCommitted.ProcessId);
             Assert.True(stillCommitted.Held);
         }
-        finally { control.Release(); await publishing.WaitAsync(TimeSpan.FromSeconds(5)); }
+        finally { control.Release(); await publishing.WaitAsync(TimeSpan.FromSeconds(15)); }
         Assert.Equal(id, control.Read()!.OperationId);
         Assert.Equal(WorkspaceStoragePhaseKind.End, control.Read()!.Kind);
     }
@@ -67,7 +67,7 @@ public sealed class WalWorkspaceTests(ITestOutputHelper output) : IDisposable
         var opening = Task.Run(() => oldReader.OpenWorkspace(local, WorkspaceOpenMode.ExistingOnly));
         try
         {
-            await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.True(writer.EditPersonNote(person.Id, person.Title, "Latest Person body"), writer.Status);
             Assert.True(writer.EditTeamNote(team.Id, team.Title, "Latest Team body"), writer.Status);
             var photo = Convert.FromBase64String(

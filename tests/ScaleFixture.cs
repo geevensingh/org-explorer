@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 
 namespace OrgExplorer.TestFixtures;
@@ -48,7 +49,7 @@ internal sealed class ScaleFixture : IDisposable
     {
         var app = new WorkspaceViewModel(memory ? ApplicationWorkflow.CreateInMemory() :
             ApplicationWorkflow.CreateFileBacked(filePublisher: filePublisher, fileObserver: new PhaseObserver(Log, fileObserver)),
-            synchronizationTimeProvider: new SnapshotClock());
+            synchronizationTimeProvider: new FakeTimeProvider());
         clients.Add(app);
         Check(app.OpenWorkspace(Workspace), app.Status);
         return app;
@@ -269,9 +270,14 @@ internal sealed class ScaleFixture : IDisposable
         if (clients.Count != 0)
             Measure("fixture-close-clients", () =>
             {
-                foreach (var app in clients) app.Dispose();
                 foreach (var viewModel in clients.OfType<WorkspaceViewModel>())
-                    while (viewModel.IsSynchronizing) Thread.Sleep(10);
+                {
+                    using (viewModel.SuppressPeriodicSynchronization())
+                        if (viewModel.IsSynchronizing)
+                            WorkspaceSignals.WaitForAsync(viewModel, () => !viewModel.IsSynchronizing,
+                                TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+                }
+                foreach (var app in clients) app.Dispose();
             }, Log);
         if (ownsRoot && Directory.Exists(Root))
         {

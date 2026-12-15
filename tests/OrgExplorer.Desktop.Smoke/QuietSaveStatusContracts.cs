@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -209,7 +210,7 @@ internal static partial class Program
         var nextFolder = (string?)workspace;
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(fileObserver: observer), (Func<Window, string?>)(_ => nextFolder),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => RequiredControl<T>(window, name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
@@ -430,7 +431,7 @@ internal static partial class Program
 
         using var observer = new SaveStatusObserver();
         var publisher = new SyncPublisherHold();
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var nextFolder = (string?)workspace;
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(fileObserver: observer, filePublisher: publisher),
@@ -838,7 +839,7 @@ internal static partial class Program
         var nextFolder = (string?)workspace;
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [previewProxy, (Func<Window, string?>)(_ => nextFolder),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
             ?? throw new InvalidOperationException("Missing control: " + name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -1192,7 +1193,7 @@ internal static partial class Program
         using var observer = new SaveStatusObserver();
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(fileObserver: observer), (Func<Window, string?>)(_ => workspace),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
             ?? throw new InvalidOperationException("Missing control: " + name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -1434,7 +1435,7 @@ internal static partial class Program
         using var observer = new UnknownCommitAfterWriteObserver(workspace);
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(fileObserver: observer), (Func<Window, string?>)(_ => workspace),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
             ?? throw new InvalidOperationException("Missing control: " + name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -1564,7 +1565,7 @@ internal static partial class Program
 
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
             ?? throw new InvalidOperationException("Missing control: " + name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -1644,7 +1645,7 @@ internal static partial class Program
 
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
             ?? throw new InvalidOperationException("Missing control: " + name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

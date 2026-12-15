@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text;
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
 using OrgExplorer.Workflow.Updates;
@@ -330,6 +331,40 @@ public sealed class AutomaticUpdateTests : IDisposable
             Request = release.PackageUrl;
             return Task.FromResult<Stream>(new MemoryStream(bytes, false));
         }
+    }
+
+    private sealed class HangingPackageTransport : IReleasePackageTransport
+    {
+        internal TaskCompletionSource Opened { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<Stream> OpenPackageAsync(AuthorizedRelease release, CancellationToken cancellationToken)
+        {
+            Opened.TrySetResult();
+            await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                .Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            throw new InvalidOperationException("Unreachable.");
+        }
+    }
+
+    [Fact]
+    public async Task Package_download_timeout_honors_injected_TimeProvider_at_ten_minutes()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var fixture = new SignedReleaseFixture { Package = Package() };
+        var release = (await fixture.Checker().CheckAsync()).Release!;
+        var transport = new HangingPackageTransport();
+        var effect = new RestartEffect();
+        using var installer = new UpdateInstaller(transport, effect,
+            Path.Combine(root, "staging-timeout"), new Version("0.1.0"), clock);
+
+        var installing = installer.InstallAsync(release, _ => Task.FromResult(true));
+        await transport.Opened.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        clock.Advance(TimeSpan.FromMinutes(9));
+        Assert.False(installing.IsCompleted);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await installing.WaitAsync(TimeSpan.FromSeconds(15));
+
+        Assert.Equal(UpdateInstallStatus.DownloadFailed, installer.Status);
+        Assert.Null(effect.Bytes);
     }
 
     [Fact]

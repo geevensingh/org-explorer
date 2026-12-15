@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -22,7 +23,7 @@ internal static partial class Program
                  {"email":"owner@example.com","displayName":"Owner","managerEmail":null}]}
                 """).Id)) throw new InvalidOperationException(store.Status);
         using var peer = new SmokeSnapshotPeer(workspace);
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
             null, [store, (Func<Window, string?>)(_ => workspace), (Action<string>)(_ => { }), clock], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);

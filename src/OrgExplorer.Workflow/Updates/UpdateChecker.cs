@@ -21,8 +21,8 @@ public sealed class UpdateChecker(IReleaseFeed feed, UpdateTrust trust, Version 
             return new(ReleaseCheckStatus.NotConfigured, "Update verification is not configured: no trusted project public keys are embedded; availability is unknown. Local use remains available; obtain a trusted app rebootstrap.");
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(15), clock ?? TimeProvider.System);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
             var envelope = await feed.ReadManifestAsync(timeout.Token).ConfigureAwait(false);
             var release = Verify(envelope);
             return release.Version > currentVersion

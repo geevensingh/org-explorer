@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.ComponentModel;
 using System.IO;
 using System.Reflection;
@@ -274,7 +275,7 @@ internal static partial class Program
                 server.HoldResponse = holdFeed.Task;
                 var quietWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
-                        (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                        (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
                 try
                 {
                     quietWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
@@ -318,7 +319,7 @@ internal static partial class Program
             {
                 var rateWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
-                        (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                        (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
                 try
                 {
                     rateWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
@@ -338,7 +339,7 @@ internal static partial class Program
             PrepareSettings("startup-offline");
             var offlineWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
                 [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
-                    (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                    (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
             try
             {
                 offlineWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
@@ -362,7 +363,7 @@ internal static partial class Program
             {
                 var verifyWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(), (Func<Window, string?>)(_ => workspace),
-                        (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                        (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
                 try
                 {
                     verifyWindow.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
@@ -414,7 +415,7 @@ internal static partial class Program
             {
                 var installWindow = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
                     [ApplicationWorkflow.CreateFileBacked(fileObserver: observer), (Func<Window, string?>)(_ => workspace),
-                        (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                        (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
                 T Ctrl<T>(string name) where T : FrameworkElement => (T)installWindow.FindName(name);
                 void ClickBtn(string name) => Ctrl<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 try

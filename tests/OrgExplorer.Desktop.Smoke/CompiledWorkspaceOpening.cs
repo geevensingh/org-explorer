@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.Reflection;
 using System.IO;
 using System.Windows;
@@ -554,7 +555,7 @@ internal static partial class Program
             if (!new WorkspaceSettings(Path.Combine(root, "workspace-settings.json")).OpenWorkspace(seed, folder))
                 throw new InvalidOperationException(seed.Status);
         using var held = new OpeningHeldRead();
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         string? copied = null;
         var choices = new Queue<string?>();
         choices.Enqueue(null);

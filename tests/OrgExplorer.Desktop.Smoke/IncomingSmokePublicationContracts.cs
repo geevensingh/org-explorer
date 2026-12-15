@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
@@ -46,7 +47,7 @@ internal static partial class Program
                 !settings.SetLastView(path, new("avery@example.com")))
                 throw new InvalidOperationException(settings.PreferenceError);
         var bytes = WorkspaceFixtures.Bytes(path);
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         using var store = ApplicationWorkflow.CreateFileBacked();
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
             null, [store, (Func<Window, string?>)(_ => path), (Action<string>)(_ => { }),
@@ -161,11 +162,11 @@ internal static partial class Program
                 """).Id) || seed.CreatePersonNote("avery@example.com", "Individual context", "# Original writing") is null)
                 throw new InvalidOperationException(seed.Status);
         var choice = path;
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         using var store = ApplicationWorkflow.CreateFileBacked();
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
             null, [store, (Func<Window, string?>)(_ => choice), (Action<string>)(_ => { }),
-                new SnapshotClock(), TimeProvider.System, TimeProvider.System, clock], null)!;
+                new FakeTimeProvider(), TimeProvider.System, TimeProvider.System, clock], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
@@ -321,7 +322,7 @@ internal static partial class Program
         var id = SmokeNoteId(path, "owner@example.com", "Exact note");
         using var store = ApplicationWorkflow.CreateFileBacked();
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
-            null, [store, (Func<Window, string?>)(_ => path), (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+            null, [store, (Func<Window, string?>)(_ => path), (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;

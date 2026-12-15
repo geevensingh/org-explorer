@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Windows;
 using System.Windows.Automation;
@@ -43,7 +44,7 @@ internal static partial class Program
                 using var adoption = new SnapshotAdoptionCommitControl();
                 var observation = new RestorationObserver(adoption);
                 using var store = ApplicationWorkflow.CreateFileBacked(fileObserver: observation);
-                var clock = new SnapshotClock();
+                var clock = new FakeTimeProvider();
                 var window = automatic ? CreateAutomaticSnapshotWindow(windowType, store, path, clock) :
                     CreateHeldSnapshotWindow(windowType, store, path);
                 T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);

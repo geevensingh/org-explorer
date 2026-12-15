@@ -19,6 +19,8 @@ public sealed record WorkspaceExitStatus(bool HasUnsavedChanges, bool HasUnpubli
 
 public sealed partial class WorkspaceViewModel
 {
+    private readonly TimeProvider exitClock;
+
     public WorkspaceExitStatus ExitStatus
     {
         get
@@ -64,6 +66,7 @@ public sealed partial class WorkspaceViewModel
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var nextState = CaptureStateSignal();
             if (GetSynchronizationConfigurationTask() is { } configuring)
             {
                 await configuring.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -99,7 +102,16 @@ public sealed partial class WorkspaceViewModel
                 publishing = SynchronizeAsync();
             }
             if (GetSynchronizationConfigurationTask() is null && publishing is null)
-                await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            {
+                using var fallback = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var tick = Task.Delay(TimeSpan.FromMilliseconds(50), exitClock, fallback.Token);
+                var winner = await Task.WhenAny(nextState, tick).ConfigureAwait(false);
+                fallback.Cancel();
+                if (ReferenceEquals(winner, tick))
+                    await tick.ConfigureAwait(false);
+                else
+                    cancellationToken.ThrowIfCancellationRequested();
+            }
         }
     }
 }

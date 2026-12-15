@@ -183,6 +183,7 @@ public sealed partial class WorkspaceViewModel
         bool recovering;
         long epoch;
         LocalSaveStatus? fault;
+        TaskCompletionSource? cancelled = null;
         lock (noteDraftGate)
         {
             if (localSaveReconciling) return false;
@@ -192,11 +193,16 @@ public sealed partial class WorkspaceViewModel
             if (recovering)
             {
                 noteAutosaveEpoch++;
+                cancelled = CancelPendingNoteAutosaveLocked();
+                noteAutosaveWorkerActive = false;
+                noteAutosaveCompletion = null;
                 noteAutosaveTask = null;
             }
             epoch = noteAutosaveEpoch;
             fault = viewSaveFault;
         }
+        cancelled?.TrySetResult();
+        SignalStateChanged();
         using var adoptionDeferral = workflow.DeferSnapshotAdoption();
         try
         {
@@ -241,6 +247,7 @@ public sealed partial class WorkspaceViewModel
                 Error: $"Local save acknowledgment is unknown ({error.GetType().Name}). Exact drafts are retained. " +
                     "Editing is paused; browsing remains available. Reconcile committed local state before retrying. " + error.Message);
         }
+        SignalStateChanged();
     }
 
     private int explicitLocalSaves;

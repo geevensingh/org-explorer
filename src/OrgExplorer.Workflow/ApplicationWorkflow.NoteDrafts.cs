@@ -72,7 +72,7 @@ public sealed partial class ApplicationWorkflow
         if (workspace is null || !source.people.TryGetValue(ownerEmail, out var owner)) return null;
         if (noteId is null)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = timeProvider.GetUtcNow();
             var newId = Guid.NewGuid();
             return scope switch
             {
@@ -121,7 +121,7 @@ public sealed partial class ApplicationWorkflow
         if (string.IsNullOrWhiteSpace(title))
             return SaveFailed(NoteSaveKey(draft.Scope, draft.Id),
                 $"{draft.Scope} note title must be nonblank; changes are NOT saved locally.");
-        var now = DateTimeOffset.UtcNow;
+        var now = timeProvider.GetUtcNow();
         if (draft.Scope == NoteScope.Person)
         {
             var note = draft.Person! with { Title = title, Markdown = markdown, UpdatedAt = now };

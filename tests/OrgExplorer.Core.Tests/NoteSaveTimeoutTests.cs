@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 using Xunit;
 using Xunit.Abstractions;
@@ -46,7 +47,7 @@ public sealed class NoteSaveRejectedFixtureTests
     public async Task Rejected_save_fixture_preserves_primary_assertion_before_admission_or_after_unexpected_success(
         NoteScope scope, bool requestSave)
     {
-        var clock = new NoteFailureClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveDisposalBoundary>();
         var boundary = (NoteSaveDisposalBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
@@ -111,16 +112,13 @@ public sealed class PeopleTreeNoteRetentionTests(ITestOutputHelper output)
     [InlineData(NoteScope.Team, PeopleTreeAction.CollapseOtherBranches)]
     [InlineData(NoteScope.Person, PeopleTreeAction.ExpandSubtree)]
     [InlineData(NoteScope.Team, PeopleTreeAction.ExpandSubtree)]
-    [InlineData(NoteScope.Person, PeopleTreeAction.ExpandSubtree, 3200)]
-    [InlineData(NoteScope.Team, PeopleTreeAction.ExpandSubtree, 3200)]
     public async Task Tree_actions_retain_the_open_profile_independent_writing_and_existing_errors(
-        NoteScope scope, PeopleTreeAction action, int rejectionDelayMilliseconds = 0)
+        NoteScope scope, PeopleTreeAction action)
     {
-        var clock = new NoteFailureClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveDisposalBoundary>();
         var boundary = (NoteSaveDisposalBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
-        boundary.BeforeSave = () => Thread.Sleep(rejectionDelayMilliseconds);
         using var fixture = new NoteSaveFixtureLifetime(new WorkspaceViewModel(proxy, timeProvider: clock), boundary);
         var app = fixture.App;
         OpenSearchWorkspace(app);

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Diagnostics;
 using System.Reflection;
@@ -40,7 +41,7 @@ internal static partial class Program
                 File.Copy(file, Path.Combine(incoming, Path.GetFileName(file)), true);
         }
         Deliver();
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         using var exportEntered = new ManualResetEventSlim();
         using var releaseExport = new ManualResetEventSlim();
         var holdExport = false;

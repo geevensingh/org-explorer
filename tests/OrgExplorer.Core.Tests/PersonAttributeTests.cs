@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 using System.Diagnostics;
 using System.Text.Json;
@@ -7,10 +8,6 @@ namespace OrgExplorer.Core.Tests;
 
 public class PersonAttributeTests
 {
-    private sealed class PreferredNameContractClock : TimeProvider
-    {
-        public override long GetTimestamp() => 0;
-    }
 
     internal const string CompleteBatch = """
         {"schemaVersion":1,"batchId":"40000000-0000-4000-8000-000000000001",
@@ -156,20 +153,12 @@ public class PersonAttributeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public Task Original_Preferred_name_typing_during_admitted_work_retires_only_without_a_newer_saved_base(bool saveName) =>
-        VerifyOriginalPreferredNameTyping(saveName, TimeSpan.Zero);
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task Original_Preferred_name_typing_during_admitted_work_survives_a_delayed_continuation(bool saveName) =>
-        VerifyOriginalPreferredNameTyping(saveName, TimeSpan.FromMilliseconds(3200));
-
-    private static async Task VerifyOriginalPreferredNameTyping(bool saveName, TimeSpan continuationDelay)
+    public async Task Original_Preferred_name_typing_during_admitted_work_retires_only_without_a_newer_saved_base(bool saveName)
     {
-        var inner = ApplicationWorkflow.CreateInMemory();
+        var clock = new FakeTimeProvider();
+        var inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
         // This contract holds admitted work; real stall behavior is covered separately.
-        using var app = new WorkspaceViewModel(inner, timeProvider: new PreferredNameContractClock());
+        using var app = new WorkspaceViewModel(inner, timeProvider: clock);
         Assert.True(app.OpenWorkspace("fictitious"));
         Assert.True(app.ApplyImport(app.PreviewImport(CompleteBatch).Id));
         var basis = Assert.Single(app.People);
@@ -179,22 +168,18 @@ public class PersonAttributeTests
         double admittedMs = 0, retainedMs = 0, finishedMs = 0;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
-        long admittedAt = 0;
         var saving = app.RunLocalSaveAsync(() =>
         {
-            admittedAt = Stopwatch.GetTimestamp();
             entered.SetResult();
-            if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("The owning test did not release its admitted operation.");
+            if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException("The owning test did not release its admitted operation.");
             return saveName
                 ? app.SavePersonTextDraft(basis, PersonTextField.PreferredName, "Explicitly submitted") is not null
                 : app.EditFavorite(basis.Email, true);
         });
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
             admittedMs = elapsed.Elapsed.TotalMilliseconds;
-            var remainingDelay = continuationDelay - Stopwatch.GetElapsedTime(admittedAt);
-            if (remainingDelay > TimeSpan.Zero) await Task.Delay(remainingDelay);
             Assert.Equal(LocalSavePhase.Pending, app.LocalSave.Phase);
             app.RetainPersonTextDraft(basis, PersonTextField.PreferredName, basis.PreferredName);
             retainedMs = elapsed.Elapsed.TotalMilliseconds;
@@ -211,7 +196,7 @@ public class PersonAttributeTests
         finally
         {
             release.Set();
-            Assert.True(await saving.WaitAsync(TimeSpan.FromSeconds(5)), app.Status);
+            Assert.True(await saving.WaitAsync(TimeSpan.FromSeconds(15)), app.Status);
             finishedMs = elapsed.Elapsed.TotalMilliseconds;
         }
         if (saveName)

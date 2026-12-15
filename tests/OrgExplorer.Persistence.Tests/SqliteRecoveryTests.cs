@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Diagnostics;
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Storage.ProcessFixture;
 using Microsoft.Data.Sqlite;
 using OrgExplorer.TestFixtures;
@@ -68,7 +69,7 @@ public sealed partial class SqliteWorkspaceTests
     [InlineData(NoteScope.Team)]
     public async Task Canceling_exit_during_a_stalled_real_transaction_preserves_exact_drafts_fault_and_browsing(NoteScope scope)
     {
-        var clock = new SaveClock();
+        var clock = new FakeTimeProvider();
         using var boundary = new CommitBoundary();
         using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(fileObserver: boundary), timeProvider: clock);
         Assert.True(app.OpenWorkspace(Workspace, WorkspaceOpenMode.OpenOrCreate), app.Status);
@@ -82,7 +83,7 @@ public sealed partial class SqliteWorkspaceTests
         var closing = app.PrepareForExitAsync(cancel.Token);
         try
         {
-            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(15)));
             app.UpdateNoteDraft(scope, note.Id, "Exact close title", "Exact newer close writing");
             clock.Advance(TimeSpan.FromSeconds(3));
             Assert.Equal(LocalSavePhase.Stalled, app.LocalSave.Phase);
@@ -92,7 +93,7 @@ public sealed partial class SqliteWorkspaceTests
             var fault = app.LocalSave;
             Assert.True(app.ExitStatus.HasUnsavedChanges);
             cancel.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(TimeSpan.FromSeconds(1)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(TimeSpan.FromSeconds(15)));
             Assert.Equal(selection, app.PeopleNavigation);
             Assert.Equal(draft, app.GetRetainedNoteDraft(scope, note.Id));
             Assert.Equal(fault, app.LocalSave);
@@ -100,10 +101,10 @@ public sealed partial class SqliteWorkspaceTests
             Assert.Equal("Exact newer close writing", app.GetOwnedNotesView(scope).SelectedNote!.Markdown);
             boundary.Hold = false;
             boundary.Release.Set();
-            Assert.True(SpinWait.SpinUntil(() => app.GetRetainedNoteDraft(scope, note.Id)?.IsSaving != true &&
-                !app.LocalSave.EditsPaused, TimeSpan.FromSeconds(5)));
-            Assert.True(await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(10)), app.Status);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await WorkspaceSignals.WaitForAsync(app, () => app.GetRetainedNoteDraft(scope, note.Id)?.IsSaving != true &&
+                !app.LocalSave.EditsPaused, TimeSpan.FromSeconds(15));
+            Assert.True(await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15)), app.Status);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             await app.PrepareForExitAsync(timeout.Token);
             using var reading = ApplicationWorkflow.CreateFileBacked();
             Assert.True(reading.OpenWorkspace(Workspace, WorkspaceOpenMode.ExistingOnly), reading.Status);
@@ -114,15 +115,15 @@ public sealed partial class SqliteWorkspaceTests
         {
             boundary.Hold = false;
             boundary.Release.Set();
-            await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            await app.SynchronizeAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            await app.SynchronizeAsync().WaitAsync(TimeSpan.FromSeconds(15));
         }
     }
 
     [Fact]
     public async Task Reconciliation_resolves_expired_queued_requests_without_losing_or_replaying_independent_drafts()
     {
-        var clock = new SaveClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveBoundary>();
         var boundary = (NoteSaveBoundary)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
@@ -145,7 +146,7 @@ public sealed partial class SqliteWorkspaceTests
                 Volatile.Read(ref observeNotification) == 0 || app.LocalSave.Phase != LocalSavePhase.Indeterminate ||
                 Interlocked.Exchange(ref observedNotification, 1) != 0) return;
             notificationEntered.Set();
-            if (!releaseNotification.Wait(TimeSpan.FromSeconds(10)))
+            if (!releaseNotification.Wait(TimeSpan.FromSeconds(20)))
                 throw new IOException("Fixture completed-request notification was not released.");
         };
         boundary.BeforeSave = () =>
@@ -155,18 +156,19 @@ public sealed partial class SqliteWorkspaceTests
             {
                 Volatile.Write(ref savingThread, Environment.CurrentManagedThreadId);
                 entered.Set();
-                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Fixture admission was not released.");
+                if (!release.Wait(TimeSpan.FromSeconds(20))) throw new IOException("Fixture admission was not released.");
                 throw new IOException("The admitted request ended without an acknowledgment.");
             }
             if (call != 2) return;
             retryEntered.Set();
-            if (!releaseRetry.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Fixture explicit retry was not released.");
+            if (!releaseRetry.Wait(TimeSpan.FromSeconds(20))) throw new IOException("Fixture explicit retry was not released.");
         };
         var first = (await Task.Run(() => app.CreateOwnedNoteDraft(NoteScope.Person, "manager@example.com")))!;
+        clock.Advance(TimeSpan.FromMilliseconds(250));
         Task<bool>? retry = null;
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(15)));
             var queued = await Task.Run(() =>
             {
                 var draft = app.CreateOwnedNoteDraft(NoteScope.Team, "report@example.com")!;
@@ -176,16 +178,16 @@ public sealed partial class SqliteWorkspaceTests
             clock.Advance(TimeSpan.FromSeconds(4));
             Volatile.Write(ref observeNotification, 1);
             release.Set();
-            Assert.True(notificationEntered.Wait(TimeSpan.FromSeconds(5)));
-            Assert.True(SpinWait.SpinUntil(() => app.GetRetainedNoteDraft(NoteScope.Person, first.Id)?.IsSaving != true,
-                TimeSpan.FromSeconds(5)));
+            Assert.True(notificationEntered.Wait(TimeSpan.FromSeconds(15)));
+            await WorkspaceSignals.WaitForAsync(app, () => app.GetRetainedNoteDraft(NoteScope.Person, first.Id)?.IsSaving != true,
+                TimeSpan.FromSeconds(15));
             Assert.Equal(LocalSavePhase.Indeterminate, app.LocalSave.Phase);
             Assert.True(app.ReconcileLocalSaves(), app.Status);
             Assert.Equal(LocalSavePhase.Recovered, app.LocalSave.Phase);
             Assert.True(app.CanEditLocalWorkspace);
             Assert.False(app.CanSafelyClose);
             retry = app.RetryNoteDraftAsync(NoteScope.Person, first.Id);
-            Assert.True(retryEntered.Wait(TimeSpan.FromSeconds(5)),
+            Assert.True(retryEntered.Wait(TimeSpan.FromSeconds(15)),
                 "A completed older worker still vetoed the recovered explicit retry.");
             releaseNotification.Set();
             releaseRetry.Set();
@@ -201,15 +203,16 @@ public sealed partial class SqliteWorkspaceTests
             release.Set();
             releaseNotification.Set();
             releaseRetry.Set();
-            if (retry is not null) await retry.WaitAsync(TimeSpan.FromSeconds(10));
+            if (retry is not null) await retry.WaitAsync(TimeSpan.FromSeconds(15));
         }
     }
 
     [Fact]
     public async Task Independent_profile_and_Preferred_name_Cancel_and_Import_eligibility_do_not_wait_for_a_stalled_note_writer()
     {
+        var clock = new FakeTimeProvider();
         using var observer = new CommitBoundary();
-        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(fileObserver: observer));
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(fileObserver: observer), timeProvider: clock);
         Assert.True(app.OpenWorkspace(Workspace, WorkspaceOpenMode.OpenOrCreate), app.Status);
         Assert.True(app.ApplyImport(app.PreviewImport(Initial).Id), app.Status);
         Assert.True(app.BeginProfileEdit("manager@example.com"), app.Status);
@@ -219,17 +222,18 @@ public sealed partial class SqliteWorkspaceTests
         observer.Hold = true;
         var note = app.CreateOwnedNoteDraft(NoteScope.Person, basis.Email)!;
         app.UpdateNoteDraft(NoteScope.Person, note.Id, "Retained note", "Writing survives independent Cancel");
+        clock.Advance(TimeSpan.FromMilliseconds(250));
         Task? cancellation = null;
         try
         {
-            Assert.True(observer.Entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(observer.Entered.Wait(TimeSpan.FromSeconds(15)));
             cancellation = Task.Run(() =>
             {
                 Assert.False(app.CanEnterImport);
                 app.DiscardPersonTextDraft(basis, PersonTextField.PreferredName);
                 app.CancelProfileEdit();
             });
-            await cancellation.WaitAsync(TimeSpan.FromSeconds(5));
+            await cancellation.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.False(observer.Release.IsSet);
             Assert.Null(app.ProfileEdit);
             Assert.Null(app.GetPersonTextDraft(basis.Email, PersonTextField.PreferredName));
@@ -239,9 +243,9 @@ public sealed partial class SqliteWorkspaceTests
         finally
         {
             observer.Release.Set();
-            if (cancellation is not null) await cancellation.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.True(SpinWait.SpinUntil(() => app.GetRetainedNoteDraft(NoteScope.Person, note.Id)?.IsSaving != true,
-                TimeSpan.FromSeconds(5)));
+            if (cancellation is not null) await cancellation.WaitAsync(TimeSpan.FromSeconds(15));
+            await WorkspaceSignals.WaitForAsync(app, () => app.GetRetainedNoteDraft(NoteScope.Person, note.Id)?.IsSaving != true,
+                TimeSpan.FromSeconds(15));
         }
         Assert.True(await app.FlushNoteDraftsAsync(), app.Status);
         using var reopened = ApplicationWorkflow.CreateFileBacked();
@@ -281,24 +285,16 @@ public sealed partial class SqliteWorkspaceTests
     [Theory]
     [InlineData(NoteScope.Person)]
     [InlineData(NoteScope.Team)]
-    public Task Lost_note_acknowledgment_reconciles_real_committed_content_before_retry_without_duplicate_creation(NoteScope scope) =>
-        VerifyLostNoteAcknowledgment(scope, TimeSpan.Zero);
-
-    [Theory]
-    [InlineData(NoteScope.Person)]
-    [InlineData(NoteScope.Team)]
-    public Task Lost_note_acknowledgment_reconciliation_survives_delayed_after_commit_return(NoteScope scope) =>
-        VerifyLostNoteAcknowledgment(scope, TimeSpan.FromMilliseconds(3200));
-
-    private async Task VerifyLostNoteAcknowledgment(NoteScope scope, TimeSpan acknowledgmentDelay)
+    public async Task Lost_note_acknowledgment_reconciles_real_committed_content_before_retry_without_duplicate_creation(NoteScope scope)
     {
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveBoundary>();
         var boundary = (NoteSaveBoundary)proxy;
-        boundary.Inner = ApplicationWorkflow.CreateFileBacked();
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked(timeProvider: clock);
         using var release = new ManualResetEventSlim();
         var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Reconciliation is not a request-deadline contract; autosave and real storage still use wall time.
-        using var app = new WorkspaceViewModel(proxy, timeProvider: new SaveClock());
+        // Reconciliation is not a request-deadline contract; autosave and real storage are driven deterministically.
+        using var app = new WorkspaceViewModel(proxy, timeProvider: clock);
         Assert.True(app.OpenWorkspace(Workspace, WorkspaceOpenMode.OpenOrCreate), app.Status);
         Assert.True(app.ApplyImport(app.PreviewImport(Initial).Id), app.Status);
         var once = 0;
@@ -306,51 +302,44 @@ public sealed partial class SqliteWorkspaceTests
         {
             if (Interlocked.Exchange(ref once, 1) != 0) return;
             committed.TrySetResult();
-            if (acknowledgmentDelay > TimeSpan.Zero && !release.Wait(TimeSpan.FromSeconds(10)))
+            if (!release.Wait(TimeSpan.FromSeconds(20)))
                 throw new TimeoutException("The committed note acknowledgment was not released.");
             throw new IOException("The acknowledgment boundary was unavailable.");
         };
         var note = app.CreateOwnedNoteDraft(scope, "manager@example.com")!;
         app.UpdateNoteDraft(scope, note.Id, "One exact title", "One exact committed body");
+        clock.Advance(TimeSpan.FromMilliseconds(250));
         Task<bool> flushing;
         try
         {
-            if (acknowledgmentDelay > TimeSpan.Zero)
+            await committed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            using (var reading = ApplicationWorkflow.CreateFileBacked())
             {
-                await committed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                using (var reading = ApplicationWorkflow.CreateFileBacked())
-                {
-                    Assert.True(reading.OpenWorkspace(Workspace, WorkspaceOpenMode.ExistingOnly), reading.Status);
-                    var saved = reading.BeginNoteDraft(scope, "manager@example.com", note.Id)!;
-                    Assert.Equal(note.Id, saved.Id);
-                    Assert.Equal("One exact title", saved.Title);
-                    Assert.Equal("One exact committed body", saved.Markdown);
-                    Assert.Null(reading.BeginNoteDraft(scope, "report@example.com", note.Id));
-                }
-                await Task.Delay(acknowledgmentDelay);
+                Assert.True(reading.OpenWorkspace(Workspace, WorkspaceOpenMode.ExistingOnly), reading.Status);
+                var saved = reading.BeginNoteDraft(scope, "manager@example.com", note.Id)!;
+                Assert.Equal(note.Id, saved.Id);
+                Assert.Equal("One exact title", saved.Title);
+                Assert.Equal("One exact committed body", saved.Markdown);
+                Assert.Null(reading.BeginNoteDraft(scope, "report@example.com", note.Id));
             }
             flushing = app.FlushNoteDraftsAsync();
-            if (acknowledgmentDelay > TimeSpan.Zero)
-            {
-                var retained = app.GetRetainedNoteDraft(scope, note.Id)!;
-                Assert.Same(note, retained.Basis);
-                Assert.Equal("One exact committed body", retained.Markdown);
-                Assert.True(retained.IsSaving);
-                Assert.Null(retained.Error);
-                Assert.Equal(LocalSavePhase.Pending, app.LocalSave.Phase);
-                Assert.Equal(LocalSaveOutcome.Unknown, app.LocalSave.Outcome);
-                Assert.False(flushing.IsCompleted);
-                Assert.False(app.CanSafelyClose);
-            }
+            var retained = app.GetRetainedNoteDraft(scope, note.Id)!;
+            Assert.Same(note, retained.Basis);
+            Assert.Equal("One exact committed body", retained.Markdown);
+            Assert.True(retained.IsSaving);
+            Assert.Null(retained.Error);
+            Assert.Equal(LocalSavePhase.Pending, app.LocalSave.Phase);
+            Assert.Equal(LocalSaveOutcome.Unknown, app.LocalSave.Outcome);
+            Assert.False(flushing.IsCompleted);
+            Assert.False(app.CanSafelyClose);
         }
         finally
         {
             release.Set();
-            if (acknowledgmentDelay > TimeSpan.Zero)
-                Assert.True(SpinWait.SpinUntil(() => app.GetRetainedNoteDraft(scope, note.Id)?.IsSaving != true,
-                    TimeSpan.FromSeconds(5)), "The released real note save did not finish.");
+            await WorkspaceSignals.WaitForAsync(app, () => app.GetRetainedNoteDraft(scope, note.Id)?.IsSaving != true,
+                TimeSpan.FromSeconds(15), "The released real note save did not finish.");
         }
-        Assert.False(await flushing.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(await flushing.WaitAsync(TimeSpan.FromSeconds(15)));
         Assert.Equal(LocalSavePhase.Indeterminate, app.LocalSave.Phase);
         Assert.Equal(LocalSaveOutcome.Unknown, app.LocalSave.Outcome);
         Assert.Contains("The acknowledgment boundary was unavailable.", app.LocalSave.Error);
@@ -374,7 +363,7 @@ public sealed partial class SqliteWorkspaceTests
     [Fact]
     public async Task Queued_Person_save_stalls_without_competing_retry_and_accounts_for_the_exact_submitted_profile()
     {
-        var clock = new SaveClock();
+        var clock = new FakeTimeProvider();
         using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), timeProvider: clock);
         Assert.True(app.OpenWorkspace(Workspace, WorkspaceOpenMode.OpenOrCreate), app.Status);
         Assert.True(app.ApplyImport(app.PreviewImport(Initial).Id), app.Status);
@@ -393,7 +382,7 @@ public sealed partial class SqliteWorkspaceTests
         });
         try
         {
-            Assert.True(admitted.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(admitted.Wait(TimeSpan.FromSeconds(15)));
             clock.Advance(TimeSpan.FromSeconds(2));
             Assert.True(app.StageProfileTeamName("Newer unsubmitted label"), app.Status);
             clock.Advance(TimeSpan.FromSeconds(1));
@@ -485,7 +474,7 @@ public sealed partial class SqliteWorkspaceTests
             if (oldReader is not null)
             {
                 oldOpening = Task.Run(() => oldReader.OpenWorkspace(Workspace, WorkspaceOpenMode.ExistingOnly));
-                await oldReadBoundary!.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await oldReadBoundary!.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 shmMapping = new OwnedShmMapping(Path.Combine(Workspace, "workspace.sqlite-shm"));
                 staleShmIndex = shmMapping.ReadIndex();
                 Assert.False(oldReadBoundary.Release.IsSet);
@@ -524,7 +513,7 @@ public sealed partial class SqliteWorkspaceTests
             if (oldOpening is not null)
             {
                 oldReadBoundary!.Release.Set();
-                Assert.True(await oldOpening.WaitAsync(TimeSpan.FromSeconds(5)), oldReader!.Status);
+                Assert.True(await oldOpening.WaitAsync(TimeSpan.FromSeconds(15)), oldReader!.Status);
                 Assert.Null(oldReader.GetRelationships("manager@example.com")!.Person.TeamName);
                 oldReader.Dispose();
             }
@@ -743,7 +732,7 @@ public sealed partial class SqliteWorkspaceTests
                         $"The owned crash fixture process {process.Id} OS handle did not signal exit within five seconds.");
                 }
                 if (oldOpening is not null)
-                    Assert.True(await oldOpening.WaitAsync(TimeSpan.FromSeconds(5)), oldReader!.Status);
+                    Assert.True(await oldOpening.WaitAsync(TimeSpan.FromSeconds(15)), oldReader!.Status);
             }
             finally
             {
@@ -782,7 +771,7 @@ public sealed partial class SqliteWorkspaceTests
             "Exact committed Team writing under the owned receipt lease"));
         try
         {
-            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(15)));
             using var reading = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
             Assert.True(reading.OpenWorkspace(Workspace, WorkspaceOpenMode.ExistingOnly), reading.Status);
             Assert.Equal(LocalSavePhase.Indeterminate, reading.LocalSave.Phase);
@@ -833,9 +822,9 @@ public sealed partial class SqliteWorkspaceTests
         Task<bool>? opening = null;
         try
         {
-            await retirement.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await retirement.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
             opening = Task.Run(() => reader.OpenWorkspace(Workspace, WorkspaceOpenMode.ExistingOnly));
-            await Task.WhenAny(opening, reconciliation.Entered.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.WhenAny(opening, reconciliation.Entered.Task).WaitAsync(TimeSpan.FromSeconds(15));
             var readerAcquiredReceipt = reconciliation.Entered.Task.IsCompleted;
             if (!readerAcquiredReceipt)
             {
@@ -845,14 +834,14 @@ public sealed partial class SqliteWorkspaceTests
                 Assert.Contains("receipt-stage=acquire", reader.LocalSave.Error);
             }
             retirement.Release.Set();
-            var note = await saving.WaitAsync(TimeSpan.FromSeconds(5));
+            var note = await saving.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.NotNull(note);
             Console.WriteLine($"NOTE-RECEIPT-RETIREMENT scope={scope}; retirement={retirement.OperationId}; " +
                 $"readerAcquiredReceipt={readerAcquiredReceipt}; writerPhase={writer.LocalSave.Phase}; " +
                 $"writerOutcome={writer.LocalSave.Outcome}; writerPaused={writer.LocalSave.EditsPaused}");
             Assert.False(writer.LocalSave.EditsPaused, writer.LocalSave.Error);
             reconciliation.Release.Set();
-            Assert.True(await opening.WaitAsync(TimeSpan.FromSeconds(5)), reader.Status);
+            Assert.True(await opening.WaitAsync(TimeSpan.FromSeconds(15)), reader.Status);
             Assert.True(reader.ReconcileLocalSaves(), reader.Status);
             Assert.False(reader.LocalSave.EditsPaused, reader.LocalSave.Error);
             var committed = reader.BeginNoteDraft(scope, "manager@example.com", note.Value);
@@ -886,11 +875,11 @@ public sealed partial class SqliteWorkspaceTests
         Guid noteId;
         try
         {
-            Assert.True(commit.Entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(commit.Entered.Wait(TimeSpan.FromSeconds(15)));
             var receipt = Assert.Single(Directory.GetFiles(Workspace, "local-write-*.json"));
             using var holder = new FileStream(receipt, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             commit.Release.Set();
-            var note = await saving.WaitAsync(TimeSpan.FromSeconds(5));
+            var note = await saving.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.NotNull(note);
             noteId = note.Id;
             Assert.True(writer.LocalSave.EditsPaused);
@@ -907,9 +896,9 @@ public sealed partial class SqliteWorkspaceTests
         Task<bool>? secondOpening = null;
         try
         {
-            await retirement.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await retirement.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
             secondOpening = Task.Run(() => second.OpenWorkspace(Workspace, WorkspaceOpenMode.ExistingOnly));
-            await Task.WhenAny(secondOpening, reconciliation.Entered.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.WhenAny(secondOpening, reconciliation.Entered.Task).WaitAsync(TimeSpan.FromSeconds(15));
             if (!reconciliation.Entered.Task.IsCompleted)
             {
                 Assert.True(await secondOpening, second.Status);
@@ -918,10 +907,10 @@ public sealed partial class SqliteWorkspaceTests
                 Assert.Contains("receipt-stage=acquire", second.LocalSave.Error);
             }
             retirement.Release.Set();
-            Assert.True(await firstOpening.WaitAsync(TimeSpan.FromSeconds(5)), first.Status);
+            Assert.True(await firstOpening.WaitAsync(TimeSpan.FromSeconds(15)), first.Status);
             Assert.False(first.LocalSave.EditsPaused, first.LocalSave.Error);
             reconciliation.Release.Set();
-            Assert.True(await secondOpening.WaitAsync(TimeSpan.FromSeconds(5)), second.Status);
+            Assert.True(await secondOpening.WaitAsync(TimeSpan.FromSeconds(15)), second.Status);
             Assert.True(second.ReconcileLocalSaves(), second.Status);
             Assert.False(second.LocalSave.EditsPaused, second.LocalSave.Error);
             Assert.Equal("Exact writing retained through receipt reconciliation",
@@ -967,7 +956,7 @@ public sealed partial class SqliteWorkspaceTests
         var saving = Task.Run(() => app.EditPreferredName("manager@example.com", "Committed after release"));
         try
         {
-            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(15)));
             using var reading = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked());
             Assert.True(reading.OpenWorkspace(Workspace, WorkspaceOpenMode.ExistingOnly), reading.Status);
             Assert.Equal(LocalSavePhase.Indeterminate, reading.LocalSave.Phase);
@@ -1023,7 +1012,7 @@ public sealed partial class SqliteWorkspaceTests
     [InlineData(NoteScope.Team)]
     public async Task Oldest_note_request_stalls_including_queueing_and_late_commit_preserves_newer_writing(NoteScope scope)
     {
-        var clock = new SaveClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveBoundary>();
         var boundary = (NoteSaveBoundary)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
@@ -1035,7 +1024,7 @@ public sealed partial class SqliteWorkspaceTests
         boundary.BeforeSave = () =>
         {
             admitted.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Save return not released.");
+            if (!release.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Save return not released.");
         };
         try
         {
@@ -1043,29 +1032,29 @@ public sealed partial class SqliteWorkspaceTests
             app.UpdateNoteDraft(scope, note.Id, "Retained title", "First writing");
             clock.Advance(TimeSpan.FromSeconds(2));
             Assert.Equal(LocalSavePhase.Pending, app.LocalSave.Phase);
-            Assert.True(admitted.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(admitted.Wait(TimeSpan.FromSeconds(15)));
             app.UpdateNoteDraft(scope, note.Id, "Retained title", "Newer exact writing");
             clock.Advance(TimeSpan.FromSeconds(1));
             Assert.Equal(LocalSavePhase.Stalled, app.LocalSave.Phase);
             Assert.Equal(LocalSaveOutcome.Unknown, app.LocalSave.Outcome);
             Assert.False(app.CanEditLocalWorkspace);
             Assert.False(app.ReconcileLocalSaves());
-            Assert.False(await app.RetryNoteDraftAsync(scope, note.Id).WaitAsync(TimeSpan.FromSeconds(1)));
+            Assert.False(await app.RetryNoteDraftAsync(scope, note.Id).WaitAsync(TimeSpan.FromSeconds(15)));
             Assert.True(app.NavigatePerson("report@example.com"), app.Status);
             Assert.True(app.NavigatePerson("manager@example.com"), app.Status);
             Assert.Equal("Newer exact writing", app.GetOwnedNotesView(scope).SelectedNote!.Markdown);
             Assert.False(app.CanSafelyClose);
             release.Set();
-            Assert.True(SpinWait.SpinUntil(() => app.GetRetainedNoteDraft(scope, note.Id)?.IsSaving != true &&
-                !app.LocalSave.EditsPaused, TimeSpan.FromSeconds(5)));
-            Assert.True(await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(10)), app.Status);
+            await WorkspaceSignals.WaitForAsync(app, () => app.GetRetainedNoteDraft(scope, note.Id)?.IsSaving != true &&
+                !app.LocalSave.EditsPaused, TimeSpan.FromSeconds(15));
+            Assert.True(await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15)), app.Status);
             Assert.Equal(LocalSavePhase.Recovered, app.LocalSave.Phase);
             Assert.True(app.CanEditLocalWorkspace);
             using var reopened = ApplicationWorkflow.CreateFileBacked();
             Assert.True(reopened.OpenWorkspace(Workspace, WorkspaceOpenMode.ExistingOnly), reopened.Status);
             Assert.Equal("Newer exact writing", reopened.BeginNoteDraft(scope, "manager@example.com", note.Id)!.Markdown);
         }
-        finally { release.Set(); await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(10)); }
+        finally { release.Set(); await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15)); }
     }
 
     private sealed class CommitBoundary : IWorkspaceFileObserver, IDisposable

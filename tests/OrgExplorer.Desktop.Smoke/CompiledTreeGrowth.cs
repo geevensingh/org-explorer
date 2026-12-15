@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
@@ -18,7 +19,7 @@ namespace OrgExplorer.Desktop.Smoke;
 
 internal static partial class Program
 {
-    private sealed class CountingSnapshotClock : SnapshotClock
+    private sealed class CountingFakeTimeProvider : FakeTimeProvider
     {
         public int CreatedTimers { get; private set; }
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
@@ -216,7 +217,7 @@ internal static partial class Program
         }
         if (!new WorkspaceSettings(Path.Combine(settings, "workspace-settings.json")).SetPaneProportions(folder, new(27, 35)))
             throw new InvalidOperationException("Hosted browsing replay preference fixture failed.");
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), chooseFolder, (Action<string>)(_ => { }),
                 TimeProvider.System, TimeProvider.System, TimeProvider.System, clock], null)!;
@@ -781,7 +782,7 @@ internal static partial class Program
         var preferences = Path.Combine(settings, "workspace-settings.json");
         if (!new WorkspaceSettings(preferences).SetPaneProportions(folder, new(27, 35)))
             throw new InvalidOperationException("Adaptive tree preference fixture failed.");
-        var clock = new CountingSnapshotClock();
+        var clock = new CountingFakeTimeProvider();
         var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), chooseFolder, (Action<string>)(_ => { }),
                 TimeProvider.System, TimeProvider.System, TimeProvider.System, clock], null)!;

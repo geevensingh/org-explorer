@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -101,7 +102,7 @@ internal static partial class Program
         var transport = Path.Combine(root, "held-transport");
         if (!store.ConfigureSynchronizationFolder(transport))
             throw new InvalidOperationException(store.Status);
-        var window = CreateAutomaticSnapshotWindow(windowType, store, path, new SnapshotClock());
+        var window = CreateAutomaticSnapshotWindow(windowType, store, path, new FakeTimeProvider());
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         var surface = Control<UserControl>("TeamNotes");
         T Team<T>(string name) where T : FrameworkElement => (T)surface.FindName(name);

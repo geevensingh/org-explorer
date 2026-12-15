@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow.Updates;
 using Xunit;
@@ -250,6 +251,24 @@ public sealed class ReleaseUpdateTests
     public void Update_install_notice_classification_separates_active_progress_from_actionable_failures(
         UpdateInstallStatus status, UpdateNoticeKind expected) =>
         Assert.Equal(expected, UpdateNoticeClassifier.Classify(status));
+
+    [Fact]
+    public async Task Manifest_check_timeout_honors_injected_TimeProvider_at_fifteen_seconds()
+    {
+        using var fixture = new SignedReleaseFixture();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 14, 18, 0, 0, TimeSpan.Zero));
+        var feed = new PendingFeed();
+        var checker = new UpdateChecker(feed, UpdateTrust.Parse(fixture.Configuration()), new Version("0.1.0"), clock);
+
+        var checking = checker.CheckAsync();
+        clock.Advance(TimeSpan.FromSeconds(14));
+        Assert.False(checking.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        var result = await checking.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(ReleaseCheckStatus.Offline, result.Status);
+        Assert.Null(result.Release);
+    }
 
     private sealed class MustNotReadFeed : IReleaseFeed
     {

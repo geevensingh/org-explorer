@@ -45,7 +45,7 @@ public sealed class UpdateSettingsTests : IDisposable
             UpdateTrust.Parse(fixture.Configuration(server.ManifestUrl.ToString())), new Version("0.1.0"));
         var settings = new UpdateSettings(checker, Path.Combine(root, "settings.json"));
         var check = settings.StartupAsync();
-        await server.RequestArrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await server.RequestArrived.Task.WaitAsync(TimeSpan.FromSeconds(15));
         Assert.False(check.IsCompleted);
         Assert.Equal(ReleaseCheckStatus.Checking, settings.Result.Status);
         using (var app = ApplicationWorkflow.CreateFileBacked())

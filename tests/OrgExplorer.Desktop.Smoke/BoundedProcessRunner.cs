@@ -215,7 +215,9 @@ internal static class BoundedProcessRunner
                 }
 
                 if (stopLaunching) break;
+#pragma warning disable RS0030 // Real-OS wait: bounded child process-tree exit and deadline poll across active OS processes
                 if (active.Count > 0) Thread.Sleep(10);
+#pragma warning restore RS0030
             }
         }
         finally

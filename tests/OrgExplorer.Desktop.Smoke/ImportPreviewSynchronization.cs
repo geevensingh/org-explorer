@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
@@ -69,7 +70,7 @@ internal static partial class Program
         var boundary = (ImportPreviewSyncBoundary)(object)proxy;
         boundary.Inner = innerStore;
 
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var window = CreateAutomaticSnapshotWindow(windowType, proxy, path, clock);
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

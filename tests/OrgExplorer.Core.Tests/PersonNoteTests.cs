@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 using System.Diagnostics;
 using System.Reflection;
@@ -10,10 +11,6 @@ namespace OrgExplorer.Core.Tests;
 
 public sealed class PersonNoteTests(ITestOutputHelper output)
 {
-    private sealed class DiscardContractClock : TimeProvider
-    {
-        public override long GetTimestamp() => 0;
-    }
 
     public class NoteSaveBoundary : DispatchProxy
     {
@@ -150,22 +147,14 @@ public sealed class PersonNoteTests(ITestOutputHelper output)
     [Theory]
     [InlineData(NoteScope.Person)]
     [InlineData(NoteScope.Team)]
-    public Task In_flight_discard_preserves_exact_writing_and_idle_discard_clears_only_its_scope(NoteScope scope) =>
-        VerifyInFlightDiscard(scope, TimeSpan.Zero);
-
-    [Theory]
-    [InlineData(NoteScope.Person)]
-    [InlineData(NoteScope.Team)]
-    public Task In_flight_discard_contract_is_independent_of_delayed_test_continuations(NoteScope scope) =>
-        VerifyInFlightDiscard(scope, TimeSpan.FromMilliseconds(3200));
-
-    private async Task VerifyInFlightDiscard(NoteScope scope, TimeSpan continuationDelay)
+    public async Task In_flight_discard_preserves_exact_writing_and_idle_discard_clears_only_its_scope(NoteScope scope)
     {
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveBoundary>();
         var boundary = (NoteSaveBoundary)(object)proxy;
-        boundary.Inner = ApplicationWorkflow.CreateInMemory();
+        boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
         // This contract owns a held writer; real stall-deadline behavior is verified separately.
-        using var app = new WorkspaceViewModel(proxy, timeProvider: new DiscardContractClock());
+        using var app = new WorkspaceViewModel(proxy, timeProvider: clock);
         Assert.True(app.OpenWorkspace("fictitious"), app.Status);
         Assert.True(app.ApplyImport(app.PreviewImport(WorkflowTests.Batch).Id), app.Status);
         var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -180,15 +169,16 @@ public sealed class PersonNoteTests(ITestOutputHelper output)
         var createdAt = Stopwatch.GetTimestamp();
         app.UpdateNoteDraft(scope, basis.Id, "Exact owner", "Writing admitted for saving");
         var updatedAt = Stopwatch.GetTimestamp();
+        clock.Advance(TimeSpan.FromMilliseconds(250));
         try
         {
-            try { await admitted.Task.WaitAsync(TimeSpan.FromSeconds(6)); }
+            try { await admitted.Task.WaitAsync(TimeSpan.FromSeconds(15)); }
             catch (TimeoutException failure)
             {
                 ReportAdmissionRefusal(failure, () => JsonSerializer.Serialize(new
                 {
                     schemaVersion = 1, scope = scope.ToString(), noteId = basis.Id, owner = basis.OwnerEmail,
-                    entryDeadlineMs = 6000, observedAt = DateTimeOffset.UtcNow,
+                    entryDeadlineMs = 15000, observedAt = DateTimeOffset.UtcNow,
                     frequency = Stopwatch.Frequency, requestedAt, createdAt, updatedAt,
                     observedTicks = Stopwatch.GetTimestamp(), requestThreadId, requestContext, requestWorkers,
                     observationThreadId = Environment.CurrentManagedThreadId,
@@ -200,7 +190,6 @@ public sealed class PersonNoteTests(ITestOutputHelper output)
                 }), output.WriteLine);
                 throw;
             }
-            if (continuationDelay > TimeSpan.Zero) await Task.Delay(continuationDelay);
             app.DiscardUnsavedChanges(basis.Id);
             var retained = Assert.IsType<RetainedNoteDraft>(app.GetRetainedNoteDraft(scope, basis.Id));
             Assert.True(retained.IsSaving);
@@ -223,6 +212,54 @@ public sealed class PersonNoteTests(ITestOutputHelper output)
         Assert.False(app.CanSafelyClose);
         app.DiscardPersonTextDraft(owner, PersonTextField.PreferredName);
         Assert.True(app.CanSafelyClose, app.Status);
+    }
+
+    [Theory]
+    [InlineData(NoteScope.Person)]
+    [InlineData(NoteScope.Team)]
+    public async Task Note_autosave_arms_250ms_cadence_synchronously_and_explicit_flush_wakes_immediately(NoteScope scope)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 14, 18, 0, 0, TimeSpan.Zero));
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveBoundary>();
+        var boundary = (NoteSaveBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
+        var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        boundary.BeforeSave = () => admitted.TrySetResult();
+        using var app = new WorkspaceViewModel(proxy, timeProvider: clock, noteAutosaveTimeProvider: clock);
+        Assert.True(app.OpenWorkspace("fictitious"), app.Status);
+        Assert.True(app.ApplyImport(app.PreviewImport(WorkflowTests.Batch).Id), app.Status);
+
+        var draft = app.CreateOwnedNoteDraft(scope, "avery@example.com")!;
+        app.UpdateNoteDraft(scope, draft.Id, "Cadence title", "First edit");
+        clock.Advance(TimeSpan.FromMilliseconds(249));
+        Assert.False(admitted.Task.IsCompleted);
+        app.UpdateNoteDraft(scope, draft.Id, "Cadence title", "Second edit at 249ms");
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await admitted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.True(await app.FlushNoteDraftsAsync(), app.Status);
+        var created = scope == NoteScope.Person
+            ? Assert.Single(app.GetPersonNotes("avery@example.com")).CreatedAt
+            : Assert.Single(app.GetTeamNotes("avery@example.com")).CreatedAt;
+        Assert.Equal(new DateTimeOffset(2026, 12, 14, 18, 0, 0, TimeSpan.Zero), created);
+
+        // Subsequent edit with frozen clock must wake immediately on explicit flush without advancing 250ms.
+        clock.Advance(TimeSpan.FromMinutes(5));
+        var expectedUpdated = clock.GetUtcNow();
+        app.UpdateNoteDraft(scope, draft.Id, "Cadence title", "Flushed while clock frozen");
+        Assert.True(await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15)), app.Status);
+        var updated = scope == NoteScope.Person
+            ? Assert.Single(app.GetPersonNotes("avery@example.com")).UpdatedAt
+            : Assert.Single(app.GetTeamNotes("avery@example.com")).UpdatedAt;
+        Assert.Equal(expectedUpdated, updated);
+
+        // Archive timestamp also uses injected TimeProvider.
+        clock.Advance(TimeSpan.FromMinutes(2));
+        var expectedArchived = clock.GetUtcNow();
+        Assert.True(scope == NoteScope.Person ? app.ArchivePersonNote(draft.Id) : app.ArchiveTeamNote(draft.Id), app.Status);
+        var archivedAt = scope == NoteScope.Person
+            ? Assert.Single(app.GetPersonNotes("avery@example.com", includeArchived: true)).UpdatedAt
+            : Assert.Single(app.GetTeamNotes("avery@example.com", includeArchived: true)).UpdatedAt;
+        Assert.Equal(expectedArchived, archivedAt);
     }
 
     [Theory]

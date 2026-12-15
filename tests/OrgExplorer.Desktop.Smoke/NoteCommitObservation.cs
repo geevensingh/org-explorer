@@ -8,30 +8,38 @@ internal sealed class NoteCommitObservation
     internal const int ContinuedEditSpacingMs = 60;
     internal const int RichContinuedEditCount = 12;
     internal const string RichTypingVersion = "rich-note-continuous-v2";
-    private readonly Stopwatch elapsed = Stopwatch.StartNew();
+    private readonly TimeProvider clock;
+    private readonly long startedAt;
     private readonly CancellationTokenSource stopped = new();
+    private TaskCompletionSource pollWaiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task<double?> observed;
 
-    private NoteCommitObservation(Func<bool> committed)
+    private NoteCommitObservation(Func<bool> committed, TimeProvider? clock = null)
     {
+        this.clock = clock ?? TimeProvider.System;
+        startedAt = this.clock.GetTimestamp();
         // Collection must not postpone observation while the caller performs other native interactions.
-        observed = Task.Run(() =>
+        observed = Task.Run(async () =>
         {
-            WorkerAdmittedMs = elapsed.Elapsed.TotalMilliseconds;
-            while (!stopped.IsCancellationRequested && elapsed.Elapsed < TimeSpan.FromSeconds(20))
+            WorkerAdmittedMs = ElapsedMs;
+            while (!stopped.IsCancellationRequested && this.clock.GetElapsedTime(startedAt) < TimeSpan.FromSeconds(20))
             {
-                var readStarted = elapsed.Elapsed.TotalMilliseconds;
+                var readStarted = ElapsedMs;
                 FirstReadStartedMs ??= readStarted;
-                var read = Stopwatch.StartNew();
+                var readStart = this.clock.GetTimestamp();
                 var saved = committed();
-                ReadMs += read.Elapsed.TotalMilliseconds;
+                ReadMs += this.clock.GetElapsedTime(readStart).TotalMilliseconds;
                 ReadCount++;
                 if (saved)
                 {
                     SuccessfulReadStartedMs = readStarted;
-                    return (double?)elapsed.Elapsed.TotalMilliseconds;
+                    return (double?)ElapsedMs;
                 }
-                Thread.Sleep(5);
+                var delay = Task.Delay(TimeSpan.FromMilliseconds(5), this.clock, stopped.Token);
+                Volatile.Read(ref pollWaiting).TrySetResult();
+                try { await delay.ConfigureAwait(false); }
+                catch (OperationCanceledException) when (stopped.IsCancellationRequested) { return null; }
+                Interlocked.Exchange(ref pollWaiting, new(TaskCreationOptions.RunContinuationsAsynchronously));
             }
             if (stopped.IsCancellationRequested) return null;
             throw new TimeoutException("The requested note writing did not become observably durable within 20 seconds. " +
@@ -40,33 +48,54 @@ internal sealed class NoteCommitObservation
         });
     }
 
+    internal async Task WaitUntilWaitingForPollAsync(TimeSpan? timeout = null)
+    {
+        var current = Volatile.Read(ref pollWaiting).Task;
+        await Task.WhenAny(observed, current).WaitAsync(timeout ?? TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+    }
+
     internal double RequestMs { get; private set; }
     internal double? WorkerAdmittedMs { get; private set; }
     internal double? FirstReadStartedMs { get; private set; }
     internal double? SuccessfulReadStartedMs { get; private set; }
     internal Task<double?> Completion => observed;
-    internal double ElapsedMs => elapsed.Elapsed.TotalMilliseconds;
+    internal double ElapsedMs => clock.GetElapsedTime(startedAt).TotalMilliseconds;
     internal int ReadCount { get; private set; }
     internal double ReadMs { get; private set; }
 
     internal (double[] RequestStartedMs, double[] RequestCompletedMs) ContinueTyping(Action<int> edit,
-        int editCount = ContinuedEditCount, int spacingMs = ContinuedEditSpacingMs)
+        int editCount = ContinuedEditCount, int spacingMs = ContinuedEditSpacingMs, Action<TimeSpan>? advance = null)
     {
         var started = new double[editCount];
         var completed = new double[started.Length];
         for (var index = 0; index < started.Length; index++)
         {
-            if (index != 0) Thread.Sleep(spacingMs);
-            started[index] = elapsed.Elapsed.TotalMilliseconds;
+            if (index != 0)
+            {
+                var spacing = TimeSpan.FromMilliseconds(spacingMs);
+                if (advance is not null) advance(spacing);
+                else WaitForSpacing(spacing);
+            }
+            started[index] = ElapsedMs;
             edit(index);
-            completed[index] = elapsed.Elapsed.TotalMilliseconds;
+            completed[index] = ElapsedMs;
         }
         return (started, completed);
     }
 
-    internal static void Run(Action request, Func<bool> committed, Action<NoteCommitObservation> body)
+    private void WaitForSpacing(TimeSpan spacing)
     {
-        var observation = new NoteCommitObservation(committed);
+        if (spacing <= TimeSpan.Zero) return;
+        using var ready = new ManualResetEventSlim(false);
+        using var timer = clock.CreateTimer(static state => ((ManualResetEventSlim)state!).Set(),
+            ready, spacing, Timeout.InfiniteTimeSpan);
+        ready.Wait();
+    }
+
+    internal static void Run(Action request, Func<bool> committed, Action<NoteCommitObservation> body,
+        TimeProvider? clock = null)
+    {
+        var observation = new NoteCommitObservation(committed, clock);
         Exception? primary = null;
         try
         {
@@ -77,9 +106,10 @@ internal sealed class NoteCommitObservation
         finally { observation.Stop(primary); }
     }
 
-    internal static async Task RunAsync(Action request, Func<bool> committed, Func<NoteCommitObservation, Task> body)
+    internal static async Task RunAsync(Action request, Func<bool> committed, Func<NoteCommitObservation, Task> body,
+        TimeProvider? clock = null)
     {
-        var observation = new NoteCommitObservation(committed);
+        var observation = new NoteCommitObservation(committed, clock);
         Exception? primary = null;
         try
         {
@@ -92,9 +122,9 @@ internal sealed class NoteCommitObservation
 
     private void Request(Action request)
     {
-        var native = Stopwatch.StartNew();
+        var start = clock.GetTimestamp();
         request();
-        RequestMs = native.Elapsed.TotalMilliseconds;
+        RequestMs = clock.GetElapsedTime(start).TotalMilliseconds;
     }
 
     internal double Complete()

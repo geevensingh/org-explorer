@@ -1,0 +1,21 @@
+# Workflow-tier banned wall-clock and unclocked waiting APIs (RS0030).
+# TimeProvider-backed overloads (Task.Delay(TimeSpan, TimeProvider[, CancellationToken]),
+# new CancellationTokenSource(TimeSpan, TimeProvider), TimeProvider.CreateTimer,
+# TimeProvider.GetUtcNow/GetTimestamp) remain allowed.
+M:System.Threading.Thread.Sleep(System.Int32);Inject TimeProvider and use ITimer or clocked Task.Delay instead of Thread.Sleep.
+M:System.Threading.Thread.Sleep(System.TimeSpan);Inject TimeProvider and use ITimer or clocked Task.Delay instead of Thread.Sleep.
+M:System.Threading.Tasks.Task.Delay(System.Int32);Use Task.Delay(TimeSpan, TimeProvider[, CancellationToken]) with an injected TimeProvider.
+M:System.Threading.Tasks.Task.Delay(System.Int32,System.Threading.CancellationToken);Use Task.Delay(TimeSpan, TimeProvider, CancellationToken) with an injected TimeProvider.
+M:System.Threading.Tasks.Task.Delay(System.TimeSpan);Use Task.Delay(TimeSpan, TimeProvider[, CancellationToken]) with an injected TimeProvider.
+M:System.Threading.Tasks.Task.Delay(System.TimeSpan,System.Threading.CancellationToken);Use Task.Delay(TimeSpan, TimeProvider, CancellationToken) with an injected TimeProvider.
+M:System.Threading.SpinWait.SpinUntil(System.Func{System.Boolean});Use an event or TaskCompletionSource signal instead of SpinWait.SpinUntil.
+M:System.Threading.SpinWait.SpinUntil(System.Func{System.Boolean},System.Int32);Use an event or TaskCompletionSource signal instead of SpinWait.SpinUntil.
+M:System.Threading.SpinWait.SpinUntil(System.Func{System.Boolean},System.TimeSpan);Use an event or TaskCompletionSource signal instead of SpinWait.SpinUntil.
+M:System.Threading.CancellationTokenSource.#ctor(System.Int32);Use new CancellationTokenSource(TimeSpan, TimeProvider) with an injected TimeProvider.
+M:System.Threading.CancellationTokenSource.#ctor(System.TimeSpan);Use new CancellationTokenSource(TimeSpan, TimeProvider) with an injected TimeProvider.
+M:System.Threading.CancellationTokenSource.CancelAfter(System.Int32);Use new CancellationTokenSource(TimeSpan, TimeProvider) with an injected TimeProvider.
+M:System.Threading.CancellationTokenSource.CancelAfter(System.TimeSpan);Use new CancellationTokenSource(TimeSpan, TimeProvider) with an injected TimeProvider.
+P:System.DateTime.Now;Inject TimeProvider and call GetUtcNow()/GetLocalNow() instead of DateTime.Now.
+P:System.DateTime.UtcNow;Inject TimeProvider and call GetUtcNow() instead of DateTime.UtcNow.
+P:System.DateTimeOffset.Now;Inject TimeProvider and call GetLocalNow() instead of DateTimeOffset.Now.
+P:System.DateTimeOffset.UtcNow;Inject TimeProvider and call GetUtcNow() instead of DateTimeOffset.UtcNow.

@@ -6,6 +6,7 @@ using Xunit;
 
 namespace OrgExplorer.Core.Tests;
 
+[Collection("RealOsProcessAndFilesystem")]
 public sealed class AutomaticHostLifecycleTests : IDisposable
 {
     private readonly string root = Path.GetFullPath(Path.Combine(".test-workspaces", "automatic-host-" + Guid.NewGuid().ToString("N")));

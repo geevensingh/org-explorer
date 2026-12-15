@@ -220,8 +220,9 @@ public sealed class PersonArchivalPersistenceTests : IDisposable
             {"email":"avery@example.com","managerEmail":null,"archived":true}
             """, 3);
         Apply(writer, archive);
-        Assert.True(SpinWait.SpinUntil(() => reader.RefreshWorkspace() && reader.ArchivedPeople.Count == 2 &&
-            reader.GetHistoricalTeamContexts("avery@example.com").Count == 1, TimeSpan.FromSeconds(10)), reader.Status);
+        Assert.True(reader.RefreshWorkspace(), reader.Status);
+        Assert.Equal(2, reader.ArchivedPeople.Count);
+        Assert.Single(reader.GetHistoricalTeamContexts("avery@example.com"));
         Assert.True(reader.IsWorkspaceCurrent);
         Assert.Empty(reader.GetInheritedTeamNotes("avery@example.com"));
         Assert.Equal(Png, reader.GetPhoto("avery@example.com")!.Bytes.ToArray());
@@ -230,13 +231,13 @@ public sealed class PersonArchivalPersistenceTests : IDisposable
         Assert.Equal(2, capture.Transitions.Count);
         Assert.Equal("Frozen writing", Assert.Single(capture.TeamNotes).Markdown);
         Assert.True(writer.EditTeamNote(note.Id, "Manager", "Later writing"));
-        Assert.True(SpinWait.SpinUntil(() => reader.RefreshWorkspace() && reader.GetTeamNotes("morgan@example.com")[0].Markdown == "Later writing",
-            TimeSpan.FromSeconds(10)), reader.Status);
+        Assert.True(reader.RefreshWorkspace(), reader.Status);
+        Assert.Equal("Later writing", reader.GetTeamNotes("morgan@example.com")[0].Markdown);
         Assert.Equal("Frozen writing", Assert.Single(reader.GetHistoricalTeamContexts("avery@example.com")).TeamNotes[0].Markdown);
         Apply(writer, archive);
         Apply(writer, Batch("""{"email":"avery@example.com","archived":false}""", 4));
-        Assert.True(SpinWait.SpinUntil(() => reader.RefreshWorkspace() && !reader.GetRelationships("avery@example.com")!.Person.Archived,
-            TimeSpan.FromSeconds(10)), reader.Status);
+        Assert.True(reader.RefreshWorkspace(), reader.Status);
+        Assert.False(reader.GetRelationships("avery@example.com")!.Person.Archived);
         Assert.Equal(capture.Id, Assert.Single(reader.GetHistoricalTeamContexts("avery@example.com")).Id);
         var reopened = Open();
         Assert.Equal(capture.Id, Assert.Single(reopened.GetHistoricalTeamContexts("avery@example.com")).Id);

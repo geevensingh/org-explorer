@@ -2,8 +2,11 @@
   <PropertyGroup><IsTestProject>true</IsTestProject><IsPackable>false</IsPackable></PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.0.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.0.0" PrivateAssets="all" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+    <AdditionalFiles Include="..\..\BannedSymbols.tests.txt" />
     <ProjectReference Include="..\..\src\OrgExplorer.Workflow\OrgExplorer.Workflow.csproj" />
     <ProjectReference Include="..\OrgExplorer.Installer.ProcessFixture\OrgExplorer.Installer.ProcessFixture.csproj" />
     <ProjectReference Include="..\..\.github\skills\update-org\scripts\OrgExport.csproj" />
@@ -37,6 +40,7 @@
     <Compile Include="..\OrgExplorer.Desktop.Smoke\PersonSelection.cs" Link="PersonSelection.cs" />
     <Compile Include="..\OrgExplorer.Installer.Smoke\UninstallProcess.cs" Link="UninstallProcess.cs" />
     <Compile Include="..\WorkspaceFixtures.cs" Link="WorkspaceFixtures.cs" />
+    <Compile Include="..\WorkspaceSignals.cs" Link="WorkspaceSignals.cs" />
     <Compile Include="..\SignedReleaseFixture.cs" Link="SignedReleaseFixture.cs" />
     <Content Include="..\Fixtures\**\*" Link="Fixtures\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

@@ -7,9 +7,10 @@ namespace OrgExplorer.Desktop;
 
 public partial class MainWindow
 {
+    private readonly TimeProvider exitClock;
     private CancellationTokenSource? exitIntent;
     private bool normalExitReady;
-    private readonly DispatcherTimer exitFeedbackTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private ITimer? exitFeedbackTimer;
 
     private bool HasUnsavedWindowChanges => workPending || HasPreferredNameDraft || HasUnsavedRelationship ||
         PersonNotes.HasUnsavedChanges || TeamNotes.HasUnsavedChanges;
@@ -18,13 +19,25 @@ public partial class MainWindow
 
     private void InitializeExit()
     {
-        exitFeedbackTimer.Tick += (_, _) => RefreshExitDecisionIfActive();
         Closing += RequestWindowExit;
         Closed += (_, _) =>
         {
             CancelExitIntent();
             workflow.Dispose();
         };
+    }
+
+    private void StartExitFeedbackTimer()
+    {
+        exitFeedbackTimer?.Dispose();
+        exitFeedbackTimer = exitClock.CreateTimer(_ => Dispatcher.BeginInvoke(RefreshExitDecisionIfActive),
+            null, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
+    }
+
+    private void StopExitFeedbackTimer()
+    {
+        exitFeedbackTimer?.Dispose();
+        exitFeedbackTimer = null;
     }
 
     private void RequestWindowExit(object? sender, CancelEventArgs e)
@@ -42,7 +55,7 @@ public partial class MainWindow
         var intent = exitIntent = new();
         if (!quietLocalExit)
             ShowExitDecision();
-        exitFeedbackTimer.Start();
+        StartExitFeedbackTimer();
         ContinueExitAsync(intent);
     }
 
@@ -58,7 +71,7 @@ public partial class MainWindow
             {
                 token.ThrowIfCancellationRequested();
                 while (updateHandoffPending || synchronizationPending)
-                    await Task.Delay(50, token);
+                    await Task.Delay(TimeSpan.FromMilliseconds(50), exitClock, token);
                 var preparation = workflow.PrepareForExitAsync(token);
                 await WaitForLocalWork().WaitAsync(token);
                 await preparation;
@@ -71,7 +84,7 @@ public partial class MainWindow
                     Close();
                     return;
                 }
-                await Task.Delay(50, token);
+                await Task.Delay(TimeSpan.FromMilliseconds(50), exitClock, token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -82,7 +95,7 @@ public partial class MainWindow
             {
                 ShowExitDecision();
                 ExitRisk.Text = "Normal exit could not finish: " + error.Message + "\n" + workflow.ExitStatus.Message;
-                exitFeedbackTimer.Stop();
+                StopExitFeedbackTimer();
             }
         }
         finally
@@ -90,7 +103,7 @@ public partial class MainWindow
             if (ReferenceEquals(exitIntent, intent))
             {
                 exitIntent = null;
-                exitFeedbackTimer.Stop();
+                StopExitFeedbackTimer();
             }
             intent.Dispose();
         }
@@ -127,7 +140,7 @@ public partial class MainWindow
         var previous = exitIntent;
         exitIntent = null;
         normalExitReady = false;
-        exitFeedbackTimer.Stop();
+        StopExitFeedbackTimer();
         ExitDecision.Visibility = Visibility.Collapsed;
         UpdatePeopleNavigation();
         previous?.Cancel();

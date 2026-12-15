@@ -6,6 +6,7 @@ using Xunit;
 
 namespace OrgExplorer.Core.Tests;
 
+[Collection("RealOsProcessAndFilesystem")]
 public sealed class OpeningWindowDiscoveryTests
 {
     [Fact]
@@ -247,11 +248,13 @@ public sealed class OpeningWindowDiscoveryTests
 
             var deadline = Stopwatch.StartNew();
             var observed = "";
-            while (deadline.Elapsed < TimeSpan.FromSeconds(5))
+            while (deadline.Elapsed < TimeSpan.FromSeconds(15))
             {
                 observed = output.Snapshot().Stderr.Text;
                 if (observed == message) break;
+#pragma warning disable RS0030 // Real-OS wait: child process partial stderr pipe delivery while process remains stalled
                 Thread.Sleep(25);
+#pragma warning restore RS0030
             }
 
             process!.Refresh();
@@ -260,9 +263,9 @@ public sealed class OpeningWindowDiscoveryTests
             Assert.False(output.WaitForCompletion(TimeSpan.FromMilliseconds(50)));
 
             release.Set();
-            Assert.True(process.WaitForExit(10000), "Controlled child did not exit after release.");
+            Assert.True(process.WaitForExit(15000), "Controlled child did not exit after release.");
             Assert.Equal(0, process.ExitCode);
-            Assert.True(output.WaitForCompletion(TimeSpan.FromSeconds(5)));
+            Assert.True(output.WaitForCompletion(TimeSpan.FromSeconds(15)));
         }
         finally
         {

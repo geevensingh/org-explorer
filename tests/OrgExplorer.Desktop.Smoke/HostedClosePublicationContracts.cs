@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Diagnostics;
 using System.Reflection;
@@ -136,7 +137,7 @@ internal static partial class Program
         boundary.CallerOwnsLifetime = true;
         var syncCalls = 0;
         boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
             null, [proxy, (Func<Window, string?>)(_ => throw new InvalidOperationException("Close must not open a picker.")),
                 (Action<string>)(_ => { }), clock], null)!;

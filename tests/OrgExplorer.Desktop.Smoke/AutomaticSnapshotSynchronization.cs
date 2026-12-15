@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -50,7 +51,7 @@ internal static partial class Program
         using var profileHold = args.Length == 11 ? EventWaitHandle.OpenExisting(args[8]) : null;
         using var profileEntered = args.Length == 11 ? EventWaitHandle.OpenExisting(args[9]) : null;
         using var profileRelease = args.Length == 11 ? EventWaitHandle.OpenExisting(args[10]) : null;
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var registration = ThreadPool.RegisterWaitForSingleObject(advance,
             (_, _) => clock.Advance(TimeSpan.FromSeconds(60)), null, Timeout.Infinite, false);
         var assemblyPath = Path.ChangeExtension(Path.GetFullPath(args[1]), ".dll");

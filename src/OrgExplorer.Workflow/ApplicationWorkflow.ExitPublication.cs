@@ -19,10 +19,12 @@ public sealed partial class ApplicationWorkflow
             ExitPublicationReceipt? expected;
             WorkspaceSynchronization previous;
             WorkspaceCompatibility previousCompatibility;
+            LocalSaveStatus previousLocalSave;
             lock (workspaceGate)
             {
                 previous = Synchronization;
                 previousCompatibility = Compatibility;
+                previousLocalSave = LocalSave;
                 if (!localSqlite) return CanSafelyClose;
                 expected = CaptureExitPublicationReceipt();
                 if (expected is { Folder: null })
@@ -50,7 +52,7 @@ public sealed partial class ApplicationWorkflow
                             : SynchronizationFailed(publicationError);
                 }
             }
-            changed = previous != Synchronization || previousCompatibility != Compatibility;
+            changed = previous != Synchronization || previousCompatibility != Compatibility || previousLocalSave != LocalSave;
         }
         if (changed)
             WorkspaceChanged?.Invoke(this, EventArgs.Empty);

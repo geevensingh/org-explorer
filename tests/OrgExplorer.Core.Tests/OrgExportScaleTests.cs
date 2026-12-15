@@ -5,6 +5,7 @@ using Xunit;
 
 namespace OrgExplorer.Core.Tests;
 
+[Collection("RealOsProcessAndFilesystem")]
 [Trait("Category", "Filesystem")]
 public sealed class OrgExportScaleTests : OrgExportTestBase
 {
@@ -32,9 +33,11 @@ public sealed class OrgExportScaleTests : OrgExportTestBase
         {
             using var gate = new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             acquired.Set();
+#pragma warning disable RS0030 // Real-OS wait: holding OS FileShare.None .source-lock across real lock-contention retry window
             Thread.Sleep(TimeSpan.FromSeconds(5.5));
+#pragma warning restore RS0030
         });
-        Assert.True(acquired.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(acquired.Wait(TimeSpan.FromSeconds(15)));
         var prepared = session.PrepareNextSource("w1", "profile", "workiq-retrieve", events, "agent-1");
         await holder;
 

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
 using OrgExplorer.Workflow.Updates;
@@ -62,6 +63,31 @@ public sealed class VelopackRestartTests : IDisposable
             Assert.Throws<IOException>(() => File.Delete(package));
             Assert.Equal(fixture.Package, File.ReadAllBytes(package));
         }
+    }
+
+    [Fact]
+    public async Task Velopack_restart_checks_release_expiration_using_injected_TimeProvider()
+    {
+        Directory.CreateDirectory(root);
+        var updater = Path.Combine(root, "Update.exe");
+        File.WriteAllText(updater, "Never executed.");
+        var packages = Path.Combine(root, "packages");
+        Directory.CreateDirectory(packages);
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var fixture = new SignedReleaseFixture { Package = AutomaticUpdateTests.Package() };
+        var release = (await fixture.Checker().CheckAsync()).Release!;
+        var stagedDir = Path.Combine(root, "staged");
+        Directory.CreateDirectory(stagedDir);
+        var stagedPackage = Path.Combine(stagedDir, release.FileName);
+        File.WriteAllBytes(stagedPackage, fixture.Package);
+        var process = new ControlledProcess();
+        var locator = new ControlledLocator(root, packages, updater, process);
+        var journal = new UpdateRestartJournal(Path.Combine(root, "attempt-expired.json"));
+        var restart = new VelopackUpdateRestart(journal, locator, clock);
+
+        clock.SetUtcNow(release.ExpiresAt.AddSeconds(1));
+        Assert.Throws<UpdateVerificationException>(() => restart.ApplyAndRestart(release, stagedPackage, null));
+        Assert.Empty(process.Commands);
     }
 
     private sealed class ControlledLocator(string root, string packages, string updater, IProcessImpl process)

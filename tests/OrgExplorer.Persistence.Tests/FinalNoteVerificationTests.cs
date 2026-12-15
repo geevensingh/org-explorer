@@ -51,12 +51,12 @@ public sealed class FinalNoteVerificationTests : IDisposable
         var saving = Task.Run(() => app.SaveNoteDraft(note, note.Title, expected.Markdown));
         try
         {
-            Assert.True(gate.Entered.Wait(TimeSpan.FromSeconds(5)), "The actual final note Commit was not held.");
+            Assert.True(gate.Entered.Wait(TimeSpan.FromSeconds(15)), "The actual final note Commit was not held.");
             Assert.Throws<InvalidOperationException>(() => FinalNoteVerification.Verify(root, expected));
             Assert.Null(FinalNoteVerification.Observe(root, expected));
             Assert.False(saving.IsCompleted);
         }
-        finally { gate.Release.Set(); await saving.WaitAsync(TimeSpan.FromSeconds(10)); }
+        finally { gate.Release.Set(); await saving.WaitAsync(TimeSpan.FromSeconds(15)); }
         Assert.NotNull(await saving);
         FinalNoteVerification.Verify(root, expected);
         Assert.NotNull(FinalNoteVerification.Observe(root, expected));

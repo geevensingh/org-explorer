@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 using OrgExplorer.TestFixtures;
 using System.Reflection;
@@ -62,7 +63,7 @@ public sealed class ExternalRefreshTests : IDisposable
     {
         using var source = ApplicationWorkflow.CreateFileBacked();
         var receiver = ApplicationWorkflow.CreateFileBacked();
-        using var app = new WorkspaceViewModel(receiver, timeProvider: new SnapshotClock());
+        using var app = new WorkspaceViewModel(receiver, timeProvider: new FakeTimeProvider());
         Assert.True(source.OpenWorkspace(Path.Combine(root, "source")), source.Status);
         Assert.True(source.ApplyImport(source.PreviewImport(Batch("""
             {"email":"a@example.com","displayName":"A","managerEmail":null},
@@ -207,13 +208,13 @@ public sealed class ExternalRefreshTests : IDisposable
         {
             if (Interlocked.Increment(ref rankings) != 1) return;
             ranked.TrySetResult();
-            if (!release.Wait(TimeSpan.FromSeconds(5)))
+            if (!release.Wait(TimeSpan.FromSeconds(15)))
                 throw new TimeoutException("The owning test did not release automatic ranking.");
         };
         var synchronizing = app.SynchronizeAsync();
         try
         {
-            await ranked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await ranked.Task.WaitAsync(TimeSpan.FromSeconds(15));
             if (replaceWorkspace)
                 Assert.True(app.OpenWorkspace(replacement), app.Status);
             else if (archivePopulation)
@@ -230,7 +231,7 @@ public sealed class ExternalRefreshTests : IDisposable
         {
             boundary.Ranking = null;
             release.Set();
-            Assert.True(await synchronizing.WaitAsync(TimeSpan.FromSeconds(5)), app.Synchronization.Error);
+            Assert.True(await synchronizing.WaitAsync(TimeSpan.FromSeconds(15)), app.Synchronization.Error);
         }
         var selected = replaceWorkspace || archivePopulation ? null : accepted ? "reader@example.com" : "manager@example.com";
         Assert.Equal(replaceWorkspace ? replacement : workspace, app.Compatibility.WorkspacePath);
@@ -615,7 +616,7 @@ public sealed class ExternalRefreshTests : IDisposable
     {
         var workspace = Path.Combine(root, "receiver");
         using var source = ApplicationWorkflow.CreateFileBacked();
-        var clock = new SaveClock();
+        var clock = new FakeTimeProvider();
         using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(timeProvider: clock), timeProvider: clock);
         Assert.True(source.OpenWorkspace(Path.Combine(root, "source")), source.Status);
         Assert.True(source.ApplyImport(source.PreviewImport(Batch("""

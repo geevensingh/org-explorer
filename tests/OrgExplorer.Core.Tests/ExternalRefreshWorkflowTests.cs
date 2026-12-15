@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Time.Testing;
+using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
 using System.Reflection;
 using Xunit;
@@ -6,10 +8,6 @@ namespace OrgExplorer.Core.Tests;
 
 public sealed class ExternalRefreshWorkflowTests
 {
-    private sealed class RefreshContractClock : TimeProvider
-    {
-        public override long GetTimestamp() => 0;
-    }
 
     [Theory]
     [InlineData(null)]
@@ -80,27 +78,22 @@ public sealed class ExternalRefreshWorkflowTests
         """;
 
     [Theory]
-    [InlineData(false, NoteScope.Person)]
-    [InlineData(false, NoteScope.Team)]
-    [InlineData(true, NoteScope.Person)]
-    [InlineData(true, NoteScope.Team)]
-    public Task Accepted_refresh_keeps_valid_current_or_Archived_reading_and_exact_independent_failed_writing(
-        bool archived, NoteScope scope) => VerifyFailedWritingRefresh(archived, scope, TimeSpan.Zero);
-
-    [Theory]
-    [InlineData(NoteScope.Person)]
-    [InlineData(NoteScope.Team)]
-    public Task Accepted_refresh_failed_writing_contract_survives_delayed_error_creation(NoteScope scope) =>
-        VerifyFailedWritingRefresh(true, scope, TimeSpan.FromMilliseconds(3200));
-
-    private static async Task VerifyFailedWritingRefresh(bool archived, NoteScope scope, TimeSpan creationDelay)
+    [InlineData(false, NoteScope.Person, false)]
+    [InlineData(false, NoteScope.Team, false)]
+    [InlineData(true, NoteScope.Person, false)]
+    [InlineData(true, NoteScope.Team, false)]
+    [InlineData(true, NoteScope.Person, true)]
+    [InlineData(true, NoteScope.Team, true)]
+    public async Task Accepted_refresh_keeps_valid_current_or_Archived_reading_and_exact_independent_failed_writing(
+        bool archived, NoteScope scope, bool holdInFlight)
     {
-        var workflow = ApplicationWorkflow.CreateInMemory();
+        var clock = new FakeTimeProvider();
+        var workflow = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
         var proxy = DispatchProxy.Create<IApplicationWorkflow, PersonNoteTests.NoteSaveBoundary>();
         var boundary = (PersonNoteTests.NoteSaveBoundary)(object)proxy;
         boundary.Inner = workflow;
         // Error retention is not a request-deadline contract; real stall policies are covered separately.
-        using var app = new WorkspaceViewModel(proxy, timeProvider: new RefreshContractClock());
+        using var app = new WorkspaceViewModel(proxy, timeProvider: clock);
         Assert.True(app.OpenWorkspace("fictitious"));
         Assert.True(app.ApplyImport(app.PreviewImport(Batch($$"""
             {"email":"reader@example.com","displayName":"Reader","managerEmail":null,"archived":{{archived.ToString().ToLowerInvariant()}}}
@@ -125,19 +118,19 @@ public sealed class ExternalRefreshWorkflowTests
         var preferred = app.GetPersonTextDraft("reader@example.com", PersonTextField.PreferredName);
         using var release = new ManualResetEventSlim();
         var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (creationDelay > TimeSpan.Zero)
+        if (holdInFlight)
             boundary.BeforeSave = () => { admitted.TrySetResult(); release.Wait(); };
         app.UpdateNoteDraft(scope, note, "", "Exact unsaved note writing");
         Task<bool> flushing;
         try
         {
-            if (creationDelay > TimeSpan.Zero)
+            if (holdInFlight)
             {
-                await admitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                await Task.Delay(creationDelay);
+                clock.Advance(TimeSpan.FromMilliseconds(250));
+                await admitted.Task.WaitAsync(TimeSpan.FromSeconds(15));
             }
             flushing = app.FlushNoteDraftsAsync();
-            if (creationDelay > TimeSpan.Zero)
+            if (holdInFlight)
             {
                 var unfinished = app.GetRetainedNoteDraft(scope, note)!;
                 Assert.True(unfinished.IsSaving);
@@ -151,9 +144,9 @@ public sealed class ExternalRefreshWorkflowTests
         {
             boundary.BeforeSave = null;
             release.Set();
-            if (creationDelay > TimeSpan.Zero)
-                Assert.True(SpinWait.SpinUntil(() => app.GetRetainedNoteDraft(scope, note)?.IsSaving != true,
-                    TimeSpan.FromSeconds(5)), "The released public save did not finish.");
+            if (holdInFlight)
+                await WorkspaceSignals.WaitForAsync(app, () => app.GetRetainedNoteDraft(scope, note)?.IsSaving != true,
+                    TimeSpan.FromSeconds(15), "The released public save did not finish.");
         }
         Assert.False(await flushing);
         var writing = app.GetRetainedNoteDraft(scope, note);
