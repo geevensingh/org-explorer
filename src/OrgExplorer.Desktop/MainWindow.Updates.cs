@@ -13,6 +13,8 @@ public partial class MainWindow
     private UpdateSettings? updates;
     private readonly HttpClient updateHttp = new();
     private readonly CancellationTokenSource updateLifetime = new();
+    private bool updateLifetimeDisposed;
+    private Task? activeUpdateCheck;
     private string? updateConfigurationError;
     private bool updateCheckPending;
     private bool manualUpdateCheck;
@@ -25,27 +27,42 @@ public partial class MainWindow
     private Version? installedVersion;
     private string? updateRecoveryError;
 
-    private void InitializeUpdates()
+    private void InitializeUpdates(
+        Func<UpdateTrust>? loadUpdateTrust = null,
+        Func<HttpClient, UpdateTrust, IReleaseFeed>? createReleaseFeed = null,
+        Func<HttpClient, IReleasePackageTransport>? createUpdateTransport = null,
+        Func<UpdateRestartJournal, IUpdateRestart>? createUpdateRestart = null)
     {
         try
         {
-            using var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("OrgExplorer.UpdateTrust.json")
-                ?? throw new IOException("Embedded update trust is missing.");
-            using var reader = new StreamReader(resource);
-            var trust = UpdateTrust.Parse(reader.ReadToEnd());
+            UpdateTrust trust;
+            if (loadUpdateTrust is not null)
+            {
+                trust = loadUpdateTrust();
+            }
+            else
+            {
+                using var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("OrgExplorer.UpdateTrust.json")
+                    ?? throw new IOException("Embedded update trust is missing.");
+                using var reader = new StreamReader(resource);
+                trust = UpdateTrust.Parse(reader.ReadToEnd());
+            }
             var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()!
                 .InformationalVersion.Split('+')[0];
             var directory = SettingsDirectory;
             installedVersion = Version.Parse(version);
             updateJournal = new(Path.Combine(directory, "update-attempt.json"));
-            updateInstaller = new(UpdateEffects.Transport(updateHttp), UpdateEffects.Restart(updateJournal),
+            var transport = createUpdateTransport?.Invoke(updateHttp) ?? UpdateEffects.Transport(updateHttp);
+            var restart = createUpdateRestart?.Invoke(updateJournal) ?? UpdateEffects.Restart(updateJournal);
+            updateInstaller = new(transport, restart,
                 Path.Combine(directory, "staged-updates"), installedVersion);
             updateInstaller.Changed += (_, _) =>
             {
                 Interlocked.Increment(ref updateInstallNoticeGeneration);
                 if (!updateLifetime.IsCancellationRequested) _ = Dispatcher.BeginInvoke(ShowUpdates);
             };
-            updates = new(new UpdateChecker(new HttpReleaseFeed(updateHttp, trust.ManifestUrl), trust, installedVersion),
+            var feed = createReleaseFeed?.Invoke(updateHttp, trust) ?? new HttpReleaseFeed(updateHttp, trust.ManifestUrl);
+            updates = new(new UpdateChecker(feed, trust, installedVersion),
                 Path.Combine(directory, "update-settings.json"), async (release, token) =>
                 {
                     if (!manualUpdateCheck && !updateJournal.AllowAutomatic(release)) return;
@@ -66,27 +83,46 @@ public partial class MainWindow
             if (updates is null || !updates.CheckOnStartup) return;
             await RunUpdateCheck(manual: false);
         };
-        Closed += (_, _) => { updateLifetime.Cancel(); updateHttp.Dispose(); updateLifetime.Dispose(); };
+        Closed += (_, _) => DisposeUpdateLifetime();
+    }
+
+    internal Task WaitForUpdateCheckForTestAsync() => activeUpdateCheck ?? Task.CompletedTask;
+
+    private void DisposeUpdateLifetime()
+    {
+        if (updateLifetimeDisposed) return;
+        updateLifetimeDisposed = true;
+        updateLifetime.Cancel();
+        updateHttp.Dispose();
+        updateLifetime.Dispose();
     }
 
     private async void CheckForUpdates(object sender, RoutedEventArgs e) => await RunUpdateCheck(manual: true);
 
-    private async Task RunUpdateCheck(bool manual)
+    private Task RunUpdateCheck(bool manual)
     {
-        if (updates is null || updateCheckPending) return;
+        if (updates is null || updateCheckPending || updateLifetimeDisposed) return Task.CompletedTask;
+        var task = RunUpdateCheckCoreAsync(manual);
+        activeUpdateCheck = task;
+        return task;
+    }
+
+    private async Task RunUpdateCheckCoreAsync(bool manual)
+    {
         updateCheckPending = true;
         manualUpdateCheck = manual;
         showInstallProgress = false;
         ShowUpdates();
         // HTTP/cryptographic work never owns the Workspace work gate or dispatcher.
         var lifetime = updateLifetime.Token;
-        try { await Task.Run(() => updates.CheckAsync(lifetime)); }
+        try { await Task.Run(() => updates!.CheckAsync(lifetime)); }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         finally
         {
             updateCheckPending = false;
             updateCheckNoticeGeneration++;
             if (!lifetime.IsCancellationRequested) ShowUpdates();
+            if (forceCloseForTest) updateInstaller?.Dispose();
         }
         if (updateInstaller?.Status == UpdateInstallStatus.Restarting && !lifetime.IsCancellationRequested) Close();
     }

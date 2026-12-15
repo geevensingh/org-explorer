@@ -94,7 +94,7 @@ try {
     Copy-Item $renewed (Join-Path $result 'ephemeral-renewal-manifest.json')
     Copy-Item $manifest (Join-Path $result 'ephemeral-signed-manifest.json')
     Copy-Item (Join-Path $release 'package-metadata.json') (Join-Path $result 'package-metadata.json')
-    dotnet publish src\OrgExplorer.Desktop -c Release -o $productCheck
+    dotnet publish src\OrgExplorer.Desktop -c Release -o $productCheck -p:UseSharedCompilation=false
     if ($LASTEXITCODE -ne 0) { throw 'Production-isolation publish failed.' }
     & "$scriptRepoRoot\tests\Update.Trust.Tests.ps1" -Assembly (Join-Path $productCheck 'OrgExplorer.Desktop.dll') `
         -Configuration "$root\src\OrgExplorer.Desktop\update-trust.json"
@@ -103,6 +103,9 @@ try {
 } finally {
     if ($signer) { $signer.Dispose() }
     if ($key) { $key.Dispose() }
+    if (($installer -and (Test-Path -LiteralPath $installer)) -or ($productCheck -and (Test-Path -LiteralPath $productCheck))) {
+        try { $null = & dotnet build-server shutdown 2>$null } catch { }
+    }
     if ($fixture -and (Test-Path -LiteralPath $fixture)) { Remove-Item -LiteralPath $fixture -Recurse -Force }
     if ($installer -and (Test-Path -LiteralPath $installer)) { Remove-Item -LiteralPath $installer -Recurse -Force }
     if ($renewalDirectory -and (Test-Path -LiteralPath $renewalDirectory)) { Remove-Item -LiteralPath $renewalDirectory -Recurse -Force }

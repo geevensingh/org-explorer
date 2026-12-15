@@ -1,10 +1,12 @@
 using System.IO;
+using System.Net.Http;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using Microsoft.Win32;
 using OrgExplorer.Workflow;
+using OrgExplorer.Workflow.Updates;
 
 namespace OrgExplorer.Desktop;
 
@@ -56,6 +58,18 @@ public partial class MainWindow : Window
     internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
         Action<string> writeClipboard, TimeProvider synchronizationClock, TimeProvider openingClock,
         TimeProvider copyFeedbackClock, TimeProvider treeSizingClock, TimeProvider exitClock)
+        : this(application, chooseWorkspaceFolder, writeClipboard, synchronizationClock, openingClock,
+            copyFeedbackClock, treeSizingClock, exitClock, null, null, null, null, null, null) { }
+
+    internal MainWindow(IApplicationWorkflow application, Func<Window, string?> chooseWorkspaceFolder,
+        Action<string> writeClipboard, TimeProvider synchronizationClock, TimeProvider openingClock,
+        TimeProvider copyFeedbackClock, TimeProvider treeSizingClock, TimeProvider exitClock,
+        TimeProvider? workflowClock, TimeProvider? noteAutosaveClock,
+        Func<UpdateTrust>? loadUpdateTrust,
+        Func<HttpClient, UpdateTrust, IReleaseFeed>? createReleaseFeed,
+        Func<HttpClient, IReleasePackageTransport>? createUpdateTransport,
+        Func<UpdateRestartJournal, IUpdateRestart>? createUpdateRestart,
+        Action<int>? terminateProcess = null)
     {
         this.chooseWorkspaceFolder = chooseWorkspaceFolder;
         this.writeClipboard = writeClipboard;
@@ -64,8 +78,10 @@ public partial class MainWindow : Window
         this.copyFeedbackClock = copyFeedbackClock;
         this.treeSizingClock = treeSizingClock;
         this.exitClock = exitClock;
-        workflow = new(application, workspaceSettings, synchronizationTimeProvider: synchronizationClock,
-            openingTimeProvider: openingClock);
+        this.terminateProcess = terminateProcess ?? Environment.Exit;
+        workflow = new(application, workspaceSettings, timeProvider: workflowClock,
+            synchronizationTimeProvider: synchronizationClock, openingTimeProvider: openingClock,
+            noteAutosaveTimeProvider: noteAutosaveClock);
         InitializeComponent();
         InitializeProfileCopyFeedback();
         InitializeOperationalNotices();
@@ -73,7 +89,7 @@ public partial class MainWindow : Window
         InitializeTreeExpansion();
         InitializeTreeSizing();
         PreviewKeyDown += HandleWindowPreviewKeyDown;
-        InitializeUpdates();
+        InitializeUpdates(loadUpdateTrust, createReleaseFeed, createUpdateTransport, createUpdateRestart);
         SettingsGuidance.Text = workflow.Compatibility.Guidance;
         var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];
         ApplicationVersion.Text = $"Org explorer {version} (Windows x64 / win)";

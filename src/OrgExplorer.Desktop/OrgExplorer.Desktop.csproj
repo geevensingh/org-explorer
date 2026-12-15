@@ -25,5 +25,6 @@
     <Content Include="..\..\docs\update-protocol.md" Link="update-protocol.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="$(UpdateTrustFile)" LogicalName="OrgExplorer.UpdateTrust.json" />
     <Resource Include="Assets\OrgExplorer.ico" />
+    <InternalsVisibleTo Include="OrgExplorer.Desktop.Tests" />
   </ItemGroup>
 </Project>

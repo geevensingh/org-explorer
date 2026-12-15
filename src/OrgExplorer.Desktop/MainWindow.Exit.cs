@@ -8,8 +8,11 @@ namespace OrgExplorer.Desktop;
 public partial class MainWindow
 {
     private readonly TimeProvider exitClock;
+    private readonly Action<int> terminateProcess;
     private CancellationTokenSource? exitIntent;
     private bool normalExitReady;
+    private bool forceCloseForTest;
+    private bool windowClosed;
     private ITimer? exitFeedbackTimer;
 
     private bool HasUnsavedWindowChanges => workPending || HasPreferredNameDraft || HasUnsavedRelationship ||
@@ -17,11 +20,29 @@ public partial class MainWindow
     private bool CanFinishNormalExit => !updateHandoffPending && !synchronizationPending &&
         !HasUnsavedWindowChanges && workflow.ExitStatus.CanClose;
 
+    internal bool IsClosedForTest => windowClosed;
+    internal Action? AfterExitPreparationForTest { get; set; }
+
+    internal void ForceCloseForTest()
+    {
+        forceCloseForTest = true;
+        favoriteScrollTimer.Stop();
+        if (!windowClosed)
+        {
+            CancelExitIntent();
+            Close();
+        }
+        DisposeUpdateLifetime();
+        if (!updateCheckPending && activeUpdateCheck is not { IsCompleted: false })
+            updateInstaller?.Dispose();
+    }
+
     private void InitializeExit()
     {
         Closing += RequestWindowExit;
         Closed += (_, _) =>
         {
+            windowClosed = true;
             CancelExitIntent();
             workflow.Dispose();
         };
@@ -42,6 +63,7 @@ public partial class MainWindow
 
     private void RequestWindowExit(object? sender, CancelEventArgs e)
     {
+        if (forceCloseForTest) return;
         // The signed updater retains its own safe-point/restart contract.
         if (updateInstaller?.Status == UpdateInstallStatus.Restarting &&
             !updateHandoffPending && !HasUnsavedWindowChanges && !workflow.Synchronization.Diverged &&
@@ -75,6 +97,7 @@ public partial class MainWindow
                 var preparation = workflow.PrepareForExitAsync(token);
                 await WaitForLocalWork().WaitAsync(token);
                 await preparation;
+                AfterExitPreparationForTest?.Invoke();
                 await Dispatcher.Yield(DispatcherPriority.Background);
                 token.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(exitIntent, intent)) return;
@@ -150,6 +173,6 @@ public partial class MainWindow
     {
         // Do not run Closing/owned-window vetoes or wait for workers/Dispose.
         // SQLite rolls back incomplete transactions; committed recovery evidence stays on disk.
-        Environment.Exit(0);
+        terminateProcess(0);
     }
 }

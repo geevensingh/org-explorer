@@ -173,7 +173,7 @@ try { $null = & $negHarness { throw 'Simulated unrelated tamper failure.' } }
 catch { $unrelatedRethrown = ($_.Exception.Message -ceq 'Simulated unrelated tamper failure.') }
 Assert $unrelatedRethrown 'Test-ReleaseCandidate.ps1 must rethrow unrelated exceptions.'
 
-# 5. Simplified ci.yml contract (6 worker job names preserved + trivial CI aggregator, zero receipts/bridges)
+# 5. Simplified ci.yml contract (6 existing worker job names preserved + additive desktop-xaml + trivial CI aggregator, zero receipts/bridges)
 $ci = $allWorkflows['ci.yml']
 $ciCoreJob = [regex]::Match($ci, '(?ms)^  core:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
 Assert ($ciCoreJob -match '(?s)-\s+uses:\s+actions/checkout@v4\r?\n\s+with:\r?\n\s+fetch-depth:\s*0\b' -and
@@ -182,6 +182,7 @@ Assert ($ciCoreJob -match '(?s)-\s+uses:\s+actions/checkout@v4\r?\n\s+with:\r?\n
 foreach ($requiredJobContract in @(
     @{ id = 'core'; name = 'Core and view models' },
     @{ id = 'filesystem'; name = 'Real filesystem persistence' },
+    @{ id = 'desktop-xaml'; name = 'Desktop XAML and layout' },
     @{ id = 'desktop'; name = 'Actual Windows desktop smoke (${{ matrix.partition }})'; partitions = 'partition: [people, workspace]' },
     @{ id = 'high-resolution'; name = 'High-resolution Windows smoke (${{ matrix.partition }})'; partitions = 'partition: [reading, context]' },
     @{ id = 'ci'; name = 'CI' }
@@ -192,12 +193,22 @@ foreach ($requiredJobContract in @(
         Assert ($jobBody.Contains($requiredJobContract.partitions)) "ci.yml must retain '$($requiredJobContract.partitions)'."
     }
 }
+$desktopXamlJob = [regex]::Match($ci, '(?ms)^  desktop-xaml:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+Assert ($desktopXamlJob.Contains('timeout-minutes: 20') -and
+    $desktopXamlJob.Contains('dotnet restore tests\OrgExplorer.Desktop.Tests --locked-mode') -and
+    $desktopXamlJob.Contains('dotnet test tests\OrgExplorer.Desktop.Tests -c Release --no-restore --logger trx --results-directory .ci-results\desktop-xaml') -and
+    $desktopXamlJob.Contains('if: ${{ failure() }}') -and
+    $desktopXamlJob.Contains('retention-days: 14') -and
+    !$desktopXamlJob.Contains('fetch-depth: 0') -and
+    !$desktopXamlJob.Contains('dotnet publish') -and
+    !$desktopXamlJob.Contains('--prepare-high-resolution')) `
+    'ci.yml desktop-xaml job must be shallow-checkout, locked-mode, failure-only 14-day TRX, no display prep, and no duplicate publish.'
 foreach ($forbidden in @('Write-CiReceipt', 'CiGate', 'ci-selection', 'core_capacity_diagnostic', 'run_scale_verification',
     'run_release_verification', 'diagnostic_validation_run_id', 'core-capacity:', 'main-validation-diagnostic')) {
     Assert (!$ci.Contains($forbidden)) "ci.yml must drop retired receipt/bridge plumbing: $forbidden"
 }
 $ciAggBlock = [regex]::Match($ci, '(?ms)^  ci:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
-Assert (!$ciAggBlock.Contains('actions/checkout') -and $ciAggBlock.Contains('needs: [core, filesystem, desktop, high-resolution]')) `
+Assert (!$ciAggBlock.Contains('actions/checkout') -and $ciAggBlock.Contains('needs: [core, filesystem, desktop-xaml, desktop, high-resolution]')) `
     'ci.yml CI aggregator must be checkout-free and check needs.*.result directly.'
 
 # 6. End-to-end Invoke-Release.ps1 Plan orchestration boundary tests

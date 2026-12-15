@@ -63,6 +63,28 @@ jobs:
             .ci-results/filesystem/*.log
             .ci-results/filesystem/*.trx
 
+  desktop-xaml:
+    name: Desktop XAML and layout
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Restore Desktop XAML and layout tests
+        run: dotnet restore tests\OrgExplorer.Desktop.Tests --locked-mode
+      - name: Run Desktop XAML and layout tests
+        run: dotnet test tests\OrgExplorer.Desktop.Tests -c Release --no-restore --logger trx --results-directory .ci-results\desktop-xaml
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: desktop-xaml-attempt-${{ github.run_attempt }}
+          retention-days: 14
+          path: .ci-results/desktop-xaml/*.trx
+
   desktop:
     name: Actual Windows desktop smoke (${{ matrix.partition }})
     runs-on: windows-latest
@@ -122,7 +144,7 @@ jobs:
   ci:
     name: CI
     if: ${{ always() }}
-    needs: [core, filesystem, desktop, high-resolution]
+    needs: [core, filesystem, desktop-xaml, desktop, high-resolution]
     runs-on: windows-latest
     timeout-minutes: 5
     steps:
@@ -131,10 +153,11 @@ jobs:
           $results = @(
             '${{ needs.core.result }}',
             '${{ needs.filesystem.result }}',
+            '${{ needs.desktop-xaml.result }}',
             '${{ needs.desktop.result }}',
             '${{ needs.high-resolution.result }}'
           )
           if ($results | Where-Object { $_ -cne 'success' }) {
-            throw "Required CI lanes did not all succeed: core=${{ needs.core.result }}, filesystem=${{ needs.filesystem.result }}, desktop=${{ needs.desktop.result }}, high-resolution=${{ needs.high-resolution.result }}"
+            throw "Required CI lanes did not all succeed: core=${{ needs.core.result }}, filesystem=${{ needs.filesystem.result }}, desktop-xaml=${{ needs.desktop-xaml.result }}, desktop=${{ needs.desktop.result }}, high-resolution=${{ needs.high-resolution.result }}"
           }
           Write-Host 'PASS: all required CI lanes succeeded.'
