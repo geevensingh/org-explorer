@@ -58,7 +58,7 @@ public sealed partial class ApplicationWorkflow
             RetainNoteBase(NoteScope.Person, note.Id);
             return SaveFailed($"note:{note.Id}", "Person note title must be nonblank; changes are NOT saved locally.");
         }
-        var proposed = note with { Title = title, Markdown = markdown, UpdatedAt = DateTimeOffset.UtcNow };
+        var proposed = note with { Title = title, Markdown = markdown, UpdatedAt = timeProvider.GetUtcNow() };
         if (!SavePersonNote(proposed)) return false;
         personNotes[noteId] = proposed;
         InvalidateProjections();
@@ -77,7 +77,7 @@ public sealed partial class ApplicationWorkflow
     {
         if (workspace is null || !personNotes.TryGetValue(noteId, out var note))
             return Fail("Open an existing Person note before archival.");
-        var proposed = note with { Archived = archived, UpdatedAt = DateTimeOffset.UtcNow };
+        var proposed = note with { Archived = archived, UpdatedAt = timeProvider.GetUtcNow() };
         if (!SavePersonNote(proposed)) return false;
         personNotes[noteId] = proposed;
         InvalidateProjections();

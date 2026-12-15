@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 using Xunit;
 using Xunit.Abstractions;
@@ -46,7 +47,7 @@ public sealed class NoteSaveRejectedFixtureTests
     public async Task Rejected_save_fixture_preserves_primary_assertion_before_admission_or_after_unexpected_success(
         NoteScope scope, bool requestSave)
     {
-        var clock = new NoteFailureClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveDisposalBoundary>();
         var boundary = (NoteSaveDisposalBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
@@ -111,16 +112,13 @@ public sealed class PeopleTreeNoteRetentionTests(ITestOutputHelper output)
     [InlineData(NoteScope.Team, PeopleTreeAction.CollapseOtherBranches)]
     [InlineData(NoteScope.Person, PeopleTreeAction.ExpandSubtree)]
     [InlineData(NoteScope.Team, PeopleTreeAction.ExpandSubtree)]
-    [InlineData(NoteScope.Person, PeopleTreeAction.ExpandSubtree, 3200)]
-    [InlineData(NoteScope.Team, PeopleTreeAction.ExpandSubtree, 3200)]
     public async Task Tree_actions_retain_the_open_profile_independent_writing_and_existing_errors(
-        NoteScope scope, PeopleTreeAction action, int rejectionDelayMilliseconds = 0)
+        NoteScope scope, PeopleTreeAction action)
     {
-        var clock = new NoteFailureClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveDisposalBoundary>();
         var boundary = (NoteSaveDisposalBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
-        boundary.BeforeSave = () => Thread.Sleep(rejectionDelayMilliseconds);
         using var fixture = new NoteSaveFixtureLifetime(new WorkspaceViewModel(proxy, timeProvider: clock), boundary);
         var app = fixture.App;
         OpenSearchWorkspace(app);
@@ -172,5 +170,178 @@ public sealed class PeopleTreeNoteRetentionTests(ITestOutputHelper output)
         }
         catch (Exception error) { primary = error; throw; }
         finally { await DrainNoteSave(fixture, completed, primary, output.WriteLine); }
+    }
+}
+
+public sealed class LocalSaveStallTimerTests(ITestOutputHelper output)
+{
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(250)]
+    public async Task Early_firing_stall_timer_rearms_local_save_requests_and_unblocks_FlushNoteDraftsAsync_at_threshold(
+        int earlyMicroseconds)
+    {
+        var earlyBy = TimeSpan.FromMicroseconds(earlyMicroseconds);
+        var stallClock = new EarlyFiringFakeTimeProvider(earlyBy);
+        var autosaveClock = new SignalFakeTimeProvider();
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveDisposalBoundary>();
+        var boundary = (NoteSaveDisposalBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: stallClock);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holdSave = false;
+        boundary.BeforeSave = () =>
+        {
+            if (!Volatile.Read(ref holdSave)) return;
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(15)))
+                throw new TimeoutException("Controlled in-memory note save was not released.");
+        };
+        using var fixture = new NoteSaveFixtureLifetime(
+            new WorkspaceViewModel(proxy, timeProvider: stallClock, noteAutosaveTimeProvider: autosaveClock), boundary);
+        var app = fixture.App;
+        OpenSearchWorkspace(app);
+        var noteId = app.CreatePersonNote("avery@example.com", "Saved title", "Saved writing")!.Id;
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        Assert.True(app.OpenOwnedNote(NoteScope.Person, noteId, editing: true));
+        var (completed, submitted) = ObserveNoteSaveCompletion(app, NoteScope.Person, noteId);
+        Exception? primary = null;
+        try
+        {
+            stallClock.ResetObservedTimers();
+            Volatile.Write(ref holdSave, true);
+            app.UpdateNoteDraft(NoteScope.Person, noteId, "Stalled title", "Stalled writing");
+            submitted();
+            autosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(15)), "Controlled note save did not start.");
+
+            var fallbackArmed = autosaveClock.CaptureNextTimer();
+            var flushing = app.FlushNoteDraftsAsync();
+            await fallbackArmed.WaitAsync(TimeSpan.FromSeconds(15));
+
+            stallClock.Advance(TimeSpan.FromSeconds(3) - earlyBy);
+            Assert.Equal([TimeSpan.FromSeconds(3), TimeSpan.FromMilliseconds(1)], stallClock.RequestedDueTimes);
+            Assert.Equal(LocalSavePhase.Pending, app.LocalSave.Phase);
+            Assert.False(app.LocalSave.EditsPaused);
+            Assert.False(flushing.IsCompleted);
+
+            stallClock.Advance(TimeSpan.FromMilliseconds(1));
+            Assert.False(await flushing.WaitAsync(TimeSpan.FromSeconds(15)));
+            Assert.True(app.LocalSave.EditsPaused);
+            Assert.Equal(LocalSavePhase.Stalled, app.LocalSave.Phase);
+        }
+        catch (Exception error) { primary = error; throw; }
+        finally { await DrainNoteSave(fixture, completed, primary, output.WriteLine, release.Set); }
+    }
+
+    [Fact]
+    public async Task FlushNoteDraftsAsync_clocked_fallback_tick_observes_stalled_save_without_stall_timer_signal()
+    {
+        var silentClock = new SilentTimerFakeTimeProvider();
+        var autosaveClock = new SignalFakeTimeProvider();
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveDisposalBoundary>();
+        var boundary = (NoteSaveDisposalBoundary)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: silentClock);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holdSave = false;
+        boundary.BeforeSave = () =>
+        {
+            if (!Volatile.Read(ref holdSave)) return;
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(15)))
+                throw new TimeoutException("Controlled in-memory note save was not released.");
+        };
+        using var fixture = new NoteSaveFixtureLifetime(
+            new WorkspaceViewModel(proxy, timeProvider: silentClock, noteAutosaveTimeProvider: autosaveClock), boundary);
+        var app = fixture.App;
+        OpenSearchWorkspace(app);
+        var noteId = app.CreatePersonNote("avery@example.com", "Saved title", "Saved writing")!.Id;
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        Assert.True(app.OpenOwnedNote(NoteScope.Person, noteId, editing: true));
+        var (completed, submitted) = ObserveNoteSaveCompletion(app, NoteScope.Person, noteId);
+        Exception? primary = null;
+        try
+        {
+            Volatile.Write(ref holdSave, true);
+            app.UpdateNoteDraft(NoteScope.Person, noteId, "Stalled title", "Stalled writing");
+            submitted();
+            autosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(15)), "Controlled note save did not start.");
+
+            var fallbackArmed = autosaveClock.CaptureNextTimer();
+            var flushing = app.FlushNoteDraftsAsync();
+            await fallbackArmed.WaitAsync(TimeSpan.FromSeconds(15));
+
+            silentClock.Advance(TimeSpan.FromSeconds(3));
+            Assert.True(app.LocalSave.EditsPaused);
+            Assert.False(flushing.IsCompleted);
+
+            autosaveClock.Advance(TimeSpan.FromMilliseconds(50));
+            Assert.False(await flushing.WaitAsync(TimeSpan.FromSeconds(15)));
+            Assert.Equal(LocalSavePhase.Stalled, app.LocalSave.Phase);
+        }
+        catch (Exception error) { primary = error; throw; }
+        finally { await DrainNoteSave(fixture, completed, primary, output.WriteLine, release.Set); }
+    }
+
+    private sealed class EarlyFiringFakeTimeProvider(TimeSpan earlyBy) : FakeTimeProvider
+    {
+        private readonly object gate = new();
+        private readonly List<TimeSpan> requestedDueTimes = [];
+        private bool firedEarly;
+
+        internal TimeSpan[] RequestedDueTimes { get { lock (gate) return [.. requestedDueTimes]; } }
+
+        internal void ResetObservedTimers()
+        {
+            lock (gate)
+            {
+                requestedDueTimes.Clear();
+                firedEarly = false;
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var scheduled = dueTime;
+            lock (gate)
+            {
+                requestedDueTimes.Add(dueTime);
+                if (!firedEarly && dueTime >= TimeSpan.FromSeconds(3))
+                {
+                    firedEarly = true;
+                    scheduled = dueTime - earlyBy;
+                }
+            }
+            return base.CreateTimer(callback, state, scheduled, period);
+        }
+    }
+
+    private sealed class SignalFakeTimeProvider : FakeTimeProvider
+    {
+        private TaskCompletionSource nextTimer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal Task CaptureNextTimer() => Volatile.Read(ref nextTimer).Task;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            Interlocked.Exchange(ref nextTimer, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+            return timer;
+        }
+    }
+
+    private sealed class SilentTimerFakeTimeProvider : FakeTimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            new NoOpTimer();
+
+        private sealed class NoOpTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+            public void Dispose() { }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 }

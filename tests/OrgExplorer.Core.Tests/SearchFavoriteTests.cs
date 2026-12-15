@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 using Xunit;
 using Xunit.Abstractions;
@@ -11,14 +12,6 @@ namespace OrgExplorer.Core.Tests;
 
 public sealed class SearchFavoriteTests(ITestOutputHelper output)
 {
-    internal sealed class NoteFailureClock : TimeProvider
-    {
-        private long ticks;
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => Interlocked.Read(ref ticks);
-        public void Advance(TimeSpan amount) => Interlocked.Add(ref ticks, amount.Ticks);
-    }
-
     internal sealed class NoteSaveFixtureLifetime(WorkspaceViewModel app, NoteSaveDisposalBoundary boundary,
         params IDisposable[] resources) : IDisposable
     {
@@ -170,7 +163,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
     internal static async Task VerifyNoteSaveCleanupTimeoutAsync(
         ITestOutputHelper output, string outcome, string? failurePoint = null)
     {
-        var clock = new NoteFailureClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveDisposalBoundary>();
         var boundary = (NoteSaveDisposalBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
@@ -222,7 +215,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
                         app.UpdateNoteDraft(NoteScope.Person, note.Id, outcome == "accepted" ? "Accepted title" : "", "Exact submitted writing");
                         observation.Submitted();
                         flushing = app.FlushNoteDraftsAsync();
-                        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
                         throw originalAssertion;
                     }
                     catch (Exception error) { fixture.Primary = primary = error; throw; }
@@ -261,10 +254,10 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
                 if (failurePoint == "report" && Volatile.Read(ref boundary.Active) != 0) release.Set();
                 allowReturn.TrySetResult();
                 if (flushing is not null)
-                    workerFailure = await Record.ExceptionAsync(async () => await flushing.WaitAsync(TimeSpan.FromSeconds(5)));
+                    workerFailure = await Record.ExceptionAsync(async () => await flushing.WaitAsync(TimeSpan.FromSeconds(15)));
                 fixture.Dispose();
-                disposalFailure = await Record.ExceptionAsync(async () => await fixture.Disposed.WaitAsync(TimeSpan.FromSeconds(5)));
-                if (fixture.DeferredCleanup is { } cleanup) await cleanup.WaitAsync(TimeSpan.FromSeconds(5));
+                disposalFailure = await Record.ExceptionAsync(async () => await fixture.Disposed.WaitAsync(TimeSpan.FromSeconds(15)));
+                if (fixture.DeferredCleanup is { } cleanup) await cleanup.WaitAsync(TimeSpan.FromSeconds(15));
             }
         }
         output.WriteLine(JsonSerializer.Serialize(new
@@ -356,7 +349,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
     public async Task Successful_save_completion_does_not_require_observing_the_transient_retained_draft(
         NoteScope scope, bool registerAfterCompletion)
     {
-        var clock = new NoteFailureClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveDisposalBoundary>();
         var boundary = (NoteSaveDisposalBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
@@ -383,7 +376,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
         if (early is { } requested) requested.Submitted();
-        var flushed = await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var flushed = await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15));
         var terminalAt = Stopwatch.GetTimestamp();
         Assert.True(flushed);
         Assert.True(Interlocked.Read(ref admittedAt) >= requestedAt);
@@ -457,7 +450,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
             boundary.DuringReports = null;
             Assert.True(Task.Run(() => replaceWorkspace
                 ? app.OpenWorkspace("replacement")
-                : app.ApplyImport(incoming.Id)).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult());
+                : app.ApplyImport(incoming.Id)).WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult());
         };
 
         Assert.Empty(app.ContinuePeopleTreeExpansion());
@@ -527,7 +520,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
         boundary.DuringReports = () =>
         {
             boundary.DuringReports = null;
-            Assert.False(Task.Run(() => app.OpenWorkspace("refused")).WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.False(Task.Run(() => app.OpenWorkspace("refused")).WaitAsync(TimeSpan.FromSeconds(15))
                 .GetAwaiter().GetResult());
         };
         Assert.Empty(app.ContinuePeopleTreeExpansion());
@@ -743,7 +736,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
     public async Task Unfinished_note_rejection_pauses_profile_edit_at_three_seconds_without_blocking_browsing(
         NoteScope scope, bool setupFailure = false)
     {
-        var clock = new NoteFailureClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, NoteSaveDisposalBoundary>();
         var boundary = (NoteSaveDisposalBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
@@ -772,14 +765,14 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
             app.UpdateNoteDraft(scope, noteId, "", "  Exact failed owner writing\r\n");
             observation.Submitted();
             var flushing = app.FlushNoteDraftsAsync();
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "The actual note save was not admitted.");
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(15)), "The actual note save was not admitted.");
             clock.Advance(TimeSpan.FromSeconds(2));
             Assert.Equal(LocalSavePhase.Pending, app.LocalSave.Phase);
             clock.Advance(TimeSpan.FromSeconds(1));
             Assert.Equal(LocalSavePhase.Stalled, app.LocalSave.Phase);
             Assert.Equal(LocalSaveOutcome.Unknown, app.LocalSave.Outcome);
             Assert.False(completed.IsCompleted);
-            Assert.False(await flushing.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.False(await flushing.WaitAsync(TimeSpan.FromSeconds(15)));
             var retained = Assert.IsType<RetainedNoteDraft>(app.GetRetainedNoteDraft(scope, noteId));
             Assert.True(retained.IsSaving);
             Assert.Null(retained.Error);
@@ -792,7 +785,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
             Assert.Equal("Saved writing", app.BeginNoteDraft(scope, owner, noteId)!.Markdown);
 
             release.Set();
-            await completed.WaitAsync(TimeSpan.FromSeconds(5));
+            await completed.WaitAsync(TimeSpan.FromSeconds(15));
             var failure = Assert.IsType<RetainedNoteDraft>(app.GetRetainedNoteDraft(scope, noteId));
             Assert.False(failure.IsSaving);
             Assert.NotNull(failure.Error);

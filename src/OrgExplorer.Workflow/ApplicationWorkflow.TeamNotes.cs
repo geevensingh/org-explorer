@@ -84,7 +84,7 @@ public sealed partial class ApplicationWorkflow
             RetainNoteBase(NoteScope.Team, note.Id);
             return SaveFailed($"team-note:{note.Id}", "Team note title must be nonblank; changes are NOT saved locally.");
         }
-        var proposed = note with { Title = title, Markdown = markdown, UpdatedAt = DateTimeOffset.UtcNow };
+        var proposed = note with { Title = title, Markdown = markdown, UpdatedAt = timeProvider.GetUtcNow() };
         var confirmation = teamContextRevisions.GetValueOrDefault(note.OwnerEmail);
         if (!SaveTeamNote(proposed, confirmation)) return false;
         teamNotes[noteId] = proposed;
@@ -118,7 +118,7 @@ public sealed partial class ApplicationWorkflow
     {
         if (workspace is null || !teamNotes.TryGetValue(noteId, out var note))
             return Fail("Open an existing Team note before archival.");
-        var proposed = note with { Archived = archived, UpdatedAt = DateTimeOffset.UtcNow };
+        var proposed = note with { Archived = archived, UpdatedAt = timeProvider.GetUtcNow() };
         if (!SaveTeamNote(proposed, teamNoteConfirmations[noteId])) return false;
         teamNotes[noteId] = proposed;
         InvalidateProjections();

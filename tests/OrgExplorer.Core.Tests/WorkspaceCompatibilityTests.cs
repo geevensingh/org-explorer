@@ -4,6 +4,7 @@ using Xunit;
 
 namespace OrgExplorer.Core.Tests;
 
+[Collection("RealOsProcessAndFilesystem")]
 public sealed class WorkspaceCompatibilityTests
 {
     [Fact]

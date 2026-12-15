@@ -6,7 +6,8 @@ using Velopack.Sources;
 
 namespace OrgExplorer.Workflow.Updates;
 
-public sealed class VelopackUpdateRestart(UpdateRestartJournal journal, IVelopackLocator? locator = null) : IUpdateRestart
+public sealed class VelopackUpdateRestart(UpdateRestartJournal journal, IVelopackLocator? locator = null,
+    TimeProvider? clock = null) : IUpdateRestart
 {
     public void ApplyAndRestart(AuthorizedRelease release, string packagePath, string? workspace)
     {
@@ -27,11 +28,11 @@ public sealed class VelopackUpdateRestart(UpdateRestartJournal journal, IVelopac
         };
         var manager = new PinnedManager(installed);
         manager.Verify(asset, packagePath);
-        release.RequireCurrentAuthorization(null);
+        release.RequireCurrentAuthorization(clock);
         journal.Begin(release, workspace);
         try
         {
-            release.RequireCurrentAuthorization(null);
+            release.RequireCurrentAuthorization(clock);
             manager.WaitExitThenApplyUpdates(asset, silent: false, restart: true);
         }
         catch (Exception error)

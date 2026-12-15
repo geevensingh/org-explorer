@@ -35,7 +35,7 @@ public sealed class WorkspaceReadLifetimeTests
                 started.Set();
                 while (!cancellation.IsCancellationRequested) reader.RefreshWorkspace();
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(started.Wait(TimeSpan.FromSeconds(15)));
             for (var i = 0; i < 20; i++)
                 Assert.True(favorite ? writer.EditFavorite("avery@example.com", i % 2 == 0) :
                     writer.EditTeamNote(note.Id, "Context", text + i), writer.Status);

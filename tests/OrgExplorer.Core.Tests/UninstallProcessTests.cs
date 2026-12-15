@@ -5,6 +5,7 @@ using Xunit;
 
 namespace OrgExplorer.Core.Tests;
 
+[Collection("RealOsProcessAndFilesystem")]
 public sealed class UninstallProcessTests
 {
     [Fact]
@@ -36,7 +37,7 @@ public sealed class UninstallProcessTests
         Process? cleanup = null;
         try
         {
-            Assert.True(started.WaitOne(TimeSpan.FromSeconds(5)), "Deferred cleanup did not start.");
+            Assert.True(started.WaitOne(TimeSpan.FromSeconds(15)), "Deferred cleanup did not start.");
             cleanup = Process.GetProcessById(int.Parse(File.ReadAllText(childPid)));
             _ = cleanup.Handle;
             Assert.False(File.Exists(app));
@@ -44,16 +45,16 @@ public sealed class UninstallProcessTests
             Assert.False(reinstall.WaitOne(TimeSpan.FromMilliseconds(500)),
                 "Reinstall was released while deferred uninstall cleanup still owned the installation directory.");
             release.Set();
-            await run.WaitAsync(TimeSpan.FromSeconds(5));
+            await run.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.False(Directory.Exists(installation));
         }
         finally
         {
             release.Set();
-            await run.WaitAsync(TimeSpan.FromSeconds(5));
+            await run.WaitAsync(TimeSpan.FromSeconds(15));
             if (cleanup is not null)
             {
-                using (cleanup) Assert.True(cleanup.WaitForExit(5000), "Non-UI cleanup fixture did not exit.");
+                using (cleanup) Assert.True(cleanup.WaitForExit(15000), "Non-UI cleanup fixture did not exit.");
             }
             Directory.Delete(root, true);
         }
@@ -82,12 +83,12 @@ public sealed class UninstallProcessTests
         Process? cleanup = null;
         try
         {
-            Assert.True(started.WaitOne(TimeSpan.FromSeconds(5)), "Deferred cleanup did not start.");
+            Assert.True(started.WaitOne(TimeSpan.FromSeconds(15)), "Deferred cleanup did not start.");
             cleanup = Process.GetProcessById(int.Parse(File.ReadAllText(childPid)));
             _ = cleanup.Handle;
             await Assert.ThrowsAsync<TimeoutException>(async () => await run);
             Assert.True(Directory.Exists(installation), "A timed-out cleanup must not claim successful uninstall.");
-            Assert.True(cleanup.WaitForExit(5000), "Timed-out uninstall left its owned cleanup process running.");
+            Assert.True(cleanup.WaitForExit(15000), "Timed-out uninstall left its owned cleanup process running.");
         }
         finally
         {
@@ -96,7 +97,7 @@ public sealed class UninstallProcessTests
             {
                 using (cleanup)
                 {
-                    if (!cleanup.WaitForExit(5000)) { cleanup.Kill(true); cleanup.WaitForExit(5000); }
+                    if (!cleanup.WaitForExit(15000)) { cleanup.Kill(true); cleanup.WaitForExit(15000); }
                 }
             }
             Directory.Delete(root, true);

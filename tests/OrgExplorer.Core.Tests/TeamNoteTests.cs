@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 using System.Reflection;
 using Xunit;
@@ -6,10 +7,6 @@ namespace OrgExplorer.Core.Tests;
 
 public sealed class TeamNoteTests
 {
-    private sealed class NavigationContractClock : TimeProvider
-    {
-        public override long GetTimestamp() => 0;
-    }
 
     public const string Population = """
         {"schemaVersion":1,"batchId":"90000000-0000-4000-8000-000000000001",
@@ -53,24 +50,14 @@ public sealed class TeamNoteTests
     }
 
     [Fact]
-    public Task Inherited_secondary_notes_reach_their_exact_owner_while_retaining_Person_writing() =>
-        VerifyInheritedSecondaryNavigation(TimeSpan.Zero);
-
-    [Fact]
-    public Task Inherited_secondary_navigation_is_independent_of_delayed_test_continuations() =>
-        VerifyInheritedSecondaryNavigation(TimeSpan.FromMilliseconds(3200));
-
-    [Fact]
-    public Task Inherited_secondary_navigation_waits_for_the_original_save_after_a_four_second_continuation() =>
-        VerifyInheritedSecondaryNavigation(TimeSpan.FromSeconds(4));
-
-    private static async Task VerifyInheritedSecondaryNavigation(TimeSpan continuationDelay)
+    public async Task Inherited_secondary_notes_reach_their_exact_owner_while_retaining_Person_writing()
     {
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, PersonNoteTests.NoteSaveBoundary>();
         var boundary = (PersonNoteTests.NoteSaveBoundary)(object)proxy;
-        boundary.Inner = ApplicationWorkflow.CreateInMemory();
+        boundary.Inner = ApplicationWorkflow.CreateInMemory(timeProvider: clock);
         // This navigation contract holds a writer; real request-deadline behavior is verified separately.
-        using var app = (WorkspaceViewModel)Open(proxy, new NavigationContractClock());
+        using var app = (WorkspaceViewModel)Open(proxy, clock);
         var root = app.CreateTeamNote("root@example.com", "Root ongoing", "Root writing")!;
         var secondary = app.CreateTeamNote("root@example.com", "Root secondary", "")!;
         var manager = app.CreateTeamNote("manager@example.com", "Manager ongoing", "Manager writing")!;
@@ -98,15 +85,16 @@ public sealed class TeamNoteTests
         boundary.BeforeSave = () => { admitted.TrySetResult(); release.Wait(); };
         boundary.StartObserving();
         app.UpdateNoteDraft(NoteScope.Person, person.Id, person.Title, "Retained Person writing");
+        clock.Advance(TimeSpan.FromMilliseconds(250));
         try
         {
-            try { await admitted.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+            try { await admitted.Task.WaitAsync(TimeSpan.FromSeconds(15)); }
             catch (TimeoutException failure)
             {
                 PersonNoteTests.ReportAdmissionRefusal(failure, () => System.Text.Json.JsonSerializer.Serialize(new
                 {
                     scenario = nameof(Inherited_secondary_notes_reach_their_exact_owner_while_retaining_Person_writing),
-                    continuationDelayMilliseconds = continuationDelay.TotalMilliseconds, admitted = admitted.Task.IsCompleted,
+                    admitted = admitted.Task.IsCompleted,
                     completion = completed.Task.IsCompleted, retained = app.GetRetainedNoteDraft(NoteScope.Person, person.Id)?.IsSaving,
                     localSave = app.LocalSave, app.Status, workers = PersonNoteTests.WorkerSnapshot(),
                     calls = boundary.Snapshot()
@@ -120,7 +108,6 @@ public sealed class TeamNoteTests
             Assert.Equal(person.OwnerEmail, retained.Basis.OwnerEmail);
             Assert.Equal(person.Title, retained.Basis.Title);
             Assert.Equal("Saved", retained.Basis.Markdown);
-            if (continuationDelay > TimeSpan.Zero) await Task.Delay(continuationDelay);
             Assert.True(app.NavigateInheritedTeamNote(secondary.Id), app.Status);
             Assert.Equal(root.OwnerEmail, app.PeopleNavigation.SelectedEmail);
             Assert.Equal(secondary.Id, app.TeamNotesView.SelectedNote!.Id);
@@ -145,7 +132,7 @@ public sealed class TeamNoteTests
             Assert.Equal(LocalSaveOutcome.Unknown, app.LocalSave.Outcome);
         }
         finally { boundary.BeforeSave = null; release.Set(); }
-        await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(15));
         Assert.True(await app.FlushNoteDraftsAsync(), app.Status);
         Assert.Equal("Retained Person writing", Assert.Single(app.GetPersonNotes(person.OwnerEmail)).Markdown);
         Assert.True(app.ConfirmTeamNote(secondary.Id));

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -68,7 +69,7 @@ internal static partial class Program
                 {
                     if (failCopy) throw new System.Runtime.InteropServices.ExternalException("Simulated clipboard refusal.");
                     copied = value;
-                }), new SnapshotClock()], null)!;
+                }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
             ?? throw new InvalidOperationException("Missing control: " + name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -278,7 +279,7 @@ internal static partial class Program
         using var held = new OpeningHeldRead();
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(fileObserver: held), (Func<Window, string?>)(_ => workspace),
-                (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
             ?? throw new InvalidOperationException("Missing control: " + name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -364,7 +365,7 @@ internal static partial class Program
                 {
                     if (failCopy) throw new System.Runtime.InteropServices.ExternalException("Simulated clipboard refusal.");
                     copied = value;
-                }), new SnapshotClock()], null)!;
+                }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T?)window.FindName(name)
             ?? throw new InvalidOperationException("Missing control: " + name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

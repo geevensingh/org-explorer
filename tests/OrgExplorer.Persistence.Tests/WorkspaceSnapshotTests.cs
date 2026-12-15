@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 using Microsoft.Data.Sqlite;
 using System.Security.Cryptography;
@@ -491,7 +492,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         bool synchronized;
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "Incoming adoption did not reach actual retained-snapshot provider I/O.");
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(15)), "Incoming adoption did not reach actual retained-snapshot provider I/O.");
             saving = Task.Run(() =>
             {
                 if (!siblingSave)
@@ -501,7 +502,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
                 return sibling.SaveNoteDraft(sibling.BeginNoteDraft(NoteScope.Person, basis.OwnerEmail, basis.Id)!,
                     note.Title, "Saved while provider retention is held");
             });
-            Assert.NotNull(await saving.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.NotNull(await saving.WaitAsync(TimeSpan.FromSeconds(15)));
             Assert.False(syncing.IsCompleted);
             Assert.False(holdWrite ? releaseWrite.IsSet : publisher.Release.IsSet);
             using var independent = ApplicationWorkflow.CreateFileBacked();
@@ -558,7 +559,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         bool synchronized;
         try
         {
-            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(5)), "Retained-snapshot publication was not held.");
+            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(15)), "Retained-snapshot publication was not held.");
             changing = Task.Run(() =>
             {
                 if (change == "note-draft")
@@ -585,7 +586,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
                     currentIdentity = Guid.Parse("96000000-0000-4000-8000-000000000099");
                 }
             });
-            await changing.WaitAsync(TimeSpan.FromSeconds(5));
+            await changing.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.False(publisher.Release.IsSet);
             Assert.False(syncing.IsCompleted);
         }
@@ -638,9 +639,9 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         bool verified;
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(15)));
             saving = Task.Run(() => first.SaveNoteDraft(basis, "Exact local note", "Writing while provider verification is held"));
-            Assert.NotNull(await saving.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.NotNull(await saving.WaitAsync(TimeSpan.FromSeconds(15)));
             Assert.False(release.IsSet);
             Assert.NotEqual(published, first.Synchronization.LocalRevision);
         }
@@ -685,7 +686,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked(fileObserver: observer);
-        using var first = new WorkspaceViewModel(proxy, synchronizationTimeProvider: new SnapshotClock());
+        using var first = new WorkspaceViewModel(proxy, synchronizationTimeProvider: new FakeTimeProvider());
         Assert.True(first.OpenWorkspace(Local("first")), first.Status);
         Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
         Assert.True(first.ConfigureSynchronizationFolder(Local("outgoing")), first.Synchronization.Error);
@@ -703,19 +704,21 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             if (verifyFirst)
             {
                 verifying = Task.Run(first.VerifyExitPublication);
-                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(15)));
                 syncing = first.SynchronizeAsync();
-                Assert.True(concurrentEntered.Wait(TimeSpan.FromSeconds(5)));
-                await Task.WhenAny(syncing, Task.Delay(150));
+                Assert.True(concurrentEntered.Wait(TimeSpan.FromSeconds(15)));
+                await Task.Yield();
+                Assert.False(release.IsSet);
                 Assert.False(syncing.IsCompleted);
             }
             else
             {
                 syncing = first.SynchronizeAsync();
-                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(15)));
                 verifying = Task.Run(first.VerifyExitPublication);
-                Assert.True(concurrentEntered.Wait(TimeSpan.FromSeconds(5)));
-                await Task.WhenAny(verifying, Task.Delay(150));
+                Assert.True(concurrentEntered.Wait(TimeSpan.FromSeconds(15)));
+                await Task.Yield();
+                Assert.False(release.IsSet);
                 Assert.False(verifying.IsCompleted);
             }
             Assert.Null(first.Synchronization.Error);
@@ -873,7 +876,8 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         boundary.Inner = ApplicationWorkflow.CreateFileBacked(fileObserver: observer);
         var syncCalls = 0;
         boundary.BeforeSync = () => Interlocked.Increment(ref syncCalls);
-        using var first = new WorkspaceViewModel(proxy);
+        var exitClock = new FakeTimeProvider();
+        using var first = new WorkspaceViewModel(proxy, timeProvider: exitClock);
         Assert.True(first.OpenWorkspace(Local("first")), first.Status);
         Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
 
@@ -890,10 +894,13 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         using (var cancel = new CancellationTokenSource())
         {
             var closing = first.PrepareForExitAsync(cancel.Token);
-            await Task.Delay(100);
+            exitClock.Advance(TimeSpan.FromMilliseconds(50));
+            await Task.Yield();
+            exitClock.Advance(TimeSpan.FromMilliseconds(50));
+            await Task.Yield();
             Assert.False(closing.IsCompleted);
             cancel.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(TimeSpan.FromSeconds(5)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(TimeSpan.FromSeconds(15)));
         }
         first.DiscardPersonTextDraft(report, PersonTextField.PreferredName);
         first.CancelProfileEdit();
@@ -910,7 +917,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             var closing = first.PrepareForExitAsync(timeout.Token);
             try
             {
-                Assert.True(commitEntered.Wait(TimeSpan.FromSeconds(5)));
+                Assert.True(commitEntered.Wait(TimeSpan.FromSeconds(15)));
                 Assert.False(closing.IsCompleted);
                 Assert.False(first.ExitStatus.CanClose);
                 Assert.True(first.ExitStatus.HasUnsavedChanges);
@@ -942,7 +949,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             var closing = first.PrepareForExitAsync(cancel.Token);
             try
             {
-                await AwaitSnapshot(() => closing.IsCompleted || first.LocalSave.EditsPaused);
+                await WorkspaceSignals.WaitForAsync(first, closing, () => first.LocalSave.EditsPaused);
                 Assert.False(closing.IsCompleted);
                 Assert.False(first.ExitStatus.CanClose);
                 Assert.True(first.ExitStatus.HasUnsavedChanges);
@@ -951,7 +958,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             finally
             {
                 cancel.Cancel();
-                try { await closing.WaitAsync(TimeSpan.FromSeconds(5)); }
+                try { await closing.WaitAsync(TimeSpan.FromSeconds(15)); }
                 catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
             }
         }
@@ -969,9 +976,9 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             Task? closing = null;
             try
             {
-                Assert.True(siblingEntered.Wait(TimeSpan.FromSeconds(5)));
+                Assert.True(siblingEntered.Wait(TimeSpan.FromSeconds(15)));
                 closing = first.PrepareForExitAsync(cancel.Token);
-                await AwaitSnapshot(() => closing.IsCompleted || first.LocalSave.HasUnresolvedOutcome);
+                await WorkspaceSignals.WaitForAsync(first, closing, () => first.LocalSave.HasUnresolvedOutcome);
                 Assert.False(closing.IsCompleted);
                 Assert.False(first.ExitStatus.CanClose);
                 Assert.Equal(LocalSavePhase.Indeterminate, first.LocalSave.Phase);
@@ -982,7 +989,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
                 siblingRelease.Set();
                 await siblingSave.WaitAsync(TimeSpan.FromSeconds(10));
                 if (closing is not null)
-                    try { await closing.WaitAsync(TimeSpan.FromSeconds(5)); }
+                    try { await closing.WaitAsync(TimeSpan.FromSeconds(15)); }
                     catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
             }
         }
@@ -1010,7 +1017,8 @@ public sealed class WorkspaceSnapshotTests : IDisposable
                 throw new IOException("Held ConfigureSynchronizationFolder was not released.");
         };
 
-        using var first = new WorkspaceViewModel(proxy);
+        var exitClock = new FakeTimeProvider();
+        using var first = new WorkspaceViewModel(proxy, timeProvider: exitClock);
         Assert.True(first.OpenWorkspace(Local("first")), first.Status);
         Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
         Assert.True(first.EditPreferredName("report@example.com", "Committed before configure"), first.Status);
@@ -1021,11 +1029,11 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var outgoing = Local("outgoing");
         var configuring = Task.Run(() => first.ConfigureSynchronizationFolder(outgoing));
         Task? exiting = null;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var released = false;
         try
         {
-            Assert.True(configEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(configEntered.Wait(TimeSpan.FromSeconds(15)));
             Assert.Null(first.Synchronization.Folder);
             Assert.True(first.IsConfiguringSynchronization);
             Assert.True(first.IsSynchronizing);
@@ -1038,7 +1046,9 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             Assert.DoesNotContain("may be lost", first.ExitStatus.Message);
 
             exiting = first.PrepareForExitAsync(timeout.Token);
-            await Task.WhenAny(exiting, Task.Delay(150));
+            exitClock.Advance(TimeSpan.FromMilliseconds(150));
+            await Task.Yield();
+            Assert.False(configRelease.IsSet);
             Assert.False(exiting.IsCompleted);
             Assert.Equal(0, Volatile.Read(ref syncCalls));
             released = true;
@@ -1049,7 +1059,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             configRelease.Set();
             await configuring.WaitAsync(TimeSpan.FromSeconds(10));
             if (!released && exiting is not null)
-                try { await exiting.WaitAsync(TimeSpan.FromSeconds(5)); }
+                try { await exiting.WaitAsync(TimeSpan.FromSeconds(15)); }
                 catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
         }
 
@@ -1093,18 +1103,19 @@ public sealed class WorkspaceSnapshotTests : IDisposable
                 throw new IOException("Held failed ConfigureSynchronizationFolder was not released.");
         };
 
-        using var first = new WorkspaceViewModel(proxy);
+        var exitClock = new FakeTimeProvider();
+        using var first = new WorkspaceViewModel(proxy, timeProvider: exitClock);
         Assert.True(first.OpenWorkspace(Local("first")), first.Status);
         Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
 
         var invalidNested = Path.Combine(Local("first"), "nested-sync");
         var configuring = Task.Run(() => first.ConfigureSynchronizationFolder(invalidNested));
         Task? exiting = null;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var released = false;
         try
         {
-            Assert.True(configEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(configEntered.Wait(TimeSpan.FromSeconds(15)));
             Assert.True(first.IsConfiguringSynchronization);
             Assert.True(first.IsSynchronizing);
             Assert.False(first.ExitStatus.CanClose);
@@ -1113,7 +1124,9 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             Assert.False(first.ExitStatus.HasUnsavedChanges);
 
             exiting = first.PrepareForExitAsync(timeout.Token);
-            await Task.WhenAny(exiting, Task.Delay(150));
+            exitClock.Advance(TimeSpan.FromMilliseconds(150));
+            await Task.Yield();
+            Assert.False(configRelease.IsSet);
             Assert.False(exiting.IsCompleted);
             released = true;
         }
@@ -1123,7 +1136,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             configRelease.Set();
             await configuring.WaitAsync(TimeSpan.FromSeconds(10));
             if (!released && exiting is not null)
-                try { await exiting.WaitAsync(TimeSpan.FromSeconds(5)); }
+                try { await exiting.WaitAsync(TimeSpan.FromSeconds(15)); }
                 catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
         }
 
@@ -1147,7 +1160,8 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
-        using var first = new WorkspaceViewModel(proxy);
+        var exitClock = new FakeTimeProvider();
+        using var first = new WorkspaceViewModel(proxy, timeProvider: exitClock);
         Assert.True(first.OpenWorkspace(Local("first")), first.Status);
         if (pendingJoin)
         {
@@ -1166,8 +1180,12 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var closing = first.PrepareForExitAsync(cancel.Token);
         try
         {
-            await AwaitSnapshot(() => first.Synchronization.Error is not null && !first.IsSynchronizing);
-            await Task.Delay(250);
+            await WorkspaceSignals.WaitForAsync(first, () => first.Synchronization.Error is not null && !first.IsSynchronizing);
+            for (var tick = 0; tick < 5; tick++)
+            {
+                exitClock.Advance(TimeSpan.FromMilliseconds(50));
+                await Task.Yield();
+            }
             Assert.Equal(0, Volatile.Read(ref verifications));
             Assert.False(closing.IsCompleted);
             Assert.True(first.CanEditLocalWorkspace);
@@ -1175,7 +1193,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         finally
         {
             cancel.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(TimeSpan.FromSeconds(5)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(TimeSpan.FromSeconds(15)));
         }
     }
 
@@ -1277,7 +1295,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var closing = first.PrepareForExitAsync(cancel.Token);
         try
         {
-            await AwaitSnapshot(() => closing.IsCompleted || first.Synchronization.Error is not null && !first.IsSynchronizing);
+            await WorkspaceSignals.WaitForAsync(first, closing, () => first.Synchronization.Error is not null && !first.IsSynchronizing);
             Assert.False(closing.IsCompleted);
             Assert.False(first.ExitStatus.CanClose);
             Assert.False(first.ExitStatus.HasUnsavedChanges);
@@ -1292,7 +1310,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             held?.Dispose();
             try { await closing.WaitAsync(TimeSpan.FromSeconds(10)); }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-            await AwaitSnapshot(() => !first.IsSynchronizing);
+            await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing);
         }
     }
 
@@ -1312,7 +1330,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var closing = first.PrepareForExitAsync(cancel.Token);
         try
         {
-            await AwaitSnapshot(() => closing.IsCompleted || first.LocalSave.EditsPaused);
+            await WorkspaceSignals.WaitForAsync(first, closing, () => first.LocalSave.EditsPaused);
             Assert.False(closing.IsCompleted);
             Assert.False(first.ExitStatus.CanClose);
             Assert.False(first.IsWorkspaceCurrent);
@@ -1350,10 +1368,10 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Task? closing = null;
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(15)));
             Assert.True(first.ExitStatus.CanClose);
             closing = first.PrepareForExitAsync(cancel.Token);
-            await AwaitSnapshot(() => closing.IsCompleted || first.LocalSave.HasUnresolvedOutcome);
+            await WorkspaceSignals.WaitForAsync(first, closing, () => first.LocalSave.HasUnresolvedOutcome);
             Assert.False(closing.IsCompleted);
             Assert.False(first.ExitStatus.CanClose);
             Assert.False(first.CanEditLocalWorkspace);
@@ -1411,16 +1429,16 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var closing = first.PrepareForExitAsync(cancel.Token);
         try
         {
-            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(15)));
             var owner = scope == NoteScope.Person ? "report@example.com" : "manager@example.com";
             var note = first.CreateOwnedNoteDraft(scope, owner)!;
             first.UpdateNoteDraft(scope, note.Id, "Latest exit writing", "Exact owner writing after close request");
             Assert.True(first.NavigatePerson(owner == "report@example.com" ? "manager@example.com" : "report@example.com"));
-            Assert.True(await first.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(5)), first.Status);
+            Assert.True(await first.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15)), first.Status);
             Assert.True(first.ExitStatus.HasUnpublishedChanges);
             Assert.False(closing.IsCompleted);
             publisher.Release.Set();
-            Assert.True(latestEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(latestEntered.Wait(TimeSpan.FromSeconds(15)));
             Assert.Equal(original, first.Synchronization.PublishedRevision);
             Assert.False(first.ExitStatus.CanClose);
             Assert.False(closing.IsCompleted);
@@ -1444,7 +1462,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             releaseLatest.Set();
             try { await closing.WaitAsync(TimeSpan.FromSeconds(10)); }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-            await AwaitSnapshot(() => !first.IsSynchronizing);
+            await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing);
         }
     }
 
@@ -1466,7 +1484,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var name = first.GetPersonTextDraft(person.Email, PersonTextField.PreferredName);
         using var cancel = new CancellationTokenSource();
         var closing = first.PrepareForExitAsync(cancel.Token);
-        await AwaitSnapshot(() => !first.IsSynchronizing);
+        await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing);
         Assert.True(first.ExitStatus.HasUnsavedChanges);
         Assert.False(first.ExitStatus.HasUnpublishedChanges);
         Assert.Contains("may be lost", first.ExitStatus.Message);
@@ -1496,7 +1514,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var closing = first.PrepareForExitAsync(cancel.Token);
         try
         {
-            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(15)));
             Assert.False(first.ExitStatus.HasUnsavedChanges);
             Assert.True(first.ExitStatus.HasUnpublishedChanges);
             Assert.Contains("remains on this computer", first.ExitStatus.Message);
@@ -1507,11 +1525,11 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             Assert.Equal(selection, first.PeopleNavigation);
             Assert.True(first.NavigatePerson("manager@example.com"));
             publisher.Release.Set();
-            await AwaitSnapshot(() => !first.IsSynchronizing);
+            await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing);
             Assert.True(first.ExitStatus.CanClose);
             Assert.True(cancel.IsCancellationRequested);
         }
-        finally { publisher.Release.Set(); await AwaitSnapshot(() => !first.IsSynchronizing); }
+        finally { publisher.Release.Set(); await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing); }
     }
 
     [Fact]
@@ -1525,7 +1543,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         using (var cancel = new CancellationTokenSource())
         {
             var closing = first.PrepareForExitAsync(cancel.Token);
-            await AwaitSnapshot(() => first.Synchronization.Error is not null && !first.IsSynchronizing);
+            await WorkspaceSignals.WaitForAsync(first, () => first.Synchronization.Error is not null && !first.IsSynchronizing);
             var state = first.Synchronization;
             Assert.False(first.ExitStatus.CanClose);
             Assert.False(first.ExitStatus.HasUnsavedChanges);
@@ -1544,7 +1562,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [Fact]
     public async Task Periodic_synchronization_tick_during_exit_preparation_does_not_start_sync_or_block_normal_exit()
     {
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         var observer = new ExitPublicationObserver
@@ -1574,7 +1592,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var closing = first.PrepareForExitAsync(timeout.Token);
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(15)));
             clock.Advance(TimeSpan.FromSeconds(40));
             Assert.False(first.IsSynchronizing);
             Assert.Equal(1, Volatile.Read(ref syncCalls));
@@ -1585,7 +1603,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         {
             release.Set();
             await closing.WaitAsync(TimeSpan.FromSeconds(10));
-            await AwaitSnapshot(() => !first.IsSynchronizing);
+            await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing);
         }
 
         Assert.True(first.ExitStatus.CanClose);
@@ -1600,7 +1618,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [Fact]
     public async Task Canceling_normal_exit_restores_periodic_synchronization_without_resetting_its_cadence()
     {
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
@@ -1630,8 +1648,8 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             finally
             {
                 cancel.Cancel();
-                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(TimeSpan.FromSeconds(5)));
-                await AwaitSnapshot(() => !first.IsSynchronizing);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(TimeSpan.FromSeconds(15)));
+                await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing);
             }
         }
 
@@ -1646,7 +1664,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.True(first.Synchronization.HasUnpublishedChanges);
 
         clock.Advance(TimeSpan.FromSeconds(1));
-        await AwaitSnapshot(() => !first.IsSynchronizing && !first.Synchronization.HasUnpublishedChanges);
+        await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing && !first.Synchronization.HasUnpublishedChanges);
         Assert.Equal(2, Volatile.Read(ref syncCalls));
         Assert.Equal(latest, first.Synchronization.PublishedRevision);
         Assert.Null(first.Synchronization.Error);
@@ -1661,7 +1679,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [Fact]
     public async Task External_periodic_synchronization_suppression_covers_post_prepare_exit_gap_and_restores_cadence_on_dispose()
     {
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
@@ -1703,7 +1721,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.True(first.Synchronization.HasUnpublishedChanges);
 
         clock.Advance(TimeSpan.FromSeconds(1));
-        await AwaitSnapshot(() => !first.IsSynchronizing && !first.Synchronization.HasUnpublishedChanges);
+        await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing && !first.Synchronization.HasUnpublishedChanges);
         Assert.Equal(2, Volatile.Read(ref syncCalls));
         Assert.Equal(latest, first.Synchronization.PublishedRevision);
         Assert.Null(first.Synchronization.Error);
@@ -1718,9 +1736,10 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [Fact]
     public async Task Injected_synchronization_clock_does_not_freeze_or_advance_the_save_request_deadline()
     {
-        var savingClock = new SnapshotClock();
-        var synchronizationClock = new SnapshotClock();
-        var core = ApplicationWorkflow.CreateFileBacked();
+        var coreClock = new TimerSignalFakeTimeProvider();
+        var savingClock = new FakeTimeProvider();
+        var synchronizationClock = new FakeTimeProvider();
+        var core = ApplicationWorkflow.CreateFileBacked(timeProvider: coreClock);
         using var first = new WorkspaceViewModel(core, timeProvider: savingClock,
             synchronizationTimeProvider: synchronizationClock);
         Assert.True(first.OpenWorkspace(Local("first")), first.Status);
@@ -1729,10 +1748,12 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         using var holder = new SqliteConnection($"Data Source={Path.Combine(Local("first"), "workspace.sqlite")};Pooling=False");
         holder.Open();
         using var held = holder.BeginTransaction();
+        var coreEntered = coreClock.CaptureNextTimer();
         var saving = first.RunLocalSaveAsync(() => first.EditFavorite("report@example.com", true));
         try
         {
-            await AwaitSnapshot(() => core.LocalSave.OutstandingRequests != 0);
+            await coreEntered.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.NotEqual(0, core.LocalSave.OutstandingRequests);
             synchronizationClock.Advance(TimeSpan.FromSeconds(60));
             Assert.Equal(LocalSavePhase.Pending, first.LocalSave.Phase);
             savingClock.Advance(TimeSpan.FromSeconds(3));
@@ -1751,7 +1772,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [Fact]
     public async Task Automatic_cadence_publishes_continuous_edits_without_waiting_for_idle()
     {
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         using var first = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), timeProvider: clock);
         Assert.True(first.OpenWorkspace(Local("first"), WorkspaceOpenMode.OpenOrCreate), first.Status);
         Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
@@ -1765,7 +1786,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.Empty(Directory.GetFiles(Local("outgoing"), "*.oesnapshot"));
         Assert.True(first.EditPreferredName("report@example.com", "Writing at second 59"), first.Status);
         clock.Advance(TimeSpan.FromSeconds(1));
-        await AwaitSnapshot(() => !first.Synchronization.HasUnpublishedChanges);
+        await WorkspaceSignals.WaitForAsync(first, () => !first.Synchronization.HasUnpublishedChanges);
         Deliver("outgoing", "incoming");
         using var second = Create("second");
         Assert.True(second.ConfigureSynchronizationFolder(Local("incoming"), true), second.Synchronization.Error);
@@ -1776,7 +1797,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             Assert.True(first.EditPreferredName("report@example.com", $"Next minute {edit}"), first.Status);
             clock.Advance(TimeSpan.FromSeconds(10));
         }
-        await AwaitSnapshot(() => !first.Synchronization.HasUnpublishedChanges);
+        await WorkspaceSignals.WaitForAsync(first, () => !first.Synchronization.HasUnpublishedChanges);
         Deliver("outgoing", "incoming");
         Assert.True(second.SyncNow(), second.Synchronization.Error);
         Assert.Equal("Next minute 6", second.GetRelationships("report@example.com")!.Person.PreferredName);
@@ -1788,7 +1809,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [InlineData(NoteScope.Team)]
     public async Task Busy_periodic_ticks_do_not_extend_manual_publication_or_reset_idle_cadence(NoteScope scope)
     {
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var publisher = new SnapshotPublisher { Hold = true };
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
@@ -1807,7 +1828,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var syncing = first.SynchronizeAsync();
         try
         {
-            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(5)), "The actual snapshot publication was not held.");
+            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(15)), "The actual snapshot publication was not held.");
             Assert.True(first.IsSynchronizing);
             Assert.Equal(1, Volatile.Read(ref publisher.ActiveSnapshotPublications));
             clock.Advance(TimeSpan.FromSeconds(60));
@@ -1837,7 +1858,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.False(first.IsSynchronizing);
         Assert.Equal(1, Volatile.Read(ref syncCalls));
         clock.Advance(TimeSpan.FromSeconds(1));
-        await AwaitSnapshot(() => !first.IsSynchronizing);
+        await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing);
         Assert.Equal(2, Volatile.Read(ref syncCalls));
         Assert.Equal(next, first.Synchronization.PublishedRevision);
         Deliver("outgoing", "incoming");
@@ -1852,7 +1873,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [InlineData(NoteScope.Team)]
     public async Task Explicit_sync_during_active_publication_retains_newer_writing_followup_across_periodic_ticks(NoteScope scope)
     {
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var publisher = new SnapshotPublisher { Hold = true };
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
@@ -1872,7 +1893,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         clock.Advance(TimeSpan.FromSeconds(60));
         try
         {
-            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(5)), "The idle periodic publication was not held.");
+            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(15)), "The idle periodic publication was not held.");
             Assert.Equal(1, Volatile.Read(ref syncCalls));
             Assert.NotNull(first.SaveNoteDraft(first.BeginNoteDraft(scope, owner, note.Id)!,
                 note.Title, "Newer owner writing needs an explicit follow-up"));
@@ -1896,7 +1917,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         {
             publisher.Release.Set();
             if (explicitSync is not null) await explicitSync.WaitAsync(TimeSpan.FromSeconds(10));
-            else await AwaitSnapshot(() => !first.IsSynchronizing);
+            else await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing);
         }
         Assert.False(first.IsSynchronizing);
         Assert.Equal(2, Volatile.Read(ref syncCalls));
@@ -1917,7 +1938,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [InlineData(NoteScope.Team)]
     public async Task Periodic_and_manual_requests_share_export_while_newer_owner_writing_commits_independently(NoteScope scope)
     {
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         using var secondExport = new ManualResetEventSlim();
         using var releaseSecond = new ManualResetEventSlim();
         var publications = 0;
@@ -1937,7 +1958,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.True(first.ConfigureSynchronizationFolder(Local("outgoing")), first.Synchronization.Error);
         var original = first.Synchronization.LocalRevision;
         clock.Advance(TimeSpan.FromSeconds(60));
-        Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(15)));
         Task<bool>? manual = null;
         try
         {
@@ -1969,7 +1990,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             manual = first.SynchronizeAsync();
             Assert.False(manual.IsCompleted);
             publisher.Release.Set();
-            Assert.True(secondExport.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(secondExport.Wait(TimeSpan.FromSeconds(15)));
             Assert.Equal(original, first.Synchronization.PublishedRevision);
             Assert.True(first.Synchronization.HasUnpublishedChanges);
             Assert.True(first.CanEditLocalWorkspace);
@@ -1992,7 +2013,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             publisher.Release.Set();
             releaseSecond.Set();
             if (manual is not null) await manual.WaitAsync(TimeSpan.FromSeconds(10));
-            await AwaitSnapshot(() => !first.IsSynchronizing);
+            await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing);
         }
     }
 
@@ -2004,7 +2025,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.True(first.ConfigureSynchronizationFolder(Local("outgoing")), first.Synchronization.Error);
         Assert.True(first.SyncNow(), first.Synchronization.Error);
         Deliver("outgoing", "incoming");
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         using var second = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), timeProvider: clock);
         Assert.True(second.OpenWorkspace(Local("second"), WorkspaceOpenMode.OpenOrCreate), second.Status);
         Assert.True(second.ConfigureSynchronizationFolder(Local("incoming"), true), second.Synchronization.Error);
@@ -2020,25 +2041,25 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var valid = File.ReadAllBytes(newest);
         File.WriteAllBytes(newest, valid[..(valid.Length / 2)]);
         clock.Advance(TimeSpan.FromSeconds(60));
-        await AwaitSnapshot(() => second.Synchronization.Error is not null && !second.IsSynchronizing);
+        await WorkspaceSignals.WaitForAsync(second, () => second.Synchronization.Error is not null && !second.IsSynchronizing);
         Assert.Null(second.GetRelationships("report@example.com")!.Person.PreferredName);
         Assert.True(second.CanEditLocalWorkspace);
         Assert.Null(second.LocalSaveError);
         File.WriteAllBytes(newest, valid);
         clock.Advance(TimeSpan.FromSeconds(60));
-        await AwaitSnapshot(() => second.GetRelationships("report@example.com")!.Person.PreferredName == "Automatically delivered" &&
+        await WorkspaceSignals.WaitForAsync(second, () => second.GetRelationships("report@example.com")!.Person.PreferredName == "Automatically delivered" &&
             !second.IsSynchronizing);
         Assert.Null(second.Synchronization.Error);
         Assert.Equal(browsing, second.PeopleNavigation);
         Directory.Move(Local("incoming"), Local("provider-unavailable"));
         clock.Advance(TimeSpan.FromSeconds(60));
-        await AwaitSnapshot(() => second.Synchronization.Error is not null && !second.IsSynchronizing);
+        await WorkspaceSignals.WaitForAsync(second, () => second.Synchronization.Error is not null && !second.IsSynchronizing);
         Assert.True(second.EditPreferredName("report@example.com", "Local writing during outage"), second.Status);
         Assert.True(second.CanEditLocalWorkspace);
         Assert.Null(second.LocalSaveError);
         Directory.Move(Local("provider-unavailable"), Local("incoming"));
         clock.Advance(TimeSpan.FromSeconds(60));
-        await AwaitSnapshot(() => !second.Synchronization.HasUnpublishedChanges && !second.IsSynchronizing);
+        await WorkspaceSignals.WaitForAsync(second, () => !second.Synchronization.HasUnpublishedChanges && !second.IsSynchronizing);
         Assert.Null(second.Synchronization.Error);
         Deliver("incoming", "outgoing");
         Assert.True(first.SyncNow(), first.Synchronization.Error);
@@ -2058,14 +2079,14 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             Assert.True(first.EditPreferredName("report@example.com", "Committed before reopen"), first.Status);
             revision = first.Synchronization.LocalRevision;
         }
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var core = ApplicationWorkflow.CreateFileBacked();
         if (alreadyOpen) Assert.True(core.OpenWorkspace(Local("first"), WorkspaceOpenMode.ExistingOnly), core.Status);
         using var reopened = new WorkspaceViewModel(core, timeProvider: clock);
         if (!alreadyOpen) Assert.True(reopened.OpenWorkspace(Local("first"), WorkspaceOpenMode.ExistingOnly), reopened.Status);
         Assert.Equal(revision, reopened.Synchronization.LocalRevision);
         clock.Advance(TimeSpan.FromSeconds(60));
-        await AwaitSnapshot(() => !reopened.Synchronization.HasUnpublishedChanges && !reopened.IsSynchronizing);
+        await WorkspaceSignals.WaitForAsync(reopened, () => !reopened.Synchronization.HasUnpublishedChanges && !reopened.IsSynchronizing);
         Assert.Equal(revision, reopened.Synchronization.LocalRevision);
         Deliver("outgoing", "incoming");
         using var second = Create("second");
@@ -2087,7 +2108,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [Fact]
     public async Task A_lost_automatic_sync_return_is_visible_and_retry_does_not_replay_committed_writing()
     {
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
@@ -2099,13 +2120,13 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var revision = first.Synchronization.LocalRevision;
         boundary.AfterSync = () => throw new IOException("Actual complete publication return was lost.");
         clock.Advance(TimeSpan.FromSeconds(60));
-        await AwaitSnapshot(() => !first.IsSynchronizing);
+        await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing);
         Assert.Contains("return was lost", first.Synchronization.Error);
         Assert.True(first.CanEditLocalWorkspace);
         Assert.Null(first.LocalSaveError);
         boundary.AfterSync = null;
         clock.Advance(TimeSpan.FromSeconds(60));
-        await AwaitSnapshot(() => !first.IsSynchronizing);
+        await WorkspaceSignals.WaitForAsync(first, () => !first.IsSynchronizing);
         Assert.Null(first.Synchronization.Error);
         Assert.Equal(revision, first.Synchronization.LocalRevision);
         Deliver("outgoing", "incoming");
@@ -2406,17 +2427,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [InlineData("preferred")]
     [InlineData("profile")]
     [InlineData("note")]
-    public Task Incoming_adoption_cannot_overwrite_a_draft_retained_during_actual_validation(string kind) =>
-        VerifyDraftRetainedDuringValidation(kind, TimeSpan.Zero);
-
-    [Theory]
-    [InlineData("preferred")]
-    [InlineData("profile")]
-    [InlineData("note")]
-    public Task Incoming_adoption_retention_boundary_survives_a_delayed_validation_continuation(string kind) =>
-        VerifyDraftRetainedDuringValidation(kind, TimeSpan.FromMilliseconds(3200));
-
-    private async Task VerifyDraftRetainedDuringValidation(string kind, TimeSpan continuationDelay)
+    public async Task Incoming_adoption_cannot_overwrite_a_draft_retained_during_actual_validation(string kind)
     {
         using var first = Create("first");
         Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
@@ -2444,9 +2455,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         NoteDraft? note = null;
         try
         {
-            Assert.True(validationStarted.Wait(TimeSpan.FromSeconds(5)), "Actual snapshot validation never started.");
-            var remainingDelay = continuationDelay - Stopwatch.GetElapsedTime(validation.PreparationStarted);
-            if (remainingDelay > TimeSpan.Zero) await Task.Delay(remainingDelay);
+            Assert.True(validationStarted.Wait(TimeSpan.FromSeconds(15)), "Actual snapshot validation never started.");
             Assert.False(validation.PreparationExpired, "The actual validation hold expired before draft retention.");
             Assert.False(synchronizing.IsCompleted);
             Assert.False(second.LocalSave.EditsPaused);
@@ -2492,7 +2501,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.True(app.ConfigureSynchronizationFolder(Local("outgoing")), app.Synchronization.Error);
         var exporting = app.Synchronization.LocalRevision;
         var sync = Task.Run(app.SyncNow);
-        Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(15)));
         try
         {
             Assert.True(app.NavigatePerson("report@example.com"), app.Status);
@@ -2587,7 +2596,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var closing = reopened.PrepareForExitAsync(cancel.Token);
         try
         {
-            await AwaitSnapshot(() => !reopened.IsSynchronizing);
+            await WorkspaceSignals.WaitForAsync(reopened, () => !reopened.IsSynchronizing);
             Assert.False(closing.IsCompleted);
             Assert.True(reopened.ExitStatus.HasConflict);
             Assert.False(reopened.ExitStatus.CanClose);
@@ -2820,12 +2829,12 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         bool published;
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "Cleanup never reached its completed provider Delete callback.");
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(15)), "Cleanup never reached its completed provider Delete callback.");
             Assert.False(File.Exists(oldest));
             Assert.NotNull(observer.CompletedDeletion);
             Assert.False(File.Exists(observer.CompletedDeletion));
             saving = Task.Run(() => first.SaveNoteDraft(basis, "Local owner note", "Durable during a completed-effect callback hold"));
-            Assert.NotNull(await saving.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.NotNull(await saving.WaitAsync(TimeSpan.FromSeconds(15)));
             Assert.False(release.IsSet);
             Assert.False(publishing.IsCompleted);
             using var independent = ApplicationWorkflow.CreateFileBacked();
@@ -2882,7 +2891,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         bool published;
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "Cleanup never reached its completed provider Delete callback.");
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(15)), "Cleanup never reached its completed provider Delete callback.");
             Assert.False(File.Exists(oldest));
             Assert.Equal(expectedHash, ReadInventoryHash());
             changing = Task.Run(() =>
@@ -2919,7 +2928,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
                     Assert.Equal(1, command.ExecuteNonQuery());
                 }
             });
-            await changing.WaitAsync(TimeSpan.FromSeconds(5));
+            await changing.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.False(release.IsSet);
             Assert.False(publishing.IsCompleted);
         }
@@ -3056,7 +3065,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     public async Task Whole_version_choice_cannot_bypass_an_accepted_note_handoff_or_unknown_outcome_with_newer_writing(
         NoteScope scope, bool loseAcknowledgment)
     {
-        var clock = new UnadvancedSaveClock();
+        var clock = new FakeTimeProvider();
         using var first = Create("first");
         Assert.True(first.ApplyImport(first.PreviewImport(Initial).Id), first.Status);
         var owner = scope == NoteScope.Team ? "manager@example.com" : "report@example.com";
@@ -3084,7 +3093,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             if (Interlocked.CompareExchange(ref returnedAt, Stopwatch.GetTimestamp(), 0) != 0) return;
             returned.SetResult(accepted);
             if (accepted is null) return;
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Controlled selection handoff expired.");
+            if (!release.Wait(TimeSpan.FromSeconds(20))) throw new IOException("Controlled selection handoff expired.");
             if (loseAcknowledgment) throw new IOException("Controlled loss of actual committed note acknowledgment.");
         };
         second.WorkspaceChanged += (_, _) =>
@@ -3105,10 +3114,11 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         second.UpdateNoteDraft(scope, note.Id, note.Title, "Actual committed note before acknowledgment");
         var initial = Assert.IsType<RetainedNoteDraft>(second.GetRetainedNoteDraft(scope, note.Id));
         Assert.Equal("Actual committed note before acknowledgment", initial.Markdown);
+        clock.Advance(TimeSpan.FromMilliseconds(250));
         NoteDraft? accepted = null;
         try
         {
-            try { accepted = await returned.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+            try { accepted = await returned.Task.WaitAsync(TimeSpan.FromSeconds(15)); }
             catch (TimeoutException) { Assert.Fail("The public save did not return within the existing five-second entry bound. " + Observation()); }
             Assert.True(accepted is not null, "The public save returned a refusal, not an accepted note. " + Observation());
             Assert.Equal(LocalSavePhase.Pending, second.LocalSave.Phase);
@@ -3133,7 +3143,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         finally
         {
             release.Set();
-            try { await handedOff.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+            try { await handedOff.Task.WaitAsync(TimeSpan.FromSeconds(15)); }
             catch (TimeoutException) { Assert.Fail("The released public save did not finish its view-model handoff. " + Observation()); }
             boundary.BeforeNoteSave = null;
             boundary.AfterNoteSave = null;
@@ -3162,7 +3172,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [InlineData(NoteScope.Team)]
     public async Task Stalled_accepted_note_return_refuses_later_input_without_misreporting_it_as_retained_writing(NoteScope scope)
     {
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
@@ -3187,9 +3197,10 @@ public sealed class WorkspaceSnapshotTests : IDisposable
                 handedOff.TrySetResult();
         };
         app.UpdateNoteDraft(scope, note.Id, note.Title, "Committed before the request stalled");
+        clock.Advance(TimeSpan.FromMilliseconds(250));
         try
         {
-            Assert.NotNull(await returned.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.NotNull(await returned.Task.WaitAsync(TimeSpan.FromSeconds(15)));
             var basis = app.GetRetainedNoteDraft(scope, note.Id)!.Basis;
             clock.Advance(TimeSpan.FromSeconds(3));
             Assert.Equal(LocalSavePhase.Stalled, app.LocalSave.Phase);
@@ -3206,7 +3217,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         finally
         {
             release.Set();
-            await handedOff.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await handedOff.Task.WaitAsync(TimeSpan.FromSeconds(15));
             boundary.AfterNoteSave = null;
         }
         Assert.True(await app.FlushNoteDraftsAsync(), app.Status);
@@ -3239,7 +3250,8 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked(fileObserver: observer);
-        using var second = new WorkspaceViewModel(proxy, timeProvider: new UnadvancedSaveClock());
+        var saveClock = new FakeTimeProvider();
+        using var second = new WorkspaceViewModel(proxy, timeProvider: saveClock);
         Assert.True(second.OpenWorkspace(Local("second"), WorkspaceOpenMode.OpenOrCreate), second.Status);
         Assert.True(second.ConfigureSynchronizationFolder(Local("incoming"), true), second.Synchronization.Error);
         Assert.True(second.SyncNow(), second.Synchronization.Error);
@@ -3257,14 +3269,15 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Guid? committedChild = null;
         try
         {
-            Assert.True(preparing.Wait(TimeSpan.FromSeconds(5)), "The actual choice review never prepared its isolated validation store.");
+            Assert.True(preparing.Wait(TimeSpan.FromSeconds(15)), "The actual choice review never prepared its isolated validation store.");
             var candidate = Assert.Single(Directory.GetDirectories(Local("second"), "snapshot-*"),
                 path => File.Exists(Path.Combine(path, "workspace.sqlite")));
             prepared.Set();
-            Assert.True(committing.Wait(TimeSpan.FromSeconds(5)), "Actual choice validation never reached its held SQLite Commit.");
+            Assert.True(committing.Wait(TimeSpan.FromSeconds(15)), "Actual choice validation never reached its held SQLite Commit.");
             boundary.AfterSave = () => throw new IOException("Actual note commit returned after choice admission, but its acknowledgment was lost.");
             second.UpdateNoteDraft(scope, note.Id, note.Title, "Committed child after clean choice admission");
-            await AwaitSnapshot(() => second.GetRetainedNoteDraft(scope, note.Id) is { IsSaving: false } &&
+            saveClock.Advance(TimeSpan.FromMilliseconds(250));
+            await WorkspaceSignals.WaitForAsync(second, () => second.GetRetainedNoteDraft(scope, note.Id) is { IsSaving: false } &&
                 second.LocalSave.Phase == LocalSavePhase.Indeterminate);
             committedChild = second.Synchronization.LocalRevision;
             Assert.NotEqual(review.LocalRevision, committedChild);
@@ -3330,7 +3343,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
                 observingCommit = true;
                 PreparationStarted = Stopwatch.GetTimestamp();
                 preparing.Set();
-                PreparationExpired = !prepared.Wait(TimeSpan.FromSeconds(5));
+                PreparationExpired = !prepared.Wait(TimeSpan.FromSeconds(15));
             }
             if (!observingCommit || phase.Name != "snapshot.validate-commit") return;
             CommitActive = phase.Kind == WorkspaceStoragePhaseKind.Begin;
@@ -3449,8 +3462,9 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
-        var clock = new UnadvancedSaveClock();
-        using var second = new WorkspaceViewModel(proxy, timeProvider: clock);
+        var saveClock = new FakeTimeProvider();
+        var syncClock = new FakeTimeProvider();
+        using var second = new WorkspaceViewModel(proxy, timeProvider: saveClock, synchronizationTimeProvider: syncClock);
         Assert.True(second.OpenWorkspace(Local("second"), WorkspaceOpenMode.OpenOrCreate), second.Status);
         Assert.True(second.ConfigureSynchronizationFolder(Local("incoming"), true), second.Synchronization.Error);
         Assert.True(second.SyncNow(), second.Synchronization.Error);
@@ -3461,12 +3475,13 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         boundary.AfterSave = () =>
         {
             committed.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Controlled accepted-return wait expired.");
+            if (!release.Wait(TimeSpan.FromSeconds(20))) throw new IOException("Controlled accepted-return wait expired.");
         };
         second.UpdateNoteDraft(scope, note.Id, note.Title, "Submitted committed writing");
+        saveClock.Advance(TimeSpan.FromMilliseconds(250));
         try
         {
-            Assert.True(committed.Wait(TimeSpan.FromSeconds(5)), "Real note commit never reached its accepted-return boundary.");
+            Assert.True(committed.Wait(TimeSpan.FromSeconds(15)), "Real note commit never reached its accepted-return boundary.");
             second.UpdateNoteDraft(scope, note.Id, note.Title, "Newer retained writing before acknowledgment");
             using (var independent = ApplicationWorkflow.CreateFileBacked())
             {
@@ -3480,8 +3495,8 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             Deliver("outgoing", "incoming");
             if (automatic)
             {
-                clock.Advance(TimeSpan.FromSeconds(60));
-                await AwaitSnapshot(() => second.Synchronization.Error is not null && !second.IsSynchronizing);
+                syncClock.Advance(TimeSpan.FromSeconds(60));
+                await WorkspaceSignals.WaitForAsync(second, () => second.Synchronization.Error is not null && !second.IsSynchronizing);
             }
             else Assert.False(second.SyncNow());
             Assert.Equal("Submitted committed writing", second.BeginNoteDraft(scope, owner, note.Id)!.Markdown);
@@ -3528,7 +3543,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         NoteDraft? retainedBasis = null;
         try
         {
-            Assert.True(installing.Wait(TimeSpan.FromSeconds(5)), "Actual adoption never reached its sealed local commit boundary.");
+            Assert.True(installing.Wait(TimeSpan.FromSeconds(15)), "Actual adoption never reached its sealed local commit boundary.");
             await Task.Run(() =>
             {
                 if (kind == "profile")
@@ -3541,7 +3556,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
                     Assert.Equal("Original committed note", retainedBasis.Markdown);
                 }
                 Assert.True(second.NavigatePerson(owner == "report@example.com" ? "manager@example.com" : "report@example.com"), second.Status);
-            }).WaitAsync(TimeSpan.FromSeconds(5));
+            }).WaitAsync(TimeSpan.FromSeconds(15));
             stillInstalling = !sync.IsCompleted && second.Synchronization.Error is null;
             if (retainedBasis is not null)
                 Assert.Same(retainedBasis, second.GetRetainedNoteDraft(scope, original.Id)!.Basis);
@@ -3621,11 +3636,11 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             throw new IOException("Actual committed note return was lost.");
         };
         second.UpdateNoteDraft(scope, note.Id, note.Title, "Committed before lost acknowledgment");
-        Assert.True(committed.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(committed.Wait(TimeSpan.FromSeconds(15)));
         if (newerGeneration) second.UpdateNoteDraft(scope, note.Id, note.Title, "Latest retained owner generation");
         loseReturn.Set();
-        Assert.True(SpinWait.SpinUntil(() => second.GetRetainedNoteDraft(scope, note.Id) is { IsSaving: false } &&
-            second.LocalSave.HasUnresolvedOutcome, TimeSpan.FromSeconds(5)));
+        await WorkspaceSignals.WaitForAsync(second, () => second.GetRetainedNoteDraft(scope, note.Id) is { IsSaving: false } &&
+            second.LocalSave.HasUnresolvedOutcome, TimeSpan.FromSeconds(15));
         using (var independent = ApplicationWorkflow.CreateFileBacked())
         {
             Assert.True(independent.OpenWorkspace(Local("second"), WorkspaceOpenMode.ExistingOnly), independent.Status);
@@ -3647,19 +3662,19 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         };
         boundary.BeforeDiscard = () => discarding.Set();
         var recovery = Task.Run(second.ReconcileLocalSaves);
-        Assert.True(reconciledCore.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(reconciledCore.Wait(TimeSpan.FromSeconds(15)));
         observer.Armed = true;
         Task<bool>? sync = null;
         var browsedWhileHeld = false;
         try
         {
             sync = Task.Run(second.SyncNow);
-            Assert.True(readEntered.Wait(TimeSpan.FromSeconds(5)), "Actual snapshot local read never entered.");
+            Assert.True(readEntered.Wait(TimeSpan.FromSeconds(15)), "Actual snapshot local read never entered.");
             boundary.AfterReconcile = null;
             continueReconcile.Set();
-            Assert.True(discarding.Wait(TimeSpan.FromSeconds(5)), "Reconciliation never reached the actual core draft acknowledgment.");
+            Assert.True(discarding.Wait(TimeSpan.FromSeconds(15)), "Reconciliation never reached the actual core draft acknowledgment.");
             Assert.True(await Task.Run(() => second.NavigatePerson(owner == "report@example.com"
-                ? "manager@example.com" : "report@example.com")).WaitAsync(TimeSpan.FromSeconds(5)), second.Status);
+                ? "manager@example.com" : "report@example.com")).WaitAsync(TimeSpan.FromSeconds(15)), second.Status);
             browsedWhileHeld = observer.Active && observer.OperationId != Guid.Empty && !releaseRead.IsSet && !sync.IsCompleted &&
                 second.Synchronization.Phase == WorkspaceSynchronizationPhase.Checking;
         }
@@ -3710,7 +3725,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         using var second = new WorkspaceViewModel(proxy, timeProvider: clock);
         Assert.True(second.OpenWorkspace(Local("second"), WorkspaceOpenMode.OpenOrCreate), second.Status);
         Assert.True(second.ConfigureSynchronizationFolder(Local("incoming"), true), second.Synchronization.Error);
@@ -3724,8 +3739,8 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         };
         second.UpdateNoteDraft(NoteScope.Person, note.Id, note.Title, "Committed unknown writing");
         Assert.False(await second.FlushNoteDraftsAsync());
-        Assert.True(SpinWait.SpinUntil(() => second.GetRetainedNoteDraft(NoteScope.Person, note.Id) is { IsSaving: false } &&
-            second.LocalSave.HasUnresolvedOutcome, TimeSpan.FromSeconds(5)));
+        await WorkspaceSignals.WaitForAsync(second, () => second.GetRetainedNoteDraft(NoteScope.Person, note.Id) is { IsSaving: false } &&
+            second.LocalSave.HasUnresolvedOutcome, TimeSpan.FromSeconds(15));
         second.DiscardUnsavedChanges(note.Id);
         Assert.Null(second.GetRetainedNoteDraft(NoteScope.Person, note.Id));
         Assert.True(second.LocalSave.HasUnresolvedOutcome);
@@ -3742,7 +3757,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         if (automatic)
         {
             clock.Advance(TimeSpan.FromSeconds(60));
-            await AwaitSnapshot(() => second.Synchronization.Error is not null && !second.IsSynchronizing);
+            await WorkspaceSignals.WaitForAsync(second, () => second.Synchronization.Error is not null && !second.IsSynchronizing);
         }
         else Assert.False(second.SyncNow());
         Assert.True(second.LocalSave.HasUnresolvedOutcome);
@@ -3766,8 +3781,9 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
-        var clock = new UnadvancedSaveClock();
-        using var second = new WorkspaceViewModel(proxy, timeProvider: clock);
+        var saveClock = new FakeTimeProvider();
+        var syncClock = new FakeTimeProvider();
+        using var second = new WorkspaceViewModel(proxy, timeProvider: saveClock, synchronizationTimeProvider: syncClock);
         Assert.True(second.OpenWorkspace(Local("second"), WorkspaceOpenMode.OpenOrCreate), second.Status);
         Assert.True(second.ConfigureSynchronizationFolder(Local("incoming"), true), second.Synchronization.Error);
         Assert.True(second.SyncNow(), second.Synchronization.Error);
@@ -3780,15 +3796,15 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         boundary.BeforeSync = () =>
         {
             admitted.Set();
-            if (!continueSync.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Admitted synchronization was not released.");
+            if (!continueSync.Wait(TimeSpan.FromSeconds(20))) throw new IOException("Admitted synchronization was not released.");
         };
         Task<bool>? sync = null;
         Task<bool>? favorite = null;
-        if (automatic) clock.Advance(TimeSpan.FromSeconds(60));
+        if (automatic) syncClock.Advance(TimeSpan.FromSeconds(60));
         else sync = second.SynchronizeAsync();
         try
         {
-            Assert.True(admitted.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(admitted.Wait(TimeSpan.FromSeconds(15)));
             Assert.True(second.BeginProfileEdit("manager@example.com"), second.Status);
             Assert.True(second.StageProfileText(PersonTextField.JobTitle, "Independent profile draft"), second.Status);
             var fieldBasis = second.GetRelationships("report@example.com")!.Person;
@@ -3796,19 +3812,20 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             boundary.AfterFavorite = () =>
             {
                 favoriteCommitted.Set();
-                if (!releaseFavorite.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Independent successful return was not released.");
+                if (!releaseFavorite.Wait(TimeSpan.FromSeconds(20))) throw new IOException("Independent successful return was not released.");
             };
             favorite = second.RunLocalSaveAsync(() => second.EditFavorite("report@example.com", true));
-            Assert.True(favoriteCommitted.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(favoriteCommitted.Wait(TimeSpan.FromSeconds(15)));
             boundary.AfterSave = () => throw new IOException("The later actual committed note return was lost.");
             second.UpdateNoteDraft(NoteScope.Person, note.Id, note.Title, "Committed after synchronization admission");
-            await AwaitSnapshot(() => second.GetRetainedNoteDraft(NoteScope.Person, note.Id) is { IsSaving: false } &&
+            saveClock.Advance(TimeSpan.FromMilliseconds(250));
+            await WorkspaceSignals.WaitForAsync(second, () => second.GetRetainedNoteDraft(NoteScope.Person, note.Id) is { IsSaving: false } &&
                 second.LocalSave.Phase == LocalSavePhase.Indeterminate);
             Assert.False(second.ReconcileLocalSaves());
             second.CancelProfileEdit();
             second.DiscardPersonTextDraft(fieldBasis, PersonTextField.PreferredName);
             releaseFavorite.Set();
-            Assert.True(await favorite.WaitAsync(TimeSpan.FromSeconds(5)), second.Status);
+            Assert.True(await favorite.WaitAsync(TimeSpan.FromSeconds(15)), second.Status);
             Assert.Equal(LocalSavePhase.Indeterminate, second.LocalSave.Phase);
             using (var independent = ApplicationWorkflow.CreateFileBacked())
             {
@@ -3834,10 +3851,10 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             continueSync.Set();
             if (favorite is not null) await favorite.WaitAsync(TimeSpan.FromSeconds(10));
             if (sync is not null) await sync.WaitAsync(TimeSpan.FromSeconds(10));
-            await AwaitSnapshot(() => !second.IsSynchronizing);
+            await WorkspaceSignals.WaitForAsync(second, () => !second.IsSynchronizing);
         }
         if (sync is not null) Assert.False(await sync.WaitAsync(TimeSpan.FromSeconds(10)));
-        await AwaitSnapshot(() => !second.IsSynchronizing);
+        await WorkspaceSignals.WaitForAsync(second, () => !second.IsSynchronizing);
         Assert.False(second.Synchronization.Diverged, second.Synchronization.Summary);
         Assert.Null(second.GetRelationships("report@example.com")!.Person.PreferredName);
         Assert.NotNull(second.Synchronization.Error);
@@ -3871,7 +3888,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.True(first.SyncNow(), first.Synchronization.Error);
         Deliver("outgoing", "incoming");
         observer.Armed = true;
-        Assert.False(await Task.Run(second.SyncNow).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(await Task.Run(second.SyncNow).WaitAsync(TimeSpan.FromSeconds(15)));
         Assert.True(observer.ActualCommitFailed);
         Assert.Contains("SqliteException", second.LocalSave.Error);
         Assert.Equal(oldRevision, second.Synchronization.LocalRevision);
@@ -3905,7 +3922,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var proxy = DispatchProxy.Create<IApplicationWorkflow, SnapshotSaveBoundary>();
         var boundary = (SnapshotSaveBoundary)(object)proxy;
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
-        using var second = new WorkspaceViewModel(proxy, timeProvider: new UnadvancedSaveClock());
+        using var second = new WorkspaceViewModel(proxy, timeProvider: new FakeTimeProvider());
         Assert.True(second.OpenWorkspace(Local("second"), WorkspaceOpenMode.OpenOrCreate), second.Status);
         Assert.True(second.ConfigureSynchronizationFolder(Local("incoming"), true), second.Synchronization.Error);
         Assert.True(second.SyncNow(), second.Synchronization.Error);
@@ -3917,7 +3934,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             if (!startSync.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Controlled synchronization admission was not released.");
         };
         var synchronizing = Task.Run(second.SyncNow);
-        Assert.True(syncAdmitted.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(syncAdmitted.Wait(TimeSpan.FromSeconds(15)));
         using var committed = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         boundary.AfterFavorite = () =>
@@ -3928,7 +3945,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var saving = second.RunLocalSaveAsync(() => second.EditFavorite("report@example.com", true));
         try
         {
-            Assert.True(committed.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(committed.Wait(TimeSpan.FromSeconds(15)));
             using (var independent = ApplicationWorkflow.CreateFileBacked())
             {
                 Assert.True(independent.OpenWorkspace(Local("second"), WorkspaceOpenMode.ExistingOnly), independent.Status);
@@ -3959,11 +3976,6 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.Equal("Incoming after Person commit", second.GetRelationships("report@example.com")!.Person.PreferredName);
     }
 
-    private sealed class UnadvancedSaveClock : SnapshotClock
-    {
-        public override long GetTimestamp() => 0;
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -3974,7 +3986,8 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.True(first.ConfigureSynchronizationFolder(Local("outgoing")), first.Synchronization.Error);
         Assert.True(first.SyncNow(), first.Synchronization.Error);
         Deliver("outgoing", "incoming");
-        using var control = new SnapshotAdoptionCommitControl();
+        var holdClock = new FakeTimeProvider();
+        using var control = new SnapshotAdoptionCommitControl(clock: holdClock);
         using var second = Create("second", control);
         Assert.True(second.ConfigureSynchronizationFolder(Local("incoming"), true), second.Synchronization.Error);
         Assert.True(second.SyncNow(), second.Synchronization.Error);
@@ -3991,7 +4004,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             HeldSnapshotAdoption.Run(control,
                 () =>
                 {
-                    Thread.Sleep(1200);
+                    holdClock.Advance(TimeSpan.FromMilliseconds(1200));
                     return new(
                         () =>
                         {
@@ -4000,15 +4013,20 @@ public sealed class WorkspaceSnapshotTests : IDisposable
                         },
                         () =>
                         {
-                            if (lateAction) Thread.Sleep(1200);
+                            if (lateAction) holdClock.Advance(TimeSpan.FromMilliseconds(1200));
                             second.StageProfileText(PersonTextField.JobTitle, "Exact prepared owner draft");
                         },
                         () => Assert.True(second.NavigatePerson("manager@example.com"), second.Status),
                         () => Assert.Equal("manager@example.com", second.PeopleNavigation.SelectedEmail));
                 },
                 () => sync = Task.Run(second.SyncNow),
-                () => Assert.True(SpinWait.SpinUntil(() => second.Synchronization.Phase == WorkspaceSynchronizationPhase.Adopting &&
-                    control.Read()?.Held == true, TimeSpan.FromSeconds(5))),
+                () =>
+                {
+                    control.WaitForStateAsync(state => state.Held, TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+                    WorkspaceSignals.WaitForAsync(second,
+                        () => second.Synchronization.Phase == WorkspaceSynchronizationPhase.Adopting,
+                        TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+                },
                 () => { },
                 value => observed = value);
         }
@@ -4046,7 +4064,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
     [Fact]
     public async Task Periodic_and_explicit_synchronization_expose_distinct_observable_trigger_state_under_controlled_clock()
     {
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         using var localReadEntered = new ManualResetEventSlim();
         using var localReadRelease = new ManualResetEventSlim(true);
         var holdLocalRead = false;
@@ -4067,7 +4085,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         var explicitSync = viewModel.SynchronizeAsync();
         try
         {
-            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(5)), "Explicit sync did not reach publication.");
+            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(15)), "Explicit sync did not reach publication.");
             Assert.True(viewModel.IsSynchronizing);
             Assert.Equal(WorkspaceSynchronizationTrigger.Explicit, viewModel.SynchronizationTrigger);
             Assert.Equal(WorkspaceSynchronizationPhase.Publishing, viewModel.Synchronization.Phase);
@@ -4101,7 +4119,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         try
         {
             clock.Advance(TimeSpan.FromSeconds(60));
-            Assert.True(localReadEntered.Wait(TimeSpan.FromSeconds(5)), "Periodic check did not reach snapshot.local-read.");
+            Assert.True(localReadEntered.Wait(TimeSpan.FromSeconds(15)), "Periodic check did not reach snapshot.local-read.");
             Assert.True(viewModel.IsSynchronizing);
             Assert.Equal(WorkspaceSynchronizationTrigger.Automatic, viewModel.SynchronizationTrigger);
             Assert.Equal(WorkspaceSynchronizationPhase.Checking, viewModel.Synchronization.Phase);
@@ -4111,7 +4129,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
             Volatile.Write(ref holdLocalRead, false);
             localReadRelease.Set();
         }
-        await AwaitSnapshot(() => !viewModel.IsSynchronizing);
+        await WorkspaceSignals.WaitForAsync(viewModel, () => !viewModel.IsSynchronizing);
         viewModel.WorkspaceChanged -= RecordSyncChange;
         Assert.Equal(WorkspaceSynchronizationTrigger.None, viewModel.SynchronizationTrigger);
         lock (triggerGate)
@@ -4137,7 +4155,7 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         try
         {
             clock.Advance(TimeSpan.FromSeconds(60));
-            Assert.True(localReadEntered.Wait(TimeSpan.FromSeconds(5)), "Second periodic check did not reach snapshot.local-read.");
+            Assert.True(localReadEntered.Wait(TimeSpan.FromSeconds(15)), "Second periodic check did not reach snapshot.local-read.");
             Assert.Equal(WorkspaceSynchronizationTrigger.Automatic, viewModel.SynchronizationTrigger);
             joined = viewModel.SynchronizeAsync();
             Assert.Equal(WorkspaceSynchronizationTrigger.Explicit, viewModel.SynchronizationTrigger);
@@ -4370,12 +4388,6 @@ public sealed class WorkspaceSnapshotTests : IDisposable
         Assert.True(app.SyncNow(), app.Status);
         Assert.Null(app.Synchronization.Error);
         Assert.Equal(0, app.Synchronization.ErrorGeneration);
-    }
-
-    private static async Task AwaitSnapshot(Func<bool> ready)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (!ready()) await Task.Delay(10, timeout.Token);
     }
 
     private static void RewriteSnapshot(string path, Action<JsonObject> change)

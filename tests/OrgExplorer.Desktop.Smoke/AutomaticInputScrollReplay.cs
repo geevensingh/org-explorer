@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -20,7 +21,7 @@ internal static partial class Program
             if (!seed.OpenWorkspace(path, WorkspaceOpenMode.OpenOrCreate) ||
                 !seed.ApplyImport(seed.PreviewImport(RecoveryPeople).Id))
                 throw new InvalidOperationException(seed.Status);
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         using var ended = new ManualResetEventSlim();

@@ -2,13 +2,17 @@
   <PropertyGroup><IsTestProject>true</IsTestProject><IsPackable>false</IsPackable></PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.0.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.0.0" PrivateAssets="all" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+    <AdditionalFiles Include="..\..\BannedSymbols.tests.txt" />
     <ProjectReference Include="..\..\src\OrgExplorer.Workflow\OrgExplorer.Workflow.csproj" />
     <ProjectReference Include="..\OrgExplorer.Storage.ProcessFixture\OrgExplorer.Storage.ProcessFixture.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\WorkspaceFixtures.cs" Link="WorkspaceFixtures.cs" />
+    <Compile Include="..\WorkspaceSignals.cs" Link="WorkspaceSignals.cs" />
     <Compile Include="..\HeldNotePublisher.cs" Link="HeldNotePublisher.cs" />
     <Compile Include="..\SignedReleaseFixture.cs" Link="SignedReleaseFixture.cs" />
     <Compile Include="..\LocalReleaseServer.cs" Link="LocalReleaseServer.cs" />
@@ -17,10 +21,10 @@
     <Compile Include="..\WorkspacePublicState.cs" Link="WorkspacePublicState.cs" />
     <Compile Include="..\InstallerPreservationEvidence.cs" Link="InstallerPreservationEvidence.cs" />
     <Compile Include="..\InstallerWorkspacePreservation.cs" Link="InstallerWorkspacePreservation.cs" />
-    <Compile Include="..\SnapshotClock.cs" Link="SnapshotClock.cs" />
     <Compile Include="..\OrgExplorer.Desktop.Smoke\NoteCommitObservation.cs" Link="NoteCommitObservation.cs" />
     <Compile Include="..\OrgExplorer.Desktop.Smoke\FinalNoteVerification.cs" Link="FinalNoteVerification.cs" />
     <Compile Include="..\OrgExplorer.Desktop.Smoke\HeldSnapshotAdoption.cs" Link="HeldSnapshotAdoption.cs" />
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Fixtures\**\*" Link="Fixtures\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

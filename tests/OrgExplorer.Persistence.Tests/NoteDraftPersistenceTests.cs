@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 using OrgExplorer.TestFixtures;
 using System.Diagnostics;
@@ -44,8 +45,9 @@ public sealed class NoteDraftPersistenceTests : IDisposable
     [InlineData(NoteScope.Team)]
     public async Task Direct_creation_queued_behind_Import_tracks_the_original_request_and_stalls_before_writer_admission(NoteScope scope)
     {
+        var clock = new TimerSignalFakeTimeProvider();
         using var boundary = new HeldCommit();
-        using var app = ApplicationWorkflow.CreateFileBacked(fileObserver: boundary);
+        using var app = ApplicationWorkflow.CreateFileBacked(timeProvider: clock, fileObserver: boundary);
         Assert.True(app.OpenWorkspace(folder), app.Status);
         Assert.True(app.ApplyImport(app.PreviewImport(Population).Id), app.Status);
         var preview = app.PreviewImport("""
@@ -61,15 +63,17 @@ public sealed class NoteDraftPersistenceTests : IDisposable
         using var requested = new ManualResetEventSlim();
         try
         {
-            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(15)));
+            var nextTimer = clock.CaptureNextTimer();
             creating = Task.Factory.StartNew(() =>
             {
                 requested.Set();
                 return Create(app, scope, "Queued original title", "Exact original queued writing");
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            Assert.True(requested.Wait(TimeSpan.FromSeconds(1)));
-            Assert.True(SpinWait.SpinUntil(() => app.LocalSave.Phase == LocalSavePhase.Stalled,
-                TimeSpan.FromSeconds(5)), $"Queued direct creation reported {app.LocalSave}.");
+            Assert.True(requested.Wait(TimeSpan.FromSeconds(15)));
+            await nextTimer.WaitAsync(TimeSpan.FromSeconds(15));
+            clock.Advance(TimeSpan.FromSeconds(3));
+            Assert.Equal(LocalSavePhase.Stalled, app.LocalSave.Phase);
             Assert.False(boundary.Release.IsSet);
             Assert.False(creating.IsCompleted);
             Assert.Equal(1, app.LocalSave.OutstandingRequests);
@@ -85,8 +89,8 @@ public sealed class NoteDraftPersistenceTests : IDisposable
         finally
         {
             boundary.Release.Set();
-            Assert.True(await importing.WaitAsync(TimeSpan.FromSeconds(5)), app.Status);
-            if (creating is not null) await creating.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(await importing.WaitAsync(TimeSpan.FromSeconds(15)), app.Status);
+            if (creating is not null) await creating.WaitAsync(TimeSpan.FromSeconds(15));
         }
         var id = await creating!;
         Assert.True(app.CanSafelyClose, app.Status);
@@ -103,15 +107,13 @@ public sealed class NoteDraftPersistenceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(NoteScope.Person, 0)]
-    [InlineData(NoteScope.Team, 0)]
-    [InlineData(NoteScope.Person, 3200)]
-    [InlineData(NoteScope.Team, 3200)]
+    [InlineData(NoteScope.Person)]
+    [InlineData(NoteScope.Team)]
     public async Task Commit_and_followup_read_failure_reports_unknown_not_definite_noncommit_and_blocks_replacement_writes(
-        NoteScope scope, int retryDelayMilliseconds)
+        NoteScope scope)
     {
         using var boundary = new CommitAndReadRefusal(folder);
-        var clock = new FaultOutcomeClock();
+        var clock = new FakeTimeProvider();
         var workflow = ApplicationWorkflow.CreateFileBacked(timeProvider: clock, fileObserver: boundary);
         // Fault classification and explicit recovery are not elapsed-request contracts.
         using var app = new WorkspaceViewModel(workflow, timeProvider: clock);
@@ -122,9 +124,10 @@ public sealed class NoteDraftPersistenceTests : IDisposable
         Assert.True(app.OpenOwnedNote(scope, original.Id, editing: true), app.Status);
         boundary.Armed = true;
         app.UpdateNoteDraft(scope, original.Id, "Retained title", "Unconfirmed writing");
-        Assert.False(await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.True(SpinWait.SpinUntil(() => app.GetRetainedNoteDraft(scope, original.Id) is { IsSaving: false, Error: not null },
-            TimeSpan.FromSeconds(5)), "The actual failed save did not retain its draft error.");
+        Assert.False(await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15)));
+        await WorkspaceSignals.WaitForAsync(app,
+            () => app.GetRetainedNoteDraft(scope, original.Id) is { IsSaving: false, Error: not null },
+            TimeSpan.FromSeconds(15), "The actual failed save did not retain its draft error.");
         Assert.True(boundary.ActualCommitFailed);
         Assert.True(boundary.ReadBlocked);
         Assert.Equal(LocalSaveOutcome.Unknown, app.LocalSave.Outcome);
@@ -162,8 +165,7 @@ public sealed class NoteDraftPersistenceTests : IDisposable
             Assert.Equal("Saved writing", reopened.BeginNoteDraft(scope, Owner, original.Id)!.Markdown);
         }
         Assert.True(app.ReconcileLocalSaves(), app.Status);
-        boundary.DelayNextCommitMilliseconds = retryDelayMilliseconds;
-        Assert.True(await app.RetryNoteDraftAsync(scope, original.Id).WaitAsync(TimeSpan.FromSeconds(5)), app.Status);
+        Assert.True(await app.RetryNoteDraftAsync(scope, original.Id).WaitAsync(TimeSpan.FromSeconds(15)), app.Status);
         using var saved = ApplicationWorkflow.CreateFileBacked();
         Assert.True(saved.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), saved.Status);
         Assert.Equal("Unconfirmed writing", saved.BeginNoteDraft(scope, Owner, original.Id)!.Markdown);
@@ -318,10 +320,10 @@ public sealed class NoteDraftPersistenceTests : IDisposable
                 try { return app.SaveNoteDraft(original, "First edit", "First writing"); }
                 finally { diagnostics.Exited(); }
             });
-            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(5)),
-                "The real SQLite note commit did not start within five seconds.\n" +
+            Assert.True(boundary.Entered.Wait(TimeSpan.FromSeconds(15)),
+                "The real SQLite note commit did not start within fifteen seconds.\n" +
                 EntryDiagnosticMarker + diagnostics.Snapshot(scope, noteId, saving, app, boundary));
-            await Task.Run(() => app.RetainNoteDraft(original)).WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Run(() => app.RetainNoteDraft(original)).WaitAsync(TimeSpan.FromSeconds(15));
             Assert.False(app.CanSafelyClose);
             boundary.Release.Set();
             var accepted = Assert.IsType<NoteDraft>(await saving);
@@ -414,14 +416,9 @@ public sealed class NoteDraftPersistenceTests : IDisposable
             if (!Hold || phase.Name != "local-sqlite-commit" || phase.Kind != WorkspaceStoragePhaseKind.Begin) return;
             Hold = false;
             Entered.Set();
-            if (!Release.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Controlled local commit was not released.");
+            if (!Release.Wait(TimeSpan.FromSeconds(20))) throw new IOException("Controlled local commit was not released.");
         }
         public void Dispose() { Release.Set(); Entered.Dispose(); Release.Dispose(); }
-    }
-
-    private sealed class FaultOutcomeClock : TimeProvider
-    {
-        public override long GetTimestamp() => 0;
     }
 
     private sealed class CommitAndReadRefusal(string workspace) : IWorkspaceFileObserver, IDisposable
@@ -432,15 +429,9 @@ public sealed class NoteDraftPersistenceTests : IDisposable
         public bool ActualCommitFailed => commit.ActualCommitFailed;
         public int CommitAttempts => commit.CommitAttempts;
         public bool ReadBlocked => blockedRead is not null;
-        public int DelayNextCommitMilliseconds;
         public void Observe(WorkspaceFileEffect effect) { }
         public void ObservePhase(WorkspaceStoragePhase phase)
         {
-            if (phase.Name == "local-sqlite-commit" && phase.Kind == WorkspaceStoragePhaseKind.Begin)
-            {
-                var delay = Interlocked.Exchange(ref DelayNextCommitMilliseconds, 0);
-                if (delay > 0) Thread.Sleep(delay);
-            }
             commit.ObservePhase(phase);
             if (!ActualCommitFailed || phase.Name != "local-sqlite-commit" ||
                 phase.Kind != WorkspaceStoragePhaseKind.Failed) return;

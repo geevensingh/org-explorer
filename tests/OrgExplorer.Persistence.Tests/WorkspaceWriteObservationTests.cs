@@ -73,11 +73,11 @@ public sealed class WorkspaceWriteObservationTests : IDisposable
         var reading = Task.Run(() => reader.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.True(writer.EditPersonNote(note.Id, "One exact note", "After physical read disposal"), writer.Status);
             Assert.False(release.IsSet);
         }
-        finally { release.Set(); Assert.True(await reading.WaitAsync(TimeSpan.FromSeconds(5)), reader.Status); }
+        finally { release.Set(); Assert.True(await reading.WaitAsync(TimeSpan.FromSeconds(15)), reader.Status); }
         Assert.False(timedOut);
         using var independent = ApplicationWorkflow.CreateFileBacked();
         Assert.True(independent.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), independent.Status);

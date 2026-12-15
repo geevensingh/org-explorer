@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -43,7 +44,7 @@ internal static partial class Program
             """).Id)) throw new InvalidOperationException(store.Status);
         var copied = "";
         var failCopy = true;
-        var copyClock = new SnapshotClock();
+        var copyClock = new FakeTimeProvider();
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
             null, [store, (Func<Window, string?>)(_ => path), (Action<string>)(value =>
             {

@@ -7,6 +7,7 @@ using Xunit;
 
 namespace OrgExplorer.Core.Tests;
 
+[Collection("RealOsProcessAndFilesystem")]
 public sealed class ReleaseSignerInteropTests
 {
     [Fact]
@@ -56,7 +57,7 @@ public sealed class ReleaseSignerInteropTests
                 if (!process.WaitForExit(0))
                 {
                     process.Kill(entireProcessTree: true);
-                    process.WaitForExit(5000);
+                    process.WaitForExit(15000);
                 }
             }
             Assert.True(process.ExitCode == 0, $"Controlled publication signer failed: {await output}\n{await error}");

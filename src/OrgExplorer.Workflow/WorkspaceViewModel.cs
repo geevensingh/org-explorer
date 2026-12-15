@@ -28,14 +28,22 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
     private bool HasLocalPersonTextDrafts { get { lock (personTextDraftGate) return personTextDrafts.Count != 0; } }
     public bool HasUnsubmittedPersonTextDrafts { get { lock (personTextDraftGate) return personTextDrafts.Values.Any(draft => draft.Error is null && !draft.Submitted); } }
     public bool HasFailedPersonTextDrafts { get { lock (personTextDraftGate) return personTextDrafts.Values.Any(draft => draft.Error is not null); } }
+    private TaskCompletionSource stateSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private void SignalStateChanged() =>
+        Interlocked.Exchange(ref stateSignal, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+    private Task CaptureStateSignal() => Volatile.Read(ref stateSignal).Task;
+
     public WorkspaceViewModel(IApplicationWorkflow workflow, WorkspaceSettings? settings = null, TimeProvider? timeProvider = null,
-        TimeProvider? synchronizationTimeProvider = null, TimeProvider? openingTimeProvider = null)
+        TimeProvider? synchronizationTimeProvider = null, TimeProvider? openingTimeProvider = null,
+        TimeProvider? noteAutosaveTimeProvider = null)
     {
         this.workflow = workflow;
         this.settings = settings;
         openingClock = openingTimeProvider ?? TimeProvider.System;
         synchronizationClock = synchronizationTimeProvider ?? timeProvider ?? TimeProvider.System;
-        localSaveRequests = new(timeProvider ?? TimeProvider.System, NotifyLocalNoteDrafts);
+        noteAutosaveClock = noteAutosaveTimeProvider ?? timeProvider ?? TimeProvider.System;
+        exitClock = timeProvider ?? TimeProvider.System;
+        localSaveRequests = new(timeProvider ?? TimeProvider.System, OnLocalSaveRequestsChanged);
         workflow.WorkspaceChanged += ForwardWorkspaceChange;
         workflow.WorkspaceOpeningChanged += ForwardOpeningChange;
         UpdateSynchronizationSchedule();
@@ -70,6 +78,7 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
     {
         if (e is not WorkspaceChangedEventArgs { StatusOnly: true })
             Interlocked.Increment(ref peopleSearchRequest);
+        SignalStateChanged();
         Notify();
         WorkspaceChanged?.Invoke(this, e);
     }
@@ -82,11 +91,15 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
     public void Dispose()
     {
         var synchronizing = StopSynchronization();
+        TaskCompletionSource? cancelledAutosave;
         lock (noteDraftGate)
         {
             noteAutosaveStopped = true;
+            cancelledAutosave = CancelPendingNoteAutosaveLocked();
             foreach (var draft in localNoteDrafts.Values) draft.AdoptionDeferral.Dispose();
         }
+        cancelledAutosave?.TrySetResult();
+        SignalStateChanged();
         localSaveRequests.Dispose();
         workflow.WorkspaceChanged -= ForwardWorkspaceChange;
         workflow.WorkspaceOpeningChanged -= ForwardOpeningChange;
@@ -329,6 +342,7 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
     private void Notify()
     {
         if (noteAutosaveStopped) return;
+        SignalStateChanged();
         lock (personTextDraftGate)
         {
             if (personTextDrafts.Count != 0 && personTextSaveRequests.Count == 0 &&

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -55,7 +56,7 @@ internal static partial class Program
         var app = ApplicationWorkflow.CreateFileBacked(fileObserver: observer);
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [app, (Func<Window, string?>)(_ => CompiledWorkspaceChoices.Dequeue()), (Action<string>)(_ => { }),
-                new SnapshotClock()], null)!;
+                new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         var workflow = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;
         var closed = false;

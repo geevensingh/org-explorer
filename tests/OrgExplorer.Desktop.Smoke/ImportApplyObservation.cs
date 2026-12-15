@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -51,7 +52,7 @@ internal static partial class Program
              {"email":"new@example.com","displayName":"New manager","managerEmail":null}]}
             """).Id) || !store.ConfigureSynchronizationFolder(Path.Combine(root, "import-snapshots")) ||
             !store.SyncNow()) throw new InvalidOperationException(store.Status);
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         var window = CreateAutomaticSnapshotWindow(windowType, store, path, clock);
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         var applyInvocations = 0;

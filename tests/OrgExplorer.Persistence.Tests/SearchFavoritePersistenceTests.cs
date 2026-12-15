@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 using OrgExplorer.TestFixtures;
 using Xunit;
@@ -74,7 +75,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         Dictionary<string, byte[]> before;
         try
         {
-            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(5)), "Legacy validation did not release its read snapshot.");
+            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(15)), "Legacy validation did not release its read snapshot.");
             ChangeStoredFixture($$"""
                 CREATE TABLE favorite_order (
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -111,7 +112,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         Dictionary<string, byte[]> before;
         try
         {
-            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(5)), "Legacy validation did not release its read snapshot.");
+            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(15)), "Legacy validation did not release its read snapshot.");
             ChangeStoredFixture("UPDATE synchronization SET snapshot_format=3;");
             before = WorkspaceFixtures.Bytes(folder);
         }
@@ -146,7 +147,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         var syncing = Task.Run(receiver.SyncNow);
         try
         {
-            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(5)), "Adoption did not release its validated local read.");
+            Assert.True(releasedRead.Entered.Wait(TimeSpan.FromSeconds(15)), "Adoption did not release its validated local read.");
             ChangeStoredFixture("UPDATE favorite_order SET format_version=2;", local);
         }
         finally { releasedRead.Release.Set(); }
@@ -543,14 +544,14 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
     }
 
     [Fact]
-    public void Periodic_synchronization_preserves_same_revision_preview_and_invalidates_changed_revision_or_divergence()
+    public async Task Periodic_synchronization_preserves_same_revision_preview_and_invalidates_changed_revision_or_divergence()
     {
         var writer = Seed();
         var transport = Path.Combine(root, "periodic-transport");
         Assert.True(writer.ConfigureSynchronizationFolder(transport, false), writer.Status);
         Assert.True(writer.SyncNow(), writer.Status);
 
-        var clock = new SnapshotClock();
+        var clock = new FakeTimeProvider();
         using var view = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), synchronizationTimeProvider: clock);
         Assert.True(view.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), view.Status);
 
@@ -562,13 +563,13 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
             if (!view.IsSynchronizing) Interlocked.Increment(ref syncCompletions);
         };
 
-        void RunPeriodicSyncTick()
+        async Task RunPeriodicSyncTickAsync()
         {
             while (events.TryDequeue(out _)) { }
             var before = Volatile.Read(ref syncCompletions);
             clock.Advance(TimeSpan.FromSeconds(60));
-            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref syncCompletions) > before && !view.IsSynchronizing,
-                TimeSpan.FromSeconds(10)));
+            await WorkspaceSignals.WaitForAsync(view, () => Volatile.Read(ref syncCompletions) > before && !view.IsSynchronizing,
+                TimeSpan.FromSeconds(15));
         }
 
         // Same-revision periodic publication preserves PendingImportPreviewId and emits status-only notifications.
@@ -583,7 +584,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         Assert.True(preview1.CanApply, view.Status);
         Assert.Equal(preview1.Id, view.PendingImportPreviewId);
 
-        RunPeriodicSyncTick();
+        await RunPeriodicSyncTickAsync();
         Assert.False(view.Synchronization.HasUnpublishedChanges);
         Assert.Equal(preview1.Id, view.PendingImportPreviewId);
         Assert.All(events, e => Assert.True(e is WorkspaceChangedEventArgs { StatusOnly: true }));
@@ -592,7 +593,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         Assert.Equal("Periodic 1", view.GetRelationships("avery@example.com")!.Person.OfficeNumber);
 
         // Publish batch1 so peer can join on the shared ancestor.
-        RunPeriodicSyncTick();
+        await RunPeriodicSyncTickAsync();
         Assert.False(view.Synchronization.HasUnpublishedChanges);
 
         using var peer = ApplicationWorkflow.CreateFileBacked();
@@ -611,7 +612,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         Assert.True(peer.EditFavorite("morgan@example.com", true), peer.Status);
         Assert.True(peer.SyncNow(), peer.Status);
 
-        RunPeriodicSyncTick();
+        await RunPeriodicSyncTickAsync();
         Assert.Contains("Incoming version is waiting", view.Synchronization.Error ?? "", StringComparison.Ordinal);
         Assert.Equal(preview2.Id, view.PendingImportPreviewId);
         Assert.All(events, e => Assert.True(e is WorkspaceChangedEventArgs { StatusOnly: true }));
@@ -619,7 +620,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         // Another local SQLite commit invalidates the preview on periodic sync and emits a full WorkspaceChanged event.
         Assert.True(writer.RefreshWorkspace(), writer.Status);
         Apply(writer, """{"email":"local-sibling@example.com","displayName":"Local Sibling","managerEmail":null,"isFavorite":true}""", 20);
-        RunPeriodicSyncTick();
+        await RunPeriodicSyncTickAsync();
         Assert.Null(view.PendingImportPreviewId);
         Assert.Contains(events, e => e is not WorkspaceChangedEventArgs { StatusOnly: true });
         Assert.False(view.ApplyImport(preview2.Id));
@@ -645,7 +646,7 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         var preview3 = view.PreviewImport(batch3);
         Assert.True(preview3.CanApply, view.Status);
         Assert.Equal(preview3.Id, view.PendingImportPreviewId);
-        RunPeriodicSyncTick();
+        await RunPeriodicSyncTickAsync();
         Assert.True(view.Synchronization.Diverged);
         Assert.Null(view.PendingImportPreviewId);
         Assert.Contains(events, e => e is not WorkspaceChangedEventArgs { StatusOnly: true });
@@ -834,15 +835,18 @@ public sealed class SearchFavoritePersistenceTests : IDisposable
         Assert.True(writer.EditPersonText("avery@example.com", PersonTextField.OfficeNumber, "0009C"), writer.Status);
         Assert.True(writer.EditPersonNote(personNote.Id, "Revised", "Revised orchid"), writer.Status);
         Assert.True(writer.EditTeamNote(teamNote.Id, "Revised Team", "Revised cedar"), writer.Status);
-        Assert.True(SpinWait.SpinUntil(() => reader.RefreshWorkspace() && reader.FavoritePeople.Count == 1 && reader.FavoritePeople[0].Email == "avery@example.com" &&
-            reader.Search("0009C").Count > 0 && reader.Search("revised orchid").Count == 1 &&
-            reader.Search("revised cedar").Count == 2, TimeSpan.FromSeconds(10)), reader.Status);
+        Assert.True(reader.RefreshWorkspace(), reader.Status);
+        Assert.Single(reader.FavoritePeople);
+        Assert.Equal("avery@example.com", reader.FavoritePeople[0].Email);
+        Assert.NotEmpty(reader.Search("0009C"));
+        Assert.Single(reader.Search("revised orchid"));
+        Assert.Equal(2, reader.Search("revised cedar").Count);
         Assert.Empty(reader.Search("original orchid"));
         Assert.DoesNotContain(reader.Search("007B"), r => r.Context == SearchContext.Current);
         Assert.Contains(reader.Search("007B"), r => r.Source == SearchSource.ProfileHistory);
         Assert.True(writer.EditPersonManager("avery@example.com", "alex@example.com"));
-        Assert.True(SpinWait.SpinUntil(() => reader.RefreshWorkspace() && reader.Search("revised cedar").Any(r => r.Source == SearchSource.HistoricalTeamNote),
-            TimeSpan.FromSeconds(10)), reader.Status);
+        Assert.True(reader.RefreshWorkspace(), reader.Status);
+        Assert.Contains(reader.Search("revised cedar"), r => r.Source == SearchSource.HistoricalTeamNote);
         Assert.DoesNotContain(reader.Search("cedar"), r => r.Source == SearchSource.InheritedTeamNote);
         var bytes = Directory.GetFiles(folder, "*", SearchOption.AllDirectories)
             .ToDictionary(p => p, File.ReadAllBytes);

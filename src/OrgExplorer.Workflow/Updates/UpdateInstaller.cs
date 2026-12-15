@@ -41,9 +41,9 @@ public sealed class UpdateInstaller(IReleasePackageTransport transport, IUpdateR
             directory = Path.Combine(Path.GetFullPath(stagingDirectory), Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
             var path = Path.Combine(directory, release.FileName);
-            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            using (var timer = new CancellationTokenSource(TimeSpan.FromMinutes(10), clock ?? TimeProvider.System))
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token))
             {
-                timeout.CancelAfter(TimeSpan.FromMinutes(10));
                 await using var input = await transport.OpenPackageAsync(release, timeout.Token).ConfigureAwait(false);
                 await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true);
                 var buffer = new byte[81920];

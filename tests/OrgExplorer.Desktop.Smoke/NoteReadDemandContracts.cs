@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -28,7 +29,7 @@ internal static partial class Program
                     ? store.CreatePersonNote(owner, scope + " " + owner, "# Exact " + scope + " body " + owner)!.Id
                     : store.CreateTeamNote(owner, scope + " " + owner, "# Exact " + scope + " body " + owner)!.Id;
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
-            null, [store, (Func<Window, string?>)(_ => path), (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+            null, [store, (Func<Window, string?>)(_ => path), (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;

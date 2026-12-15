@@ -18,9 +18,13 @@ public sealed partial class WorkspaceViewModel
         public (long Generation, string Title, string Markdown)? Submitted;
         public bool UnknownOutcome;
     }
+    private readonly TimeProvider noteAutosaveClock;
     private readonly object noteDraftGate = new();
     private readonly Dictionary<(NoteScope Scope, Guid Id), LocalNoteDraft> localNoteDrafts = [];
+    private ITimer? noteAutosaveTimer;
+    private TaskCompletionSource? noteAutosaveCompletion;
     private Task? noteAutosaveTask;
+    private bool noteAutosaveWorkerActive;
     private SynchronizationContext? noteAutosaveContext;
     private long noteDraftOrder;
     private long noteAutosaveEpoch;
@@ -95,23 +99,34 @@ public sealed partial class WorkspaceViewModel
                 ? new(draft.Basis, draft.Title, draft.Markdown, draft.Saving, draft.Error) : null;
     }
 
-    public async Task<bool> FlushNoteDraftsAsync()
+    public async Task<bool> FlushNoteDraftsAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (LocalSave.EditsPaused) return false;
         Task? saving;
         lock (noteDraftGate)
         {
-            ScheduleNoteAutosave();
+            ScheduleNoteAutosave(immediate: true);
             saving = noteAutosaveTask;
         }
         if (saving is not null)
         {
             while (!saving.IsCompleted)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                var nextState = CaptureStateSignal();
                 if (LocalSave.EditsPaused) return false;
-                await Task.WhenAny(saving, Task.Delay(50));
+                if (saving.IsCompleted) break;
+                using var fallback = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var fallbackTick = Task.Delay(TimeSpan.FromMilliseconds(50), noteAutosaveClock, fallback.Token);
+                var winner = await Task.WhenAny(saving, nextState, fallbackTick).ConfigureAwait(false);
+                fallback.Cancel();
+                if (ReferenceEquals(winner, fallbackTick))
+                    await fallbackTick.ConfigureAwait(false);
+                else
+                    cancellationToken.ThrowIfCancellationRequested();
             }
-            await saving;
+            await saving.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         return !HasLocalNoteDrafts;
     }
@@ -131,86 +146,197 @@ public sealed partial class WorkspaceViewModel
         return await FlushNoteDraftsAsync();
     }
 
-    private void ScheduleNoteAutosave()
+    private void OnLocalSaveRequestsChanged()
+    {
+        SignalStateChanged();
+        NotifyLocalNoteDrafts();
+    }
+
+    private TaskCompletionSource? CancelPendingNoteAutosaveLocked()
+    {
+        noteAutosaveTimer?.Dispose();
+        noteAutosaveTimer = null;
+        var completion = noteAutosaveWorkerActive ? null : noteAutosaveCompletion;
+        if (!noteAutosaveWorkerActive)
+        {
+            noteAutosaveCompletion = null;
+            noteAutosaveTask = null;
+        }
+        return completion;
+    }
+
+    private void ScheduleNoteAutosave(bool immediate = false)
     {
         noteAutosaveContext ??= SynchronizationContext.Current;
-        if (noteAutosaveStopped || localSaveReconciling || viewSaveFault is not null || workflow.LocalSave.EditsPaused || noteAutosaveTask is { IsCompleted: false } ||
+        if (noteAutosaveStopped || localSaveReconciling || viewSaveFault is not null || workflow.LocalSave.EditsPaused ||
             !localNoteDrafts.Values.Any(d => d.Error is null)) return;
         foreach (var draft in localNoteDrafts.Values.Where(draft => draft.Error is null && draft.Requests.Count == 0))
             draft.Requests.Add((draft.Generation, localSaveRequests.Begin()));
+        if (noteAutosaveWorkerActive) return;
         var epoch = noteAutosaveEpoch;
-        noteAutosaveTask = Task.Run(() => SaveLocalNoteDraftsAsync(epoch));
+        if (noteAutosaveTimer is not null)
+        {
+            if (!immediate) return;
+            noteAutosaveTimer.Dispose();
+            noteAutosaveTimer = null;
+            noteAutosaveWorkerActive = true;
+            var pending = noteAutosaveCompletion!;
+            _ = Task.Run(() => RunNoteAutosaveWorker(epoch, pending));
+            return;
+        }
+        var completion = noteAutosaveCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        noteAutosaveTask = completion.Task;
+        if (immediate)
+        {
+            noteAutosaveWorkerActive = true;
+            _ = Task.Run(() => RunNoteAutosaveWorker(epoch, completion));
+            return;
+        }
+        // The cadence starts with the first edit; further typing cannot postpone it.
+        // Arm the timer synchronously so callers/tests never race with Task.Run timer registration,
+        // while dispatching actual SQLite I/O asynchronously when the timer fires or on explicit flush.
+        ITimer? timer = null;
+        timer = noteAutosaveClock.CreateTimer(_ => FireNoteAutosaveTimer(epoch, completion, timer),
+            null, TimeSpan.FromMilliseconds(250), Timeout.InfiniteTimeSpan);
+        if (ReferenceEquals(noteAutosaveCompletion, completion) && !noteAutosaveWorkerActive)
+            noteAutosaveTimer = timer;
+        else
+            timer.Dispose();
     }
 
-    private async Task SaveLocalNoteDraftsAsync(long epoch)
+    private void FireNoteAutosaveTimer(long epoch, TaskCompletionSource completion, ITimer? timer)
     {
-        // The cadence starts with the first edit; further typing cannot postpone it.
-        await Task.Delay(250).ConfigureAwait(false);
-        while (true)
+        var shouldComplete = false;
+        lock (noteDraftGate)
         {
-            LocalNoteDraft draft;
-            NoteDraft basis;
-            string title, markdown;
-            long generation;
+            timer?.Dispose();
+            if (ReferenceEquals(noteAutosaveTimer, timer)) noteAutosaveTimer = null;
+            if (epoch != noteAutosaveEpoch || !ReferenceEquals(noteAutosaveCompletion, completion))
+            {
+                shouldComplete = true;
+            }
+            else if (noteAutosaveWorkerActive)
+            {
+                return;
+            }
+            else if (noteAutosaveStopped || localSaveReconciling || viewSaveFault is not null || workflow.LocalSave.EditsPaused)
+            {
+                noteAutosaveCompletion = null;
+                noteAutosaveTask = null;
+                shouldComplete = true;
+            }
+            else
+            {
+                noteAutosaveWorkerActive = true;
+            }
+        }
+        if (shouldComplete) { completion.TrySetResult(); return; }
+        _ = Task.Run(() => RunNoteAutosaveWorker(epoch, completion));
+    }
+
+    private void RunNoteAutosaveWorker(long epoch, TaskCompletionSource completion)
+    {
+        Exception? fault = null;
+        try
+        {
+            while (true)
+            {
+                LocalNoteDraft draft;
+                NoteDraft basis;
+                string title, markdown;
+                long generation;
+                lock (noteDraftGate)
+                {
+                    if (epoch != noteAutosaveEpoch) return;
+                    if (noteAutosaveStopped || localSaveReconciling || viewSaveFault is not null || workflow.LocalSave.EditsPaused)
+                    {
+                        if (ReferenceEquals(noteAutosaveCompletion, completion))
+                        {
+                            noteAutosaveWorkerActive = false;
+                            noteAutosaveCompletion = null;
+                            noteAutosaveTask = null;
+                        }
+                        return;
+                    }
+                    var next = localNoteDrafts.Values.Where(d => d.Error is null).OrderBy(d => d.Order).FirstOrDefault();
+                    if (next is null)
+                    {
+                        if (ReferenceEquals(noteAutosaveCompletion, completion))
+                        {
+                            noteAutosaveWorkerActive = false;
+                            noteAutosaveCompletion = null;
+                            noteAutosaveTask = null;
+                        }
+                        return;
+                    }
+                    draft = next;
+                    if (draft.Requests.Count == 0) draft.Requests.Add((draft.Generation, localSaveRequests.Begin()));
+                    basis = draft.Basis;
+                    title = draft.Title;
+                    markdown = draft.Markdown;
+                    generation = draft.Generation;
+                    draft.Submitted = (generation, title, markdown);
+                    draft.Saving = true;
+                }
+                NotifyLocalNoteDrafts();
+                NoteDraft? accepted = null;
+                try { accepted = workflow.SaveNoteDraft(basis, title, markdown); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+                {
+                    UnknownLocalSave(error);
+                    draft.UnknownOutcome = true;
+                }
+                lock (noteDraftGate)
+                {
+                    draft.Saving = false;
+                    foreach (var request in draft.Requests.Where(request => request.Generation <= generation).ToArray())
+                    {
+                        localSaveRequests.Complete(request.Request);
+                        draft.Requests.Remove(request);
+                    }
+                    if (accepted is null)
+                    {
+                        draft.Error = viewSaveFault?.Message ?? workflow.Status;
+                        draft.UnknownOutcome |= workflow.LocalSave.HasUnresolvedOutcome;
+                    }
+                    else if (generation == draft.Generation)
+                    {
+                        localNoteDrafts.Remove((basis.Scope, basis.Id));
+                        draft.AdoptionDeferral.Dispose();
+                    }
+                    else
+                    {
+                        draft.Basis = accepted;
+                        draft.Order = ++noteDraftOrder;
+                        workflow.RetainNoteDraft(accepted);
+                    }
+                }
+                NotifyLocalNoteDrafts();
+            }
+        }
+        catch (Exception error)
+        {
+            fault = error;
+        }
+        finally
+        {
             lock (noteDraftGate)
             {
-                if (epoch != noteAutosaveEpoch) return;
-                if (noteAutosaveStopped || localSaveReconciling || viewSaveFault is not null || workflow.LocalSave.EditsPaused)
-                { noteAutosaveTask = null; return; }
-                var next = localNoteDrafts.Values.Where(d => d.Error is null).OrderBy(d => d.Order).FirstOrDefault();
-                if (next is null)
+                if (epoch == noteAutosaveEpoch && ReferenceEquals(noteAutosaveCompletion, completion))
                 {
+                    noteAutosaveWorkerActive = false;
+                    noteAutosaveCompletion = null;
                     noteAutosaveTask = null;
-                    return;
-                }
-                draft = next;
-                if (draft.Requests.Count == 0) draft.Requests.Add((draft.Generation, localSaveRequests.Begin()));
-                basis = draft.Basis;
-                title = draft.Title;
-                markdown = draft.Markdown;
-                generation = draft.Generation;
-                draft.Submitted = (generation, title, markdown);
-                draft.Saving = true;
-            }
-            NotifyLocalNoteDrafts();
-            NoteDraft? accepted = null;
-            try { accepted = workflow.SaveNoteDraft(basis, title, markdown); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
-            {
-                UnknownLocalSave(error);
-                draft.UnknownOutcome = true;
-            }
-            lock (noteDraftGate)
-            {
-                draft.Saving = false;
-                foreach (var request in draft.Requests.Where(request => request.Generation <= generation).ToArray())
-                {
-                    localSaveRequests.Complete(request.Request);
-                    draft.Requests.Remove(request);
-                }
-                if (accepted is null)
-                {
-                    draft.Error = viewSaveFault?.Message ?? workflow.Status;
-                    draft.UnknownOutcome |= workflow.LocalSave.HasUnresolvedOutcome;
-                }
-                else if (generation == draft.Generation)
-                {
-                    localNoteDrafts.Remove((basis.Scope, basis.Id));
-                    draft.AdoptionDeferral.Dispose();
-                }
-                else
-                {
-                    draft.Basis = accepted;
-                    draft.Order = ++noteDraftOrder;
-                    workflow.RetainNoteDraft(accepted);
                 }
             }
-            NotifyLocalNoteDrafts();
+            if (fault is not null) completion.TrySetException(fault);
+            else completion.TrySetResult();
         }
     }
 
     private void NotifyLocalNoteDrafts()
     {
+        SignalStateChanged();
         void Changed()
         {
             if (noteAutosaveStopped) return;
@@ -299,6 +425,10 @@ public sealed partial class WorkspaceViewModel
                 foreach (var request in localNoteDrafts[key].Requests) localSaveRequests.Complete(request.Request);
                 localNoteDrafts.Remove(key);
             }
+            TaskCompletionSource? cancelled = null;
+            if (!noteAutosaveWorkerActive && noteAutosaveTimer is not null && !localNoteDrafts.Values.Any(d => d.Error is null))
+                cancelled = CancelPendingNoteAutosaveLocked();
+            cancelled?.TrySetResult();
             return true;
         }
     }

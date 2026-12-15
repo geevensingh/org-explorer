@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -28,7 +29,7 @@ internal static partial class Program
             var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
                 null, [ApplicationWorkflow.CreateFileBacked(),
                     (Func<Window, string?>)(_ => CompiledWorkspaceChoices.Dequeue()),
-                    (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+                    (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
             var completed = false;
             var closed = false;
             window.Closed += (_, _) => closed = true;
@@ -81,7 +82,7 @@ internal static partial class Program
              notes[scope] = (ongoing, secondary);
         }
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic,
-            null, [store, (Func<Window, string?>)(_ => path), (Action<string>)(_ => { }), new SnapshotClock()], null)!;
+            null, [store, (Func<Window, string?>)(_ => path), (Action<string>)(_ => { }), new FakeTimeProvider()], null)!;
         T Control<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         void Invoke(string name) => Control<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var model = (WorkspaceViewModel)Control<TreeView>("PeopleList").DataContext;

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.Diagnostics;
 using System.ComponentModel;
 using System.IO;
@@ -836,7 +837,7 @@ internal static partial class Program
         }
         finally { ClosePublishedCompiledWindow(realClockWindow); }
 
-        var copyClock = new SnapshotClock();
+        var copyClock = new FakeTimeProvider();
         var window = (Window)Activator.CreateInstance(windowType, BindingFlags.Instance | BindingFlags.NonPublic, null,
             [ApplicationWorkflow.CreateFileBacked(), chooseFolder, clipboard,
                 TimeProvider.System, TimeProvider.System, copyClock], null)!;
@@ -1988,8 +1989,7 @@ internal static partial class Program
     {
         var folder = Path.Combine(root, "workspace");
         Directory.CreateDirectory(folder);
-        var clock = new SnapshotClock();
-        clock.Advance(new DateTimeOffset(2026, 11, 4, 17, 0, 0, TimeSpan.Zero) - DateTimeOffset.UnixEpoch);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 4, 17, 0, 0, TimeSpan.Zero));
         using (var seed = ApplicationWorkflow.CreateFileBacked(timeProvider: clock))
         {
             if (!seed.OpenWorkspace(folder)) throw new InvalidOperationException(seed.Status);

@@ -1,0 +1,12 @@
+# Test-tier banned wall-clock wait and busy-spin APIs (RS0030) for Core.Tests and Persistence.Tests.
+# DateTime/DateTimeOffset.{Now,UtcNow} remain allowed in tests for diagnostic telemetry and fixture timestamps.
+# TimeProvider-backed Task.Delay(TimeSpan, TimeProvider[, CancellationToken]) remains allowed.
+M:System.Threading.Thread.Sleep(System.Int32);Use FakeTimeProvider.Advance or an explicit synchronization gate instead of wall-clock Thread.Sleep.
+M:System.Threading.Thread.Sleep(System.TimeSpan);Use FakeTimeProvider.Advance or an explicit synchronization gate instead of wall-clock Thread.Sleep.
+M:System.Threading.Tasks.Task.Delay(System.Int32);Use Task.Delay(TimeSpan, TimeProvider) with FakeTimeProvider or an explicit completion gate.
+M:System.Threading.Tasks.Task.Delay(System.Int32,System.Threading.CancellationToken);Use Task.Delay(TimeSpan, TimeProvider, CancellationToken) with FakeTimeProvider.
+M:System.Threading.Tasks.Task.Delay(System.TimeSpan);Use Task.Delay(TimeSpan, TimeProvider) with FakeTimeProvider or an explicit completion gate.
+M:System.Threading.Tasks.Task.Delay(System.TimeSpan,System.Threading.CancellationToken);Use Task.Delay(TimeSpan, TimeProvider, CancellationToken) with FakeTimeProvider.
+M:System.Threading.SpinWait.SpinUntil(System.Func{System.Boolean});Use WorkspaceSignals.WaitForAsync or an explicit TaskCompletionSource gate instead of SpinWait.SpinUntil.
+M:System.Threading.SpinWait.SpinUntil(System.Func{System.Boolean},System.Int32);Use WorkspaceSignals.WaitForAsync or an explicit TaskCompletionSource gate instead of SpinWait.SpinUntil.
+M:System.Threading.SpinWait.SpinUntil(System.Func{System.Boolean},System.TimeSpan);Use WorkspaceSignals.WaitForAsync or an explicit TaskCompletionSource gate instead of SpinWait.SpinUntil.

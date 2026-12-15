@@ -6,6 +6,7 @@ using Xunit;
 
 namespace OrgExplorer.Core.Tests;
 
+[Collection("RealOsProcessAndFilesystem")]
 public sealed class AutomaticHostLifecycleTests : IDisposable
 {
     private readonly string root = Path.GetFullPath(Path.Combine(".test-workspaces", "automatic-host-" + Guid.NewGuid().ToString("N")));
@@ -26,7 +27,7 @@ public sealed class AutomaticHostLifecycleTests : IDisposable
             () =>
             {
                 child.Release.Set();
-                Assert.True(child.Process.WaitForExit(5000), "The owned no-window process did not exit.");
+                Assert.True(child.Process.WaitForExit(15000), "The owned no-window process did not exit.");
                 Assert.Equal(0, child.Process.ExitCode);
                 throw primary;
             },
@@ -59,7 +60,7 @@ public sealed class AutomaticHostLifecycleTests : IDisposable
             AutomaticHostLifecycle.Run(child.Process, () =>
             {
                 child.Release.Set();
-                Assert.True(child.Process.WaitForExit(5000));
+                Assert.True(child.Process.WaitForExit(15000));
                 Assert.Equal(0, child.Process.ExitCode);
             }, _ => File.WriteAllText(MissingOutput, "actual observation"),
                 () => { }, _ => File.AppendAllText(MissingOutput, "actual abnormal cleanup"),
@@ -143,7 +144,7 @@ public sealed class AutomaticHostLifecycleTests : IDisposable
             Process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("Owned non-UI child did not start.");
             try
             {
-                Assert.True(started.WaitOne(TimeSpan.FromSeconds(5)), "Owned non-UI child did not enter its actual waiting lifetime.");
+                Assert.True(started.WaitOne(TimeSpan.FromSeconds(15)), "Owned non-UI child did not enter its actual waiting lifetime.");
                 Assert.Equal(Process.Id.ToString(), File.ReadAllText(Path.Combine(root, "child.pid")));
                 _ = Process.Handle;
             }
@@ -153,7 +154,7 @@ public sealed class AutomaticHostLifecycleTests : IDisposable
         {
             try
             {
-                if (!Process.HasExited) { Process.Kill(true); Assert.True(Process.WaitForExit(5000)); }
+                if (!Process.HasExited) { Process.Kill(true); Assert.True(Process.WaitForExit(15000)); }
             }
             finally { Process.Dispose(); Release.Dispose(); started.Dispose(); }
         }

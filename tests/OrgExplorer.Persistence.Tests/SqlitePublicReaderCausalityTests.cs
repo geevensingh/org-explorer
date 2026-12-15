@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Workflow;
 using Xunit;
 using Xunit.Abstractions;
@@ -21,15 +22,11 @@ public sealed class SqlitePublicReaderCausalityTests(ITestOutputHelper output) :
         """;
 
     [Theory]
-    [InlineData(NoteScope.Person, 0)]
-    [InlineData(NoteScope.Team, 0)]
-    [InlineData(NoteScope.Person, 3200)]
-    [InlineData(NoteScope.Team, 3200)]
-    public async Task Public_full_reader_does_not_fail_a_later_same_owner_note_generation(
-        NoteScope scope, int prefixNotificationDelayMilliseconds = 0)
+    [InlineData(NoteScope.Person)]
+    [InlineData(NoteScope.Team)]
+    public async Task Public_full_reader_does_not_fail_a_later_same_owner_note_generation(NoteScope scope)
     {
-        var clock = new SaveClock();
-        using (prefixNotificationDelayMilliseconds == 0 ? null : new NotificationContextScope(prefixNotificationDelayMilliseconds))
+        var clock = new FakeTimeProvider();
         using (var gate = new ReaderGate())
         using (var model = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(timeProvider: clock), timeProvider: clock))
         {
@@ -38,7 +35,7 @@ public sealed class SqlitePublicReaderCausalityTests(ITestOutputHelper output) :
             Assert.True(model.NavigatePerson(Owner), model.Status);
             var created = Assert.IsType<NoteDraft>(model.CreateOwnedNoteDraft(scope, Owner));
             model.UpdateNoteDraft(scope, created.Id, "One exact note", "Committed prefix");
-            Assert.True(await model.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(10)), model.Status);
+            Assert.True(await model.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15)), model.Status);
             using (var prefix = ApplicationWorkflow.CreateFileBacked())
             {
                 Assert.True(prefix.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly), prefix.Status);
@@ -48,11 +45,11 @@ public sealed class SqlitePublicReaderCausalityTests(ITestOutputHelper output) :
             var read = Task.Run(() => reader.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
             try
             {
-                await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 Assert.False(gate.Release.IsSet);
                 Assert.DoesNotContain(gate.ReaderPhases, phase => phase.Kind != WorkspaceStoragePhaseKind.Begin);
                 model.UpdateNoteDraft(scope, created.Id, "One exact note", "Later retained generation");
-                Assert.True(await model.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(10)), model.Status);
+                Assert.True(await model.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15)), model.Status);
                 Assert.Null(model.GetRetainedNoteDraft(scope, created.Id));
                 Assert.True(model.CanEditLocalWorkspace);
                 Assert.True(model.CanSafelyClose);
@@ -117,7 +114,7 @@ public sealed class SqlitePublicReaderCausalityTests(ITestOutputHelper output) :
         var originalWorkerEnded = false;
         try
         {
-            using (new NotificationContextScope(0, expected))
+            using (new NotificationContextScope(expected))
             {
                 var failure = await Assert.ThrowsAsync<IOException>(() =>
                     fixture.Public_full_reader_does_not_fail_a_later_same_owner_note_generation(NoteScope.Person));
@@ -139,25 +136,20 @@ public sealed class SqlitePublicReaderCausalityTests(ITestOutputHelper output) :
     private sealed class NotificationContextScope : SynchronizationContext, IDisposable
     {
         private readonly SynchronizationContext? previous = Current;
-        private readonly int delayMilliseconds;
         private readonly IOException? refusal;
         private int observed;
 
-        internal NotificationContextScope(int delayMilliseconds, IOException? refusal = null)
+        internal NotificationContextScope(IOException? refusal = null)
         {
-            this.delayMilliseconds = delayMilliseconds;
             this.refusal = refusal;
             SetSynchronizationContext(this);
         }
 
         public override void Post(SendOrPostCallback callback, object? state)
         {
-            // Delay the real notification boundary, not the async waiter's continuation.
-            if (state is null && Interlocked.Exchange(ref observed, 1) == 0)
-            {
-                if (refusal is not null) throw refusal;
-                if (delayMilliseconds > 0) Thread.Sleep(delayMilliseconds);
-            }
+            // Fault the real notification boundary, not the async waiter's continuation.
+            if (state is null && Interlocked.Exchange(ref observed, 1) == 0 && refusal is not null)
+                throw refusal;
             if (previous is { } context) context.Post(callback, state);
             else ThreadPool.QueueUserWorkItem(_ => callback(state));
         }

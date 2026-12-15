@@ -5,6 +5,8 @@
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <PackageReference Include="SQLite" Version="3.54.1" />
     <PackageReference Include="Velopack" Version="1.2.161" />
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.0.0" PrivateAssets="all" />
+    <AdditionalFiles Include="..\..\BannedSymbols.workflow.txt" />
     <InternalsVisibleTo Include="OrgExplorer.Persistence.Tests" />
   </ItemGroup>
 </Project>
