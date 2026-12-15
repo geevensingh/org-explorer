@@ -1,90 +1,125 @@
 param(
-    [ValidatePattern('^[0-9a-fA-F]{40}$')][string] $ExpectedRevision,
-    [ValidateSet('prefix', 'tail')][string] $Worker,
-    [string] $PrefixResultsDirectory,
+    [Parameter(Mandatory)][ValidateSet('prefix', 'tail')][string] $Worker,
+    [ValidatePattern('^[0-9a-f]{40}\z')][string] $ExpectedRevision,
+    [string] $PrefixHandoffDirectory,
     [string] $RunId = $env:GITHUB_RUN_ID,
-    [string] $RunAttempt = $env:GITHUB_RUN_ATTEMPT,
-    [string] $ResultsDirectory = '.ci-results\ui-scale',
-    [ValidatePattern('^[0-9a-f]{40}-[1-9][0-9]*-[1-9][0-9]*$')][string] $CohortId,
-    [ValidateRange(1, 5)][int] $Sample,
-    [switch] $ExtendedObservation,
-    [switch] $PrepareCleanupAuthentication
+    [string] $ResultsDirectory = '.ci-results\ui-scale'
 )
 $ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if (![Environment]::UserInteractive) {
+    throw 'UI scale requires an interactive, unlocked hosted or dedicated isolated Windows desktop. No rendering checks may be skipped.'
+}
 $root = Split-Path $PSScriptRoot -Parent
 . "$PSScriptRoot\DesktopResults.ps1"
-. "$PSScriptRoot\ScaleRunner.ps1"
-. "$PSScriptRoot\UiScaleResults.ps1"
-if (!$Worker) { throw 'Select prefix or tail; complete UI-scale acceptance requires both isolated workers and Assert-UiScaleUnion.ps1.' }
-$plan = Get-UiScalePlan
-$required = @($plan.workers[$Worker])
-$sourceRevision = (& git -C $root rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0) { throw 'UI-scale source revision is unavailable.' }
-$policy = Get-ApprovedTimingPolicy (Get-SourceTimingPolicyVersion $sourceRevision)
-$observation = if ($ExtendedObservation -or $Worker -ceq 'prefix') { 900 } else { 660 }
-$selection = @{ selector = "--ui-scale-$Worker"; worker = $Worker; requiredScenarios = $required
-    runId = $RunId; runAttempt = $RunAttempt; completedPhases = @()
-    typingVersion = Get-SourceTimingPolicyVersion $sourceRevision -NoteTyping }
-if ($CohortId) {
-    if (!$ExpectedRevision -or $Sample -lt 1 -or $CohortId -cne "$ExpectedRevision-$RunId-$RunAttempt") {
-        throw 'Rich cohort execution requires exact candidate, sample and run/attempt.'
-    }
-    $selection.cohortId = $CohortId; $selection.sample = $Sample
-} elseif ($PSBoundParameters.ContainsKey('Sample')) { throw 'A rich sample requires its cohort identity.' }
 
-Invoke-ScaleSuite -Suite ui-scale -Label 'UI scale' `
-    -ResultsDirectory $ResultsDirectory -ExpectedRevision $ExpectedRevision -ObservationSeconds $observation `
-    -ExpectedPolicyVersion $policy.version -DiagnosticOnly:$ExtendedObservation `
-    -PrepareCleanupAuthentication:$PrepareCleanupAuthentication `
-    -Selection $selection -Verify {
-        param($run, $build)
-        if (![Environment]::UserInteractive) {
-            throw 'UI scale requires an interactive, unlocked hosted or dedicated isolated Windows desktop. No rendering checks may be skipped.'
+Push-Location $root
+$envKeys = @('UI_SCALE_REVISION', 'GITHUB_RUN_ID', 'UI_SCALE_HANDOFF_DIRECTORY', 'DESKTOP_RESULTS_DIRECTORY', 'SCALE_TIMING_FILE')
+$previous = @{}
+foreach ($k in $envKeys) { $previous[$k] = [Environment]::GetEnvironmentVariable($k) }
+try {
+    $revision = (& git rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'Cannot resolve HEAD revision.' }
+    if ($ExpectedRevision -and $revision -cne $ExpectedRevision) {
+        throw "Checked-out HEAD ($revision) does not match requested candidate ($ExpectedRevision)."
+    }
+    $resolvedRunId = if (![string]::IsNullOrWhiteSpace($RunId)) { $RunId.Trim() } else { 'local-' + [guid]::NewGuid().ToString('N') }
+    $workers = Get-Content -LiteralPath (Join-Path $root 'tests\UiScaleWorkers.json') -Raw | ConvertFrom-Json -AsHashtable
+    $requiredScenarios = @($workers[$Worker])
+    if ($requiredScenarios.Count -eq 0) { throw "No UI scale scenarios declared for worker '$Worker'." }
+
+    $results = [IO.Path]::GetFullPath($ResultsDirectory, $root)
+    New-Item -ItemType Directory -Path $results -Force | Out-Null
+    $buildDir = Join-Path $results 'build'
+    $handoffDir = if ($Worker -ceq 'prefix') {
+        $dir = Join-Path $results 'handoff'
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        $dir
+    } else {
+        if ([string]::IsNullOrWhiteSpace($PrefixHandoffDirectory)) {
+            throw 'The UI scale tail worker requires -PrefixHandoffDirectory from ui-scale-prefix.'
         }
-        $previousResults = $env:DESKTOP_RESULTS_DIRECTORY
-        $names = @('UI_SCALE_REVISION', 'UI_SCALE_SOURCE_TREE', 'UI_SCALE_TEST_TREE', 'UI_SCALE_ENG_TREE',
-            'UI_SCALE_WORKFLOW_BLOB', 'UI_SCALE_HANDOFF_DIRECTORY', 'UI_SCALE_WORKER_RUN_DIRECTORY',
-            'GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')
-        $previous = @{}
-        foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name) }
-        try {
-            if (!$ExpectedRevision -or !$RunId -or !$RunAttempt) { throw 'Rich workers require explicit candidate, run and attempt.' }
-            $handoff = Join-Path $run 'handoff'
-            if ($Worker -eq 'tail') {
-                if (!$PrefixResultsDirectory) { throw 'The tail requires the current successful prefix worker artifact.' }
-                $prefix = Get-UiScaleWorkerResult $PrefixResultsDirectory prefix $ExpectedRevision $RunId $RunAttempt $CohortId $Sample $policy.version
-                $handoff = [IO.Path]::GetFullPath((Join-Path $prefix.run 'handoff'))
-            }
-            $env:UI_SCALE_HANDOFF_DIRECTORY = $handoff
-            $env:UI_SCALE_WORKER_RUN_DIRECTORY = Split-Path $run -Leaf
-            $env:UI_SCALE_REVISION = $ExpectedRevision
-            $env:GITHUB_SHA = $ExpectedRevision
-            $env:GITHUB_RUN_ID = $RunId
-            $env:GITHUB_RUN_ATTEMPT = $RunAttempt
-            $env:UI_SCALE_SOURCE_TREE = (& git rev-parse 'HEAD:src').Trim()
-            $env:UI_SCALE_TEST_TREE = (& git rev-parse 'HEAD:tests').Trim()
-            $env:UI_SCALE_ENG_TREE = (& git rev-parse 'HEAD:eng').Trim()
-            $env:UI_SCALE_WORKFLOW_BLOB = (& git rev-parse 'HEAD:.github/workflows/scale-verification.yml').Trim()
-            $env:DESKTOP_RESULTS_DIRECTORY = $run
-            Invoke-ScaleDotnet restore-app @('restore', 'src\OrgExplorer.Desktop', '--locked-mode')
-            Invoke-ScaleDotnet restore-tests @('restore', 'tests\OrgExplorer.Desktop.Smoke', '--locked-mode')
-            # Map both unique output roots and checkout roots for reproducible component hashes across isolated workers.
-            $map = "-p:PathMap=$build=C:\_ui-scale-build%2C$root=C:\_ui-scale-source"
-            Invoke-ScaleDotnet build-app @('build', 'src\OrgExplorer.Desktop', '-c', 'Release', '--no-restore', $map)
-            $displayCommand = if ($env:GITHUB_ACTIONS -ceq 'true' -and
-                $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows') {
-                '--prepare-high-resolution'
-            } else { '--verify-high-resolution' }
-            Invoke-ScaleDotnet display-prerequisite @('run', '--project', 'tests\OrgExplorer.Desktop.Smoke', '-c', 'Release',
-                '--no-restore', $map, '--', $displayCommand)
-            Invoke-ScaleDotnet ui-scale @('run', '--project', 'tests\OrgExplorer.Desktop.Smoke', '-c', 'Release', '--no-build', '--no-restore',
-                '--', (Join-Path $build 'bin\OrgExplorer.Desktop\release\OrgExplorer.Desktop.exe'), "--ui-scale-$Worker")
-            Assert-DesktopResults (Join-Path $run 'scenarios.json') $required
-            Assert-UiScalePhases (Join-Path $run 'ui-scale.log') @($plan.phases[$Worker])
-            $selection.completedPhases = @($plan.phases[$Worker])
-            $selection.handoffSha256 = (Get-FileHash (Join-Path $handoff 'handoff.json') -Algorithm SHA256).Hash
-        } finally {
-            $env:DESKTOP_RESULTS_DIRECTORY = $previousResults
-            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
+        $resolvedHandoff = [IO.Path]::GetFullPath($PrefixHandoffDirectory, $root)
+        $handoffMetaPath = Join-Path $resolvedHandoff 'handoff.json'
+        if (!(Test-Path -LiteralPath $handoffMetaPath -PathType Leaf)) {
+            throw "Missing prefix handoff metadata: $handoffMetaPath"
+        }
+        $handoffMeta = Get-Content -LiteralPath $handoffMetaPath -Raw | ConvertFrom-Json
+        if (!$handoffMeta.binding -or $handoffMeta.binding.revision -cne $revision -or $handoffMeta.binding.runId -cne $resolvedRunId) {
+            throw "Prefix handoff binding (revision=$($handoffMeta.binding.revision), runId=$($handoffMeta.binding.runId)) does not match candidate $revision and runId $resolvedRunId."
+        }
+        $resolvedHandoff
+    }
+
+    $env:UI_SCALE_REVISION = $revision
+    $env:GITHUB_RUN_ID = $resolvedRunId
+    $env:UI_SCALE_HANDOFF_DIRECTORY = $handoffDir
+    $env:DESKTOP_RESULTS_DIRECTORY = $results
+    $env:SCALE_TIMING_FILE = Join-Path $results 'scale-measurements.log'
+
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    & dotnet restore src\OrgExplorer.Desktop --locked-mode --artifacts-path $buildDir
+    if ($LASTEXITCODE -ne 0) { throw 'dotnet restore failed for OrgExplorer.Desktop.' }
+    & dotnet restore tests\OrgExplorer.Desktop.Smoke --locked-mode --artifacts-path $buildDir
+    if ($LASTEXITCODE -ne 0) { throw 'dotnet restore failed for OrgExplorer.Desktop.Smoke.' }
+    & dotnet build src\OrgExplorer.Desktop -c Release --no-restore --artifacts-path $buildDir
+    if ($LASTEXITCODE -ne 0) { throw 'dotnet build failed for OrgExplorer.Desktop.' }
+    $displayCommand = if ($env:GITHUB_ACTIONS -ceq 'true' -and
+        $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows') {
+        '--prepare-high-resolution'
+    } else { '--verify-high-resolution' }
+    & dotnet run --project tests\OrgExplorer.Desktop.Smoke -c Release --no-restore --artifacts-path $buildDir -- $displayCommand
+    if ($LASTEXITCODE -ne 0) { throw "Hosted 1920x1080 display prerequisite ($displayCommand) failed." }
+    $desktopExe = Join-Path $buildDir 'bin\OrgExplorer.Desktop\release\OrgExplorer.Desktop.exe'
+    & dotnet run --project tests\OrgExplorer.Desktop.Smoke -c Release --no-build --no-restore --artifacts-path $buildDir -- $desktopExe "--ui-scale-$Worker"
+    if ($LASTEXITCODE -ne 0) { throw "UI scale worker '$Worker' failed." }
+
+    Assert-DesktopResults (Join-Path $results 'scenarios.json') $requiredScenarios
+
+    $scenarios = @((Get-Content -LiteralPath (Join-Path $results 'scenarios.json') -Raw | ConvertFrom-Json).scenarios)
+    $latencies = [Collections.Generic.List[object]]::new()
+    foreach ($file in @(Get-ChildItem -LiteralPath $results -Filter '*-latency*.json' -File | Sort-Object Name)) {
+        $doc = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+        $p95 = if ($doc.PSObject.Properties.Name -ccontains 'localDurability' -and $null -ne $doc.localDurability) {
+            [double]$doc.localDurability.p95Ms
+        } elseif ($doc.PSObject.Properties.Name -ccontains 'p95Ms') {
+            [double]$doc.p95Ms
+        } else { $null }
+        if ($null -ne $p95) {
+            $latencies.Add([ordered]@{ file = $file.Name; p95Ms = [Math]::Round($p95, 1); budgetMs = 1500 })
         }
     }
+    $elapsed = [Math]::Round($timer.Elapsed.TotalSeconds, 2)
+    [ordered]@{
+        suite = "ui-scale-$Worker"; candidate = $revision; runId = $resolvedRunId
+        outcome = 'Passed'; executionSeconds = $elapsed
+        scenarios = @($scenarios | ForEach-Object { [ordered]@{ name = $_.name; status = $_.status; seconds = [Math]::Round([double]$_.seconds, 2) } })
+        latencies = @($latencies.ToArray())
+    } | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $results 'summary.json') -Encoding utf8NoBOM
+
+    if ($env:GITHUB_STEP_SUMMARY) {
+        $lines = [Collections.Generic.List[string]]::new()
+        $lines.Add("### UI 10,000-Person scale ($Worker)")
+        $lines.Add('')
+        $lines.Add("Candidate: ``$revision`` | Run: ``$resolvedRunId`` | Elapsed: **$elapsed s**")
+        $lines.Add('')
+        if ($latencies.Count -gt 0) {
+            $lines.Add('| Hard C# p95 gate | Measured p95 | Budget |')
+            $lines.Add('| --- | ---: | ---: |')
+            foreach ($lat in $latencies) {
+                $lines.Add("| ``$($lat.file)`` | $($lat.p95Ms) ms | <= $($lat.budgetMs) ms |")
+            }
+            $lines.Add('')
+        }
+        $lines.Add('| Scenario | Status | Duration (s) |')
+        $lines.Add('| --- | --- | ---: |')
+        foreach ($sc in $scenarios) {
+            $lines.Add("| ``$($sc.name)`` | $($sc.status) | $([Math]::Round([double]$sc.seconds, 2)) |")
+        }
+        $lines.Add('')
+        ($lines -join "`n") | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+    }
+} finally {
+    foreach ($k in $envKeys) { [Environment]::SetEnvironmentVariable($k, $previous[$k]) }
+    Pop-Location
+}

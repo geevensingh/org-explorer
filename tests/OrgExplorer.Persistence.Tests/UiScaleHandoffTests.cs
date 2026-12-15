@@ -9,10 +9,7 @@ public sealed class UiScaleHandoffTests : IDisposable
 {
     private readonly string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..",
         ".test-workspaces", "handoff-" + Guid.NewGuid().ToString("N")));
-    private static UiScaleHandoff.Binding Binding => new(new string('a', 40), "123", "2",
-        new string('b', 40), new string('c', 40), new string('d', 40), new string('e', 40),
-        new() { ["product.dll"] = new string('A', 64) }, new() { ["harness.dll"] = new string('B', 64) },
-        "fictitious-native-version", "fictitious-native-source", new string('C', 64));
+    private static UiScaleHandoff.Binding Binding => new(new string('a', 40), "123");
 
     private UiScaleHandoff.Manifest Capture()
     {
@@ -34,8 +31,7 @@ public sealed class UiScaleHandoffTests : IDisposable
         Assert.True(settings.SetOngoingNote(workspace, NoteScope.Team, "owner@example.com", note.Id));
         Assert.True(settings.SetPaneProportions(workspace, new(33, 67)));
         Assert.True(source.ConfigureSynchronizationFolder(Path.Combine(root, "published")) && source.SyncNow(), source.Status);
-        UiScaleHandoff.Capture(Path.Combine(root, "bundle"), workspace, Path.Combine(root, "published"), settingsPath,
-            Binding, "run-" + new string('a', 32));
+        UiScaleHandoff.Capture(Path.Combine(root, "bundle"), workspace, Path.Combine(root, "published"), settingsPath, Binding);
         return System.Text.Json.JsonSerializer.Deserialize<UiScaleHandoff.Manifest>(
             File.ReadAllText(Path.Combine(root, "bundle", "handoff.json")),
             new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase })!;
@@ -67,9 +63,7 @@ public sealed class UiScaleHandoffTests : IDisposable
 
     [Theory]
     [InlineData("candidate")]
-    [InlineData("attempt")]
-    [InlineData("product")]
-    [InlineData("native")]
+    [InlineData("runId")]
     [InlineData("payload")]
     [InlineData("selection")]
     [InlineData("extra-database")]
@@ -79,9 +73,7 @@ public sealed class UiScaleHandoffTests : IDisposable
         var manifest = Capture();
         var binding = Binding;
         if (defect == "candidate") binding = binding with { Revision = new string('f', 40) };
-        if (defect == "attempt") binding = binding with { RunAttempt = "3" };
-        if (defect == "product") binding = binding with { ProductFiles = new() { ["product.dll"] = new string('D', 64) } };
-        if (defect == "native") binding = binding with { NativeSourceId = "different-native-source" };
+        if (defect == "runId") binding = binding with { RunId = "999" };
         var bundle = Path.Combine(root, "bundle");
         if (defect == "payload") File.AppendAllText(Path.Combine(bundle, manifest.SnapshotFile), "truncated delivery");
         if (defect == "extra-database") File.WriteAllText(Path.Combine(bundle, "workspace.db"), "forbidden raw copy");

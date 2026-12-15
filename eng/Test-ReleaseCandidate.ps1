@@ -1,8 +1,6 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Candidate,
-    [Parameter(Mandatory)][AllowEmptyString()][string]$DiagnosticValidationRunId,
-    [AllowEmptyString()][string]$DiagnosticValidationRunAttempt = '1',
     [string]$RepositoryRoot,
     [switch]$AllowLocalFixture
 )
@@ -37,11 +35,6 @@ try {
     if ($runId -le 0 -or $runAttempt -le 0) { throw 'Candidate rehearsal requires valid GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT.' }
 
     New-Item $fixture, $result -ItemType Directory -Force | Out-Null
-    $rehearsalQual = Assert-ReleaseRehearsalQualification -Candidate $Candidate `
-        -DiagnosticValidationRunId $DiagnosticValidationRunId `
-        -DiagnosticValidationRunAttempt $DiagnosticValidationRunAttempt `
-        -WorkingDirectory (Join-Path $fixture 'diagnostic-validation') `
-        -SourceDirectory $root
 
     $key = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
     $plan = Get-ReleasePlan -Root $root -Candidate $Candidate
@@ -58,7 +51,8 @@ try {
     & "$scriptRepoRoot\tests\Update.Trust.Tests.ps1" -Assembly (Join-Path $installer 'publish\OrgExplorer.Desktop.dll') -Configuration $trustFile
     $release = Join-Path $installer 'releases'
     $manifest = New-SignedReleaseManifest -ReleaseDirectory $release -Version $version -Key $signer -KeyId ephemeral-candidate-verification -Now ([DateTimeOffset]::UtcNow.AddDays(-8))
-    New-ReleaseProvenance -Plan $plan -ReleaseDirectory $release -CiRunId $runId -VerificationRunId $rehearsalQual.validationRunId
+    New-ReleaseProvenance -Plan $plan -ReleaseDirectory $release -CiRunId $runId -CiRunAttempt $runAttempt `
+        -VerificationRunId $runId -VerificationRunAttempt $runAttempt -TriggerEvent 'workflow_dispatch' -ScaleVerified $true
     Assert-ReleaseInventory -ReleaseDirectory $release -Version $version -Key $signer -KeyId ephemeral-candidate-verification
     Assert-OriginalPackageTrust -PackagePath (Join-Path $release "geevensingh.OrgExplorer-$version-full.nupkg") -TrustFile $trustFile
     $originalProvenance = Get-Content (Join-Path $release 'release-provenance.json') -Raw | ConvertFrom-Json
@@ -70,38 +64,31 @@ try {
     Assert-PublishedReleaseInventory $originalRelease $originalProvenance
     $authorization = Read-ReleaseAuthorization -Text (Get-Content $manifest -Raw) -TrustFile $trustFile -Product $originalProvenance
     $rehearsalOriginalQual = [ordered]@{
-        source = 'diagnostic-rehearsal'
-        relabeledAsMainValidation = $false
+        source = 'rehearsal'
         authoritative = $false
         productionQualified = $false
-        referenceEligible = $false
-        recordType = $rehearsalQual.recordType
-        authority = $rehearsalQual.authority
-        workflowPath = $rehearsalQual.workflowPath
-        validationRunId = $rehearsalQual.validationRunId
-        validationRunAttempt = $rehearsalQual.validationRunAttempt
-        cohortId = $rehearsalQual.cohortId
-        qualificationPayloadSha256 = $rehearsalQual.qualificationPayloadSha256
+        rehearsalRunId = $runId
+        rehearsalRunAttempt = $runAttempt
     }
     $renewalPlan = Get-MetadataRenewalPlan -State $state -Authorization $authorization -ControllerRevision $Candidate `
-        -RunId $runId -Attempt $runAttempt -OriginalQualification $rehearsalOriginalQual -AllowDiagnosticRehearsal
+        -RunId $runId -Attempt $runAttempt -OriginalQualification $rehearsalOriginalQual -AllowRehearsal
     if (!$renewalPlan.publish -or $renewalPlan.version -cne $version) { throw 'Controlled due renewal did not retain the original app version.' }
     New-MetadataRenewalArtifacts -OriginalDirectory $release -Destination $renewalDirectory -Plan $renewalPlan -Key $signer `
-        -KeyId ephemeral-candidate-verification -VerificationRunId $runId -ControllerCiRunId $runId -TrustFile $trustFile -AllowDiagnosticRehearsal
-    # Confirm diagnostic-rehearsal renewal artifacts can never pass production renewal verification.
+        -KeyId ephemeral-candidate-verification -VerificationRunId $runId -ControllerCiRunId $runId -TrustFile $trustFile -AllowRehearsal
+    # Confirm rehearsal renewal artifacts can never pass production renewal verification.
     $prodUpgradeRejected = $false
     try {
         Assert-RenewalArtifacts -OriginalDirectory $release -RenewalDirectory $renewalDirectory -Plan $renewalPlan -Key $signer -KeyId ephemeral-candidate-verification -TrustFile $trustFile
     } catch {
-        if ($_.Exception.Message -cne 'Diagnostic rehearsal qualification cannot authorize production metadata renewal.') {
+        if ($_.Exception.Message -cne 'Rehearsal qualification cannot authorize production metadata renewal.') {
             throw
         }
         $prodUpgradeRejected = $true
     }
-    if (!$prodUpgradeRejected) { throw 'Diagnostic rehearsal renewal artifacts must never be accepted as production renewal.' }
+    if (!$prodUpgradeRejected) { throw 'Rehearsal renewal artifacts must never be accepted as production renewal.' }
     $renewed = Join-Path $renewalDirectory 'org-explorer-update.win-x64.json'
     $renewedAuthorization = Read-ReleaseAuthorization -Text (Get-Content $renewed -Raw) -TrustFile $trustFile -Product $originalProvenance
-    if ((Get-MetadataRenewalPlan -State $state -Authorization $renewedAuthorization -ControllerRevision $Candidate -RunId $runId -Attempt $runAttempt -OriginalQualification $rehearsalOriginalQual -AllowDiagnosticRehearsal).publish) {
+    if ((Get-MetadataRenewalPlan -State $state -Authorization $renewedAuthorization -ControllerRevision $Candidate -RunId $runId -Attempt $runAttempt -OriginalQualification $rehearsalOriginalQual -AllowRehearsal).publish) {
         throw 'Fresh renewed metadata was not an idempotent evaluation no-op.'
     }
     Copy-Item $renewed (Join-Path $result 'ephemeral-renewal-manifest.json')
@@ -131,15 +118,8 @@ if ((Test-Path -LiteralPath $fixture) -or ($installer -and (Test-Path -LiteralPa
     revision = $Candidate
     rehearsalRunId = $runId
     rehearsalRunAttempt = $runAttempt
-    verificationRunId = $rehearsalQual.validationRunId
-    verificationRunAttempt = $rehearsalQual.validationRunAttempt
-    diagnosticValidationAuthority = $rehearsalQual.authority
-    diagnosticValidationRecordType = $rehearsalQual.recordType
-    diagnosticCohortId = $rehearsalQual.cohortId
-    diagnosticQualificationPayloadSha256 = $rehearsalQual.qualificationPayloadSha256
     authoritative = $false
     productionQualified = $false
-    referenceEligible = $false
     productionPublication = $false
     ephemeralSigningOnly = $true
     productionTrustIsolation = $true
@@ -150,4 +130,4 @@ if ((Test-Path -LiteralPath $fixture) -or ($installer -and (Test-Path -LiteralPa
     renewalAppVersion = $version
     cleanupVerified = $true
 } | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $result 'result.json') -Encoding utf8NoBOM
-Write-Host 'PASS: matching diagnostic Main validation proof, genuine original-package metadata renewal, ephemeral signing, production-trust isolation and verified cleanup. Zero scale executed in rehearsal; no publication or installation.'
+Write-Host 'PASS: standalone secret-free packaging, genuine original-package metadata renewal, ephemeral signing, production-trust isolation and verified cleanup. No publication or installation.'

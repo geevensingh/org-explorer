@@ -21,9 +21,6 @@ function Get-MetadataRenewalContext(
     [string]$ControllerRevision,
     [long]$RunId,
     [int]$Attempt,
-    [Collections.IDictionary]$History = $null,
-    [string]$HistoryRemote = "https://github.com/$ReleaseRepository.git",
-    [switch]$AllowLocalFixture,
     [scriptblock]$ReadApi
 ) {
     $state = Get-ReleasePublicationState
@@ -45,13 +42,7 @@ function Get-MetadataRenewalContext(
     $null = Read-PublishedAuthorization -Release $state.productRelease -TrustFile $trustFile -Product $state.product
     $authorization = Read-PublishedAuthorization -Release $state.publicationRelease -TrustFile $trustFile -Product $state.product
 
-    $qualArgs = @{
-        Product = $state.product
-        SourceDirectory = $Root
-        HistoryRemote = $HistoryRemote
-        AllowLocalFixture = [bool]$AllowLocalFixture
-    }
-    if ($null -ne $History) { $qualArgs.History = $History }
+    $qualArgs = @{ Product = $state.product }
     if ($ReadApi) { $qualArgs.ReadApi = $ReadApi }
     $originalQualification = Assert-RenewalOriginalQualification @qualArgs
 

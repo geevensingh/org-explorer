@@ -1,176 +1,213 @@
 name: Scale verification
 
-# Strictly manual/diagnostic specialized single-job probes (cleanup_signing_probe, prefix_only_diagnostic,
-# extended_observation) with zero automatic triggers and zero cohort/bridge orchestration.
-# Unified higher-tier cohorts, 10:23 UTC nightly schedule, and manual scale verification live in main-validation.yml
-# (and its read-only diagnostic reusable workflow main-validation-diagnostic.yml).
 on:
+  workflow_call:
+    inputs:
+      candidate:
+        description: Optional 40-character commit SHA to verify (blank uses workflow commit)
+        required: false
+        default: ''
+        type: string
+  schedule:
+    # Nightly single-pass 10,000-Person scale verification on main (never publishes).
+    - cron: '17 7 * * *'
   workflow_dispatch:
     inputs:
-      cleanup_signing_probe:
-        description: One signing-only provenance probe; no workload or baseline authority
+      candidate:
+        description: Optional 40-character commit SHA to verify (blank uses dispatched ref commit)
         required: false
-        default: false
-        type: boolean
-      prefix_only_diagnostic:
-        description: One prefix-only 900s observation, 30m watchdog; nonaccepting and baseline-ineligible
-        required: false
-        default: false
-        type: boolean
-      revision:
-        description: Full 40-character candidate SHA to check freshly (blank uses the selected workflow commit)
-        required: false
+        default: ''
         type: string
-      extended_observation:
-        description: Explicit nonaccepting UI observation; cannot supply release proof or a baseline
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
 
 jobs:
-  probe-guard:
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.cleanup_signing_probe && !inputs.prefix_only_diagnostic && !inputs.extended_observation }}
-    name: Require explicit specialized diagnostic probe
+  higher-tier-graph:
+    name: Higher-tier reporting graph
     runs-on: windows-latest
-    timeout-minutes: 2
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
-      - name: Fail closed when no specialized diagnostic probe flag is requested
-        run: |
-          Write-Error "scale-verification.yml is restricted strictly to explicitly requested specialized diagnostic probes (cleanup_signing_probe, prefix_only_diagnostic, or extended_observation). For full higher-tier validation, dispatch main-validation.yml (--ref main -f mode=diagnostic-manual) instead."
-          exit 1
-
-  cleanup-signing-probe:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cleanup_signing_probe }}
-    name: Signing-only cleanup provenance
-    runs-on: windows-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
-    steps:
-      - name: Start original signing-only watchdog before checkout
-        run: '"CLEANUP_PROBE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.workflow_sha }}
-          path: probe-controller
+          ref: ${{ inputs.candidate || github.sha }}
           persist-credentials: false
-      - name: Start nonaccepting cross-step worker diagnostic
-        run: .\probe-controller\tests\ScaleWorkerStep.Tests.ps1 -Stage Start
-      - name: Verify actual worker lifetime after controller exit
-        run: .\probe-controller\tests\ScaleWorkerStep.Tests.ps1 -Stage Complete
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.revision }}
-          path: probe-candidate
-          persist-credentials: false
-      - name: Prepare fresh no-workload manifest from immutable candidate A
-        id: prepare
-        env:
-          TARGET_REVISION: ${{ inputs.revision }}
-          GH_TOKEN: ${{ github.token }}
-        run: .\probe-controller\eng\Test-CleanupSigning.ps1 -Stage Prepare -ExpectedRevision $env:TARGET_REVISION -CandidateDirectory .\probe-candidate -ResultsDirectory .ci-results\cleanup-signing-probe
-      - uses: actions/attest@v4
-        id: signing
-        with:
-          subject-path: ${{ steps.prepare.outputs.subject }}
-      - name: Verify actual standard-root certificate and replay/context refusals
-        env:
-          TARGET_REVISION: ${{ inputs.revision }}
-          BUNDLE: ${{ steps.signing.outputs.bundle-path }}
-          GH_TOKEN: ${{ github.token }}
-        run: .\probe-controller\eng\Test-CleanupSigning.ps1 -Stage Verify -ExpectedRevision $env:TARGET_REVISION -CandidateDirectory .\probe-candidate -ResultsDirectory .ci-results\cleanup-signing-probe -AttestationBundle $env:BUNDLE
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() }}
-        with:
-          name: cleanup-signing-probe-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 30
-          if-no-files-found: error
-          path: |
-            .ci-results/cleanup-signing-probe/*.json
-            probe-controller/.ci-results/scale-worker-step/**/*.json
-            probe-controller/.ci-results/scale-worker-step/**/*.log
-
-  ui-scale-prefix:
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.cleanup_signing_probe && (inputs.prefix_only_diagnostic || inputs.extended_observation) }}
-    name: Rich combined normal and held-export saves
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
-    env:
-      CANDIDATE_REVISION: ${{ inputs.revision || github.sha }}
-      EXTENDED_OBSERVATION: ${{ inputs.prefix_only_diagnostic || inputs.extended_observation }}
-      PREFIX_ONLY_DIAGNOSTIC: ${{ inputs.prefix_only_diagnostic || false }}
-    steps:
-      - name: Start shared execution budget before setup
-        run: '"SCALE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.revision || github.sha }}
-      - name: Identify the exact checked-out candidate
-        run: |
-          $revision = git rev-parse HEAD
-          if ($env:CANDIDATE_REVISION -notmatch '^[0-9a-fA-F]{40}$' -or $revision -ne $env:CANDIDATE_REVISION) {
-            throw 'Scale verification requires the exact full candidate SHA, not a mutable ref.'
-          }
-          if ($env:PREFIX_ONLY_DIAGNOSTIC -eq 'true' -and $revision -ne $env:GITHUB_SHA) {
-            throw 'The prefix-only diagnostic must test the immutable workflow source, not another revision.'
-          }
-          "TESTED_REVISION=$revision" >> $env:GITHUB_ENV
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
           cache: true
           cache-dependency-path: '**/packages.lock.json'
-      - name: Run diagnostic rich save observation and capture logical handoff
-        id: runner
+      - name: Run 10,001-Person reporting-chain import graph test
         env:
-          GH_TOKEN: ${{ github.token }}
+          INPUT_CANDIDATE: ${{ inputs.candidate }}
         run: |
-          if (Test-Path .\eng\Invoke-ScaleWorker.ps1) {
-            .\eng\Invoke-ScaleWorker.ps1 -Stage Start -Worker prefix -ExpectedRevision $env:TESTED_REVISION -ResultsDirectory .ci-results\ui-scale-prefix -ExtendedObservation:([bool]::Parse($env:EXTENDED_OBSERVATION))
-          } else {
-            .\eng\Run-UiScale.ps1 -ExpectedRevision $env:TESTED_REVISION -Worker prefix -ResultsDirectory .ci-results\ui-scale-prefix -ExtendedObservation:([bool]::Parse($env:EXTENDED_OBSERVATION))
+          $ErrorActionPreference = 'Stop'
+          $candidate = (git rev-parse HEAD).Trim()
+          if ($env:INPUT_CANDIDATE -and ($env:INPUT_CANDIDATE -cnotmatch '^[0-9a-f]{40}\z' -or $candidate -cne $env:INPUT_CANDIDATE)) {
+            throw "Checked-out HEAD ($candidate) does not match requested candidate ($($env:INPUT_CANDIDATE))."
           }
-      - uses: actions/attest@v4
-        id: cleanup-attestation
-        if: ${{ steps.runner.outputs.needs_cleanup_signature == 'true' }}
-        with:
-          subject-path: ${{ steps.runner.outputs.cleanup_proof }}
-      - name: Observe original prefix completion
-        if: ${{ steps.runner.outcome == 'success' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ATTESTATION_BUNDLE: ${{ steps.cleanup-attestation.outputs.bundle-path }}
-        run: |
-          if (Test-Path .\eng\Invoke-ScaleWorker.ps1) {
-            .\eng\Invoke-ScaleWorker.ps1 -Stage Complete -Worker prefix -ExpectedRevision $env:TESTED_REVISION -ResultsDirectory .ci-results\ui-scale-prefix -AttestationBundle $env:ATTESTATION_BUNDLE
+          $results = '.ci-results\higher-tier-graph'
+          New-Item -ItemType Directory -Path $results -Force | Out-Null
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          dotnet restore tests\OrgExplorer.Core.Tests --locked-mode
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet restore failed for OrgExplorer.Core.Tests.' }
+          dotnet test tests\OrgExplorer.Core.Tests -c Release --no-restore --filter Category=HigherTierGraph --logger trx --results-directory $results
+          if ($LASTEXITCODE -ne 0) { throw 'HigherTierGraph test failed.' }
+          $trxFiles = @(Get-ChildItem -LiteralPath $results -Filter '*.trx' -File)
+          if ($trxFiles.Count -ne 1) { throw 'Expected exactly one HigherTierGraph TRX file.' }
+          [xml]$trx = Get-Content -LiteralPath $trxFiles[0].FullName -Raw
+          $counters = $trx.TestRun.ResultSummary.Counters
+          $expectedTest = 'OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap'
+          $matched = @($trx.TestRun.Results.UnitTestResult | Where-Object { $_.testName -ceq $expectedTest -and $_.outcome -ceq 'Passed' })
+          if ($trx.TestRun.ResultSummary.outcome -cne 'Completed' -or [int]$counters.passed -ne 1 -or [int]$counters.failed -ne 0 -or $matched.Count -ne 1) {
+            throw 'HigherTierGraph TRX did not confirm the required 10,001-Person graph test passed.'
+          }
+          $elapsed = [Math]::Round($timer.Elapsed.TotalSeconds, 2)
+          [ordered]@{
+            suite = 'higher-tier-graph'; candidate = $candidate; runId = $env:GITHUB_RUN_ID
+            test = $expectedTest; outcome = 'Passed'; executionSeconds = $elapsed
+          } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $results 'summary.json') -Encoding utf8NoBOM
+          if ($env:GITHUB_STEP_SUMMARY) {
+            @(
+              '### Higher-tier reporting graph (10,001 People)'
+              ''
+              '| Metric | Value |'
+              '| --- | --- |'
+              "| Candidate | ``$candidate`` |"
+              "| Test | ``$expectedTest`` |"
+              '| Outcome | Passed |'
+              "| Elapsed | $elapsed s |"
+              ''
+            ) -join "`n" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
           }
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: diagnostic-ui-scale-prefix-${{ env.TESTED_REVISION || github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 30
-          if-no-files-found: error
+          name: scale-higher-tier-graph-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
           path: |
-            .ci-results/ui-scale-prefix/**/*.json
-            .ci-results/ui-scale-prefix/**/*.log
-            .ci-results/ui-scale-prefix/**/*.oesnapshot
-            .ci-results/ui-scale-prefix/**/*.png
-            !.ci-results/ui-scale-prefix/**/build/**
+            .ci-results/higher-tier-graph/*.trx
+            .ci-results/higher-tier-graph/*.json
 
-            .ci-results/ui-scale-union/**/*.log
-            .ci-results/ui-scale-union/**/*.oesnapshot
-            .ci-results/ui-scale-union/**/*.png
-            !.ci-results/ui-scale-union/**/build/**
+  non-ui-performance:
+    name: Non-UI 10K performance
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Run 10,000-Person durable SQLite performance workload (p95 <= 1,000 ms)
+        env:
+          INPUT_CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = (git rev-parse HEAD).Trim()
+          if ($env:INPUT_CANDIDATE -and ($env:INPUT_CANDIDATE -cnotmatch '^[0-9a-f]{40}\z' -or $candidate -cne $env:INPUT_CANDIDATE)) {
+            throw "Checked-out HEAD ($candidate) does not match requested candidate ($($env:INPUT_CANDIDATE))."
+          }
+          .\eng\Run-Performance.ps1 -ExpectedRevision $candidate -ResultsDirectory .ci-results\non-ui-performance
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: scale-non-ui-performance-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          path: |
+            .ci-results/non-ui-performance/*.trx
+            .ci-results/non-ui-performance/*.json
+            .ci-results/non-ui-performance/*.log
+
+  ui-scale-prefix:
+    name: UI 10K scale (prefix)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Run 1920x1080 10,000-Person UI scale prefix (p95 <= 1,500 ms) and capture logical snapshot handoff
+        env:
+          INPUT_CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = (git rev-parse HEAD).Trim()
+          if ($env:INPUT_CANDIDATE -and ($env:INPUT_CANDIDATE -cnotmatch '^[0-9a-f]{40}\z' -or $candidate -cne $env:INPUT_CANDIDATE)) {
+            throw "Checked-out HEAD ($candidate) does not match requested candidate ($($env:INPUT_CANDIDATE))."
+          }
+          .\eng\Run-UiScale.ps1 -Worker prefix -ExpectedRevision $candidate -RunId $env:GITHUB_RUN_ID -ResultsDirectory .ci-results\ui-scale-prefix
+      - uses: actions/upload-artifact@v4
+        if: ${{ success() }}
+        with:
+          name: ui-scale-prefix-handoff-${{ github.run_id }}
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+          path: .ci-results/ui-scale-prefix/handoff/*
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: scale-ui-prefix-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          path: |
+            .ci-results/ui-scale-prefix/*.json
+            .ci-results/ui-scale-prefix/*.log
+            .ci-results/ui-scale-prefix/*.png
+
+  ui-scale-tail:
+    name: UI 10K scale (tail)
+    needs: [ui-scale-prefix]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-scale-prefix-handoff-${{ github.run_id }}
+          path: .ci-results/ui-scale-prefix-handoff
+      - name: Verify minimal candidate + runId handoff and run 1920x1080 10,000-Person UI scale tail (p95 <= 1,500 ms)
+        env:
+          INPUT_CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = (git rev-parse HEAD).Trim()
+          if ($env:INPUT_CANDIDATE -and ($env:INPUT_CANDIDATE -cnotmatch '^[0-9a-f]{40}\z' -or $candidate -cne $env:INPUT_CANDIDATE)) {
+            throw "Checked-out HEAD ($candidate) does not match requested candidate ($($env:INPUT_CANDIDATE))."
+          }
+          .\eng\Run-UiScale.ps1 -Worker tail -ExpectedRevision $candidate -RunId $env:GITHUB_RUN_ID -PrefixHandoffDirectory .ci-results\ui-scale-prefix-handoff -ResultsDirectory .ci-results\ui-scale-tail
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: scale-ui-tail-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          path: |
+            .ci-results/ui-scale-tail/*.json
+            .ci-results/ui-scale-tail/*.log
+            .ci-results/ui-scale-tail/*.png

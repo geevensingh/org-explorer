@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -12,10 +11,8 @@ namespace OrgExplorer.TestFixtures;
 // Linked only into test projects. The interchange is the product's complete published snapshot, never SQLite files.
 internal static class UiScaleHandoff
 {
-    internal sealed record Binding(string Revision, string RunId, string RunAttempt, string SourceTree,
-        string TestTree, string EngTree, string WorkflowBlob, Dictionary<string, string> ProductFiles,
-        Dictionary<string, string> HarnessFiles, string NativeVersion, string NativeSourceId, string LoadedNativeSha256);
-    internal sealed record Manifest(int SchemaVersion, Binding Binding, string SourceRunDirectory, string SourceWorkspace,
+    internal sealed record Binding(string Revision, string RunId);
+    internal sealed record Manifest(int SchemaVersion, Binding Binding, string SourceWorkspace,
         Guid WorkspaceId, Guid Head, string SnapshotFile, string SnapshotSha256, string PayloadSha256,
         string PreferencesSha256, RememberedView Selection, string PublicStateSha256);
     private static readonly JsonSerializerOptions Json = new()
@@ -25,38 +22,10 @@ internal static class UiScaleHandoff
         RespectRequiredConstructorParameters = true
     };
 
-    internal static Binding Identify(string revision, string runId, string runAttempt, string sourceTree,
-        string testTree, string engTree, string workflowBlob, string executable, string harness)
-    {
-        SQLitePCL.Batteries_V2.Init();
-        var native = Process.GetCurrentProcess().Modules.Cast<ProcessModule>()
-            .Single(module => Path.GetFileName(module.FileName).Equals("e_sqlite3.dll", StringComparison.OrdinalIgnoreCase));
-        var product = Files(Path.GetDirectoryName(Path.GetFullPath(executable))!);
-        var actualNative = Hash(File.ReadAllBytes(native.FileName));
-        if (!product.Any(file => file.Key.EndsWith("e_sqlite3.dll", StringComparison.OrdinalIgnoreCase) &&
-            file.Value == actualNative))
-            throw new InvalidOperationException("The handoff host did not load the product's exact bundled native SQLite.");
-        var result = new Binding(revision, runId, runAttempt, sourceTree, testTree, engTree, workflowBlob,
-            product, Files(Path.GetDirectoryName(Path.GetFullPath(harness))!),
-            SQLitePCL.raw.sqlite3_libversion().utf8_to_string(),
-            SQLitePCL.raw.sqlite3_sourceid().utf8_to_string(), actualNative);
-        ValidateBinding(result);
-        return result;
-
-        static Dictionary<string, string> Files(string directory) =>
-            Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
-                .Where(file => Path.GetExtension(file) is ".dll" or ".exe" ||
-                    file.EndsWith(".deps.json", StringComparison.Ordinal) ||
-                    file.EndsWith(".runtimeconfig.json", StringComparison.Ordinal))
-                .Order(StringComparer.Ordinal).ToDictionary(file => Path.GetRelativePath(directory, file),
-                    file => Hash(File.ReadAllBytes(file)), StringComparer.Ordinal);
-    }
-
     internal static void Capture(string directory, string workspace, string snapshots, string preferencesPath,
-        Binding binding, string sourceRunDirectory)
+        Binding binding)
     {
         ValidateBinding(binding);
-        Require(Regex.IsMatch(sourceRunDirectory, "^run-[0-9a-f]{32}$"), "The handoff requires the exact first-worker invocation.");
         if (Directory.Exists(directory)) throw new IOException("A handoff must not reuse an earlier bundle.");
         using var app = ApplicationWorkflow.CreateFileBacked();
         Require(app.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly), app.Status);
@@ -72,7 +41,7 @@ internal static class UiScaleHandoff
         var selected = preferences.GetLastView(workspace) ??
             throw new InvalidOperationException("The first worker has no actual remembered selection.");
         ValidateSelection(app, selected);
-        var manifest = new Manifest(1, binding, sourceRunDirectory, Path.GetFullPath(workspace), state.WorkspaceId.Value,
+        var manifest = new Manifest(1, binding, Path.GetFullPath(workspace), state.WorkspaceId.Value,
             state.LocalRevision.Value, name, Hash(snapshot), payload, Hash(preferencesBytes), selected, PublicStateHash(app));
         Directory.CreateDirectory(directory);
         WriteNew(Path.Combine(directory, name), snapshot);
@@ -93,9 +62,8 @@ internal static class UiScaleHandoff
         var manifestBytes = File.ReadAllBytes(Path.Combine(directory, "handoff.json"));
         var manifest = JsonSerializer.Deserialize<Manifest>(manifestBytes, Json) ??
             throw new FormatException("Missing logical handoff metadata.");
-        Require(manifest.SchemaVersion == 1 && Regex.IsMatch(manifest.SourceRunDirectory, "^run-[0-9a-f]{32}$") &&
-            SameBinding(manifest.Binding, binding),
-            "The logical handoff belongs to a different candidate/run/attempt/source/component/native build.");
+        Require(manifest.SchemaVersion == 1 && SameBinding(manifest.Binding, binding),
+            "The logical handoff belongs to a different candidate or run.");
         Require(manifest.WorkspaceId != Guid.Empty && manifest.Head != Guid.Empty &&
             manifest.SnapshotFile == $"{manifest.WorkspaceId:D}-{manifest.Head:D}.oesnapshot" &&
             Path.IsPathFullyQualified(manifest.SourceWorkspace) &&
@@ -158,7 +126,7 @@ internal static class UiScaleHandoff
             schemaVersion = 1, outcome = "Passed", binding, handoffSha256 = Hash(manifestBytes),
             manifest.WorkspaceId, manifest.Head, manifest.SnapshotSha256, manifest.PayloadSha256,
             manifest.PreferencesSha256, manifest.Selection, manifest.PublicStateSha256,
-            manifest.SourceRunDirectory, sourceWorkspace = manifest.SourceWorkspace, receiverWorkspace = Path.GetFullPath(workspace),
+            sourceWorkspace = manifest.SourceWorkspace, receiverWorkspace = Path.GetFullPath(workspace),
             scope = "Separate Windows worker; public FileBacked Join of the actual published complete logical snapshot, followed by independent durable reopen. Not continuation of the first physical process/store."
         }, Json));
         return manifest;
@@ -166,24 +134,14 @@ internal static class UiScaleHandoff
 
     private static void ValidateBinding(Binding binding)
     {
-        Require(new[] { binding.Revision, binding.SourceTree, binding.TestTree, binding.EngTree, binding.WorkflowBlob }
-            .All(value => value is not null && Regex.IsMatch(value, "^[0-9a-f]{40}$")) &&
-            !string.IsNullOrWhiteSpace(binding.RunId) && !string.IsNullOrWhiteSpace(binding.RunAttempt) &&
-            !string.IsNullOrWhiteSpace(binding.NativeVersion) && !string.IsNullOrWhiteSpace(binding.NativeSourceId) &&
-            IsHash(binding.LoadedNativeSha256), "Incomplete candidate/run/source/native identity.");
-        foreach (var files in new[] { binding.ProductFiles, binding.HarnessFiles })
-            Require(files is { Count: > 0 } && files.All(file => !string.IsNullOrWhiteSpace(file.Key) &&
-                !Path.IsPathFullyQualified(file.Key) && IsHash(file.Value)), "Incomplete component binary inventory.");
+        Require(binding.Revision is not null && Regex.IsMatch(binding.Revision, "^[0-9a-f]{40}$") &&
+            !string.IsNullOrWhiteSpace(binding.RunId), "Incomplete candidate or run identity.");
     }
 
     private static bool SameBinding(Binding source, Binding target)
     {
         ValidateBinding(source);
-        return source with { ProductFiles = target.ProductFiles, HarnessFiles = target.HarnessFiles } == target &&
-            source.ProductFiles.Count == target.ProductFiles.Count &&
-            source.HarnessFiles.Count == target.HarnessFiles.Count &&
-            source.ProductFiles.All(file => target.ProductFiles.TryGetValue(file.Key, out var hash) && hash == file.Value) &&
-            source.HarnessFiles.All(file => target.HarnessFiles.TryGetValue(file.Key, out var hash) && hash == file.Value);
+        return source == target;
     }
 
     private static string ValidateEnvelope(byte[] bytes, Guid identity, Guid head)
@@ -228,7 +186,6 @@ internal static class UiScaleHandoff
                 Phase: WorkspaceSynchronizationPhase.Idle, HasUnpublishedChanges: false },
             "The logical handoff requires an idle, healthy, current and completely published durable Workspace.");
     internal static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes));
-    private static bool IsHash(string? value) => value is not null && Regex.IsMatch(value, "^[0-9A-F]{64}$");
     private static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);

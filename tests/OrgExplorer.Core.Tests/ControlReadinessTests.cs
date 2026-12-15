@@ -1343,6 +1343,56 @@ public sealed class ControlReadinessTests
         Assert.Same(providerFault, observedFault);
     }
 
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Enabled_invoke_waits_through_disabled_control_and_recovers_from_transient_disabled_race()
+    {
+        var polls = 0;
+        var invokeAttempts = 0;
+        var completedInvokes = 0;
+        var pattern = new object();
+
+        ControlReadiness.AwaitAndInvokeEnabled(
+            () => new Control(Enabled: ++polls >= 2, Pattern: pattern),
+            control => control.Enabled,
+            control => control.Pattern,
+            _ =>
+            {
+                invokeAttempts++;
+                if (invokeAttempts == 1) throw new TransientCandidateException("Periodic sync disabled SyncNow before invoke.");
+                completedInvokes++;
+            },
+            error => error is TransientCandidateException,
+            AwaitReady);
+
+        Assert.Equal(3, polls);
+        Assert.Equal(2, invokeAttempts);
+        Assert.Equal(1, completedInvokes);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Enabled_invoke_propagates_non_race_failure_without_retry()
+    {
+        var invokeAttempts = 0;
+        var refusal = new InvalidOperationException("Non-race provider failure.");
+
+        var observed = Assert.Throws<InvalidOperationException>(() => ControlReadiness.AwaitAndInvokeEnabled(
+            () => new Control(Enabled: true, Pattern: new object()),
+            control => control.Enabled,
+            control => control.Pattern,
+            _ =>
+            {
+                invokeAttempts++;
+                throw refusal;
+            },
+            error => error is TransientCandidateException,
+            AwaitReady));
+
+        Assert.Same(refusal, observed);
+        Assert.Equal(1, invokeAttempts);
+    }
+
     private sealed class TransientCandidateException(string message) : Exception(message);
 
     private sealed record WindowCandidate(string Name, IReadOnlyList<string> Controls, bool ThrowTransient = false);

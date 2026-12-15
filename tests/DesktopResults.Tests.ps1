@@ -199,10 +199,6 @@ try {
             $metadata | ConvertTo-Json -Depth 6 | Set-Content $path
         }
         Assert-DesktopPartitions $highCollection $revision '123' '2' -HighResolution
-        Assert-Rejected {
-            Assert-DesktopPartitions $highCollection $revision '123' '2' -HighResolution `
-                -PolicyVersion desktop-original-v1 -HighResolutionPolicyVersion high-resolution-original-v1
-        }
     }
     Write-Partitions -HighResolution
     Remove-Item -LiteralPath (Join-Path $highCollection 'high-resolution-reading-attempt-2') -Recurse -Force

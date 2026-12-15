@@ -232,10 +232,10 @@ $slotCoreAndVersioning = {
     Write-ReleasePlanSummary -Plan $plan -Path $summaryPath
     $summary = Get-Content -LiteralPath $summaryPath -Raw
     Assert ($summary.Contains('Release planned - publication pending') -and
-        $summary.Contains('Upstream Main validation qualification is authenticated') -and
-        !$summary.Contains('still requires successful scale verification') -and
+        $summary.Contains('Trusted main CI is authenticated for this candidate.') -and
+        $summary.Contains('requires 10,000-Person scale verification') -and
         $summary.Contains('v0.1.0') -and $summary.Contains('None (first product release)') -and
-        $summary.Contains('not confirmation of a published release')) 'A first-release summary must reflect authenticated upstream qualification and distinguish planning from successful publication.'
+        $summary.Contains('not confirmation of a published release')) 'A first-release summary must reflect authenticated trusted main CI and distinguish planning from successful publication.'
     Remove-Item -LiteralPath $summaryPath
     $retryPlan = Get-ReleasePlan -Root $fixture -Candidate $first -ReservedVersions @('0.1.0', '0.1.1')
     Assert ($retryPlan.publish -and $retryPlan.version -ceq '0.1.2' -and !$retryPlan.lastSourceSha) 'Failed reserved tags must be skipped without becoming the successful comparison baseline or being overwritten.'
@@ -251,19 +251,17 @@ $slotCoreAndVersioning = {
         $summary.Contains('This is a successful no-op, not a publication failure.') -and
         $summary.Contains('No unpublished product effect.') -and
         $summary.Contains('**v0.1.0 remains the current app release.**') -and
-        $summary.Contains('Upstream Main validation qualification succeeded for this candidate; product packaging and publication were intentionally skipped.') -and
-        !$summary.Contains('Scale verification and publication were intentionally skipped') -and
+        $summary.Contains('Trusted main CI succeeded for this candidate; scale verification, product packaging, and publication were intentionally skipped.') -and
         $summary.Contains("/releases/tag/v0.1.0") -and $summary.Contains($first) -and
         $summary.Contains($docs) -and $summary.Contains('<code>README.md</code>') -and
-        !$summary.Contains('0.1.1')) 'A no-op summary must confirm upstream qualification succeeded and explain intentional packaging/publication skip without implying qualification or scale verification was skipped.'
+        !$summary.Contains('0.1.1')) 'A no-op summary must confirm trusted main CI succeeded and explain intentional scale/packaging/publication skip.'
     Remove-Item -LiteralPath $summaryPath
     $testsOnly = $fCommits.testsOnly
     $testsOnlyPlan = Get-ReleasePlan -Root $fixture -Candidate $testsOnly -LastRelease $last
     Assert (!$testsOnlyPlan.publish -and $testsOnlyPlan.changedPaths -ccontains 'tests/OnlyTest.Tests.ps1') 'Test-only qualified commits must remain explicit release no-ops.'
     Write-ReleasePlanSummary -Plan $testsOnlyPlan -Path $summaryPath
     $summary = Get-Content -LiteralPath $summaryPath -Raw
-    Assert ($summary.Contains('Upstream Main validation qualification succeeded for this candidate; product packaging and publication were intentionally skipped.') -and
-        !$summary.Contains('Scale verification and publication were intentionally skipped')) 'Test-only no-op summaries must not imply qualification was skipped.'
+    Assert ($summary.Contains('Trusted main CI succeeded for this candidate; scale verification, product packaging, and publication were intentionally skipped.')) 'Test-only no-op summaries must confirm trusted main CI succeeded.'
     Remove-Item -LiteralPath $summaryPath
     $docsPlan.changedPaths = @('docs/<img src=x onerror=alert(1)>`[help].md', 'docs/[guide](help).md', 'docs/`guide`.md')
     Write-ReleasePlanSummary -Plan $docsPlan -Path $summaryPath
@@ -283,24 +281,24 @@ $slotCoreAndVersioning = {
         $summary.Contains('<code>src/product.txt</code>') -and
         !$summary.Contains('expected no-op') -and !$summary.Contains('intentionally skipped')) 'Pending product effects must not be presented as a no-op or a successful publication.'
     Remove-Item -LiteralPath $summaryPath
-    $manualCiSummaryInput = [ordered]@{
-        source = 'manual-ci-dispatch'; authority = 'owner-manual-ci-dispatch'
-        ciRunId = [long]420; ciRunAttempt = 2; releaseRunId = [long]780; releaseRunAttempt = 1; mainValidationRun = $false
+    $hotfixSummaryInput = [ordered]@{
+        triggerEvent = 'workflow_dispatch'
+        ciRunId = [long]420; ciRunAttempt = 2; releaseRunId = [long]780; releaseRunAttempt = 1
+        scaleVerified = $false; hotfixReason = 'Emergency crash patch'
     }
-    Write-ReleasePlanSummary -Plan $plan -Path $summaryPath -ManualCiDispatch $manualCiSummaryInput
+    Write-ReleasePlanSummary -Plan $plan -Path $summaryPath -Qualification $hotfixSummaryInput
     $manualSummary = Get-Content -LiteralPath $summaryPath -Raw
     Assert ($manualSummary.Contains('Release planned - publication pending') -and
-        $manualSummary.Contains('Owner-dispatched trusted main CI is authenticated for this candidate (Main validation not run)') -and
-        $manualSummary.Contains('Trusted main CI (manual dispatch)') -and
+        $manualSummary.Contains('scaleVerified: false') -and
         $manualSummary.Contains('CI run 420 attempt 2') -and
-        $manualSummary.Contains('release run 780 attempt 1; Main validation not run') -and
-        !$manualSummary.Contains('Upstream Main validation qualification')) 'Manual CI dispatch summary must honestly report trusted main CI without claiming Main validation.'
+        $manualSummary.Contains('Emergency crash patch') -and
+        !$manualSummary.Contains('Main validation')) 'Hotfix dispatch summary must honestly report scaleVerified: false and hotfixReason.'
     Remove-Item -LiteralPath $summaryPath
-    Write-ReleasePlanSummary -Plan $docsPlan -Path $summaryPath -ManualCiDispatch $manualCiSummaryInput
+    Write-ReleasePlanSummary -Plan $docsPlan -Path $summaryPath -Qualification $hotfixSummaryInput
     $manualNoopSummary = Get-Content -LiteralPath $summaryPath -Raw
     Assert ($manualNoopSummary.Contains('No release published - expected no-op') -and
-        $manualNoopSummary.Contains('Trusted main CI succeeded for this candidate (manual CI dispatch; Main validation not run); product packaging and publication were intentionally skipped.') -and
-        !$manualNoopSummary.Contains('Upstream Main validation qualification')) 'Manual CI dispatch docs-only no-op summary must not claim Main validation ran.'
+        $manualNoopSummary.Contains('Trusted main CI succeeded for this candidate; scale verification, product packaging, and publication were intentionally skipped.') -and
+        !$manualNoopSummary.Contains('Main validation')) 'Docs-only no-op summary must remain a clean expected no-op without Main validation.'
     Remove-Item -LiteralPath $summaryPath
     $last = @{ sourceSha = $candidate; version = '0.1.1'; tag = 'v0.1.1' }
     $candidate = $fCommits.inAppHelp

@@ -48,7 +48,7 @@ $queueCall = {
 . "$root\eng\CoreContracts.ps1"
 $manifestNames = @((Get-CoreContractManifest $PSScriptRoot).name)
 foreach ($requiredCompanion in @('TestingDocumentation.Tests.ps1', 'CoreContracts.Tests.ps1',
-    'CoreContracts.Failures.Tests.ps1', 'HigherTierGraph.Tests.ps1')) {
+    'CoreContracts.Failures.Tests.ps1', 'Release.Tests.ps1')) {
     if (@($manifestNames | Where-Object { $_ -ceq $requiredCompanion }).Count -ne 1) {
         throw "Required core companion must run exactly once in the core manifest: $requiredCompanion"
     }
@@ -81,9 +81,7 @@ $budgetAssignment = $runner.Find({
         $node.Left.Extent.Text -eq '$ceilingSeconds'
 }, $true)
 if (!$budgetAssignment) { throw 'Missing CI lane budget selection.' }
-. "$root\eng\TimingPolicy.ps1"
-$desktopPolicy = Get-ApprovedDesktopTimingPolicy
-$highResolutionPolicyVersion = 'high-resolution-headroom-v2'
+. "$root\eng\DesktopResults.ps1"
 $HighResolutionPartition = ''
 $results = Join-Path $root ('.ci-results\ci runner-' + [guid]::NewGuid().ToString('N'))
 $artifactBuild = Join-Path $results 'build output'
@@ -139,12 +137,9 @@ try {
     }
     $HighResolutionPartition = ''
     foreach ($Lane in @('core', 'filesystem', 'desktop', 'high-resolution')) {
-        $corePolicy = if ($Lane -eq 'core') {
-            Get-ApprovedCoreTimingPolicy (Get-SourceTimingPolicyVersion (git -C $root rev-parse HEAD).Trim() -Core)
-        } else { $null }
         . ([scriptblock]::Create($budgetAssignment.Extent.Text))
         $expiredSeconds = if ($Lane -eq 'core') {
-            $corePolicy.safetySeconds + 1
+            421
         } elseif ($Lane -eq 'high-resolution') { 1801 } elseif ($Lane -eq 'desktop') { 901 } else { 661 }
         $started = [DateTimeOffset]::UtcNow.AddSeconds(-$expiredSeconds)
         $rejected = $false
@@ -192,8 +187,7 @@ try {
     }
     $fixture = Join-Path $results 'partition-fixture'
     New-Item -ItemType Directory -Path (Join-Path $fixture 'eng'), (Join-Path $fixture 'tests') -Force | Out-Null
-    foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1', 'CoreContracts.ps1', 'TimingPolicy.ps1',
-        'desktop-timing-policy.json', 'high-resolution-timing-policy.json')) {
+    foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1', 'CoreContracts.ps1')) {
         Copy-Item -LiteralPath (Join-Path $root "eng\$name") -Destination (Join-Path $fixture "eng\$name")
     }
     foreach ($name in @('DesktopScenarios.json', 'DesktopPartitions.json',
