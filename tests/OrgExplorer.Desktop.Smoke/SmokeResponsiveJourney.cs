@@ -333,23 +333,27 @@ internal static partial class Program
                 Await(() => !Row(email).Current.IsOffscreen);
             }
 
-            // Mouse: Collapse other branches on leaf -> Collapse subtree + Expand subtree on manager
+            // Mouse: Collapse other branches on leaf -> focus selected leaf so Collapse subtree moves focus to manager -> Expand subtree
             ScrollRowVisible(reportEmail);
             RightClickReportingRow(window, Row(reportEmail), state, peopleTree);
             ActFromMenu("Collapse other branches", keyboard: false, ["Collapse other branches"]);
             if (Expansion("alex@example.com").Current.ExpandCollapseState != ExpandCollapseState.Collapsed)
                 throw new InvalidOperationException($"Collapse other branches did not collapse outside branch at {state}.");
+            ScrollRowVisible(reportEmail);
+            Row(reportEmail).SetFocus();
+            Await(() => Row(reportEmail).Current.HasKeyboardFocus);
             ScrollRowVisible(managerEmail);
             RightClickReportingRow(window, Row(managerEmail), state, peopleTree);
             ActFromMenu("Collapse subtree", keyboard: false, ["Collapse subtree"]);
+            Await(() => Row(managerEmail).Current.HasKeyboardFocus);
             ScrollRowVisible(managerEmail);
             RightClickReportingRow(window, Row(managerEmail), state, peopleTree);
             ActFromMenu("Expand subtree", keyboard: false, ["Expand subtree"]);
+            Await(() => Row(managerEmail).Current.HasKeyboardFocus);
 
             // Keyboard: Shift+F10 and Apps key on focused manager row
             foreach (var appsKey in new[] { true, false })
             {
-                Row(managerEmail).SetFocus();
                 Await(() => Row(managerEmail).Current.HasKeyboardFocus);
                 void OpenMenu()
                 {
