@@ -44,11 +44,12 @@ For preview invalidation during Sync, read [stale Import previews](import-and-pr
 Only the normal-close preparation wrapper requires the pre-operation head to
 remain unchanged. The shared refresh/publication helper permits legitimate
 incoming adoption and independently checks the post-operation current and
-published revisions instead. `--verify-incoming-smoke-publication` drives that
-same helper through actual compiled Sync controls and two real stores, verifies
-new incoming profile/note data and matching current/published revisions, and
-separately requires close-only preparation to reject an unexpectedly advanced
-head without losing the adopted version. It is also in the full compiled selection.
+published revisions instead. Layer 3 `ImportReviewAndSyncTests` and
+`WorkspaceExitTests` (`OrgExplorer.Desktop.Tests`) drive that same helper
+through actual compiled Sync controls and two real stores, verifying new
+incoming profile/note data and matching current/published revisions, and
+requiring close-only preparation to reject an unexpectedly advanced head
+without losing the adopted version.
 The normal-close preparation replay observes the same enabled Sync now and
 locally-saved-and-published text predicate as native publication preparation,
 not only the underlying model's completion.
@@ -131,89 +132,19 @@ or fake hosted provider are used.
 
 ## Compiled and hosted incoming-adoption evidence
 
-The existing invisible `--verify-profile-refresh` selection also drives compiled
-Settings folder/Join/Sync now against those actual artifacts and observes a clean
-incoming continuation while preserving the selected Person. It never shows a
-window or creates its native handle. The existing hosted `compatibility-settings`
-tail adds native folder configuration, truthful publication/provider status,
-fresh second-local-store joining and visible incoming adoption, without a new
-scenario or a deadline/assertion change. `*-sqlite-snapshots.json` binds source
-revision/run/attempt/product hash, process, independent stores, Workspace/version
-IDs, actual artifact hashes and exact photo/Team/history evidence. Captures are
-`sqlite-sync-folder-published`, `sqlite-sync-joined-person-history`,
-`sqlite-sync-normal-incoming-continuation`, `sqlite-sync-held-adoption-draft` and
-`sqlite-sync-incoming-continuation`, with the shared actual-pixel metadata.
-Normal-EXE fresh Join and an unpaused incoming continuation remain native checks.
-Only the forced held-adoption segment relaunches at an independently verified
-clean setup seam into a controlled actual-WPF host, using the identified production
-Desktop DLL/MainWindow and normal FileBacked/WAL/FULL store. It uses no production
-startup flag or replacement save path. Saved Workspace/revision/Person/exact-note
-preferences, empty query and actual size must survive; no intent is implicitly
-saved, discarded or recreated to make the seam clean. The normal EXE resumes
-before the original conflict/restoration tail.
-The existing observer gates the real admitted `snapshot.adopt-commit` operation
-after its transaction/seal, **before** invoking SQLite Commit. It is not an
-engine waiting behind an external reader. The same unique operation and live
-phase are required through native post-seal input, selection and capture, then
-explicit release and actual Commit completion. The exact owner
-draft must survive success before its explicit Cancel exposes the new committed
-reading. `heldAdoption` records the real phase/action timestamps and boundaries;
-no busy-time extension or new latency claim is used.
-The native driver prepares only actual control/pattern references before starting
-Sync now. It does not cache ready values: post-request adoption phase and disabled
-Sync now are observed first. Its one Edit-profile request follows that admission;
-the editable provider is discovered only after the real editor opens. A clean
-pre-request session is not the post-seal draft being proved and must not stand in
-for it. Editor discovery and all later actions remain inside the same unchanged
-one-second held-Commit horizon. Before the one input, fresh exact Avery identity and
-heading must both be visible with finite positive bounds; JobTitle must be enabled,
-onscreen, finite positive size and expose a supported writable ValuePattern with
-actual `IsReadOnly=false`. Fresh post-input owner/heading/editor/value observations
-must agree before the one selection. The destination then requires fresh exact
-Morgan identity/heading with visible positive bounds, not visibility of Avery's
-now-hidden editor. These are bounded element-cache observations. A fixed-size
-same-host named mapping transfers only primitive phase/identity/clock fields.
-Two bounded slots keep the last complete record readable while its successor
-is assembled; publication changes the committed sequence only after the full
-payload. Missing/faulted/incomplete state cannot pass.
-`--verify-snapshot-adoption` is a narrow invisible compiled replay of this driver;
-its fixed 1.2-second preparation delay precedes admission. The controlled hold
-retains the original one-second observation horizon, explicitly as a fixture
-maximum rather than an engine busy-time guarantee. Delaying the actual action
-by 1.2 seconds must reject the expired/ended phase even when the real WAL adoption
-has successfully completed; neither late success nor failure proves a held phase.
-`*-sqlite-held-adoption-observation.json` is written on success or failure, even
-when the later main snapshot marker is absent. It binds candidate/run/attempt,
-separate controlled-host EXE/PID and production DLL hashes, raw Stopwatch
-timestamps/frequency, bounded preparation/request/observation/capture/release
-milestones, unique actual operation/lifetime, attempted input/selection counts
-and non-atomic window feedback before host cleanup. The controlled host is never
-labelled normal EXE. Preparation time is not subtracted from any acceptance
-clock. An observation `Passed` proves only this held interval; the existing later
-commit, immutable draft/base, data/revision, original-Workspace restoration, close
-and complete scenario results remain independently required.
-`--verify-rich-host-restoration` independently replays **both** actual factories:
-the rich automatic factory with its injected clock, and the held-adoption factory.
-Each raises actual Loaded, waits for current/Ready/enabled Open, restores exact
-remembered Read note/Person and reaches normal Closed without Show/Hwnd.
-Advancing the rich factory's real supplied 60-second clock must reach an actual
-periodic snapshot-local-read, so the two-argument held factory cannot satisfy
-that contract accidentally. The held factory additionally executes its Ready/
-remembered-view/normal-close path in an owned no-window child. This is startup/
-IPC evidence, not the hosted native segment.
-`nativeUsability` retains accepted before-input, after-input and destination
-readbacks plus the last actual person/editor frames when a predicate rejects.
-Unavailable/nonfinite bounds remain invalid (named floating values are serialized
-as diagnostic strings rather than normalized into usable rectangles).
-`SnapshotNativeUsabilityTests` rejects recorded enabled/correct-text observations
-which are offscreen, zero-sized, read-only or lack a ValuePattern, and incorrect/
-hidden/zero-sized identities or headings. These helper cases are not native UI
-evidence. The actual artifact serializer is also exercised with NaN, Infinity and
-negative Infinity frames, retaining those invalid named values and the original
-failure type/message in valid JSON. The invisible compiled replay keeps its real control/draft/base checks
-without manufacturing native IsOffscreen, focus or provider geometry.
-These are not periodic synchronization, conflict-resolution/retention, redesigned
-exit, native latency or 10,000-Person background-export proof.
+Layer 3 `OrgExplorer.Desktop.Tests` (`ImportReviewAndSyncTests`,
+`QuietSaveStatusTests`, `WorkspaceExitTests`) drives compiled Settings
+folder/Join/Sync now controls against real `.oesnapshot` artifacts, observing
+clean incoming continuation, retained selected Person, and held
+`snapshot.adopt-commit` draft preservation without showing a window or creating
+a native HWND. `WorkspaceSnapshotTests` (`OrgExplorer.Persistence.Tests`) owns
+the full two-store SQLite publication, adoption, held-commit, and divergence
+matrix with `FakeTimeProvider` and `SnapshotAdoptionCommitControl`. Hosted
+`smoke-notes-search-and-refresh` verifies live second-store snapshot publication
+and peer adoption (including green photo cache-busting) in the normal WPF
+executable, while `scale-verification.yml` (`scale-mutation-save-prefix` and
+`scale-mutation-delivery-tail`) verifies 10,000-Person held-export writing,
+public `.oesnapshot` Join, and external delivery on hosted 1920 x 1080 runners.
 
 ## Periodic/manual cycles and unknown-outcome refusal
 
@@ -275,176 +206,77 @@ and requires Sync now and all Review/Continue/Delete readiness to be disabled
 during that export. Automatic proof precedes the retained deliberate-choice proof;
 neither proof or native tail substitutes for the other.
 
-Clean incoming-version portions of the migrated external-refresh journey
+Clean incoming-version portions of `smoke-notes-search-and-refresh`
 request actual Sync now instead of expecting a retired immediate file watcher
 inside a twenty-second observation. The compiled regression separately proves
 no automatic check at synchronization-clock second 59, adoption at 60, and
-immediate manual reception of the next complete version. Save-request and
-three-second clocks remain real; the existing automatic hosted journey remains.
-These are focused causal regressions, not hosted/native or rich-scale acceptance.
+immediate manual reception of the next complete version under
+`FakeTimeProvider`.
 
 ## Toolbar synchronization status indicator and divergence ownership (#236)
 
 `WorkspaceSnapshotTests` verifies observable `WorkspaceViewModel.SynchronizationTrigger`
-(`None`, `Automatic`, `Explicit`) under `SnapshotClock`, including immediate
+(`None`, `Automatic`, `Explicit`) under `FakeTimeProvider`, including immediate
 promotion when an explicit `SynchronizeAsync()` joins an in-flight automatic check,
 idle already-published automatic checks remaining in `Checking` rather than
 spuriously entering `Publishing`, and `ChooseWorkspaceVersion` resetting
 `Synchronization.Phase` to `Idle`.
 
-`--verify-xaml`, `--verify-quiet-save-status` and `--verify-profile-refresh`
-verify the adjacent 20×20 non-interactive `WorkspaceSaveStatus` and
-`WorkspaceSyncStatus` controls at wide (1100×900) and compact (700×500) layouts
-without a native window: all six Synchronization states (`Published`,
-`WaitingToPublish` including pending Join, `Syncing`, `NotConfigured` including
-failed Configure/Join with `Folder` null, `Warning`, and `Blank` for no,
-unavailable or unsupported Workspace), exact hover tooltips and accessible
-`Name`/`ItemStatus`/`HelpText`, controlled-clock 1-second grace suppression on
-automatic idle `Checking` versus immediate spinning for `Publishing`, `Adopting`,
-manual `Sync now` and `Configure`/`Join`, explicit draft independence (Local save
-blanks only), problem-only infobar admission, and divergence warning ownership on
-`WorkspaceSyncStatus` (keeping `WorkspaceSaveStatus` healthy when locally healthy
-while the non-dismissible amber infobar retains `Review versions`). The native
-`profile-journey`, `responsive-workspace`, `external-refresh` and
-`compatibility-settings` journeys carry matching rendered toolbar ordering,
-non-diverged sync warning and divergence-ownership checks for hosted Windows.
+Layer 3 `OrgExplorer.Desktop.Tests` (`QuietSaveStatusTests`,
+`UnifiedInfobarNoticesTests`, `ContextualInfobarTests`,
+`MainWindowStructureAndBindingsTests`) verifies the adjacent 20x20
+non-interactive `WorkspaceSaveStatus` and `WorkspaceSyncStatus` controls at
+wide (1100x900) and compact (700x500) layouts without a native window: all six
+Synchronization states (`Published`, `WaitingToPublish` including pending Join,
+`Syncing`, `NotConfigured` including failed Configure/Join with `Folder` null,
+`Warning`, and `Blank` for no, unavailable, or unsupported Workspace), exact
+hover tooltips and accessible `Name`/`ItemStatus`/`HelpText`, `FakeTimeProvider`
+1-second grace suppression on automatic idle `Checking` versus immediate
+spinning for `Publishing`, `Adopting`, manual `Sync now`, and
+`Configure`/`Join`, explicit draft independence (Local save blanks only),
+problem-only infobar admission, and divergence warning ownership on
+`WorkspaceSyncStatus` (keeping `WorkspaceSaveStatus` healthy when locally
+healthy while the non-dismissible amber infobar retains `Review versions`). The
+hosted `smoke-profile-and-pixels`, `smoke-notes-search-and-refresh`,
+`smoke-lifecycle-and-updates`, and `smoke-responsive-layout` journeys verify
+rendered toolbar chrome on hosted Windows.
 
-## Native automatic-publication usability and historical geometry
+## Held publisher lifetime and owned-host cleanup
 
-The existing `compatibility-settings` journey adds an owned hosted process running
-the actual compiled MainWindow with real SQLite and `.oesnapshot` artifacts.
-Only its public clock and external publication boundary are controlled. No Sync
-now action triggers its periodic cycles. Native controls must show actual export
-status and remain writable/navigable while that same export is held; independent
-reopen proves newer owner writing before release. Older completion must leave it
-unpublished until a later tick. Actual delivered continuations update visible
-reading without changing the selected owner, and an unavailable folder reports
-an error while native writing still commits and later publishes.
-The incoming observation waits for the same exact note GUID and writing as
-well as the updated Person heading inside its original 20-second observation;
-an updated heading alone does not establish that the editor provider is ready.
-The invisible continuation also follows the actual Settings round trip and
-requires the current attached, enabled editor with the unchanged owner/title/
-writing. It does not treat a cached headless Read peer subtree as native proof.
-The native automatic tail uses the shared snapshot usability predicate, extended
-with complete clipping to the actual scroll viewport and window. Before its one
-held-export SetValue, fresh Morgan identity/heading, original Team-note ID/title,
-finite-positive visible editor, supported ValuePattern and exactly-false
-IsReadOnly must agree. The pattern used for that one input comes from the same
-updated-cache element as its accepted frame. Immediate fresh post-input owner,
-note GUID/title metadata with valid finite geometry, fully viewport-contained
-enabled/nonoffscreen supported explicitly nonreadonly editor and exact value
-must agree too. `NoteWritingObserved` permits only the note title to move outside
-the scrolling viewport after input; it does not relax owner/editor/lifetime
-checks or turn metadata into rendered-reading evidence. Strict `NoteReady`
-still requires the full title and body before input and for returned captures.
-Avery and Morgan destinations require fresh usable identities/headings; returning
-to Morgan intentionally
-reveals the same note before fresh value/usability checks and capture.
-References and initial reveal setup precede the hold where possible. Each reveal
-uses ordinary actual-geometry navigation, at most one centering scroll, followed
-by read-only observation; failed readiness never retries input or selection.
-No pre-request geometry/value/readiness is reused. Publishing feedback and the
-disabled Sync now button must both fit the visible Settings viewport when
-observed and captured. Returned note heading/editor must both fit the profile
-viewport. Captures bracket fresh accepted frames, not offscreen property reads.
-
-The recorded post-input frame from native run `43940045839/1` is replayed through
-both predicates: exact owner/note/new writing and the complete writable body fit
-the viewport, while only the title is above it. It must pass AfterInput and fail
-strict capture-context readiness. The invisible compiled provider replay uses
-actual BAML, SQLite, `IValueProvider.SetValue` and a deliberately planned public
-`BringIntoView` during pending feedback. At the matched 416-DIP viewport, feedback
-temporarily leaves 328.38 DIPs for a 381.7-DIP title/body group; ordinary editor
-visibility settlement moves content about 70.47 DIPs and the offset persists
-after durable save. This quantitatively reproduces the captured geometry without
-changing product layout or manufacturing native focus/visibility. It does not
-identify the unlogged historical native focus/caret event. The correction is
-phase-specific harness acceptance, not a storage fix or a new latency target;
-native post-input observation never scrolls/focuses to repair failed readiness.
-
-## Held publisher lifetime, artifacts and owned-host cleanup
-
-The actual held publisher callback signals entry and signals completion in its
-own finally, including timeout/failure. Completion is never reset, so a later
-invocation cannot impersonate the first. Input, post-input, destinations, returned
-note and both held captures require that same invocation to remain in flight and
-unreleased. The existing 30-second hold, 20-second observation and 900-second lane
-budgets are unchanged; no UI time is subtracted. One held input, two selections,
-independent durable reopen, old-versus-new publication, outage/local-writing/
-retry and actual close checks remain required.
-`*-sqlite-automatic-snapshots.json` schema 2 binds candidate/run/attempt, host/product hashes,
-process, independent stores, exact revisions/owner/note/writing, raw monotonic
-request/continued-editing timestamps, actual artifact hashes and named actual-pixel
-captures. It also names `*-sqlite-automatic-native-observation.json` (schema 1),
-written on success or failure with accepted/last-rejected native frames, last
-actual reveal geometry, bounded action/capture/lifetime observations and the
-original failure. Both use the shared diagnostic serializer, preserving NaN and
-infinities as named invalid values rather than masking failure or normalizing
-geometry into usability. Focused shared-predicate cases reject hidden/clipped/
-zero/nonfinite, readonly/unsupported, wrong owner/note/value and ended-operation
-observations; they do not manufacture native flags in invisible checks.
-The main JSON is still pre-close; the sidecar precedes final process cleanup.
-Normal close/process exit, terminal hosted PASS, successful phase completion and
-the complete scenario/lane results remain required.
-The automatic host owns a scoped output/cleanup lifecycle rather than the shared
-desktop StopApplication path. Sidecar output, held-work release and abnormal-exit
-diagnostics are attempted independently; diagnostic I/O cannot prevent the owned
-PID's termination/wait attempt. Secondary reporting follows termination, with
-explicit fallback reporting and structured stage/error attribution on the final
-exception. An original body failure is rethrown with its original identity/stack;
-without one, any output/cleanup failure still fails the scenario. The automatic
-terminal PASS is emitted only after that lifecycle returns successfully.
-`AutomaticHostLifecycleTests` uses the existing real non-UI deferred-process
-fixture and actual missing-directory writes: successful normal exit plus output
-failure cannot pass the scenario; primary plus sidecar/cleanup/reporting failures
-must preserve attribution and confirm actual owned-child termination before test
-safety cleanup. These are runner/process checks, not visible WPF reproduction.
-This controlled owned-host evidence is not normal-EXE latency, provider delivery
-or the rich 10,000-Person/background-export proof retained by #100. All previous
-assertions/size matrices and all p95 targets remain unchanged. Ordinary desktop
-retains900s; high-resolution reading retains upstream2000s and context has
-temporary1800s headroom under the
-[source-bound CI policy](ci-and-artifacts.md). Compiling the tail is not hosted acceptance.
+`scale-mutation-save-prefix` (`scale-verification.yml`) runs the controlled
+actual-WPF held-export host at 10,000-Person scale (controlling only the 60 s
+synchronization clock and snapshot export hold) to prove native controls stay
+writable and navigable while publication is held, independent reopen confirms
+newer owner writing before release, and older completion leaves the newer head
+unpublished until a subsequent cycle. Its held publisher callback signals entry
+and completion in `finally` (never reset) under `SCALE_DEADLINE_AT` and the
+25-minute `ui-scale-prefix` job watchdog. `AutomaticHostLifecycleTests`
+(`OrgExplorer.Core.Tests`, `[Collection("RealOsProcessAndFilesystem")]`) covers
+owned-child termination, sidecar/cleanup failure attribution, and primary
+exception preservation without launching WPF.
 
 ## Deliberate whole-version choice and retained recovery data
 
-The #97 cases extend the same two-store public workflow/view-model seam with
-deliberate complete-version selection, exact review/new-arrival refusal,
-publication of a new resolution revision and later recovery of either retained
-version. Recovery after ordinary rotation preserves independently decoded photos,
-accepted Import replay, complete frozen note versions/provenance and Profile
-changes. Both note scopes hold a real successful save return, with newer writing
-and optionally a lost acknowledgment: choosing a whole Workspace must not bypass
-that VM-owned admission lifetime or unknown outcome. This structural handoff
-uses the existing unadvanced public request clock, not a new wall-clock save SLA.
-The first normal save return is observed asynchronously within the unchanged
-five-second entry bound, including a refused/null return rather than signalling
-only success. Failure context records monotonic public call/return observations
-and actual workflow/view-model status. Newer writing must be observable immediately
-with its same immutable base before synchronization/choice I/O; the exact writing,
-owner and accepted-or-unknown base remain asserted after the released handoff.
-Separate both-scope real-store cases advance that clock to exactly three seconds
-at the same held successful return and require truthful paused-input refusal,
-not admission or silent loss of writing. The ten-second held-return bound,
-production stall policy and ordinary latency gates are unchanged. A real incoming-file lock
-after the actual selection Commit proves failed arrival validation leaves the
-committed state browseable but read-only across reopen. Routine current/previous
-rotation preserves unknown files and provider-named snapshot copies; explicit
-fresh recovery deletion cannot erase the current version or unresolved conflicts.
+The #97 cases extend the same two-store public workflow/view-model seam in
+`WorkspaceSnapshotTests` with deliberate complete-version selection, exact
+review/new-arrival refusal, publication of a new resolution revision, and later
+recovery of either retained version. Recovery after ordinary rotation preserves
+independently decoded photos, accepted Import replay, complete frozen note
+versions/provenance, and Profile changes. Both note scopes hold a real
+successful save return, with newer writing and optionally a lost
+acknowledgment: choosing a whole Workspace must not bypass that VM-owned
+admission lifetime or unknown outcome. This structural handoff uses
+`FakeTimeProvider`, not a wall-clock save SLA. Separate both-scope real-store
+cases advance `FakeTimeProvider` to exactly three seconds at the same held
+successful return and require truthful paused-input refusal, not admission or
+silent loss of writing. A real incoming-file lock after the actual selection
+Commit proves failed arrival validation leaves the committed state browseable
+but read-only across reopen. Routine current/previous rotation preserves
+unknown files and provider-named snapshot copies; explicit fresh recovery
+deletion cannot erase the current version or unresolved conflicts.
 
-The existing invisible compiled snapshot selection additionally drives the actual
+Layer 3 `OrgExplorer.Desktop.Tests` (`UnifiedInfobarNoticesTests`,
+`WorkspaceExitTests`, `ImportReviewAndSyncTests`) drives the actual compiled
 Settings review/list/Continue controls with no default choice, requiring edit
-pause, usable Person selection and retained unchosen data without showing or
-creating a native window. The existing hosted `compatibility-settings` journey
-keeps every prior assertion/capture and appends native conflict visibility,
-disabled edit actions, continued Person browsing and deliberate exact-version
-selection, followed by independent full-resource/history reopening.
-`*-sqlite-workspace-conflicts.json` binds candidate/run/attempt/product hash,
-process, independent stores, presented local/incoming versions, resulting revision
-and retained recovery IDs to `sqlite-conflict-visible`,
-`sqlite-conflict-browsing-paused`, `sqlite-conflict-deliberate-choice` and
-`sqlite-conflict-selected-complete` actual-pixel captures. Compiling or invisibly
-replaying that tail is not hosted interaction acceptance, redesigned exit or
-rich 10,000-Person/background-export latency evidence. All existing lane budgets,
-latency targets, scenario manifests and size/assertion matrices remain unchanged.
+pause, usable Person selection, and retained unchosen data without showing or
+creating a native window.

@@ -17,7 +17,7 @@ whole-version choice for divergence.
 - [Import contract](docs/import-format.md)
 - [Workspace versions and recovery](docs/workspace-format.md)
 - [Testing strategy and safe execution](docs/testing.md)
-- [10,000-Person validation and reference timings](docs/performance-validation.md)
+- [10,000-Person scale verification](docs/testing/scale-verification.md)
 - [Machine-readable import schema](schemas/import-v1.schema.json)
 - [Example import files](docs/examples/)
 - [Architectural decisions](docs/adr/README.md)
@@ -223,11 +223,10 @@ without converting incompatible data or replaying an edit.
 default to enabled. Availability and offline/rate-limit/verification errors are
 explicit and do not block local work. The owner-provided **public verification
 key is configured** for production builds; no private key or credential is
-included. Authenticated automatic download, safe installation/restart and signed
-metadata renewal are implemented. No actual production release has been
-published yet; configured public trust and controlled verification are not
-publication evidence, Windows publisher signing/reputation, or Windows 11
-certification. See the [protocol/provisioning contract](docs/update-protocol.md)
+included. Authenticated automatic download, safe installation/restart, automatic
+`main` releases, and 14-day signed metadata renewal are active. Project-key
+authentication and hosted verification are not Windows publisher signing/reputation
+or Windows 11 client certification. See the [protocol/provisioning contract](docs/update-protocol.md)
 and [release operations](docs/releasing.md).
 Installer rollback does not restore Workspace data; follow the
 [Workspace recovery guidance](docs/workspace-format.md#restoration)
@@ -448,50 +447,51 @@ adapter. File parsing/storage stay behind that seam. See
 ## Validation and CI
 
 Read the [testing strategy](docs/testing.md) before placing, migrating or running
-tests. It is the authoritative guide to test categories, commands, scenario
-results, scale scheduling and future pre-publication requirements.
+tests. It is the authoritative guide to the four-layer WPF testing pyramid,
+commands, compile-time anti-flake guardrails, scale verification, and release
+gates (see [ADR 0010](docs/adr/0010-native-github-actions-ci-and-scale-gates.md)).
 Default local verification is non-UI:
 
 ```powershell
-.\eng\Run-CiLane.ps1 core
-.\eng\Run-CiLane.ps1 filesystem
+dotnet test tests\OrgExplorer.Core.Tests -c Release --filter Category!=HigherTierGraph
+dotnet test tests\OrgExplorer.Persistence.Tests -c Release --filter Category!=Performance
+dotnet test tests\OrgExplorer.Desktop.Tests -c Release
+.\eng\Test-Contracts.ps1
 ```
 
-The complete real-file 10,000-Person non-UI workload runs separately with
-`.\eng\Run-Performance.ps1`. Genuine WPF scale uses `.\eng\Run-UiScale.ps1` on
-an authorized interactive desktop. Both reuse the nightly/manual `Scale
-verification` workflow; the testing guide explains default-branch registration,
-the existing CI manual bridge, exact-candidate results and future release reuse.
-The ordinary filesystem lane excludes only `Category=Performance`; its durable
-write, delivery, recovery and watcher checks remain required.
+The 10,000-Person workload lives in the unified `Scale verification` workflow
+(`.github/workflows/scale-verification.yml`), which runs automatically inline
+during every product release (`release.yml`), nightly on `main`, and manually
+on any pushed branch via `gh workflow run scale-verification.yml --ref <branch>`.
+It executes the 10,001-Person reporting-chain import graph test
+(`Category=HigherTierGraph`), the 10,000-Person non-UI SQLite workload
+(`.\eng\Run-Performance.ps1`, C# hard `p95 <= 1,000 ms`), and the isolated
+1920 x 1080 WPF scale workers (`.\eng\Run-UiScale.ps1 -Worker prefix` followed
+by `-Worker tail`, C# hard `p95 <= 1,500 ms`). See
+[scale verification](docs/testing/scale-verification.md) for current commands
+and [historical performance validation](docs/performance-validation.md) for
+fixture details and historical measurements.
 
-Actual WPF verification defaults to hosted Windows or a dedicated isolated
-interactive desktop. **Local desktop automation requires separate explicit
-permission.** On an authorized desktop run `.\eng\Run-CiLane.ps1 desktop`.
-Named scenarios run sequentially with independent fixtures, JSON results and
-failure diagnostics; missing/unexecuted work cannot pass. They retain real
-photo pixels, Markdown rendering, draft protection, navigation, current/Historical
-context and external refresh rather than repeating every business permutation.
-Required smoke contains nine ordinary 1024 x 768 scenarios, including authenticated
-update/settings, plus three explicitly selected responsive scenarios on a separate
-required disposable hosted 1920 x 1080 workers. The two high-resolution partitions
-retain all three responsive scenarios and each verifies
-an advertised/tested native mode before launching the app; it never changes a
-local or shared display. Neither smoke suite uses the complete scale fixture.
-The explicit UI-scale command runs two independent rich 10,000-Person scenarios
-for realization/navigation/rendering and pending-mutation responsiveness.
-See [performance validation](docs/performance-validation.md) for fixture detail
-and historical evidence, not current execution instructions.
+Actual WPF UI Automation verification defaults to hosted Windows or a dedicated
+isolated interactive desktop. **Local desktop automation requires separate
+explicit permission.** On an authorized desktop, run a required journey through
+`.\eng\Invoke-DesktopSmoke.ps1 -Scenario <name>` (adding `-ControlledUpdates`
+only for `smoke-lifecycle-and-updates` and `-HighResolution` only for
+`smoke-responsive-layout`). Required PR smoke runs four parallel, thin
+single-journey WPF jobs (`smoke-profile-and-pixels`,
+`smoke-notes-search-and-refresh`, `smoke-lifecycle-and-updates` at 1024 x 768,
+and `smoke-responsive-layout` at 1920 x 1080), while headless compiled-XAML,
+binding, focus, chrome, exit-copy, and responsive-layout matrices run in
+`OrgExplorer.Desktop.Tests`.
 
-Every PR and main commit, including docs/test-only changes, retains four
-parallel required lanes and a fail-closed aggregate `CI`. Deadlines and the
-five-minute target are unchanged; the added UI lane has the same 11-minute ceiling
-as ordinary desktop (40 minutes summed, at most 13 on the parallel critical path).
-Core includes file-backed compatibility cases;
-its project name does not make all tests isolated units. Filesystem coverage
-proves durable writes, publication/delivery safety and recovery at the same
-workflow interface. Product-check publication rejects leaked fixtures and test
-assemblies; it is not installer or release verification.
+Every PR and `main` push, including docs-only and test-only changes, runs all
+eight parallel required worker jobs (`core`, `filesystem`, `contracts`,
+`desktop-xaml`, and the four `Desktop smoke (*)` jobs) plus a trivial
+fail-closed `CI` aggregate with zero PR path filtering, generous native
+`timeout-minutes` watchdogs (20 min non-UI, 25 min native smoke, 5 min
+aggregate), and failure-only 14-day diagnostic artifacts. `eng\Test-Contracts.ps1`
+verifies ADR `0006`/`0009` release/trust contracts, native application icons,
+and product-output isolation without launching WPF.
 
 Main is protected by an active GitHub **ruleset**, with no bypass actors,
 requiring PRs and a strict up-to-date `CI` check from GitHub Actions. Only squash
@@ -538,7 +538,8 @@ isolate Velopack's user-registry and shortcut effects.
 ### Isolated hosted Windows verification
 
 The separate **Isolated Windows installer** workflow runs on relevant PR changes
-or manual dispatch. It does not replace the four required CI lanes.
+or manual dispatch. It does not replace the eight required CI workers or the
+`CI` aggregate.
 It builds fixture versions `0.1.0` and `0.1.1`, tests all four fast bootstrap
 hooks, then runs the actual setup/WPF/upgrade/uninstall lifecycle on a disposable
 GitHub-hosted Windows runner:

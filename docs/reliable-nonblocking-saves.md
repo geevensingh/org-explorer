@@ -262,13 +262,14 @@ including its notes, photos, and Historical team context. Extend coverage to the
 real Add Team note, editing, and navigation paths rather than substituting a
 database-only benchmark.
 
-For healthy local storage under ordinary editing load, measure separately:
+For healthy local storage under ordinary editing load at the 10,000-Person scale
+workload, measure separately:
 
 | Outcome | Target |
 | --- | --- |
 | Add Team note opens a usable editor | Informational p95; historical 100-ms reference, not a pass/fail gate |
 | Person navigation displays a usable selected view | Informational p95; historical 100-ms reference, not a pass/fail gate |
-| Ordinary edits become locally durable | p95 goal at most 1 second; source-bound rich-note enforcement exception below |
+| Ordinary edits become locally durable | C# hard p95 gate at 10,000-Person scale: `<= 1,000 ms` non-UI SQLite, `<= 1,500 ms` native WPF (1,000-ms goal retained) |
 | Outstanding ordinary save becomes explicitly stalled | After 3 seconds without completion |
 
 The owner approved making editor/navigation timings informational on
@@ -277,32 +278,20 @@ Retain every raw sample and the historical reference; do not relabel earlier
 failed runs. Exact usable views, writable/focused editors, owner-correct writing
 and bounded functional observations remain required.
 
-On 2026-11-24 the owner approved a **temporary enforced p95 ceiling of 1,050 ms**
-for rich ordinary Person/Team-note saves in both the normal-executable and
-held-background-export phases. That original source policy remains historical.
-Current `ci-timing-v4` uses an **approved inclusive 1,500-ms rich-note ceiling**
-in both phases; native small-fixture notes retain their one-second enforcement.
-The public filesystem first durable read has the temporary2s allowance below.
-The **1,000-ms goal remains**; a rich p95 above that
-goal and at or below its source-bound ceiling is accepted without claiming the
-one-second goal was met. See the [approved timing policy](ci-timing-policy-proposal.md).
-Optimization is deferred for later review, not replaced
-by informational-only durability or an automatic further increase. Preserve raw
-samples and nearest-rank p95, all 21 commits observed during continued typing,
-exact owner/data/reopen and lifetime assertions, and the original suite budgets.
-The predetermined native typing plans remain 20 inputs at nominal 60-ms spacing
-for small fixtures and six at 250 ms for rich fixtures, without waiting for a save
-or stopping early. The public first-commit fixture retains 25 iterations at 60 ms.
-Ordinary/non-UI profile-save one-second enforcement, the queue-inclusive
-three-second stall and held-adoption capture proof remain unchanged.
-Native rich-profile Save uses the source-bound 1,000-ms goal/1,500-ms inclusive
-ceiling under v3/v4. These policies do not change production save scheduling.
-
-On2026-11-29 the owner separately allowed the small filesystem continuous-typing test's
-first completed independent durable read within2s instead of1s, retaining the1s
-goal, all25 edits and exact reopen. Its queued-note fixture admission now waits10s
-instead of5s; production autosave/busy/stall timers are unchanged. See
-[current note-writing tolerances](testing/note-writing.md).
+Blocking product-latency p95 gates live exclusively in the unified
+10,000-Person [Scale verification](testing/scale-verification.md#separate-scale-commands-and-results)
+workflow (`scale-verification.yml`; see [ADR 0010](adr/0010-native-github-actions-ci-and-scale-gates.md)):
+non-UI SQLite profile saves enforce `p95 <= 1,000 ms`, while native WPF rich
+Person/Team-note and profile saves (in both normal-executable and held-export
+phases) enforce `p95 <= 1,500 ms` while retaining the 1,000-ms goal and
+reporting measured p95 tables in `$GITHUB_STEP_SUMMARY` and JSON/TRX artifacts.
+Lower-tier PR suites (`OrgExplorer.Core.Tests`, `OrgExplorer.Persistence.Tests`,
+`OrgExplorer.Desktop.Tests`, and the four thin `OrgExplorer.Desktop.Smoke`
+journeys) replace small-fixture millisecond cutoffs with deterministic causality
+proofs using `FakeTimeProvider` and explicit synchronization gates; production
+autosave cadence, SQLite busy handling, and the queue-inclusive 3-second stall
+timer remain unchanged. See [note writing](testing/note-writing.md) for the
+deterministic note-durability and cancellation contracts.
 
 The local-durability target includes save scheduling and queueing, and applies
 while typing continues, not only after typing stops. Sync/provider delivery time

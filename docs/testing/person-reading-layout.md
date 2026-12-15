@@ -95,14 +95,17 @@ readiness. Runner cases preserve the same bounded missing/wrong-text failures.
 
 ## Responsive reading and retained drafts
 
-The explicitly selected high-resolution `responsive-workspace` journey measures the adaptive host at
-700 x 500 and 1100 x 900 window DIP, maximized, and available host widths
-959/960/961 around its 960-DIP breakpoint. It observes unchanged overlay viewport
-bounds, all-facts-before-full-width-notes composition, anchored identity during
-actual long reading, People 240 / Person allocation 420 minimums,
-600-DIP bounded actual note prose, stable long/missing fact slots, unchanged compact typography, mouse/keyboard
-People-divider effects, wide/compact/wide and actual reopen proportions, and real
-reporting-tree expansion/scroll restoration during persistent and overlay search.
+The 1920 x 1080 `smoke-responsive-layout` journey (`Desktop smoke (responsive)`)
+verifies native adaptive rendering on hosted Windows (700 x 500 compact People
+overlay backdrop contrast, collapsed attributed Team-note warning, inline-editor
+Tab traversal, 959 vs 960 DIP breakpoint switch, 1920 x 1080 600-DIP prose cap,
+Segoe UI text, anchored identity during long scroll, physical/keyboard
+`PeopleDivider` drag, narrow photo + initials 144-DIP circle preservation,
+resize + process reopen, and native context-menu targeting). Exhaustive
+700 x 500 / 959–961 / 1100 x 900 `Measure`/`Arrange` layout, search-restoration,
+retained-draft viewport stability, live-name refresh, and splitter-sizing
+matrices run in Layer 3 `OrgExplorer.Desktop.Tests`
+(`ResponsiveLayoutAndSearchTests` and `ReportingTreePresentationTests`).
 Wide browsing setup expands its fixture branch only if needed. Compact setup
 only observes the already-restored expanded state: it never reissues Expand or
 repairs lost expansion before measuring scroll/search restoration. Runner
@@ -141,10 +144,10 @@ native focus or establish that a hosted UIA timeout is fixed. Hosted browsing
 failures retain the exact-row/visibility assertion and capture the
 before/failure pixels, viewport percentages, bounds and focus without corrective
 actions or a longer deadline.
-The high-resolution `responsive-draft-navigation` journey additionally browses
-through compact People destinations with exact failed Person-note writing retained.
-An isolated compiled retained-draft probe records post-resize, settled,
-overlay-open and owner-return viewport/notice geometry. A failed note's
+`ResponsiveLayoutAndSearchTests` in `OrgExplorer.Desktop.Tests` additionally
+verifies compact People navigation with exact failed Person-note writing
+retained (recording post-resize, settled, overlay-open, and owner-return
+viewport/notice geometry). A failed note's
 already reported guard does not add another global notice line and move the
 underlay; new pending work, retries and independent errors remain distinct.
 The same real-control probe continues through query entry, highlighted-Person
@@ -190,9 +193,10 @@ file hashes and available native pane/identity/expansion geometry. A timeout fir
 captures the failure PNG, then its state, without corrective input or extending
 the 20-second observation. File/provider observations are non-atomic; provider
 rows do not establish complete virtualized realization or private timer state.
-The actual compiled `--verify-reporting-live-refresh` replay retains the full
-ordinary responsive tree, archived Favorite/writing and real publication. Normal
-Loaded startup must begin at the saved percentage. After 150 ms, the long-root
+The Layer 3 `ResponsiveLayoutAndSearchTests` live-refresh replay retains the full
+ordinary responsive tree, archived Favorite/writing, and real publication. Normal
+Loaded startup must begin at the saved percentage. After 150 ms (driven by
+`FakeTimeProvider`), the long-root
 case requires independently budgeted content fit; a differential changing only
 that root's heading to short text must remain at the preference. A narrower wide
 startup caps the same long root at 50% without a horizontal range. Navigation and
@@ -215,27 +219,27 @@ publishes its newer Preferred-name revision, and requests the existing Settings
 Sync workflow before observing the unchanged complete heading. Restoration uses
 the same publication/adoption path. Exact Workspace/revision/Person checks reject
 local-only or mismatched delivery. No corrective Sync follows a rejected observation.
-`--verify-reporting-live-refresh` replays this shared action through actual compiled
-Save, divider and Settings controls without showing a window. With the original
+`ResponsiveLayoutAndSearchTests` replays this shared action through actual compiled
+Save, divider, and Settings controls without showing a window. With the original
 same-store action it reproduces the old heading and unpublished revision; with
 real peer publication it requires matching live/durable/published revisions,
 unchanged Person and Read writing, manual overflow pause, and name restoration.
-It also runs in `layout-tree`. Native pixels, physical input and the full existing
-size/journey matrix still require the exact-candidate hosted run.
+Native pixels and physical input remain verified by hosted
+`smoke-responsive-layout`.
 
 ## Compiled layout and divider assertions
 
-The adaptive sizing probe runs in `--verify-tree-presentation` and the
-`layout-tree` profile-refresh shard. It uses the actual compiled tree, routed
-splitter mouse/keyboard events, isolated real Workspace preferences and a
-controlled external `TimeProvider`. It checks the 149/150-ms settling boundary,
-an exposed unrealized long row, moderate content fitting below the automatic
-ceiling, tooltip-only text exclusion, partial-collapse holding, interrupted
-1999/2000-ms return/re-arm, day-long overflow pauses, bulk completion/cancellation,
-queued old-Workspace work, manual percentages above 50%, compact/constraint
-recovery and rejected real preference writes. It never shows a window or creates
-a native handle. The existing browse/identity/expansion and no-horizontal-range
-checks remain required.
+The adaptive sizing probe runs in Layer 3 `ReportingTreePresentationTests` and
+`ResponsiveLayoutAndSearchTests` (`OrgExplorer.Desktop.Tests`). It uses the
+actual compiled tree, routed splitter mouse/keyboard events, isolated real
+Workspace preferences, and `FakeTimeProvider`. It checks the 149/150-ms settling
+boundary, an exposed unrealized long row, moderate content fitting below the
+automatic ceiling, tooltip-only text exclusion, partial-collapse holding,
+interrupted 1999/2000-ms return/re-arm, day-long overflow pauses, bulk
+completion/cancellation, queued old-Workspace work, manual percentages above
+50%, compact/constraint recovery, and rejected real preference writes. It never
+shows a window or creates a native handle. The existing
+browse/identity/expansion and no-horizontal-range checks remain required.
 
 Unchanged divider gestures preserve temporary growth without saving or pausing;
 canceled and unchanged gestures resume pending sizing after the normal settling
@@ -244,8 +248,8 @@ narrow resize while search hides the reporting tree must still reserve the
 declared pane gutter and fit the same complete row after Clear, without making
 Clear an independent sizing trigger.
 
-The default-clock selection regression runs in both `--verify-tree-presentation`
-and the `layout-tree` profile-refresh shard using two managers and one ordinary
+The default-clock selection regression runs in `ReportingTreePresentationTests`
+using two managers and one ordinary
 long report name. After both branches collapse and return to the preference (or
 re-arm after manual resizing), it expands the parent and selects the child
 manager, reaching the same reporting-path expansion as successive Right keys; it
@@ -372,7 +376,7 @@ and disclosure area; ordinary shallow indentation remains bounded by 18 DIP.
 The actual tree selection, routed actions, recycled expansion and protected
 profile/note writing assertions remain intact.
 
-The hosted responsive-workspace fixture carries the same deep/long-name risk.
+The hosted `smoke-responsive-layout` fixture carries the same deep/long-name risk.
 Run `47605166381` failed before any menu input: scrolling to the top hid Morgan
 after 40 browse roots, and the later paired Alex/Morgan target predicate could
 not fit that ordering in a compact viewport. The owner chose rearrangement

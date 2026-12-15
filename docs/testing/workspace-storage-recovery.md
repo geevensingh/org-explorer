@@ -87,17 +87,19 @@ that a hosted Error 10 is safe, unrelated or attributable to its host.
 None of these is hosted-actor attribution, a natural-duration benchmark or
 native acceptance.
 
-The public full-reader semantic fixture shares the existing `SaveClock` between
+The public full-reader semantic fixture shares `FakeTimeProvider` between
 the real file-backed workflow and view model, including its initial committed
-prefix. Delayed setup must not become an unrelated three-second request stall;
-the actual reader hold, later same-owner generation, independent durable reads
-and original wall-clock waits remain. Its isolated folder is deleted only after
-the complete test succeeds. A failed save/read await cannot prove worker release,
-so failure preserves the fixture instead of adding a file-in-use deletion error.
-Production clocks and dedicated three-second stall/admission coverage are unchanged.
-The same maintained Person/Team public path runs with both zero delay and
-3200 ms of scoped notification backpressure; the prior synchronization context
-is restored on every exit. An adjacent failure case awaits the actual public
+prefix. Delayed setup never becomes an unrelated three-second request stall;
+the actual reader hold, later same-owner generation, and independent durable
+reads remain deterministic with zero wall-clock sleeps. Its isolated folder is
+deleted only after the complete test succeeds. A failed save/read await cannot
+prove worker release, so failure preserves the fixture instead of adding a
+file-in-use deletion error. Production clocks and dedicated three-second
+stall/admission coverage are unchanged.
+The same maintained Person/Team public path tests both immediate delivery and
+gated notification backpressure via explicit synchronization barriers without
+wall-clock sleeps; the prior synchronization context is
+restored on every exit. An adjacent failure case awaits the actual public
 worker fault, holds a real read handle, and observes public fixture Dispose
 preserving the original failure and folder. It does not set a private completion
 flag or infer completion from a transient notification.
@@ -123,52 +125,21 @@ For inherited retained-owner mode preservation, read [note reading and context](
 ## Crash boundaries, receipt leases and explicit recovery
 
 The #95 cases extend the same public real-storage workflow/view-model seam with
-controlled request clocks and held/lost return boundaries. They prove the oldest
-queued three-second deadline, never-returning admission, explicit edit pause,
-continued arbitrary Person browsing, exact independent drafts/Team-name profiles,
-late accepted generations and real committed-state reconciliation before retry.
-Lost acknowledgment cannot create another note. The real-file lost-note-acknowledgment
-reconciliation fixture controls only its view-model request clock,
-using the existing `SaveClock`; real autosave cadence, admission, SQLite Commit
-and storage clocks remain unchanged. Both scopes also delay the successful
-postcommit return by 3.2 wall-clock seconds before creating the actual
-lost-acknowledgment exception. An independent public reopen first proves the exact
-committed GUID/title/body and wrong-owner absence. While held, the original
-immutable base and writing remain Pending with an unknown outcome and an
-unfinished flush; release produces Indeterminate with the actual acknowledgment
-error. Explicit real-store reconciliation must account for that same note before
-retry, and another public reopen still finds exactly one GUID and the exact
-title/body. The original five-second outer flush wait and all original recovery
-assertions remain. The original-clock counterexample failed twice in both scopes:
-it reported Stalled before the exception was created despite an exact committed
-reopen. This confirms the non-timing fixture's interaction with the request
-deadline, not a production-storage failure or the cause of the historical hosted
-continuation delay. Separate exact three-second queued/stalled/unknown-outcome
-contracts and production deadlines are unchanged.
-The bounded persistence held-save audit extends this fixture isolation only to
-three demonstrated non-timing contracts in `SqliteWorkspaceTests`: cancelled
-durability observation during a real Commit, newer typing during a successful
-public save return, and stale-base refusal after public save admission. Each
-delayed regression reuses its complete original scenario with a 3.2-second
-wall-clock continuation delay, retaining the original admission/outer waits,
-actual held work, cancellation, exact immutable bases and writing, public
-independent reopen, ownership and final flush/refusal assertions.
-The successful-return and stale-base fixtures control only the VM request clock;
-real backend clocks are unchanged. The cancelled-observation fixture must use
-the same existing `SaveClock` at both public workflow and VM dependencies,
-following `Held_bulk_Import`: the held real Commit spans both request lifetimes.
-The original-clock cancellation counterexample failed twice at final flush;
-VM-only control still failed, while both-clock control preserves Pending/Unknown
-until actual release and commit. Original-clock delayed variants in both note
-scopes also rejected newer typing or replaced the required external-base error
-with Stalled; VM-only control preserves their intended outcomes. These prove
-fixture/deadline interactions, not the historical hosted scheduling cause.
-Autosave cadence, real storage/observation clocks, three-second production
-budgets and all intentional queue/stall/unknown-outcome timing tests remain.
-No blanket clock change is made to unproven candidates, including independent
-profile/Preferred-name Cancel behind a held note Commit, direct retained-base
-saving, lost-return reconciliation during snapshot I/O, or pending creation
-behind a competing SQLite transaction.
+`FakeTimeProvider` and explicit held/lost return gates instead of wall-clock
+continuation sleeps. They prove the oldest queued
+three-second deadline, never-returning admission, explicit edit pause,
+continued arbitrary Person browsing, exact independent drafts/Team-name
+profiles, late accepted generations, and real committed-state reconciliation
+before retry. Lost acknowledgment cannot create another note. The real-file
+lost-note-acknowledgment reconciliation fixture, cancelled durability
+observation during a real Commit, newer typing during a successful public save
+return, and stale-base refusal after public save admission all use
+`FakeTimeProvider` and explicit `TaskCompletionSource` / observer barriers so
+held boundaries test pure causality deterministically without wall-clock sleeps,
+while dedicated stall tests advance `FakeTimeProvider` explicitly across the
+3-second boundary. Real-SQLite/process tests serialize via
+`OrgExplorer.Persistence.Tests\xunit.runner.json`
+(`"parallelizeTestCollections": false`) with generous 15–20 s deadlock ceilings.
 `OrgExplorer.Storage.ProcessFixture` is an owned, non-UI child killed at the
 existing storage observer's actual
 SQLite pre/post-Commit boundaries for both note scopes and complete profiles.
@@ -272,43 +243,25 @@ an outstanding bulk Apply alone does not acquire the ordinary-save stall deadlin
 
 ## Compiled and hosted recovery evidence
 
-The existing invisible compiled selection additionally drives the real three-second
-stall, disabled edit controls, native-handle-free Person selection and exact newer
-writing through late commit. The hosted `compatibility-settings` tail preserves
-all prior cases/samples and adds visible failure, retained complete profile and
-independent note writing, read-only browsing and stalled-owner proof with actual captures. Its
-deterministic delay hosts the normal product MainWindow BAML in an isolated
-test-only smoke process with the public real-storage commit observer held; there
-is no production injection switch or global scheduling change. The
-`*-sqlite-local-recovery.json` records that distinction, revision/run/attempt,
-distinct host and product executable/assembly disk hashes, observed notices,
-actual phase/outcome and exact owner. The three capture metadata files identify
-the dotnet host executable, not the loaded product. This pre-close manifest is
-partial evidence until the terminal hosted PASS follows actual idle, normal
-close and the existing ten-second process-exit check.
-The separate ordinary executable lifecycle and original native latency samples
-remain unchanged. Compiling or invisibly replaying this tail does not establish
-hosted pixels or a new latency claim; all lane budgets and matrices remain.
+Layer 3 `OrgExplorer.Desktop.Tests` (`NoteControlsAndMarkdownTests`,
+`ProfileEditingAndCopyTests`, `QuietSaveStatusTests`,
+`UnifiedInfobarNoticesTests`, `WorkspaceExitTests`) drives the real
+`FakeTimeProvider` three-second stall, disabled edit controls,
+native-handle-free Person selection, SQLite noncommit/reconciliation via
+`SaveProfileButton`, and exact newer writing through late commit without
+opening a native window. Hosted `smoke-notes-search-and-refresh` and
+`smoke-lifecycle-and-updates` provide the native WPF counterparts (locked-SQLite
+autosave refusal with Retry/Discard, missing-folder recovery, and `v99`
+refusal).
 
 Recovery browsing uses an explicit Person-selection mode that skips the local-idle
 prerequisite, not destination observation. Failed/stalled/indeterminate work remains
 non-idle under the unchanged idle predicate. Every native recovery switch requires
-the actual visible email/heading, exact retained fault phase/outcome and paused
+the actual visible email/heading, exact retained fault phase/outcome, and paused
 mutation controls; owner drafts and late committed writing are checked separately.
 Healthy ordinary selections still await idle; retained-write/recovery journeys
 explicitly omit that obsolete prerequisite while preserving usable-destination
-and exact-owner assertions. Runner cases exercise this shared caller
-coordinator, including wrong-destination rejection, and the invisible compiled
-replay drives real Failed and Stalled owner switches through it. Neither replaces
-the hosted native recovery journey.
-
-The existing named invisible `--verify-legacy-save-feedback` command is retained
-for runner compatibility, not a legacy engine. It now uses actual SQLite
-noncommit/reconciliation, exact retained owner writing, paused edits and available
-browsing, followed by complete snapshot publication before normal cleanup close.
-It invokes the enabled compiled `SaveProfileButton` Click connector, not a private
-save method, and observes failed local completion and retained profile writing.
-It remains part of the compiled profile-refresh selection.
+and exact-owner assertions.
 
 ## Retired-engine coverage reconciliation (#100)
 

@@ -18,8 +18,8 @@ notifications (including deferred incoming adoption) preserve an open Import
 preview and enabled Apply control before, during and after `PreviewImport`,
 while genuine changed-revision refreshes and preserved divergence invalidate the
 preview and replace stale rendered review controls with explicit guidance to
-preview again (`--verify-import-preview-sync`, also in `--verify-profile-refresh`).
-The same held `PreviewImport` contract (and `--verify-quiet-save-status`) also
+preview again (`ImportReviewAndSyncTests` in `OrgExplorer.Desktop.Tests`).
+The same held `PreviewImport` contract (and `QuietSaveStatusTests`) also
 verifies that preview validation shows both the Local save toolbar activity
 spinner (`"Validating Import preview..."`) and the inline Import view status
 without opening the top operational infobar, clearing both cleanly on preview
@@ -69,23 +69,16 @@ cover zero-inclusive Person totals, overlapping existing-person actions, Add
 baselines, interleaved unchanged identities, email-only versus supplied
 Observations, invalid whole batches and exact replay. Real-photo cases include
 replacement and clear counts without treating a new Person's photo as a transition.
-The compiled Import contract also checks the counted collapsed end section,
+The compiled Import contract (`ImportReviewAndSyncTests` in
+`OrgExplorer.Desktop.Tests`) also checks the counted collapsed end section,
 identity-only recycling list, accessible warnings above counts and invalid-batch
-suppression without changing saved bytes. Its narrow `--verify-import-review`
-selector also drives
+suppression without changing saved bytes. It also drives
 the actual compiled controls through 1100/700/1100 widths, checking native text
 layout, inline/count/restoration, long/multiline/many differences and explicit
-Add/Archive/Reactivate fallback. It uses the same public preview and compiled
-contract as the full profile-refresh selection; it does not open a native window.
-The hosted profile journey separately checks every collapsed identity/summary
-character's actual TextPattern rectangle on one line, complete expanded text,
-unchanged typography, Space-key disclosure and 1000/700/1000 width transitions
-on the established 96-DPI disposable desktop. Long/multiline values, many fields
-and lifecycle fallback retain full details and unchanged saved bytes. Native
-read-only text providers support those character checks; a one-line outer box
-alone is not evidence. The hosted journey also checks impact counts, identity-only
-unchanged expansion, independent warnings/error/replay status and ordinary
-zero-change explanation. Neither in-memory nor compiled checks are hosted WPF evidence.
+Add/Archive/Reactivate fallback without opening a native window.
+The hosted `smoke-profile-and-pixels` journey separately checks representative
+native disclosure and Import preview rendering on the 96-DPI disposable desktop.
+Neither in-memory nor Layer 3 compiled checks are hosted WPF pixel/input evidence.
 
 The same compiled Import selector checks an 81-line valid value taller than the
 700x700 review viewport: scrolling to the end must expose its final character
@@ -104,16 +97,14 @@ transition and only observes afterward; it does not retry actions.
 
 Import detail discovery matches the real `ImportDetail` Edit control and exact
 full value, not only its Name: the enclosing ItemsControl data-item peer exposes
-the same Name but no TextPattern. The compiled review walks that actual nested
+the same Name but no TextPattern. The compiled review (`ImportReviewAndSyncTests`) walks that actual nested
 automation peer tree and requires the selected text provider's complete
-payload. `--verify-import-review-reused` provides a tight non-UI loop through the
-full profile-refresh fixture's Settings/folder rejection and Import path, including
-its retained `Juniper` building baseline. It uses the same assertions as the full
-`--verify-profile-refresh` command, rather than recreating a fresh shallow window.
-Expected before-values distinguish that known fixture from the standalone fixture's
-absent building; exact full before/after, wrapping and final-character assertions
-remain. The diagnostics cap leaves room for nonzero action counts at 700x500 as
-well as the existing 72-DIP minimum review-space check.
+payload, including reused Settings/folder-rejection state with its retained
+`Juniper` building baseline. Expected before-values distinguish that known
+fixture from the standalone fixture's absent building; exact full before/after,
+wrapping and final-character assertions remain. The diagnostics cap leaves room
+for nonzero action counts at 700x500 as well as the existing 72-DIP minimum
+review-space check.
 
 Adaptive disclosure acceptance intentionally reveals a requested detail in the
 outer Person review list before checking its glyphs. One focus request first
@@ -216,9 +207,9 @@ prevents that admission; no fault is cleared to enter Import.
 
 ## Reviewed SQLite batches and held-Apply evidence
 
-`--verify-import-apply-observation` (also in `--verify-profile-refresh`) drives
-actual invisible compiled Preview/Apply controls against an isolated SQLite
-Workspace and its real 60-second synchronization clock. Preview, in-flight and
+`ImportReviewAndSyncTests` in `OrgExplorer.Desktop.Tests` drives
+actual headless compiled Preview/Apply controls against an isolated SQLite
+Workspace and its controlled synchronization clock. Preview, in-flight and
 physically refused Apply cannot satisfy completion. Successful completion
 requires Ready/reenabled controls, non-Pending feedback and a fresh public reader
 of the exact reviewed Manager change: old/new emails, Import source, batch ID
@@ -246,9 +237,10 @@ retained and forced cleanup is never normal-exit or Import acceptance. Success
 and held-publication normal close require zero forced closures.
 Captured secondary stderr is forwarded in primary-preserving cleanup immediately
 after restoring its destination, even when later assertions or reporting fail.
-The rich native tail uses the same observer after its single Apply invocation,
+The rich native tail (`scale-mutation-delivery-tail` in `scale-verification.yml`)
+uses the same observer after its single Apply invocation,
 retaining the full 10,000-Person review/final identity, subsequent native Manager
-readback, 180-second wait and 660-second tail budget. Its unapplied full-store
+readback, 180-second `AwaitScale` observation, and 25-minute job watchdog. Its unapplied full-store
 baseline is prepared before the refresh/Apply operation clocks, still charged
 to the whole tail budget. Batch identity and Observation time come from the
 actual reviewed Import file rather than duplicated fixture-format constants.
@@ -274,43 +266,13 @@ absence from frozen profiles/evidence remain covered. Both note scopes retain
 newer owner writing and an unsubmitted profile during a real held bulk Apply;
 changed profile bases still reject explicit Save rather than silently merging.
 
-The invisible `--verify-profile-refresh` contract additionally exercises compiled
-Back to People, search, Person switches and writable retained Team-note controls
-while the same actual SQLite writer holds Apply, then independently reopens the
-coherent update/photo/history and exact owner writing. The `compatibility-settings`
-hosted tail adds representative reviewed update/photo Apply, held-transaction
-native browsing/writing, original/later no-op replay and separate-process reopen.
-Its `*-sqlite-reviewed-import.json` schema 2 records candidate/run/attempt/product hash,
-distinct editing/reopened process IDs, exact batch/capture/note/version/resource
-identities and complete reopened-state digest. It retains raw native Back/Person
-navigation samples as diagnostics and a separately labelled bulk duration
-with no ordinary-edit one-second budget. Named `sqlite-reviewed-import-preview`,
-`sqlite-reviewed-import-retained-owner`, `sqlite-reviewed-import-history` and
-`sqlite-reviewed-import-reopened` captures carry actual desktop pixels/metadata.
-Compiling this tail or running invisible controls is not hosted interaction
-acceptance. All existing note workloads, native sample counts/targets, required
-scenario manifests and deadlines remain unchanged; combined rich 10,000-Person
-and background-publication proof remains #100.
-
-The held-Import JSON also retains bounded `heldApplyBrowsing.decomposition`:
-three samples (Back, Avery Select, Morgan Select), request start/return offsets,
-the original unadjusted total, poll count, and started/completed/total/max time
-for each fresh email/heading query. Queries retain the original short-circuit
-predicate and run only after the actual native request; no pre-request cache
-warming or extra Select is introduced. Retained-writing SetValue start/return
-offsets use the bulk Apply clock; each sample uses its original Back/Select clock.
-Exception evidence contains type/HResult, never writing or error messages.
-This decomposition is emitted with the existing final JSON, not before a failed
-earlier lifecycle step. Native request time includes provider/dispatcher work,
-and a fresh query can wait for product work; neither duration alone establishes
-pure observer overhead or a product root cause. No component is subtracted.
-The existing invisible compiled selection additionally records handler/layout
-durations and requires the same Apply/writer held before and after each existing
-Person switch. Those are structural no-save-wait diagnostics, not native proof.
-The owner approved aligning this extra held-bulk check with the agreed contract:
-both selections must reach the exact usable Person while the same actual Apply
-transaction remains held and unpublished, without losing retained owner writing.
-The two unadjusted times remain diagnostic, not a per-selection deadline or a p95
-estimate. Schema 2 marks `heldApplyBrowsing.timingUse` as `diagnostic` and removes
-the old per-case `budgetMs` field. The original 42 native navigation samples are
-informational; ordinary durability, continued typing and functional checks remain.
+The Layer 3 `OrgExplorer.Desktop.Tests` contract (`ImportReviewAndSyncTests`)
+additionally exercises compiled Back to People, search, Person switches, and
+writable retained Team-note controls while the same actual SQLite writer holds
+Apply, then independently reopens the coherent update/photo/history and exact
+owner writing. Native reviewed Import, photo application, and process reopening
+run in `smoke-profile-and-pixels`, while full 10,000-Person reviewed Import
+and delivery run in `scale-verification.yml`. Lower-tier PR suites assert
+deterministic causality (browsing and writing while Apply is held) rather than
+per-case millisecond budgets; blocking product-latency p95 gates live
+exclusively at 10,000-Person scale.
