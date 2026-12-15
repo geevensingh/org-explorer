@@ -32,10 +32,9 @@ internal static partial class Program
                 settings.SetOngoingNote(source.Workspace, NoteScope.Team, selected.OwnerEmail, selected.Id) &&
                 settings.SetPaneProportions(source.Workspace, new(30, 70)), settings.PreferenceError ?? app.Status);
         }
-        var binding = ReadScaleBinding(executable);
+        var binding = ReadScaleBinding();
         var bundle = Path.Combine(root, "handoff");
-        UiScaleHandoff.Capture(bundle, source.Workspace, source.SynchronizationFolder, preferencesPath, binding,
-            "run-" + Guid.NewGuid().ToString("N"));
+        UiScaleHandoff.Capture(bundle, source.Workspace, source.SynchronizationFolder, preferencesPath, binding);
         Directory.Delete(source.Root, true);
         UiScaleHandoff.Receive(bundle, receiver.Workspace, receiver.SynchronizationFolder,
             Path.Combine(root, "receiver-settings", "workspace-settings.json"), binding, Path.Combine(root, "handoff-received.json"));

@@ -5,7 +5,6 @@ param(
     [string]$ExpectedProductRevision,
     [string]$ExpectedPreviousPublicationTag,
     [string]$RepositoryRoot,
-    [string]$HistoryRemote = 'https://github.com/geevensingh/org-explorer.git',
     [switch]$AllowLocalFixture
 )
 $ErrorActionPreference = 'Stop'
@@ -35,8 +34,7 @@ try {
     $run = Invoke-ReleaseApi "repos/$ReleaseRepository/actions/runs/$runId"
     if ($run.event -cne 'schedule' -or $run.path -cne '.github/workflows/release.yml' -or $run.head_sha -cne $ControllerRevision -or
         $run.head_repository.full_name -cne $ReleaseRepository) { throw 'Renewal execution is not the trusted main scheduled workflow.' }
-    $context = Get-MetadataRenewalContext -Root $root -ControllerRevision $ControllerRevision -RunId $runId -Attempt $attempt `
-        -HistoryRemote $HistoryRemote -AllowLocalFixture:$AllowLocalFixture
+    $context = Get-MetadataRenewalContext -Root $root -ControllerRevision $ControllerRevision -RunId $runId -Attempt $attempt
     $plan = $context.plan
     if ($Mode -eq 'Plan') {
         if ($env:GITHUB_OUTPUT) {
@@ -59,8 +57,7 @@ try {
         throw "Metadata renewal signing is not configured for original app $($plan.tag). Owner: restore secrets.ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 (base64 DER PKCS#8 P-256) and vars.ORG_EXPLORER_UPDATE_KEY_ID matching a key already embedded in that app, or ship a genuinely trusted bridge product release. Current-main public trust cannot substitute. Nothing was published."
     }
     $privateValue = $null
-    Assert-RenewalSnapshot -Plan $plan -ControllerCiRunId $context.controllerCiRunId -SourceDirectory $root `
-        -HistoryRemote $HistoryRemote -AllowLocalFixture:$AllowLocalFixture
+    Assert-RenewalSnapshot -Plan $plan -ControllerCiRunId $context.controllerCiRunId
     $original = Join-Path $root '.artifacts\metadata-renewal\original'
     $renewal = Join-Path $root '.artifacts\metadata-renewal\renewed'
     Receive-OriginalRelease -State $context.state -Directory $original -TrustFile $context.trustFile
@@ -69,8 +66,7 @@ try {
     if ((Invoke-ReleaseGit $root @('rev-parse', 'HEAD')).Trim() -cne $ControllerRevision -or
         @(Invoke-ReleaseGit $root @('status', '--porcelain')).Count -ne 0) { throw 'Renewal controller changed during verification.' }
     Publish-MetadataRenewal -Plan $plan -OriginalDirectory $original -RenewalDirectory $renewal -ControllerCiRunId $context.controllerCiRunId `
-        -Key $key -KeyId $env:ORG_EXPLORER_UPDATE_KEY_ID -TrustFile $context.trustFile `
-        -SourceDirectory $root -HistoryRemote $HistoryRemote -AllowLocalFixture:$AllowLocalFixture
+        -Key $key -KeyId $env:ORG_EXPLORER_UPDATE_KEY_ID -TrustFile $context.trustFile
 } finally {
     $privateValue = $null
     $env:ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8 = $null

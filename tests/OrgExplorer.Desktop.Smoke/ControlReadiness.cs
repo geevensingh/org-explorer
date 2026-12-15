@@ -365,4 +365,30 @@ internal static class ControlReadiness
         });
         return pattern!;
     }
+
+    internal static void AwaitAndInvokeEnabled<TControl, TPattern>(
+        Func<TControl> find,
+        Func<TControl, bool> isEnabled,
+        Func<TControl, TPattern?> getPattern,
+        Action<TPattern> invoke,
+        Func<Exception, bool> isDisabledRaceError,
+        Action<Func<bool>> awaitState) where TPattern : class
+    {
+        awaitState(() =>
+        {
+            var control = find();
+            if (!isEnabled(control)) return false;
+            var pattern = getPattern(control);
+            if (pattern is null) return false;
+            try
+            {
+                invoke(pattern);
+                return true;
+            }
+            catch (Exception error) when (isDisabledRaceError(error))
+            {
+                return false;
+            }
+        });
+    }
 }

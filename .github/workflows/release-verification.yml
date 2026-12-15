@@ -1,34 +1,26 @@
 name: Product release rehearsal
 
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
-      revision:
-        description: Exact immutable candidate to verify without production publication
-        required: true
-        type: string
-      diagnostic_validation_run_id:
-        description: Completed passing diagnostic Main validation run ID for this exact candidate
-        required: true
-        type: string
-      diagnostic_validation_run_attempt:
-        description: Exact run attempt of the matching diagnostic Main validation run (default 1)
+      candidate:
+        description: Optional 40-character commit SHA to rehearse (blank uses dispatched ref commit)
         required: false
-        default: '1'
+        default: ''
         type: string
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   package:
+    name: Secret-free release and renewal rehearsal
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.revision }}
+          ref: ${{ inputs.candidate || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
@@ -36,13 +28,15 @@ jobs:
           dotnet-version: 10.0.x
           cache: true
           cache-dependency-path: '**/packages.lock.json'
-      - name: Verify diagnostic Main validation proof and genuine ephemeral packaging/renewal without publication
+      - name: Run offline release contract tests and standalone ephemeral packaging/signing/renewal rehearsal
         env:
-          GH_TOKEN: ${{ github.token }}
-          CANDIDATE: ${{ inputs.revision }}
-          DIAGNOSTIC_VALIDATION_RUN_ID: ${{ inputs.diagnostic_validation_run_id }}
-          DIAGNOSTIC_VALIDATION_RUN_ATTEMPT: ${{ inputs.diagnostic_validation_run_attempt }}
+          INPUT_CANDIDATE: ${{ inputs.candidate }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = (git rev-parse HEAD).Trim()
+          if ($env:INPUT_CANDIDATE -and ($env:INPUT_CANDIDATE -cnotmatch '^[0-9a-f]{40}\z' -or $candidate -cne $env:INPUT_CANDIDATE)) {
+            throw "Checked-out HEAD ($candidate) does not match requested candidate ($($env:INPUT_CANDIDATE))."
+          }
           .\tests\Release.Tests.ps1
           .\tests\Release.Gates.Tests.ps1
           .\tests\Release.Publication.Tests.ps1
@@ -50,7 +44,7 @@ jobs:
           .\tests\Release.Workflow.Tests.ps1
           .\tests\Release.Payload.Tests.ps1
           .\tests\Update.TrustLifetime.Tests.ps1
-          .\eng\Test-ReleaseCandidate.ps1 -Candidate $env:CANDIDATE -DiagnosticValidationRunId $env:DIAGNOSTIC_VALIDATION_RUN_ID -DiagnosticValidationRunAttempt $env:DIAGNOSTIC_VALIDATION_RUN_ATTEMPT
+          .\eng\Test-ReleaseCandidate.ps1 -Candidate $candidate
       - name: Remove any interrupted ephemeral fixture
         if: ${{ always() }}
         run: |
@@ -59,8 +53,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: secret-free-release-evidence-${{ inputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 30
+          name: secret-free-release-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
           if-no-files-found: error
           path: |
             .artifacts/release-verification/result.json

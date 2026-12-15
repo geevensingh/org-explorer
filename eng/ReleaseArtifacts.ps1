@@ -33,154 +33,92 @@ function Get-ReleaseInventory([string]$Directory) {
     })
 }
 
-function Assert-ReleaseMainQualificationProvenanceFields {
-    param(
-        [Parameter(Mandatory)]$Record,
-        [string]$ExpectedSourceSha = '',
-        [long]$ExpectedValidationRunId = 0,
-        [long]$ExpectedCiRunId = 0,
-        [string]$ErrorMessage = 'Main validation qualification provenance is invalid or tampered.'
-    )
-    $hasProp = {
-        param([string]$Name)
-        if ($Record -is [Collections.IDictionary]) { return $Record.Contains($Name) }
-        return ($Record.PSObject.Properties.Name -ccontains $Name)
-    }
-    $requiredProps = @(
-        'source', 'qualificationVersion', 'recordType', 'authority', 'workflowPath',
-        'validationRunId', 'validationRunAttempt', 'ciRunId', 'ciRunAttempt',
-        'ciContractVersion', 'ciHasReusedWorkers', 'higherTierGraphSelectionId', 'higherTierGraphJobId',
-        'cohortId', 'cohortSampleCount', 'cohortExtended', 'cohortTimingHealth', 'cohortComparisonState',
-        'cohortRecordPath', 'cohortRecordCommit', 'cohortRecordSha256',
-        'durableHistoryBranch', 'qualificationPath', 'qualificationCommit', 'qualificationPayloadSha256'
-    )
-    foreach ($prop in $requiredProps) {
-        if (!(& $hasProp $prop)) { throw $ErrorMessage }
-    }
-    if ($Record.source -cne 'main-validation' -or
-        $Record.qualificationVersion -cne 'main-qualification-v1' -or
-        $Record.recordType -cne 'main-qualification' -or
-        $Record.authority -cne 'trusted-main-push' -or
-        $Record.workflowPath -cne '.github/workflows/main-validation.yml' -or
-        [long]$Record.validationRunId -le 0 -or
-        ($ExpectedValidationRunId -gt 0 -and [long]$Record.validationRunId -ne $ExpectedValidationRunId) -or
-        [int]$Record.validationRunAttempt -lt 1 -or
-        [long]$Record.ciRunId -le 0 -or
-        ($ExpectedCiRunId -gt 0 -and [long]$Record.ciRunId -ne $ExpectedCiRunId) -or
-        [int]$Record.ciRunAttempt -lt 1 -or
-        $Record.ciContractVersion -cne 'ci-two-tier-v2' -or
-        $Record.ciHasReusedWorkers -isnot [bool] -or
-        $Record.higherTierGraphSelectionId -cne 'higher-tier-graph-v1' -or
-        [long]$Record.higherTierGraphJobId -le 0 -or
-        [string]::IsNullOrWhiteSpace([string]$Record.cohortId) -or
-        ([int]$Record.cohortSampleCount -notin @(3, 5)) -or
-        $Record.cohortExtended -isnot [bool] -or ([bool]$Record.cohortExtended -ne ([int]$Record.cohortSampleCount -eq 5)) -or
-        $Record.cohortTimingHealth -cnotin @('green', 'yellow', 'unbaselined', 'inconclusive') -or
-        $Record.cohortComparisonState -cnotin @('compared-green', 'compared-yellow', 'unbaselined', 'inconclusive') -or
-        [string]::IsNullOrWhiteSpace([string]$Record.cohortRecordPath) -or
-        $Record.cohortRecordCommit -cnotmatch '^[0-9a-f]{40}\z' -or
-        $Record.cohortRecordSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
-        $Record.durableHistoryBranch -cne 'ci-health-data' -or
-        [string]::IsNullOrWhiteSpace([string]$Record.qualificationPath) -or
-        $Record.qualificationCommit -cnotmatch '^[0-9a-f]{40}\z' -or
-        $Record.qualificationPayloadSha256 -cnotmatch '^[0-9a-f]{64}\z') {
-        throw $ErrorMessage
-    }
-    if ($ExpectedSourceSha) {
-        $expectedCohortId = "$ExpectedSourceSha-$($Record.validationRunId)-$($Record.validationRunAttempt)"
-        if ($Record.cohortId -cne $expectedCohortId -or
-            $Record.cohortRecordPath -cne "rich-scale-cohorts/$ExpectedSourceSha/$($Record.validationRunId)/$($Record.validationRunAttempt).json" -or
-            $Record.qualificationPath -cne "qualifications/$ExpectedSourceSha/$($Record.validationRunId)/$($Record.validationRunAttempt).json") {
-            throw $ErrorMessage
+function Get-CanonicalJsonSha256Lower($Value) {
+    if (!('OrgExplorer.Release.CanonicalJson' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text.Json;
+namespace OrgExplorer.Release {
+    public static class CanonicalJson {
+        public static string CanonicalSha256(string json) {
+            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 64 });
+            using var ms = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(ms)) {
+                WriteCanonical(doc.RootElement, writer);
+            }
+            return Convert.ToHexString(SHA256.HashData(ms.ToArray())).ToLowerInvariant();
+        }
+        static void WriteCanonical(JsonElement element, Utf8JsonWriter writer) {
+            switch (element.ValueKind) {
+                case JsonValueKind.Object:
+                    writer.WriteStartObject();
+                    foreach (var prop in element.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal)) {
+                        writer.WritePropertyName(prop.Name);
+                        WriteCanonical(prop.Value, writer);
+                    }
+                    writer.WriteEndObject();
+                    break;
+                case JsonValueKind.Array:
+                    writer.WriteStartArray();
+                    foreach (var item in element.EnumerateArray()) {
+                        WriteCanonical(item, writer);
+                    }
+                    writer.WriteEndArray();
+                    break;
+                default:
+                    element.WriteTo(writer);
+                    break;
+            }
         }
     }
 }
-
-function Assert-ReleaseManualCiProvenanceFields {
-    param(
-        [Parameter(Mandatory)]$Record,
-        [long]$ExpectedReleaseRunId = 0,
-        [int]$ExpectedReleaseRunAttempt = 0,
-        [long]$ExpectedCiRunId = 0,
-        [int]$ExpectedCiRunAttempt = 0,
-        [string]$ErrorMessage = 'Manual CI dispatch provenance in release-provenance.json is invalid or tampered.'
-    )
-    if ($null -eq $Record) { throw $ErrorMessage }
-    $actualProps = if ($Record -is [Collections.IDictionary]) { @($Record.Keys) }
-        else { @($Record.PSObject.Properties.Name) }
-    $requiredProps = @(
-        'source', 'authority', 'workflowPath', 'releaseRunId', 'releaseRunAttempt',
-        'ciWorkflowPath', 'ciRunId', 'ciRunAttempt', 'mainValidationRun'
-    )
-    if ($actualProps.Count -ne $requiredProps.Count -or
-        (Compare-Object @($requiredProps | Sort-Object) @($actualProps | Sort-Object) -CaseSensitive)) {
-        throw $ErrorMessage
+'@
     }
-    if ($Record.source -cne 'manual-ci-dispatch' -or
-        $Record.authority -cne 'owner-manual-ci-dispatch' -or
-        $Record.workflowPath -cne '.github/workflows/release.yml' -or
-        $Record.ciWorkflowPath -cne '.github/workflows/ci.yml' -or
-        ($Record.releaseRunId -isnot [int] -and $Record.releaseRunId -isnot [long]) -or
-        [long]$Record.releaseRunId -le 0 -or
-        ($ExpectedReleaseRunId -gt 0 -and [long]$Record.releaseRunId -ne $ExpectedReleaseRunId) -or
-        ($Record.releaseRunAttempt -isnot [int] -and $Record.releaseRunAttempt -isnot [long]) -or
-        [int]$Record.releaseRunAttempt -lt 1 -or
-        ($ExpectedReleaseRunAttempt -gt 0 -and [int]$Record.releaseRunAttempt -ne $ExpectedReleaseRunAttempt) -or
-        ($Record.ciRunId -isnot [int] -and $Record.ciRunId -isnot [long]) -or
-        [long]$Record.ciRunId -le 0 -or
-        ($ExpectedCiRunId -gt 0 -and [long]$Record.ciRunId -ne $ExpectedCiRunId) -or
-        ($Record.ciRunAttempt -isnot [int] -and $Record.ciRunAttempt -isnot [long]) -or
-        [int]$Record.ciRunAttempt -lt 1 -or
-        ($ExpectedCiRunAttempt -gt 0 -and [int]$Record.ciRunAttempt -ne $ExpectedCiRunAttempt) -or
-        [long]$Record.releaseRunId -eq [long]$Record.ciRunId -or
-        $Record.mainValidationRun -isnot [bool] -or $Record.mainValidationRun) {
-        throw $ErrorMessage
-    }
+    $json = $Value | ConvertTo-Json -Depth 40 -Compress
+    return [OrgExplorer.Release.CanonicalJson]::CanonicalSha256($json)
 }
 
-function Assert-ReleaseManualCiDispatchProvenance($Provenance) {
-    $hasUpstream = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('upstreamQualification') }
-        else { $Provenance.PSObject.Properties.Name -ccontains 'upstreamQualification' }
-    $hasManualCi = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('manualCiDispatch') }
-        else { $Provenance.PSObject.Properties.Name -ccontains 'manualCiDispatch' }
+function Assert-ReleaseProductProvenance($Provenance, [switch]$AllowLegacyBaseline) {
+    $hasUpstream = Test-ReleaseProperty $Provenance 'upstreamQualification'
+    $hasManualCi = Test-ReleaseProperty $Provenance 'manualCiDispatch'
     if ($hasUpstream -and $hasManualCi) {
         throw 'Release provenance cannot combine upstreamQualification and manualCiDispatch.'
     }
-    if (!$hasManualCi) { return }
-    $hasKind = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('kind') }
-        else { $Provenance.PSObject.Properties.Name -ccontains 'kind' }
-    if (!$hasKind -or $Provenance.kind -cne 'product-release') {
-        throw 'Manual CI dispatch provenance requires kind = product-release.'
+    if ($hasUpstream -or $hasManualCi) {
+        if ($AllowLegacyBaseline) { return }
+        throw 'Legacy upstreamQualification and manualCiDispatch provenance cannot be used for new publications or metadata renewals.'
     }
-    $hasCiRunId = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('ciRunId') }
-        else { $Provenance.PSObject.Properties.Name -ccontains 'ciRunId' }
-    $hasVerRunId = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('verificationRunId') }
-        else { $Provenance.PSObject.Properties.Name -ccontains 'verificationRunId' }
-    if (!$hasCiRunId -or !$hasVerRunId -or
-        ($Provenance.ciRunId -isnot [int] -and $Provenance.ciRunId -isnot [long]) -or [long]$Provenance.ciRunId -le 0 -or
-        ($Provenance.verificationRunId -isnot [int] -and $Provenance.verificationRunId -isnot [long]) -or [long]$Provenance.verificationRunId -le 0) {
-        throw 'Manual CI dispatch provenance requires positive top-level ciRunId and verificationRunId.'
+    if ((Test-ReleaseProperty $Provenance 'kind') -and $Provenance.kind -ceq 'metadata-renewal') {
+        return
     }
-    $mc = $Provenance.manualCiDispatch
-    if ($null -eq $mc) { throw 'Manual CI dispatch provenance cannot be null.' }
-    Assert-ReleaseManualCiProvenanceFields -Record $mc `
-        -ExpectedReleaseRunId ([long]$Provenance.verificationRunId) `
-        -ExpectedCiRunId ([long]$Provenance.ciRunId) `
-        -ErrorMessage 'Manual CI dispatch provenance in release-provenance.json is invalid or tampered.'
-}
-
-function Assert-ReleaseUpstreamQualificationProvenance($Provenance) {
-    Assert-ReleaseManualCiDispatchProvenance $Provenance
-    $hasUpstream = if ($Provenance -is [Collections.IDictionary]) { $Provenance.Contains('upstreamQualification') }
-        else { $Provenance.PSObject.Properties.Name -ccontains 'upstreamQualification' }
-    if (!$hasUpstream) { return }
-    $uq = $Provenance.upstreamQualification
-    if ($null -eq $uq) { throw 'Upstream qualification provenance cannot be null.' }
-    Assert-ReleaseMainQualificationProvenanceFields -Record $uq `
-        -ExpectedSourceSha ([string]$Provenance.sourceSha) `
-        -ExpectedValidationRunId ([long]$Provenance.verificationRunId) `
-        -ExpectedCiRunId ([long]$Provenance.ciRunId) `
-        -ErrorMessage 'Upstream Main validation qualification provenance in release-provenance.json is invalid or tampered.'
+    $hasSingleSchemaField = (Test-ReleaseProperty $Provenance 'ciRunAttempt') -or
+        (Test-ReleaseProperty $Provenance 'verificationRunAttempt') -or
+        (Test-ReleaseProperty $Provenance 'triggerEvent') -or
+        (Test-ReleaseProperty $Provenance 'scaleVerified') -or
+        (Test-ReleaseProperty $Provenance 'hotfixReason')
+    if ($AllowLegacyBaseline -and !$hasSingleSchemaField -and
+        (!(Test-ReleaseProperty $Provenance 'kind') -or $Provenance.kind -ceq 'product-release')) {
+        return
+    }
+    if (!(Test-ReleaseProperty $Provenance 'kind') -or $Provenance.kind -cne 'product-release' -or
+        !(Test-ReleaseProperty $Provenance 'ciRunAttempt') -or [int]$Provenance.ciRunAttempt -lt 1 -or
+        !(Test-ReleaseProperty $Provenance 'verificationRunAttempt') -or [int]$Provenance.verificationRunAttempt -lt 1 -or
+        !(Test-ReleaseProperty $Provenance 'triggerEvent') -or $Provenance.triggerEvent -cnotin @('workflow_run', 'workflow_dispatch', 'schedule') -or
+        !(Test-ReleaseProperty $Provenance 'scaleVerified') -or $Provenance.scaleVerified -isnot [bool]) {
+        throw 'Product release provenance in release-provenance.json is invalid or incomplete.'
+    }
+    $scaleVerified = [bool]$Provenance.scaleVerified
+    if (!$scaleVerified) {
+        if (!(Test-ReleaseProperty $Provenance 'hotfixReason')) {
+            throw 'Hotfix release provenance with scaleVerified=false requires hotfixReason.'
+        }
+        $null = Assert-ReleaseHotfixReason -TriggerEvent ([string]$Provenance.triggerEvent) -SkipScale $true -HotfixReason ([string]$Provenance.hotfixReason)
+    } elseif (Test-ReleaseProperty $Provenance 'hotfixReason') {
+        throw 'Scale-verified release provenance must not record hotfixReason.'
+    }
 }
 
 function Assert-ReleaseVersionDecisionFields {
@@ -314,47 +252,37 @@ function Assert-ReleaseVersionDecisionProvenance($Provenance) {
     Assert-ReleaseVersionDecisionFields @vdArgs
 }
 
-function New-ReleaseProvenance($Plan, [string]$ReleaseDirectory, [long]$CiRunId, [long]$VerificationRunId, [Collections.IDictionary]$Qualification = $null, [Collections.IDictionary]$ManualCiDispatch = $null) {
+function New-ReleaseProvenance(
+    $Plan,
+    [string]$ReleaseDirectory,
+    [long]$CiRunId,
+    [long]$VerificationRunId,
+    [ValidateRange(1, [int]::MaxValue)][int]$CiRunAttempt = 1,
+    [ValidateRange(1, [int]::MaxValue)][int]$VerificationRunAttempt = 1,
+    [ValidateSet('workflow_run', 'workflow_dispatch', 'schedule')][string]$TriggerEvent = 'workflow_run',
+    [bool]$ScaleVerified = $true,
+    [AllowEmptyString()][string]$HotfixReason = ''
+) {
     if ($CiRunId -le 0 -or $VerificationRunId -le 0) { throw 'Both trusted CI and verification execution IDs are required.' }
-    if ($null -ne $Qualification -and $null -ne $ManualCiDispatch) {
-        throw 'Release provenance cannot combine upstream Main validation qualification with manual CI dispatch.'
-    }
+    $validatedHotfixReason = Assert-ReleaseHotfixReason -TriggerEvent $TriggerEvent -SkipScale (!$ScaleVerified) -HotfixReason $HotfixReason
     $record = [ordered]@{
         schemaVersion = 1
+        kind = 'product-release'
+        sourceSha = $Plan.sourceSha
+        version = $Plan.version
+        tag = $Plan.tag
+        lastSourceSha = $Plan.lastSourceSha
+        lastTag = $Plan.lastTag
+        ciRunId = $CiRunId
+        ciRunAttempt = $CiRunAttempt
+        verificationRunId = $VerificationRunId
+        verificationRunAttempt = $VerificationRunAttempt
+        triggerEvent = $TriggerEvent
+        scaleVerified = $ScaleVerified
     }
-    if ($null -ne $Qualification) {
-        $q = $Qualification.qualification
-        if (!$q -or $Qualification.candidate -cne $Plan.sourceSha -or
-            [long]$Qualification.ciRunId -ne $CiRunId -or
-            [long]$Qualification.validationRunId -ne $VerificationRunId -or
-            $q.recordType -cne 'main-qualification' -or $q.authority -cne 'trusted-main-push' -or
-            !$q.authoritative -or !$q.productionQualified) {
-            throw 'Upstream qualification passed to New-ReleaseProvenance is unauthenticated or mismatched to the candidate.'
-        }
-        $record.kind = 'product-release'
-    } elseif ($null -ne $ManualCiDispatch) {
-        if ($ManualCiDispatch.source -cne 'manual-ci-dispatch' -or
-            $ManualCiDispatch.authority -cne 'owner-manual-ci-dispatch' -or
-            $ManualCiDispatch.workflowPath -cne '.github/workflows/release.yml' -or
-            $ManualCiDispatch.ciWorkflowPath -cne '.github/workflows/ci.yml' -or
-            $ManualCiDispatch.candidate -cne $Plan.sourceSha -or
-            [long]$ManualCiDispatch.ciRunId -ne $CiRunId -or
-            [int]$ManualCiDispatch.ciRunAttempt -lt 1 -or
-            [long]$ManualCiDispatch.releaseRunId -ne $VerificationRunId -or
-            [int]$ManualCiDispatch.releaseRunAttempt -lt 1 -or
-            $VerificationRunId -eq $CiRunId -or
-            $ManualCiDispatch.mainValidationRun -isnot [bool] -or $ManualCiDispatch.mainValidationRun) {
-            throw 'Manual CI dispatch provenance passed to New-ReleaseProvenance is unauthenticated or mismatched to the candidate.'
-        }
-        $record.kind = 'product-release'
+    if (!$ScaleVerified) {
+        $record.hotfixReason = $validatedHotfixReason
     }
-    $record.sourceSha = $Plan.sourceSha
-    $record.version = $Plan.version
-    $record.tag = $Plan.tag
-    $record.lastSourceSha = $Plan.lastSourceSha
-    $record.lastTag = $Plan.lastTag
-    $record.ciRunId = $CiRunId
-    $record.verificationRunId = $VerificationRunId
     $hasVersionDecision = if ($Plan -is [Collections.IDictionary]) { $Plan.Contains('versionDecision') }
         else { $Plan.PSObject.Properties.Name -ccontains 'versionDecision' }
     if ($hasVersionDecision) {
@@ -393,48 +321,6 @@ function New-ReleaseProvenance($Plan, [string]$ReleaseDirectory, [long]$CiRunId,
             changedContracts = [string[]]@($vd.changedContracts)
         }
     }
-    if ($null -ne $Qualification) {
-        $q = $Qualification.qualification
-        $record.upstreamQualification = [ordered]@{
-            source = 'main-validation'
-            qualificationVersion = $q.qualificationVersion
-            recordType = $q.recordType
-            authority = $q.authority
-            workflowPath = $q.higherTierValidation.workflowPath
-            validationRunId = [long]$q.higherTierValidation.runId
-            validationRunAttempt = [int]$q.higherTierValidation.runAttempt
-            ciRunId = [long]$q.lowerTierCi.runId
-            ciRunAttempt = [int]$q.lowerTierCi.consumingAttempt
-            ciContractVersion = $q.lowerTierCi.contractVersion
-            ciHasReusedWorkers = [bool]$q.lowerTierCi.hasReusedWorkers
-            higherTierGraphSelectionId = $q.higherTierGraph.selectionId
-            higherTierGraphJobId = $q.higherTierGraph.jobId
-            cohortId = $q.cohort.cohortId
-            cohortSampleCount = [int]$q.cohort.sampleCount
-            cohortExtended = [bool]$q.cohort.extended
-            cohortTimingHealth = $q.cohort.timingHealth
-            cohortComparisonState = $q.cohort.comparisonState
-            cohortRecordPath = $q.cohort.recordPath
-            cohortRecordCommit = $q.cohort.recordCommit
-            cohortRecordSha256 = $q.cohort.recordSha256
-            durableHistoryBranch = 'ci-health-data'
-            qualificationPath = $Qualification.qualificationPath
-            qualificationCommit = $Qualification.qualificationCommit
-            qualificationPayloadSha256 = $Qualification.qualificationPayloadSha256
-        }
-    } elseif ($null -ne $ManualCiDispatch) {
-        $record.manualCiDispatch = [ordered]@{
-            source = 'manual-ci-dispatch'
-            authority = 'owner-manual-ci-dispatch'
-            workflowPath = '.github/workflows/release.yml'
-            releaseRunId = [long]$ManualCiDispatch.releaseRunId
-            releaseRunAttempt = [int]$ManualCiDispatch.releaseRunAttempt
-            ciWorkflowPath = '.github/workflows/ci.yml'
-            ciRunId = [long]$ManualCiDispatch.ciRunId
-            ciRunAttempt = [int]$ManualCiDispatch.ciRunAttempt
-            mainValidationRun = $false
-        }
-    }
     $record.createdAt = [DateTimeOffset]::UtcNow.ToString('O')
     $record.artifacts = @(Get-ReleaseInventory $ReleaseDirectory)
     $provenance = $record | ConvertTo-Json -Depth 10
@@ -458,7 +344,7 @@ function Assert-ReleaseInventory([string]$ReleaseDirectory, [string]$Version, [S
     $provenance = Get-Content (Join-Path $ReleaseDirectory 'release-provenance.json') -Raw | ConvertFrom-Json
     $metadata = Get-Content (Join-Path $ReleaseDirectory 'package-metadata.json') -Raw | ConvertFrom-Json
     if ($provenance.schemaVersion -ne 1 -or $provenance.version -cne $Version -or $provenance.tag -cne "v$Version") { throw 'Artifact provenance does not match the candidate version.' }
-    Assert-ReleaseUpstreamQualificationProvenance $provenance
+    Assert-ReleaseProductProvenance $provenance
     Assert-ReleaseVersionDecisionProvenance $provenance
     if ($metadata.schemaVersion -ne 1 -or $metadata.appId -cne 'geevensingh.OrgExplorer' -or
         $metadata.version -cne $Version -or $metadata.platform -cne 'win-x64' -or $metadata.channel -cne 'win') { throw 'Package inventory identity differs from signed app identity.' }

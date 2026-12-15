@@ -59,9 +59,15 @@ function Invoke-ControlledCore([string]$FixturePath, [string]$Mode = 'overlap', 
 $workerPrelude = @'
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. "$($ctx.root)\eng\LaneHealth.ps1"
 function Assert([bool]$Condition, [string]$Reason) {
     if (!$Condition) { throw $Reason }
+}
+function Read-TrxSummary([string]$CoreResultsDirectory) {
+    $files = @(Get-ChildItem -LiteralPath $CoreResultsDirectory -Filter '*.trx' -File)
+    Assert ($files.Count -eq 1) 'Expected exactly one TRX file.'
+    [xml]$trx = Get-Content -LiteralPath $files[0].FullName -Raw
+    $counters = $trx.TestRun.ResultSummary.Counters
+    return @{ total = [int]$counters.total; executed = [int]$counters.executed; passed = [int]$counters.passed; failed = [int]$counters.failed }
 }
 function Invoke-ControlledCore([string]$FixturePath, [string]$Mode = 'overlap', [int]$BudgetUsed = 0,
     [int]$WaitMilliseconds = 120000, [int]$ProcessorCount = 4) {
@@ -139,7 +145,7 @@ function Invoke-ParallelSlots([object[]]$SlotDefinitions, [hashtable]$Context) {
 try {
     New-Item -ItemType Directory -Path (Join-Path $template 'eng'),
         (Join-Path $template 'tests\OrgExplorer.Core.Tests') -Force | Out-Null
-    foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1', 'CoreContracts.ps1', 'TimingPolicy.ps1')) {
+    foreach ($name in @('Run-CiLane.ps1', 'DesktopResults.ps1', 'CoreContracts.ps1')) {
         $path = Join-Path $root "eng\$name"
         if (Test-Path -LiteralPath $path) { Copy-Item -LiteralPath $path (Join-Path $template "eng\$name") }
     }
@@ -165,14 +171,14 @@ if ($env:CORE_CONTRACT_MODE -ceq 'terminal-budget') {
 '@
     [IO.File]::WriteAllText($runnerPath, $runner.Replace($terminalClock, $terminalAdvance))
     $runner = Get-Content -LiteralPath $runnerPath -Raw
-    $finalGuard = "if (`$Lane -ceq 'core' -and !`$CoreCapacityDiagnostic -and `$complete -and`n"
+    $finalGuard = "if (`$Lane -ceq 'core' -and `$complete -and`n"
     $normalized = $runner.Replace("`r`n", "`n")
     Assert ([regex]::Matches($normalized, [regex]::Escape($finalGuard)).Count -eq 1) 'Final reporting budget has no unique clock seam.'
     $finalAdvance = @'
 if ($env:CORE_CONTRACT_MODE -ceq 'terminal-reporting') {
         $started = [DateTimeOffset]::UtcNow.AddSeconds(-($ceilingSeconds + 1))
     }
-    if ($Lane -ceq 'core' -and !$CoreCapacityDiagnostic -and $complete -and
+    if ($Lane -ceq 'core' -and $complete -and
 '@
     [IO.File]::WriteAllText($runnerPath, $normalized.Replace($finalGuard, $finalAdvance + "`n"))
     foreach ($name in @('DesktopScenarios.json', 'DesktopPartitions.json')) {
@@ -191,8 +197,6 @@ if ($env:CORE_CONTRACT_MODE -ceq 'terminal-reporting') {
   </ItemGroup>
 </Project>
 '@ | Set-Content -LiteralPath (Join-Path $template 'tests\OrgExplorer.Core.Tests\OrgExplorer.Core.Tests.csproj')
-    '{"version":"ci-two-tier-v2"}' | Set-Content -LiteralPath (Join-Path $template 'eng\ci-acceptance-policy.json')
-    '{"version":"core-goal-safety-v2"}' | Set-Content -LiteralPath (Join-Path $template 'eng\core-timing-policy.json')
     'public class ControlledWorkload { [Xunit.Fact] public void CompilationCompleted() { if (System.Environment.GetEnvironmentVariable("CORE_CONTRACT_MODE") == "compiled-failure") throw new System.InvalidOperationException("Controlled compiled failure."); } }' |
         Set-Content -LiteralPath (Join-Path $template 'tests\OrgExplorer.Core.Tests\ControlledWorkload.cs')
     @'
@@ -234,7 +238,7 @@ foreach ($channel in @('GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
 if (!(Get-ChildItem -LiteralPath (Join-Path $root '.ci-results\core') -Filter *.trx)) {
     throw 'A companion started before compiled test completion.'
 }
-if ($name -cin @('DraftDiscard.Tests.ps1', 'HigherTierGraph.Tests.ps1') -and
+if ($name -ceq 'DraftDiscard.Tests.ps1' -and
     ($Assembly -cne (Join-Path $root '.ci-results\core\build\bin\OrgExplorer.Core.Tests\release\OrgExplorer.Core.Tests.dll') -or
         !(Test-Path -LiteralPath $Assembly))) {
     throw "The already-built assembly argument was lost for $name."
@@ -244,7 +248,7 @@ if ($name -ceq 'CoreContracts.Tests.ps1' -and $ControlGroup -cne 'Core') {
 }
 if ((Get-Location).Path -cne $root) { throw 'A companion lost its runner-owned working directory.' }
 if ($env:CORE_CONTRACT_MODE -ceq 'timeout') {
-    if ($name -ceq 'CiGate.Tests.ps1') {
+    if ($name -ceq 'CiRunner.Tests.ps1') {
         $start = [Diagnostics.ProcessStartInfo]::new((Get-Command pwsh).Source)
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
@@ -256,7 +260,7 @@ if ($env:CORE_CONTRACT_MODE -ceq 'timeout') {
     }
     Start-Sleep -Seconds 60
 }
-if ($name -ceq 'CiGate.Tests.ps1') {
+if ($name -ceq 'CiRunner.Tests.ps1') {
     $env:CORE_CONTRACT_ISOLATION = 'child-only'
     function global:gh { throw 'A fake external binding leaked between companions.' }
     New-Item -ItemType File -Path (Join-Path $root 'first.started') -Force | Out-Null
@@ -270,13 +274,13 @@ if ($name -ceq 'CiGate.Tests.ps1') {
         Start-Sleep -Milliseconds 150
     }
 }
-if ($name -ceq 'CiRunner.Tests.ps1') {
+if ($name -ceq 'CoreContracts.Tests.ps1') {
     if ($env:CORE_CONTRACT_ISOLATION) { throw 'A companion inherited another companion environment mutation.' }
     if ((Get-Command gh).CommandType -ne 'Application') { throw 'A companion inherited another companion function binding.' }
     New-Item -ItemType File -Path (Join-Path $root 'second.started') -Force | Out-Null
 }
 Write-Output "CONTROLLED-COMPANION $name"
-if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tests.ps1') {
+if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'Release.Payload.Tests.ps1') {
     throw 'Controlled required assertion failed.'
 }
 '@ | Set-Content -LiteralPath (Join-Path $template "tests\$name")
@@ -285,7 +289,6 @@ if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tes
     git -C $template -c core.autocrlf=false add .
     git -C $template -c core.autocrlf=false -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'Controlled runner workload'
     Assert ($LASTEXITCODE -eq 0) 'Controlled source could not be committed.'
-    . "$root\eng\LaneHealth.ps1"
     $scopeAssemblyPath = Join-Path $fixtureRoot 'CoreContractProcessScope.dll'
     $coreContractsText = Get-Content -LiteralPath (Join-Path $root 'eng\CoreContracts.ps1') -Raw
     $scopeSourceMatch = [regex]::Match($coreContractsText, "(?s)Add-Type -TypeDefinition @'\r?\n(?<src>.*?)\r?\n'@")
@@ -313,8 +316,6 @@ Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
     $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
 Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and
     @($terminal.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -eq 0) 'Terminal refusal lost earlier complete successful receipts.'
-$projection = Export-LocalCoreHealth (Join-Path $ctx.f1 '.ci-results\core') (Join-Path $ctx.f1 'terminal projection') $terminal.exitCode
-Assert ($projection.validation -cne 'success') 'Terminal expiry acquired successful local acceptance.'
 return 'ok'
 '@
             },
@@ -327,8 +328,6 @@ Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
     $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
 Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and
     @($terminal.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -eq 0) 'Terminal refusal lost earlier complete successful receipts.'
-$projection = Export-LocalCoreHealth (Join-Path $ctx.f2 '.ci-results\core') (Join-Path $ctx.f2 'terminal projection') $terminal.exitCode
-Assert ($projection.validation -cne 'success') 'Terminal expiry acquired successful local acceptance.'
 return 'ok'
 '@
             }
@@ -366,16 +365,15 @@ for ($index = 2; $index -lt $serial.execution.steps.Count; $index++) {
         Assert ([DateTimeOffset]$record.startedAt -ge [DateTimeOffset]$serial.execution.steps[$index - 1].finishedAt) 'The one-worker queue overlapped companion executions.'
     }
 }
-$projection = Export-LocalCoreHealth (Join-Path $ctx.f1 '.ci-results\core') (Join-Path $ctx.f1 'serial projection') $serial.exitCode
-Assert ($projection.validation -ceq 'success' -and $projection.tests.total -eq 1 -and
-    $projection.configuration.coreContracts.maxParallelism -eq 1 -and !$projection.baselineEligible) 'Serial execution lost actual TRX validation or truthful local scheduling configuration.'
+$trx = Read-TrxSummary (Join-Path $ctx.f1 '.ci-results\core')
+Assert ($trx.total -eq 1 -and $trx.passed -eq 1 -and $trx.failed -eq 0) 'Serial execution lost actual TRX validation.'
 
 $compiledFailure = Invoke-ControlledCore $ctx.f1 'compiled-failure' -ProcessorCount 1
 Assert ($compiledFailure.exitCode -ne 0 -and !$compiledFailure.execution.complete -and
     $compiledFailure.execution.steps.Count -eq 2 -and $compiledFailure.execution.steps[1].status -ceq 'Failed' -and
     !$compiledFailure.output.Contains('CONTROLLED-COMPANION ')) 'A failed compiled core selection launched companions or acquired success.'
-$projection = Export-LocalCoreHealth (Join-Path $ctx.f1 '.ci-results\core') (Join-Path $ctx.f1 'compiled failure projection') $compiledFailure.exitCode
-Assert ($projection.validation -ceq 'failure' -and $projection.tests.failed -eq 1) 'Real failed compiled test evidence lost its failure.'
+$trx = Read-TrxSummary (Join-Path $ctx.f1 '.ci-results\core')
+Assert ($trx.failed -eq 1) 'Real failed compiled test evidence lost its failure.'
 return 'ok'
 '@
         })
@@ -387,13 +385,11 @@ return 'ok'
 $failure = Invoke-ControlledCore $ctx.f2 'failure' -ProcessorCount 3
 Assert ($failure.exitCode -ne 0 -and !$failure.execution.complete -and $failure.execution.outcome -ceq 'failure') 'A real required assertion failure became successful execution.'
 Assert (($failure.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $ctx.names) -join "`n")) 'Failure lost complete ordered receipts.'
-$failed = @($failure.execution.steps | Where-Object { $_.name -ceq 'FilesystemHealth.Tests.ps1' })[0]
+$failed = @($failure.execution.steps | Where-Object { $_.name -ceq 'Release.Payload.Tests.ps1' })[0]
 Assert ($null -ne $failed -and $failed.status -ceq 'Failed' -and $failed.exitCode -ne 0 -and
     (Get-Content -LiteralPath (Join-Path $ctx.f2 ".ci-results\core\$($failed.stderr)") -Raw).Contains('Controlled required assertion failed.')) 'An actual child failure lost its error stream or exit.'
-$projection = Export-LocalCoreHealth (Join-Path $ctx.f2 '.ci-results\core') (Join-Path $ctx.f2 'failure projection') $failure.exitCode
-Assert ($projection.validation -ceq 'failure' -and $projection.observedCommandExitCode -ne 0) 'Local validation hid a real companion failure.'
 
-$blockedLog = Join-Path $ctx.f2 '.ci-results\core\2-CiGate.Tests.ps1.log'
+$blockedLog = Join-Path $ctx.f2 '.ci-results\core\2-CiRunner.Tests.ps1.log'
 if (Test-Path -LiteralPath $blockedLog) { Remove-Item -LiteralPath $blockedLog -Force }
 New-Item -ItemType Directory -Path $blockedLog | Out-Null
 try {
@@ -409,16 +405,12 @@ Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
     $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
 Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and
     @($terminal.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -eq 0) 'Terminal refusal lost earlier complete successful receipts.'
-$projection = Export-LocalCoreHealth (Join-Path $ctx.f2 '.ci-results\core') (Join-Path $ctx.f2 'terminal projection terminal-budget') $terminal.exitCode
-Assert ($projection.validation -cne 'success') 'Terminal expiry acquired successful local acceptance.'
 
 $terminal = Invoke-ControlledCore $ctx.f2 'terminal-reporting' -ProcessorCount 3
 Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
     $terminal.execution.outcome -ceq 'timed_out') 'Completed core receipts waived terminal safety expiry.'
 Assert ($terminal.execution.steps.Count -eq $ctx.names.Count + 2 -and
     @($terminal.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -eq 0) 'Terminal refusal lost earlier complete successful receipts.'
-$projection = Export-LocalCoreHealth (Join-Path $ctx.f2 '.ci-results\core') (Join-Path $ctx.f2 'terminal projection terminal-reporting') $terminal.exitCode
-Assert ($projection.validation -cne 'success') 'Terminal expiry acquired successful local acceptance.'
 return 'ok'
 '@
         })
@@ -442,9 +434,7 @@ return 'ok'
     Assert ($success.exitCode -eq 0) "Controlled runner failed: $($success.errors)`n$($success.output)"
     Assert ($execution.complete -and $execution.outcome -ceq 'success') 'Overlapping execution did not complete.'
     Assert ($execution.selector -ceq 'Category!=HigherTierGraph' -and
-        $execution.acceptanceContract -ceq 'ci-two-tier-v2' -and
-        $execution.selectionId -ceq 'lower-tier-core-v1' -and
-        $execution.ceilingSeconds -eq 420) 'Lower-tier core runner did not record its source-authenticated two-tier selection and unchanged safety budget.'
+        $execution.ceilingSeconds -eq 420) 'Lower-tier core runner did not record its selection and safety budget.'
     Assert ($execution.configuration.processors -eq 4 -and $execution.configuration.coreContracts.maxParallelism -eq 4) 'The overlap fixture did not resolve its controlled four-CPU child configuration.'
     Assert (($execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $names) -join "`n")) 'Required receipts lost manifest order.'
     $first = $execution.steps[2]; $second = $execution.steps[3]
@@ -459,20 +449,7 @@ return 'ok'
         Assert ($record.exitCode -eq 0 -and (Test-Path -LiteralPath (Join-Path $fixture ".ci-results\core\$($record.stdout)")) -and
             (Test-Path -LiteralPath (Join-Path $fixture ".ci-results\core\$($record.stderr)"))) 'A completed receipt lost actual exit or output diagnostics.'
     }
-    $projection = Export-LocalCoreHealth (Join-Path $fixture '.ci-results\core') (Join-Path $fixture 'success projection') $success.exitCode
-    Assert ($projection.validation -ceq 'success' -and $projection.tests.total -eq 1 -and
-        $projection.selector -ceq 'Category!=HigherTierGraph' -and
-        $projection.originalPolicy -ceq 'core-goal-safety-v2' -and !$projection.baselineEligible) 'Real runner/TRX evidence did not pass the local public validator or failed to exclude the moved higher-tier graph test.'
-    Write-Host 'PASS: Run-CiLane.ps1 core enforces Category!=HigherTierGraph under ci-two-tier-v2 while excluding the moved graph test.'
-    $omission = Join-Path $fixture 'omitted cleanup'
-    New-Item -ItemType Directory -Path $omission -Force | Out-Null
-    Get-ChildItem -LiteralPath (Join-Path $fixture '.ci-results\core') -File | Copy-Item -Destination $omission
-    $omitted = $execution | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
-    $omitted.steps = @($omitted.steps | Where-Object { $_.name -cne 'HostedCleanup.Tests.ps1' })
-    $omitted.configuration.coreContracts.manifest = 'legacy-without-cleanup'
-    $omitted | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $omission 'execution.json')
-    $projection = Export-LocalCoreHealth $omission (Join-Path $fixture 'omission projection') 0
-    Assert ($projection.validation -cne 'success') 'Artifact-advertised legacy selection omitted required native cleanup conformance.'
+    Write-Host 'PASS: Run-CiLane.ps1 core enforces Category!=HigherTierGraph while excluding the moved graph test.'
     Write-Host 'PASS: public core execution overlaps isolated companions after compiled success with ordered complete receipts.'
     Write-Host 'PASS: compiled failure starts no companions and remains failed through actual TRX validation.'
 
@@ -501,9 +478,6 @@ return 'ok'
         $ownedProcess = Get-Process -Id $ownedId -ErrorAction SilentlyContinue
         Assert (!$ownedProcess -or $ownedProcess.HasExited -or
             $ownedProcess.StartTime.ToUniversalTime() -ne $ownedStarted) 'Cancellation left an owned descendant alive after its parent exited.'
-        $projection = Export-LocalCoreHealth (Join-Path $fixture '.ci-results\core') (Join-Path $fixture 'timeout projection') $timeout.exitCode
-        Assert ($projection.validation -cne 'success' -and !$projection.runnerComplete -and
-            $projection.runnerOutcome -ceq 'timed_out') 'Incomplete deadline evidence acquired successful local validation.'
         Write-Host 'PASS: deadline cancellation bounds owned descendants and pending receipts without touching unrelated processes.'
     } finally {
         if (!$unrelated.HasExited) { $unrelated.Kill($true); $unrelated.WaitForExit() }

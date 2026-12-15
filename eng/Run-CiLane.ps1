@@ -1,61 +1,36 @@
 param(
     [Parameter(Mandatory)][ValidateSet('core', 'filesystem', 'desktop', 'high-resolution')][string] $Lane,
     [ValidateSet('people', 'workspace')][string] $DesktopPartition,
-    [ValidateSet('reading', 'context')][string] $HighResolutionPartition,
-    [switch]$CoreCapacityDiagnostic
+    [ValidateSet('reading', 'context')][string] $HighResolutionPartition
 )
 $ErrorActionPreference = 'Stop'
 $started = if ($env:LANE_STARTED_AT) { [DateTimeOffset]::Parse($env:LANE_STARTED_AT) } else { [DateTimeOffset]::UtcNow }
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
-if ($CoreCapacityDiagnostic -and $Lane -cne 'core') { throw 'Capacity calibration is a nonaccepting core-only observation.' }
 if ($DesktopPartition -and $Lane -ne 'desktop') { throw 'Only ordinary desktop execution supports partitions.' }
 if ($HighResolutionPartition -and $Lane -ne 'high-resolution') {
     throw 'Only high-resolution desktop execution supports high-resolution partitions.'
 }
 . "$root\eng\DesktopResults.ps1"
 . "$root\eng\CoreContracts.ps1"
-. "$root\eng\TimingPolicy.ps1"
 $partition = if ($HighResolutionPartition) { $HighResolutionPartition } else { $DesktopPartition }
 $partitions = Get-DesktopPartitions -HighResolution:([bool]$HighResolutionPartition)
 $runDesktopContracts = $Lane -eq 'desktop' -and $DesktopPartition -ne 'people'
-$resultsName = if ($CoreCapacityDiagnostic) { 'core-capacity' } elseif ($partition) { "$Lane-$partition" } else { $Lane }
+$resultsName = if ($partition) { "$Lane-$partition" } else { $Lane }
 $results = Join-Path $root ".ci-results\$resultsName"
 New-Item -ItemType Directory -Path $results -Force | Out-Null
 $steps = [System.Collections.Generic.List[object]]::new()
 $companionSteps = [System.Collections.Generic.List[object]]::new()
 $index = 0
 $artifactBuild = Join-Path $results 'build'
-$corePolicy = $null
-$coreAcceptancePolicy = $null
-$coreSelector = 'all'
-$desktopPolicy = $null
-$highResolutionPolicyVersion = 'high-resolution-original-v1'
-if ($Lane -ceq 'core') {
-    $coreRevision = (& git rev-parse HEAD).Trim()
-    if ($LASTEXITCODE -ne 0) { throw 'Core policy source revision is unavailable.' }
-    $corePolicy = Get-ApprovedCoreTimingPolicy (Get-SourceTimingPolicyVersion $coreRevision -Core)
-    $coreAcceptanceVersion = Get-SourceCiAcceptanceVersion -Revision $coreRevision -SourceDirectory $root
-    if ($coreAcceptanceVersion) { $coreAcceptancePolicy = Get-ApprovedCiAcceptancePolicy $coreAcceptanceVersion }
-    $coreSelector = Get-SourceCoreSelector -AcceptanceVersion $coreAcceptanceVersion
-}
-if ($Lane -in @('desktop', 'high-resolution')) {
-    $desktopRevision = (& git rev-parse HEAD).Trim()
-    if ($LASTEXITCODE -ne 0) { throw 'Desktop policy source revision is unavailable.' }
-    $desktopPolicy = Get-ApprovedDesktopTimingPolicy (Get-SourceTimingPolicyVersion $desktopRevision -Desktop)
-    if ($Lane -eq 'high-resolution') {
-        $highResolutionPolicyVersion = Get-SourceTimingPolicyVersion $desktopRevision -HighResolution
-    }
-}
-$ceilingSeconds = if ($CoreCapacityDiagnostic) { 900 } elseif ($Lane -eq 'core') { $corePolicy.safetySeconds } `
+$coreSelector = 'Category!=HigherTierGraph'
+$ceilingSeconds = if ($Lane -eq 'core') { 420 } `
     elseif ($Lane -eq 'high-resolution') {
-        (Get-DesktopPartitionTimingPolicy $desktopPolicy.version $highResolutionPolicyVersion `
-            -HighResolution -Partition $HighResolutionPartition).safetySeconds
+        Get-DesktopPartitionCeilingSeconds -HighResolution -Partition $HighResolutionPartition
     } `
-    elseif ($Lane -in @('desktop', 'high-resolution')) { $desktopPolicy.safetySeconds } else { 660 }
-if ($CoreCapacityDiagnostic) { Write-Host 'DIAGNOSTIC ONLY: 300s goal, bounded 900s observation; this run cannot accept a candidate or supply a baseline.' }
+    elseif ($Lane -eq 'desktop') { 900 } else { 660 }
 if ($Lane -eq 'high-resolution') {
-    Write-Host "High-resolution $partition whole execution${ceilingSeconds}s; desktop policy=$($desktopPolicy.version); headroom policy=$highResolutionPolicyVersion."
+    Write-Host "High-resolution $partition whole execution ${ceilingSeconds}s."
 }
 $env:SCALE_TIMING_FILE = Join-Path $results 'scale-measurements.log'
 $updateFixture = $null
@@ -135,16 +110,31 @@ function Invoke-BudgetedDotnet([string] $Name, [string[]] $Arguments) {
     }
 }
 
+function Assert-CoreTrxResults([string]$Directory) {
+    $trxFiles = @(Get-ChildItem -LiteralPath $Directory -Filter '*.trx' -File)
+    if ($trxFiles.Count -ne 1) { throw 'Expected exactly one core TRX result file.' }
+    [xml]$trx = Get-Content -LiteralPath $trxFiles[0].FullName -Raw
+    $summary = $trx.TestRun.ResultSummary
+    $counters = $summary.Counters
+    $results = @($trx.TestRun.Results.UnitTestResult)
+    if ($summary.outcome -cne 'Completed' -or [int]$counters.executed -le 0 -or
+        [int]$counters.failed -ne 0 -or [int]$counters.passed -ne [int]$counters.executed -or
+        $results.Count -ne [int]$counters.executed) {
+        throw 'Core compiled test execution was failed, skipped, missing or incomplete.'
+    }
+    if (@($results | Where-Object { $_.testName -ceq 'OrgExplorer.Core.Tests.ReportingImportTests.Ten_thousand_people_and_a_long_reporting_chain_have_no_artificial_import_cap' }).Count -gt 0) {
+        throw 'Lower-tier core CI executed the moved HigherTierGraph test.'
+    }
+}
+
 try {
     switch ($Lane) {
         core {
             Invoke-BudgetedDotnet restore @('restore', 'tests\OrgExplorer.Core.Tests', '--locked-mode')
-            $testResults = if ($CoreCapacityDiagnostic) { $results } else { '.ci-results\core' }
             $coreTestArguments = @('test', 'tests\OrgExplorer.Core.Tests', '-c', 'Release', '--no-restore', '--logger', 'trx',
-                '--results-directory', $testResults)
-            if ($coreSelector -cne 'all') { $coreTestArguments += @('--filter', $coreSelector) }
+                '--results-directory', '.ci-results\core', '--filter', $coreSelector)
             Invoke-BudgetedDotnet test $coreTestArguments
-            Assert-LowerTierCoreTrxResults -Directory $results -ExpectedSelector $coreSelector
+            Assert-CoreTrxResults -Directory $results
             Invoke-CoreContracts $root $results $artifactBuild $started $ceilingSeconds $steps
         }
         filesystem {
@@ -281,13 +271,13 @@ try {
         }
     }
     $elapsed = ([DateTimeOffset]::UtcNow - $started).TotalSeconds
-    if ($Lane -ceq 'core' -and !$CoreCapacityDiagnostic -and $complete -and $elapsed -gt $ceilingSeconds) {
+    if ($Lane -ceq 'core' -and $complete -and $elapsed -gt $ceilingSeconds) {
         $terminalBudgetFailure = $true
         $complete = $false
-        $executionFailure = 'Core terminal collection exceeded its source-bound execution safety budget.'
+        $executionFailure = 'Core terminal collection exceeded its execution safety budget.'
     }
     @{ lane = $Lane; startedAt = $started.ToString('O'); executionSeconds = $elapsed; targetSeconds = 300;
-        ceilingSeconds = $ceilingSeconds; diagnosticOnly = [bool]$CoreCapacityDiagnostic
+        ceilingSeconds = $ceilingSeconds; diagnosticOnly = $false
         steps = @($steps.ToArray()); queuesIncluded = $false; cdIncluded = $false } |
         ConvertTo-Json -Depth 5 | Set-Content (Join-Path $results 'timing.json')
     if ($partition) {
@@ -308,17 +298,12 @@ try {
             runId = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'local' }
             runAttempt = if ($env:GITHUB_RUN_ATTEMPT) { $env:GITHUB_RUN_ATTEMPT } else { 'local' }
             startedAt = $started.ToString('O'); finishedAt = [DateTimeOffset]::UtcNow.ToString('O')
-            complete = ($complete -and !$CoreCapacityDiagnostic)
-            outcome = if ($CoreCapacityDiagnostic) { "diagnostic_$outcome" } else { $outcome }
-            observedComplete = $complete; diagnosticOnly = [bool]$CoreCapacityDiagnostic; error = $executionFailure
-            policyVersion = if ($CoreCapacityDiagnostic) { 'core-capacity-diagnostic-v1' } elseif ($Lane -ceq 'core') { $corePolicy.version } else { "$Lane-original-v1" }
+            complete = $complete
+            outcome = $outcome
+            observedComplete = $complete; diagnosticOnly = $false; error = $executionFailure
             selector = if ($Lane -eq 'core') { $coreSelector } else { 'Category!=Performance' }
             ceilingSeconds = $ceilingSeconds; targetSeconds = 300; executionSeconds = $elapsed
             steps = @($steps.ToArray()); configuration = $configuration; configurationErrors = $configurationErrors
-        }
-        if ($Lane -ceq 'core' -and $coreAcceptancePolicy -and $coreAcceptancePolicy.version -ceq 'ci-two-tier-v2') {
-            $executionRecord.acceptanceContract = $coreAcceptancePolicy.version
-            $executionRecord.selectionId = $coreAcceptancePolicy.coreSelectionId
         }
         $executionRecord | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $results 'execution.json')
     }
@@ -327,11 +312,11 @@ try {
         "### $Lane execution`n$([Math]::Round($elapsed, 2)) seconds including setup, restore, build, tests and fixtures; target 300 s; ceiling $ceilingSeconds s. Queues and later CD excluded." |
             Add-Content $env:GITHUB_STEP_SUMMARY
     }
-    if ($Lane -ceq 'core' -and !$CoreCapacityDiagnostic -and $complete -and
+    if ($Lane -ceq 'core' -and $complete -and
         ([DateTimeOffset]::UtcNow - $started).TotalSeconds -gt $ceilingSeconds) {
         $terminalBudgetFailure = $true
         $complete = $false
-        $executionFailure = 'Core final reporting exceeded its source-bound execution safety budget.'
+        $executionFailure = 'Core final reporting exceeded its execution safety budget.'
         $path = Join-Path $results 'execution.json'
         $terminal = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable -DateKind String
         $terminal.complete = $false; $terminal.outcome = 'timed_out'; $terminal.error = $executionFailure

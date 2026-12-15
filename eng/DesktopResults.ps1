@@ -8,9 +8,6 @@ if ($null -eq $_localLoadedScriptsVar) {
 }
 $script:OrgExplorerLoadedScripts[$_loadedKey] = $_loadedPath
 
-$_depPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'TimingPolicy.ps1'))
-if ($script:OrgExplorerLoadedScripts['TimingPolicy.ps1'] -cne $_depPath) { . $_depPath }
-
 function Assert-DesktopResults([string] $Path, [string[]] $Expected) {
     if (!$Expected -or @($Expected | Select-Object -Unique).Count -ne $Expected.Count) {
         throw 'Desktop execution requires a nonempty, unique scenario selection.'
@@ -63,12 +60,14 @@ function Get-DesktopPartitionSteps([string] $Partition) {
     return $names
 }
 
+function Get-DesktopPartitionCeilingSeconds([switch]$HighResolution, [string]$Partition) {
+    if ($HighResolution -and $Partition -ceq 'reading') { return 2000 }
+    if ($HighResolution) { return 1800 }
+    return 900
+}
+
 function Assert-DesktopPartitions([string] $Path, [string] $Revision, [string] $RunId, [string] $RunAttempt,
-    [switch] $HighResolution,
-    [ValidateSet('desktop-original-v1', 'high-resolution-original-v1', 'desktop-reading-safety-v2')]
-    [string] $PolicyVersion = 'desktop-reading-safety-v2',
-    [ValidateSet('high-resolution-original-v1', 'high-resolution-headroom-v2')]
-    [string] $HighResolutionPolicyVersion = 'high-resolution-headroom-v2') {
+    [switch] $HighResolution) {
     if ([string]::IsNullOrWhiteSpace($Revision) -or [string]::IsNullOrWhiteSpace($RunId) -or
         [string]::IsNullOrWhiteSpace($RunAttempt)) {
         throw 'Desktop collection requires an explicit candidate, run and attempt.'
@@ -85,17 +84,12 @@ function Assert-DesktopPartitions([string] $Path, [string] $Revision, [string] $
     foreach ($partition in $partitions.Keys) {
         $directory = Join-Path $Path "$lane-$partition-attempt-$RunAttempt"
         Assert-DesktopPartition -Path $directory -Partition $partition -Revision $Revision -RunId $RunId `
-            -RunAttempt $RunAttempt -HighResolution:$HighResolution -PolicyVersion $PolicyVersion `
-            -HighResolutionPolicyVersion $HighResolutionPolicyVersion
+            -RunAttempt $RunAttempt -HighResolution:$HighResolution
     }
 }
 
 function Assert-DesktopPartition([string] $Path, [string] $Partition, [string] $Revision, [string] $RunId,
-    [string] $RunAttempt, [switch] $HighResolution,
-    [ValidateSet('desktop-original-v1', 'high-resolution-original-v1', 'desktop-reading-safety-v2')]
-    [string] $PolicyVersion = 'desktop-reading-safety-v2',
-    [ValidateSet('high-resolution-original-v1', 'high-resolution-headroom-v2')]
-    [string] $HighResolutionPolicyVersion = 'high-resolution-headroom-v2') {
+    [string] $RunAttempt, [switch] $HighResolution) {
     $partitions = Get-DesktopPartitions -HighResolution:$HighResolution
     if ($partitions.Keys -cnotcontains $Partition -or [string]::IsNullOrWhiteSpace($Revision) -or
         [string]::IsNullOrWhiteSpace($RunId) -or [string]::IsNullOrWhiteSpace($RunAttempt)) {
@@ -105,8 +99,7 @@ function Assert-DesktopPartition([string] $Path, [string] $Partition, [string] $
     $metadataPath = Join-Path $Path 'execution.json'
     if (!(Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw 'Missing desktop execution binding.' }
     $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
-    $ceiling = (Get-DesktopPartitionTimingPolicy $PolicyVersion $HighResolutionPolicyVersion `
-        -HighResolution:$HighResolution -Partition $Partition).safetySeconds
+    $ceiling = Get-DesktopPartitionCeilingSeconds -HighResolution:$HighResolution -Partition $Partition
     if ($metadata.schemaVersion -ne 1 -or $metadata.lane -cne $lane -or
         $metadata.partition -cne $Partition -or $metadata.revision -cne $Revision -or
         $metadata.runId -cne $RunId -or $metadata.runAttempt -cne $RunAttempt -or

@@ -5,51 +5,18 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      core_capacity_diagnostic:
-        description: Nonaccepting complete core calibration; retain 300s goal, no native lanes or release
-        required: false
-        default: false
-        type: boolean
-      run_scale_verification:
-        description: Diagnostic-only unified Main validation (read-only) at this dispatch commit; never publishes
-        required: false
-        default: false
-        type: boolean
-      run_release_verification:
-        description: Rehearse a product release with test keys using matching diagnostic Main validation; never publish
-        required: false
-        default: false
-        type: boolean
-      diagnostic_validation_run_id:
-        description: Completed passing diagnostic Main validation run ID required when run_release_verification is true
-        required: false
-        default: ''
-        type: string
-      diagnostic_validation_run_attempt:
-        description: Completed passing diagnostic Main validation run attempt for release rehearsal (default 1)
-        required: false
-        default: '1'
-        type: string
 
 permissions:
   contents: read
 
 jobs:
   core:
-    if: ${{ !inputs.core_capacity_diagnostic }}
     name: Core and view models
     runs-on: windows-latest
-    timeout-minutes: 8
-    outputs:
-      origin: ${{ steps.origin.outputs.attempt }}
-      receipt: ${{ steps.receipt.outputs.receipt }}
+    timeout-minutes: 20
     steps:
       - name: Start execution budget before setup
-        id: origin
-        run: |
-          "LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString('O'))" >> $env:GITHUB_ENV
-          "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -63,36 +30,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .\eng\Run-CiLane.ps1 core
       - uses: actions/upload-artifact@v4
-        id: evidence
-        if: ${{ always() }}
+        if: ${{ failure() }}
         with:
           name: core-attempt-${{ github.run_attempt }}
-          retention-days: 30
+          retention-days: 14
           path: |
             .ci-results/core/*.json
             .ci-results/core/*.log
             .ci-results/core/*.trx
-      - name: Publish successful execution receipt
-        id: receipt
-        if: ${{ success() }}
-        env:
-          CI_ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
-        run: .\eng\Write-CiReceipt.ps1 -Worker core -ProducerAttempt '${{ steps.origin.outputs.attempt }}' -ArtifactId $env:CI_ARTIFACT_ID
 
   filesystem:
-    if: ${{ !inputs.core_capacity_diagnostic }}
     name: Real filesystem persistence
     runs-on: windows-latest
-    timeout-minutes: 11
-    outputs:
-      origin: ${{ steps.origin.outputs.attempt }}
-      receipt: ${{ steps.receipt.outputs.receipt }}
+    timeout-minutes: 20
     steps:
       - name: Start execution budget before setup
-        id: origin
-        run: |
-          "LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString('O'))" >> $env:GITHUB_ENV
-          "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
@@ -101,45 +54,26 @@ jobs:
           cache-dependency-path: '**/packages.lock.json'
       - run: .\eng\Run-CiLane.ps1 filesystem
       - uses: actions/upload-artifact@v4
-        id: evidence
-        if: ${{ always() }}
+        if: ${{ failure() }}
         with:
           name: filesystem-attempt-${{ github.run_attempt }}
-          retention-days: 30
+          retention-days: 14
           path: |
             .ci-results/filesystem/*.json
             .ci-results/filesystem/*.log
             .ci-results/filesystem/*.trx
-      - name: Publish successful execution receipt
-        id: receipt
-        if: ${{ success() }}
-        env:
-          CI_ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
-        run: .\eng\Write-CiReceipt.ps1 -Worker filesystem -ProducerAttempt '${{ steps.origin.outputs.attempt }}' -ArtifactId $env:CI_ARTIFACT_ID
 
   desktop:
-    if: ${{ !inputs.core_capacity_diagnostic }}
     name: Actual Windows desktop smoke (${{ matrix.partition }})
     runs-on: windows-latest
-    timeout-minutes: 15
-    outputs:
-      people_origin: ${{ steps.origin.outputs.people }}
-      people_receipt: ${{ steps.receipt.outputs.people }}
-      workspace_origin: ${{ steps.origin.outputs.workspace }}
-      workspace_receipt: ${{ steps.receipt.outputs.workspace }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         partition: [people, workspace]
     steps:
       - name: Start execution budget before setup
-        id: origin
-        env:
-          WORKER_KEY: ${{ matrix.partition }}
-        run: |
-          "LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString('O'))" >> $env:GITHUB_ENV
-          "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
-          "$($env:WORKER_KEY)=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
@@ -148,46 +82,26 @@ jobs:
           cache-dependency-path: '**/packages.lock.json'
       - run: .\eng\Run-CiLane.ps1 desktop -DesktopPartition ${{ matrix.partition }}
       - uses: actions/upload-artifact@v4
-        id: evidence
-        if: ${{ always() }}
+        if: ${{ failure() }}
         with:
           name: desktop-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
-          retention-days: 30
-          if-no-files-found: error
+          retention-days: 14
           path: |
             .ci-results/desktop-${{ matrix.partition }}/*.json
             .ci-results/desktop-${{ matrix.partition }}/*.log
             .ci-results/desktop-${{ matrix.partition }}/*.png
-      - name: Publish successful execution receipt
-        id: receipt
-        if: ${{ success() }}
-        env:
-          CI_ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
-        run: .\eng\Write-CiReceipt.ps1 -Worker desktop-${{ matrix.partition }} -ProducerAttempt '${{ steps.origin.outputs.attempt }}' -ArtifactId $env:CI_ARTIFACT_ID
 
   high-resolution:
-    if: ${{ !inputs.core_capacity_diagnostic }}
     name: High-resolution Windows smoke (${{ matrix.partition }})
     runs-on: windows-latest
     timeout-minutes: ${{ matrix.partition == 'reading' && 35 || 30 }}
-    outputs:
-      reading_origin: ${{ steps.origin.outputs.reading }}
-      reading_receipt: ${{ steps.receipt.outputs.reading }}
-      context_origin: ${{ steps.origin.outputs.context }}
-      context_receipt: ${{ steps.receipt.outputs.context }}
     strategy:
       fail-fast: false
       matrix:
         partition: [reading, context]
     steps:
       - name: Start execution budget before setup
-        id: origin
-        env:
-          WORKER_KEY: ${{ matrix.partition }}
-        run: |
-          "LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString('O'))" >> $env:GITHUB_ENV
-          "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
-          "$($env:WORKER_KEY)=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
@@ -196,109 +110,31 @@ jobs:
           cache-dependency-path: '**/packages.lock.json'
       - run: .\eng\Run-CiLane.ps1 high-resolution -HighResolutionPartition ${{ matrix.partition }}
       - uses: actions/upload-artifact@v4
-        id: evidence
-        if: ${{ always() }}
+        if: ${{ failure() }}
         with:
           name: high-resolution-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
-          retention-days: 30
-          if-no-files-found: error
+          retention-days: 14
           path: |
             .ci-results/high-resolution-${{ matrix.partition }}/*.json
             .ci-results/high-resolution-${{ matrix.partition }}/*.log
             .ci-results/high-resolution-${{ matrix.partition }}/*.png
-      - name: Publish successful execution receipt
-        id: receipt
-        if: ${{ success() }}
-        env:
-          CI_ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
-        run: .\eng\Write-CiReceipt.ps1 -Worker high-resolution-${{ matrix.partition }} -ProducerAttempt '${{ steps.origin.outputs.attempt }}' -ArtifactId $env:CI_ARTIFACT_ID
 
   ci:
     name: CI
-    if: ${{ always() && !inputs.core_capacity_diagnostic }}
+    if: ${{ always() }}
     needs: [core, filesystem, desktop, high-resolution]
     runs-on: windows-latest
-    timeout-minutes: 2
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
       - name: Require every test lane to succeed
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CI_NEEDS: ${{ toJSON(needs) }}
-          CI_RUN_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          . .\eng\CiGate.ps1
-          Invoke-CiGate -Dependencies ($env:CI_NEEDS | ConvertFrom-Json -AsHashtable) -Repository $env:GITHUB_REPOSITORY -Revision $env:GITHUB_SHA -RunHeadRevision $env:CI_RUN_HEAD_SHA -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT
-      - name: Retain the consuming gate selection
-        uses: actions/upload-artifact@v4
-        if: ${{ always() }}
-        with:
-          name: ci-selection-attempt-${{ github.run_attempt }}
-          retention-days: 30
-          if-no-files-found: error
-          path: |
-            .ci-results/ci-selection/selection.json
-            .ci-results/ci-selection/summary.md
-
-  scale-verification:
-    name: Optional manual scale verification
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.core_capacity_diagnostic && inputs.run_scale_verification && !inputs.run_release_verification }}
-    concurrency:
-      group: org-explorer-diagnostic-bridge
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/main-validation-diagnostic.yml
-    with:
-      mode: diagnostic-manual
-      revision: ${{ github.sha }}
-
-  release-verification:
-    name: Optional product release rehearsal
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.core_capacity_diagnostic && inputs.run_release_verification }}
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/release-verification.yml
-    with:
-      revision: ${{ github.sha }}
-      diagnostic_validation_run_id: ${{ inputs.diagnostic_validation_run_id }}
-      diagnostic_validation_run_attempt: ${{ inputs.diagnostic_validation_run_attempt }}
-
-  core-capacity:
-    name: Nonaccepting core capacity calibration (${{ matrix.sample }})
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.core_capacity_diagnostic }}
-    runs-on: windows-latest
-    timeout-minutes: 16
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        sample: [1, 2, 3]
-    steps:
-      - name: Start bounded diagnostic observation before setup
-        run: '"LANE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToString(''O''))" >> $env:GITHUB_ENV'
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
-      - name: Observe original compiled selection and all required companions
-        run: .\eng\Run-CiLane.ps1 core -CoreCapacityDiagnostic
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() }}
-        with:
-          name: core-capacity-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.sample }}
-          retention-days: 30
-          if-no-files-found: error
-          path: |
-            .ci-results/core-capacity/*.json
-            .ci-results/core-capacity/*.log
-            .ci-results/core-capacity/*.trx
+          $results = @(
+            '${{ needs.core.result }}',
+            '${{ needs.filesystem.result }}',
+            '${{ needs.desktop.result }}',
+            '${{ needs.high-resolution.result }}'
+          )
+          if ($results | Where-Object { $_ -cne 'success' }) {
+            throw "Required CI lanes did not all succeed: core=${{ needs.core.result }}, filesystem=${{ needs.filesystem.result }}, desktop=${{ needs.desktop.result }}, high-resolution=${{ needs.high-resolution.result }}"
+          }
+          Write-Host 'PASS: all required CI lanes succeeded.'

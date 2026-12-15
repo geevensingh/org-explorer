@@ -536,9 +536,7 @@ internal static partial class Program
             ScaleFixture.Measure("UI-handoff-capture", () =>
                 UiScaleHandoff.Capture(RequireScaleHandoffDirectory(), fixture.Workspace, fixture.SynchronizationFolder,
                     Path.Combine(Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")!,
-                        "workspace-settings.json"), ReadScaleBinding(executable),
-                    Environment.GetEnvironmentVariable("UI_SCALE_WORKER_RUN_DIRECTORY") ??
-                        throw new InvalidOperationException("Missing first-worker invocation identity.")));
+                        "workspace-settings.json"), ReadScaleBinding()));
             Console.WriteLine("PASS: combined normal-executable and same held-export rich saves, latest publication and normal host death; logical handoff captured.");
         }
         finally
@@ -556,7 +554,7 @@ internal static partial class Program
             ScaleFixture.Measure("UI-handoff-join", () =>
                 UiScaleHandoff.Receive(RequireScaleHandoffDirectory(), fixture.Workspace, fixture.SynchronizationFolder,
                     Path.Combine(Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")!,
-                        "workspace-settings.json"), ReadScaleBinding(executable),
+                        "workspace-settings.json"), ReadScaleBinding(),
                     Path.Combine(Path.GetDirectoryName(diagnostics)!, "handoff-received.json")));
             using (var joined = ApplicationWorkflow.CreateFileBacked())
             {
@@ -632,7 +630,7 @@ internal static partial class Program
             ScaleFixture.Measure("UI-external-delivery", () =>
             {
                 SetSettingsVisible(window, true);
-                Click(window, "SyncNow");
+                ClickScale(window, "SyncNow");
                 AwaitScale(() => Find(window, "SyncNow").Current.IsEnabled &&
                     Find(window, "SynchronizationStatus").Current.Name.Contains("Locally saved and published."));
                 var incoming = Path.Combine(fixture.Root, "incoming-snapshots");
@@ -650,7 +648,7 @@ internal static partial class Program
                 }
                 foreach (var file in Directory.GetFiles(incoming, "*.oesnapshot"))
                     File.Copy(file, Path.Combine(fixture.SynchronizationFolder, Path.GetFileName(file)), true);
-                Click(window, "SyncNow");
+                ClickScale(window, "SyncNow");
                 AwaitScale(() => Find(window, "SyncNow").Current.IsEnabled &&
                     Find(window, "SynchronizationStatus").Current.Name.Contains("Locally saved and published."));
                 SetSettingsVisible(window, false);
@@ -697,15 +695,25 @@ internal static partial class Program
         Path.IsPathFullyQualified(path) ? path :
         throw new InvalidOperationException("UI scale requires an explicit candidate-bound logical handoff directory.");
 
-    private static UiScaleHandoff.Binding ReadScaleBinding(string executable)
+    private static UiScaleHandoff.Binding ReadScaleBinding()
     {
         string Required(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value :
             throw new InvalidOperationException("Missing UI-scale binding: " + name);
-        return UiScaleHandoff.Identify(Required("UI_SCALE_REVISION"), Required("GITHUB_RUN_ID"),
-            Required("GITHUB_RUN_ATTEMPT"), Required("UI_SCALE_SOURCE_TREE"), Required("UI_SCALE_TEST_TREE"),
-            Required("UI_SCALE_ENG_TREE"), Required("UI_SCALE_WORKFLOW_BLOB"), executable,
-            typeof(Program).Assembly.Location);
+        return new UiScaleHandoff.Binding(Required("UI_SCALE_REVISION"), Required("GITHUB_RUN_ID"));
     }
+
+    private static void ClickScale(AutomationElement window, string id, ControlType? controlType = null) =>
+        ControlReadiness.AwaitAndInvokeEnabled(
+            () => Find(window, id, controlType),
+            control => control.Current.IsEnabled,
+            control => (InvokePattern)control.GetCurrentPattern(InvokePattern.Pattern),
+            pattern =>
+            {
+                using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
+                pattern.Invoke();
+            },
+            error => error is ElementNotEnabledException or ElementNotAvailableException,
+            AwaitScale);
 
     private static void SelectScaleResult(AutomationElement window)
     {
@@ -750,6 +758,7 @@ internal static partial class Program
         {
             try { if (condition()) return; }
             catch (ElementNotAvailableException) { }
+            catch (System.Runtime.InteropServices.COMException) { }
             catch (InvalidOperationException error) when (error.Message.StartsWith("Missing actual UI control:", StringComparison.Ordinal)) { }
             Thread.Sleep(50);
         }
