@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "recordType": "ci-worker-reference",
+  "contractVersion": "ci-two-tier-v2",
+  "repository": "geevensingh/org-explorer",
+  "worker": "filesystem",
+  "revision": "6526d8095e718f6366c5244595db7c16f49c6ce5",
+  "runId": "49491152825",
+  "runAttempt": "2",
+  "controllerRevision": "3ec1ab9a806dd966bc891b9d341ea20c63dbe055",
+  "writerRevision": "08fdb44689195b901dc83f6d01b8be063f4c1732",
+  "producerAttempt": "1",
+  "workflowPath": ".github/workflows/ci.yml",
+  "sourceEvent": "pull_request",
+  "sourceBranch": "ci-pr1-deterministic-seams",
+  "sourceRepository": "geevensingh/org-explorer",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "measurements": null,
+  "observedAt": "2026-12-15T08:23:10.3384738+00:00",
+  "effectiveJobId": 152365725035,
+  "jobOutcome": "success",
+  "selectionArtifactId": "16858490061",
+  "originalObservation": {
+    "validation": "success",
+    "runAttempt": "1",
+    "artifactId": "16855093502",
+    "path": "observations/49491152825/1/filesystem.json",
+    "jobId": 152357879011,
+    "runId": "49491152825",
+    "revision": "6526d8095e718f6366c5244595db7c16f49c6ce5",
+    "executionSeconds": 253.4237506,
+    "measuredAt": "2026-12-15T07:51:43.1324575+00:00",
+    "artifactName": "filesystem-attempt-1",
+    "state": "retained",
+    "hosted": {
+      "clockValid": true,
+      "startedAt": "2026-12-15T07:47:27Z",
+      "steps": [
+        {
+          "clockValid": true,
+          "startedAt": "2026-12-15T07:47:28Z",
+          "finishedAt": "2026-12-15T07:47:29Z",
+          "outcome": "success",
+          "name": "Set up job",
+          "seconds": 1.0
+        },
+        {
+          "clockValid": true,
+          "startedAt": "2026-12-15T07:47:29Z",
+          "finishedAt": "2026-12-15T07:47:29Z",
+          "outcome": "success",
+          "name": "Start execution budget before setup",
+          "seconds": 0.0
+        },
+        {
+          "clockValid": true,
+          "startedAt": "2026-12-15T07:47:29Z",
+          "finishedAt": "2026-12-15T07:47:35Z",
+          "outcome": "success",
+          "name": "Run actions/checkout@v4",
+          "seconds": 6.0
+        },
+        {
+          "clockValid": true,
+          "startedAt": "2026-12-15T07:47:35Z",
+          "finishedAt": "2026-12-15T07:48:17Z",
+          "outcome": "success",
+          "name": "Run actions/setup-dotnet@v4",
+          "seconds": 42.0
+        },
+        {
+          "clockValid": true,
+          "startedAt": "2026-12-15T07:48:17Z",
+          "finishedAt": "2026-12-15T07:51:43Z",
+          "outcome": "success",
+          "name": "Run .\\eng\\Run-CiLane.ps1 filesystem",
+          "seconds": 206.0
+        },
+        {
+          "clockValid": true,
+          "startedAt": "2026-12-15T07:51:43Z",
+          "finishedAt": "2026-12-15T07:51:44Z",
+          "outcome": "success",
+          "name": "Run actions/upload-artifact@v4",
+          "seconds": 1.0
+        },
+        {
+          "clockValid": true,
+          "startedAt": "2026-12-15T07:51:44Z",
+          "finishedAt": "2026-12-15T07:51:45Z",
+          "outcome": "success",
+          "name": "Publish successful execution receipt",
+          "seconds": 1.0
+        },
+        {
+          "clockValid": true,
+          "startedAt": "2026-12-15T07:51:45Z",
+          "finishedAt": "2026-12-15T07:51:45Z",
+          "outcome": "success",
+          "name": "Post Run actions/setup-dotnet@v4",
+          "seconds": 0.0
+        },
+        {
+          "clockValid": true,
+          "startedAt": "2026-12-15T07:51:45Z",
+          "finishedAt": "2026-12-15T07:51:47Z",
+          "outcome": "success",
+          "name": "Post Run actions/checkout@v4",
+          "seconds": 2.0
+        },
+        {
+          "clockValid": true,
+          "startedAt": "2026-12-15T07:51:47Z",
+          "finishedAt": "2026-12-15T07:51:47Z",
+          "outcome": "success",
+          "name": "Complete job",
+          "seconds": 0.0
+        }
+      ],
+      "finishedAt": "2026-12-15T07:51:49Z",
+      "scope": "API job wall time including setup and post/upload, not product latency",
+      "seconds": 262.0
+    }
+  },
+  "diagnostics": [
+    "Reused execution: not a new timing sample or a fresh complete same-attempt cohort."
+  ],
+  "tier": "lower-tier-ci",
+  "selection": "Category!=Performance"
+}
