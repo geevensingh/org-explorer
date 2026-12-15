@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "ui-scale-prefix",
+  "revision": "57e58e46d26e304feac19acffb67dca91d6a31a0",
+  "controllerRevision": "57e58e46d26e304feac19acffb67dca91d6a31a0",
+  "runId": "49565310493",
+  "runAttempt": "1",
+  "writerRevision": "b716e0b18dc260e8e24aacd067503912f9b16a94",
+  "writerRunId": "49568810603",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "workflow_dispatch",
+  "sourceBranch": "ci-pr2-release-scale-cutover",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/scale-verification.yml",
+  "jobId": null,
+  "jobName": "Rich combined normal and held-export saves",
+  "jobOutcome": "missing",
+  "observedAt": "2026-12-15T14:56:29.5212181+00:00",
+  "hosted": {
+    "seconds": null,
+    "clockValid": false,
+    "steps": [],
+    "finishedAt": null,
+    "startedAt": null,
+    "scope": "API job wall time including setup and post/upload, not product latency"
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": "rich-scale-original-v1",
+  "sourcePolicyRevision": "57e58e46d26e304feac19acffb67dca91d6a31a0",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "incomplete",
+  "verificationScope": "runner",
+  "diagnostics": [
+    "Missing or duplicate current-attempt artifact; stale evidence cannot fill the gap.",
+    "Unsupported/missing hosted job outcome: missing",
+    "Missing/nonterminal current-attempt job.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "incomplete",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 6,
+    "success": 1,
+    "failure": 3,
+    "incomplete": 2,
+    "cancelled": 0,
+    "skipped": 0,
+    "failureRatePercent": 50
+  },
+  "recent": [
+    {
+      "runId": "46838093907",
+      "runAttempt": "1",
+      "executionSeconds": 279.305928,
+      "revision": "b120590e35e34385898a1e18173652f835c4cb3c",
+      "validation": "failure"
+    },
+    {
+      "runId": "46514806043",
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "revision": "e4d29fc68f85701c0f0a9d74742d3b0545fcdb55",
+      "validation": "incomplete"
+    },
+    {
+      "runId": "46335851611",
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "revision": "210cbd557880afdb9ee638e522baae15e0fc5699",
+      "validation": "failure"
+    },
+    {
+      "runId": "46325675165",
+      "runAttempt": "1",
+      "executionSeconds": null,
+      "revision": "327b1c4f57c2a695f3daa9eb12dd0c34fbf5b7de",
+      "validation": "failure"
+    },
+    {
+      "runId": "46296997715",
+      "runAttempt": "1",
+      "executionSeconds": 707.021899,
+      "revision": "f7f261b20b6673283ae9551a635105fcf5a77d2b",
+      "validation": "success"
+    }
+  ],
+  "historySnapshot": "c9e6ed9da0e8e212ffaf24bff6db23c62b420eb2",
+  "evidence": {
+    "state": "missing",
+    "artifactId": null,
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/49565310493/attempts/1",
+    "expiresAt": null,
+    "digest": null
+  }
+}
