@@ -840,13 +840,28 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
             host.SyncClock.Advance(TimeSpan.FromSeconds(1));
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.ProfileHeading.Text == "Complete incoming continuation (Owner)" && !model.IsSynchronizing);
+            Assert.Equal("owner@example.com", model.PeopleNavigation.SelectedEmail);
+            Assert.Null(model.LocalSaveError);
 
             Assert.True(peer.EditPreferredName("owner@example.com", "Manually received continuation"));
             Assert.True(peer.SyncNow());
+            var expectedRevision = peer.Synchronization.LocalRevision;
             WpfTestHost.Click(window.OpenSettingsButton);
             WpfTestHost.Click(window.SyncNowButton);
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.ProfileHeading.Text == "Manually received continuation (Owner)" && window.SyncNowButton.IsEnabled);
+
+            Assert.Equal("owner@example.com", model.PeopleNavigation.SelectedEmail);
+            Assert.Null(model.LocalSaveError);
+            using (var independent = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(independent.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly));
+                Assert.Equal("Manually received continuation",
+                    independent.GetRelationships("owner@example.com")?.Person.PreferredName);
+                Assert.Equal(expectedRevision, independent.Synchronization.LocalRevision);
+                Assert.Equal(expectedRevision, independent.Synchronization.PublishedRevision);
+                Assert.False(independent.Synchronization.HasUnpublishedChanges);
+            }
         }
         finally
         {

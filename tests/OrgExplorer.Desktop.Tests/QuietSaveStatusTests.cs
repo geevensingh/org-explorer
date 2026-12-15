@@ -587,6 +587,7 @@ public sealed class QuietSaveStatusTests(WpfStaFixture sta)
 
     private sealed class UnknownCommitAfterWriteObserver(string workspace) : IWorkspaceFileObserver, IDisposable
     {
+        private readonly object gate = new();
         private bool armed;
         private FileStream? readBlocker;
         public TaskCompletionSource Entered { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -594,43 +595,72 @@ public sealed class QuietSaveStatusTests(WpfStaFixture sta)
 
         public void Arm()
         {
-            Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Release.Reset();
-            Volatile.Write(ref armed, true);
+            lock (gate)
+            {
+                Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Release.Reset();
+                armed = true;
+            }
         }
 
         public void ReleaseReadLock()
         {
-            readBlocker?.Dispose();
-            readBlocker = null;
+            FileStream? blocker;
+            lock (gate)
+            {
+                blocker = readBlocker;
+                readBlocker = null;
+            }
+            blocker?.Dispose();
+        }
+
+        public void DisarmAndRelease()
+        {
+            FileStream? blocker;
+            lock (gate)
+            {
+                armed = false;
+                blocker = readBlocker;
+                readBlocker = null;
+            }
+            blocker?.Dispose();
+            Release.Set();
         }
 
         public void Observe(WorkspaceFileEffect effect) { }
 
         public void ObservePhase(WorkspaceStoragePhase phase)
         {
-            if (phase.Name != "local-sqlite-commit" || !Volatile.Read(ref armed)) return;
+            if (phase.Name != "local-sqlite-commit") return;
             if (phase.Kind == WorkspaceStoragePhaseKind.Begin)
             {
-                Entered.TrySetResult();
+                TaskCompletionSource? signal;
+                lock (gate)
+                {
+                    if (!armed) return;
+                    signal = Entered;
+                }
+                signal.TrySetResult();
                 if (!Release.Wait(TimeSpan.FromSeconds(15)))
                     throw new TimeoutException("UnknownCommitAfterWriteObserver was not released.");
             }
             else if (phase.Kind == WorkspaceStoragePhaseKind.End)
             {
-                Volatile.Write(ref armed, false);
-                readBlocker = new FileStream(Path.Combine(workspace, "workspace.sqlite"),
-                    FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-                readBlocker.Lock(0, 100);
+                lock (gate)
+                {
+                    if (!armed) return;
+                    armed = false;
+                    readBlocker = new FileStream(Path.Combine(workspace, "workspace.sqlite"),
+                        FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+                    readBlocker.Lock(0, 100);
+                }
                 throw new IOException("Simulated lost acknowledgment after local SQLite commit.");
             }
         }
 
         public void Dispose()
         {
-            Volatile.Write(ref armed, false);
-            Release.Set();
-            ReleaseReadLock();
+            DisarmAndRelease();
             Release.Dispose();
         }
     }
@@ -721,7 +751,7 @@ public sealed class QuietSaveStatusTests(WpfStaFixture sta)
         }
         finally
         {
-            observer.Dispose();
+            observer.DisarmAndRelease();
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });

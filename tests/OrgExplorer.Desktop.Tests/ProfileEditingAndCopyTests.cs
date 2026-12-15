@@ -291,6 +291,15 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
                 Assert.True(reopened.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
                 Assert.Equal("rowan@example.com", reopened.GetRelationships("morgan@example.com")!.Person.ManagerEmail);
             }
+
+            // Re-entering Edit restores current Manager and full candidate list rather than reusing the staged no-Manager choice.
+            WpfTestHost.Click(window.EditProfileButton);
+            Assert.Equal(model.People.Count, window.ManagerChoices.Items.Count);
+            Assert.True(window.ManagerChoices.SelectedIndex > 0);
+            Assert.Equal("rowan@example.com", model.ProfileEdit?.Basis.ManagerEmail);
+            Assert.Equal("rowan@example.com", model.ProfileEdit?.Draft.ManagerEmail);
+            Assert.False(model.ProfileEdit?.IsDirty);
+            WpfTestHost.Click(window.CancelProfileButton);
         }
         finally
         {

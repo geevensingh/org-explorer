@@ -332,6 +332,7 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
         var window = host.CreateWindow(
             application: ApplicationWorkflow.CreateFileBacked(fileObserver: commitGate),
             chooseFolder: _ => choices.Dequeue(),
+            noteAutosaveClock: host.NoteAutosaveClock,
             loadUpdateTrust: () => trust,
             createReleaseFeed: (_, _) => feed,
             createUpdateTransport: _ => transport,

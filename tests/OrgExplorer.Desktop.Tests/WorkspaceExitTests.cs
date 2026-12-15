@@ -128,6 +128,7 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
             Assert.False(closed);
             Assert.Equal(Visibility.Collapsed, window.ExitDecision.Visibility);
             Assert.True(model.Synchronization.HasUnpublishedChanges);
+            Assert.Equal("Newer writing after canceled exit", window.TeamNotes.MarkdownEditor.Text);
 
             window.Close();
             await WpfTestHost.WaitUntilAsync(window, () => closed);
@@ -143,6 +144,8 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
         Assert.True(reopened.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly));
         Assert.Null(reopened.GetRelationships("morgan@example.com")!.Person.Department);
         Assert.False(reopened.Synchronization.HasUnpublishedChanges);
+        Assert.Equal("Newer writing after canceled exit",
+            reopened.GetTeamNotes("morgan@example.com").Single().Markdown);
     });
 
     [Fact]
@@ -248,6 +251,78 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
         Assert.True(reopened.OpenWorkspace(notePath, WorkspaceOpenMode.ExistingOnly));
         Assert.Equal("Drained before local-only close",
             reopened.BeginNoteDraft(NoteScope.Team, "morgan@example.com", noteId)?.Markdown);
+    });
+
+    [Fact]
+    public Task Exit_during_held_synchronization_configuration_shows_single_progress_message_without_data_loss_warning_and_publishes_on_release() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("exit-held-config");
+        var configPath = Path.Combine(host.Root, "local-only-active-config");
+        var configFolder = Path.Combine(host.Root, "local-only-active-sync");
+        WpfTestHost.SeedRecoveryWorkspace(configPath);
+
+        using var configStore = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(configStore.OpenWorkspace(configPath, WorkspaceOpenMode.ExistingOnly));
+
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SyncWorkflowProxy>();
+        var boundary = (SyncWorkflowProxy)(object)proxy;
+        boundary.Inner = configStore;
+        boundary.CallerOwnsLifetime = true;
+
+        var configEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var configRelease = new ManualResetEventSlim(false);
+        boundary.BeforeConfigure = () =>
+        {
+            configEntered.TrySetResult();
+            if (!configRelease.Wait(TimeSpan.FromSeconds(15)))
+                throw new TimeoutException("Held synchronization configuration was not released.");
+        };
+
+        var configWindow = host.CreateWindow(application: proxy, chooseFolder: _ => configFolder);
+        var configClosed = false;
+        configWindow.Closed += (_, _) => configClosed = true;
+        try
+        {
+            var configModel = WpfTestHost.ModelOf(configWindow);
+            if (configWindow.SettingsPanel.Visibility != Visibility.Visible)
+                WpfTestHost.Click(configWindow.OpenSettingsButton);
+            WpfTestHost.Click(configWindow.ConfigureSynchronizationFolderButton);
+            await configEntered.Task.WaitAsync(WpfTestHost.DefaultTimeout);
+
+            Assert.Equal("Syncing", AutomationProperties.GetItemStatus(configWindow.WorkspaceSyncStatus));
+
+            configWindow.Close();
+            await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+            host.ExitClock.Advance(TimeSpan.FromMilliseconds(150));
+            await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+
+            Assert.False(configClosed);
+            Assert.Equal(Visibility.Visible, configWindow.ExitDecision.Visibility);
+            var exitRiskText = configWindow.ExitRisk.Text;
+            var configNoticeCount = exitRiskText.Split("configuration is in progress", StringSplitOptions.None).Length - 1;
+            Assert.Equal(1, configNoticeCount);
+            Assert.DoesNotContain("may be lost", exitRiskText, StringComparison.OrdinalIgnoreCase);
+
+            configRelease.Set();
+            await WpfTestHost.WaitUntilAsync(configWindow, () =>
+                configModel.Synchronization.Folder == configFolder &&
+                !configModel.IsConfiguringSynchronization &&
+                configWindow.ConfigureSynchronizationFolderButton.IsEnabled);
+            host.ExitClock.Advance(TimeSpan.FromMilliseconds(100));
+            await WpfTestHost.WaitUntilAsync(configWindow, () => configClosed);
+        }
+        finally
+        {
+            boundary.BeforeConfigure = null;
+            configRelease.Set();
+            await WpfTestHost.CloseWindowCleanlyAsync(configWindow);
+        }
+
+        using var reopened = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(reopened.OpenWorkspace(configPath, WorkspaceOpenMode.ExistingOnly));
+        Assert.Equal(configFolder, reopened.Synchronization.Folder);
+        Assert.False(reopened.Synchronization.HasUnpublishedChanges);
+        Assert.Equal(reopened.Synchronization.LocalRevision, reopened.Synchronization.PublishedRevision);
     });
 
     [Theory]

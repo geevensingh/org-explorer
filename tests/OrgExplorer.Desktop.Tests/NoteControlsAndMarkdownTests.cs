@@ -525,6 +525,333 @@ public sealed class NoteControlsAndMarkdownTests(WpfStaFixture sta)
         AssertCached();
     });
 
+    public class HeldAcceptedNoteReturnProxy : DispatchProxy
+    {
+        private readonly object gate = new();
+        private bool armed;
+        public IApplicationWorkflow Inner = null!;
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim Release = null!;
+
+        public void Arm()
+        {
+            lock (gate) armed = true;
+        }
+
+        public void DisarmAndRelease()
+        {
+            lock (gate) armed = false;
+            Release.Set();
+        }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? arguments)
+        {
+            object? result;
+            try
+            {
+                result = method!.Invoke(Inner, arguments);
+            }
+            catch (TargetInvocationException error) when (error.InnerException is { } inner)
+            {
+                ExceptionDispatchInfo.Capture(inner).Throw();
+                throw;
+            }
+            var shouldHold = false;
+            if (method.Name == nameof(IApplicationWorkflow.SaveNoteDraft) && result is NoteDraft)
+            {
+                lock (gate)
+                {
+                    if (armed)
+                    {
+                        armed = false;
+                        shouldHold = true;
+                    }
+                }
+            }
+            if (shouldHold)
+            {
+                Entered.TrySetResult();
+                if (!Release.Wait(TimeSpan.FromSeconds(15)))
+                    throw new TimeoutException("HeldAcceptedNoteReturnProxy was not released.");
+            }
+            return result;
+        }
+    }
+
+    private sealed class SequentialNoteCommitBarrier : IWorkspaceFileObserver, IDisposable
+    {
+        private readonly object gate = new();
+        private bool armed;
+        private int commits;
+
+        public TaskCompletionSource[] Entered { get; } =
+        [
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously)
+        ];
+        public ManualResetEventSlim[] Release { get; } = [new(false), new(false)];
+
+        public void Arm()
+        {
+            lock (gate) armed = true;
+        }
+
+        public void DisarmAndRelease()
+        {
+            lock (gate) armed = false;
+            foreach (var signal in Release) signal.Set();
+        }
+
+        public void Observe(WorkspaceFileEffect effect) { }
+
+        public void ObservePhase(WorkspaceStoragePhase phase)
+        {
+            if (phase.Name != "local-sqlite-commit" || phase.Kind != WorkspaceStoragePhaseKind.Begin) return;
+            int index;
+            lock (gate)
+            {
+                if (!armed) return;
+                index = commits++;
+            }
+            if (index >= Entered.Length) return;
+            Entered[index].TrySetResult();
+            if (!Release[index].Wait(TimeSpan.FromSeconds(15)))
+                throw new TimeoutException($"SequentialNoteCommitBarrier commit {index} was not released.");
+        }
+
+        public void Dispose()
+        {
+            DisarmAndRelease();
+            foreach (var signal in Release) signal.Dispose();
+        }
+    }
+
+    private sealed class HeldNoteNotifications(SynchronizationContext inner) : SynchronizationContext, IDisposable
+    {
+        private readonly object gate = new();
+        private readonly Queue<(SendOrPostCallback Callback, object? State)> queued = new();
+        private bool released;
+
+        public override void Send(SendOrPostCallback callback, object? state) => inner.Send(callback, state);
+
+        public override void Post(SendOrPostCallback callback, object? state)
+        {
+            lock (gate)
+            {
+                if (!released)
+                {
+                    queued.Enqueue((callback, state));
+                    return;
+                }
+            }
+            inner.Post(callback, state);
+        }
+
+        public void Release()
+        {
+            lock (gate)
+            {
+                released = true;
+                while (queued.TryDequeue(out var item)) inner.Post(item.Callback, item.State);
+            }
+        }
+
+        public void Dispose() => Release();
+    }
+
+    [Theory]
+    [InlineData(NoteScope.Person, "ordinary")]
+    [InlineData(NoteScope.Person, "accepted-return")]
+    [InlineData(NoteScope.Person, "queued-notification")]
+    [InlineData(NoteScope.Team, "ordinary")]
+    [InlineData(NoteScope.Team, "accepted-return")]
+    [InlineData(NoteScope.Team, "queued-notification")]
+    public Task Note_accessibility_receipt_waits_for_committed_delivery_and_acknowledges_accepted_write_while_newer_draft_is_pending(
+        NoteScope scope, string delivery) => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("ack-" + scope + "-" + delivery);
+        var workspace = Path.Combine(host.Root, "workspace");
+        var transport = Path.Combine(host.Root, "snapshots");
+        Directory.CreateDirectory(transport);
+        Guid noteId = Guid.Empty;
+        string originalFingerprint = "";
+        WpfTestHost.SeedWorkspace(workspace, """
+            {"schemaVersion":1,"batchId":"10000000-0000-4000-8000-000000000103",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"owner@example.com","displayName":"Owner","managerEmail":null}]}
+            """, seed =>
+        {
+            noteId = scope == NoteScope.Person
+                ? seed.CreatePersonNote("owner@example.com", "Receipt title", "# Original")!.Id
+                : seed.CreateTeamNote("owner@example.com", "Receipt title", "# Original")!.Id;
+            originalFingerprint = seed.BeginNoteDraft(scope, "owner@example.com", noteId)!.AcceptedWritingFingerprint!;
+            Assert.True(seed.ConfigureSynchronizationFolder(transport));
+            Assert.True(seed.SyncNow());
+        });
+
+        using var barrier = new SequentialNoteCommitBarrier();
+        using var returnRelease = new ManualResetEventSlim(false);
+        using var notifications = new HeldNoteNotifications(SynchronizationContext.Current!);
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, HeldAcceptedNoteReturnProxy>();
+        var acceptedReturn = (HeldAcceptedNoteReturnProxy)(object)proxy;
+        acceptedReturn.Inner = ApplicationWorkflow.CreateFileBacked(fileObserver: barrier);
+        acceptedReturn.Release = returnRelease;
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(
+            application: proxy,
+            chooseFolder: _ => choices.Dequeue(),
+            noteAutosaveClock: host.NoteAutosaveClock);
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, workspace);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.SelectTreePerson(window, "owner@example.com");
+
+            UserControl surface = scope == NoteScope.Person ? window.PersonNotes : window.TeamNotes;
+            var views = (TabControl)surface.FindName("Views");
+            var editTab = (TabItem)surface.FindName("EditTab");
+            var titleBox = (TextBox)surface.FindName("NoteTitle");
+            var bodyBox = (TextBox)surface.FindName("MarkdownEditor");
+            var newButton = (Button)surface.FindName("NewButton");
+
+            views.SelectedItem = editTab;
+            var body = (IValueProvider)UIElementAutomationPeer.CreatePeerForElement(bodyBox)!
+                .GetPattern(PatternInterface.Value)!;
+            Assert.Equal(originalFingerprint, AutomationProperties.GetHelpText(surface));
+
+            const string prefix = "# First accepted request";
+            const string final = "# First accepted request\nNewer pending writing";
+            var prefixFingerprint = NoteDraft.WritingFingerprint(scope, noteId, "owner@example.com", "Receipt title", prefix);
+            var finalFingerprint = NoteDraft.WritingFingerprint(scope, noteId, "owner@example.com", "Receipt title", final);
+            Assert.NotEqual(originalFingerprint, prefixFingerprint);
+            Assert.NotEqual(prefixFingerprint, finalFingerprint);
+
+            barrier.Arm();
+            if (delivery == "accepted-return") acceptedReturn.Arm();
+            try
+            {
+                var previousContext = SynchronizationContext.Current;
+                try
+                {
+                    if (delivery == "queued-notification") SynchronizationContext.SetSynchronizationContext(notifications);
+                    body.SetValue(prefix);
+                }
+                finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
+
+                host.NoteAutosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+                await barrier.Entered[0].Task.WaitAsync(WpfTestHost.DefaultTimeout);
+
+                // Queue newer draft while first commit is still held: receipt must NOT acknowledge before commit.
+                body.SetValue(final);
+                await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+                Assert.Equal(originalFingerprint, AutomationProperties.GetHelpText(surface));
+                Assert.NotEqual(prefixFingerprint, AutomationProperties.GetHelpText(surface));
+                using (var preCommit = ApplicationWorkflow.CreateFileBacked())
+                {
+                    Assert.True(preCommit.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly));
+                    Assert.Equal("# Original", preCommit.BeginNoteDraft(scope, "owner@example.com", noteId)?.Markdown);
+                }
+
+                // Release first SQLite commit.
+                barrier.Release[0].Set();
+
+                if (delivery == "accepted-return")
+                {
+                    // Committed on disk, but SaveNoteDraft return is held before delivery to WorkspaceViewModel.
+                    await acceptedReturn.Entered.Task.WaitAsync(WpfTestHost.DefaultTimeout);
+                    await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+                    Assert.Equal(originalFingerprint, AutomationProperties.GetHelpText(surface));
+                    Assert.NotEqual(prefixFingerprint, AutomationProperties.GetHelpText(surface));
+                    using (var committed = ApplicationWorkflow.CreateFileBacked())
+                    {
+                        Assert.True(committed.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly));
+                        Assert.Equal(prefix, committed.BeginNoteDraft(scope, "owner@example.com", noteId)?.Markdown);
+                    }
+                    acceptedReturn.Release.Set();
+                }
+
+                // Autosave worker immediately advances to the second commit (final), held at barrier.Entered[1].
+                await barrier.Entered[1].Task.WaitAsync(WpfTestHost.DefaultTimeout);
+
+                if (delivery == "queued-notification")
+                {
+                    // Model accepted prefix as its Basis, but the UI notification is still queued and undelivered.
+                    await WpfTestHost.WaitUntilAsync(window, () =>
+                        model.GetRetainedNoteDraft(scope, noteId)?.Basis.Markdown == prefix);
+                    await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+                    Assert.Equal(originalFingerprint, AutomationProperties.GetHelpText(surface));
+                    Assert.NotEqual(prefixFingerprint, AutomationProperties.GetHelpText(surface));
+                    notifications.Release();
+                }
+
+                // Once delivered, receipt must acknowledge prefix even while newer draft (final) is pending.
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    AutomationProperties.GetHelpText(surface) == prefixFingerprint);
+                var pending = model.GetRetainedNoteDraft(scope, noteId);
+                Assert.NotNull(pending);
+                Assert.True(pending!.IsSaving);
+                Assert.Null(pending.Error);
+                Assert.Equal(prefix, pending.Basis.Markdown);
+                Assert.Equal(final, pending.Markdown);
+                Assert.Equal(final, body.Value);
+                Assert.False(model.CanSafelyClose);
+                Assert.StartsWith("Pending private note edits", AutomationProperties.GetItemStatus(surface), StringComparison.Ordinal);
+                Assert.Equal(prefixFingerprint, AutomationProperties.GetHelpText(surface));
+                using (var accepted = ApplicationWorkflow.CreateFileBacked())
+                {
+                    Assert.True(accepted.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly));
+                    Assert.Equal(prefix, accepted.BeginNoteDraft(scope, "owner@example.com", noteId)?.Markdown);
+                }
+            }
+            finally
+            {
+                barrier.DisarmAndRelease();
+                acceptedReturn.DisarmAndRelease();
+                notifications.Release();
+            }
+
+            // Second commit completes: receipt updates to final and survives SyncNow publication feedback.
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.CanSafelyClose && AutomationProperties.GetHelpText(surface) == finalFingerprint);
+            using (var finalReopen = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(finalReopen.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly));
+                Assert.Equal(final, finalReopen.BeginNoteDraft(scope, "owner@example.com", noteId)?.Markdown);
+            }
+
+            WpfTestHost.Click(window.OpenSettingsButton);
+            WpfTestHost.Click(window.SyncNowButton);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                !model.IsSynchronizing && !model.Synchronization.HasUnpublishedChanges && window.SyncNowButton.IsEnabled);
+            WpfTestHost.Click(window.OpenSettingsButton);
+            Assert.Equal("Locally saved and published. Provider delivery elsewhere is unknown.",
+                AutomationProperties.GetItemStatus(surface));
+            Assert.Equal(finalFingerprint, AutomationProperties.GetHelpText(surface));
+
+            // Unsaved creation and failed first save must expose an empty receipt.
+            WpfTestHost.Click(newButton);
+            var newId = model.GetOwnedNotesView(scope).SelectedNote!.Id;
+            Assert.Null(model.GetRetainedNoteDraft(scope, newId)?.Basis.AcceptedWritingFingerprint);
+            Assert.Equal("", AutomationProperties.GetHelpText(surface));
+            titleBox.Text = "";
+            body.SetValue("# Failed first save");
+            host.NoteAutosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.GetRetainedNoteDraft(scope, newId)?.Error is not null);
+            Assert.Equal("", AutomationProperties.GetHelpText(surface));
+            model.DiscardUnsavedChanges(newId);
+            await WpfTestHost.WaitUntilAsync(window, () => model.CanSafelyClose);
+        }
+        finally
+        {
+            barrier.DisarmAndRelease();
+            acceptedReturn.DisarmAndRelease();
+            notifications.Release();
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
     [Fact]
     public Task Retained_note_creation_failure_survives_refresh_and_deferred_snapshot_with_local_writing_details_until_reconciled() => sta.RunAsync(async () =>
     {

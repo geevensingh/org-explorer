@@ -12,10 +12,14 @@ public sealed class WpfStaCollection : ICollectionFixture<WpfStaFixture> { }
 
 public sealed class WpfStaFixture : IAsyncLifetime
 {
+    [ThreadStatic]
+    private static WpfStaFixture? current;
+
     private readonly TaskCompletionSource<Dispatcher> dispatcherReady =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource threadExited =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly List<string> nativeWindowViolations = [];
     private ExceptionDispatchInfo? staFailure;
     private Dispatcher? dispatcher;
     private Application? application;
@@ -25,6 +29,7 @@ public sealed class WpfStaFixture : IAsyncLifetime
     {
         staThread = new Thread(() =>
         {
+            current = this;
             try
             {
                 VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
@@ -45,6 +50,7 @@ public sealed class WpfStaFixture : IAsyncLifetime
             }
             finally
             {
+                current = null;
                 threadExited.TrySetResult();
             }
         })
@@ -102,6 +108,7 @@ public sealed class WpfStaFixture : IAsyncLifetime
         var work = current.InvokeAsync(async () =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(current));
+            nativeWindowViolations.Clear();
             try
             {
                 await action();
@@ -143,14 +150,70 @@ public sealed class WpfStaFixture : IAsyncLifetime
             throw new InvalidOperationException("WPF STA dispatcher exited unexpectedly.");
     }
 
+    internal static void TrackWindow(Window window)
+    {
+        var fixture = current ?? throw new InvalidOperationException(
+            "Headless WPF test windows must be created inside WpfStaFixture.RunAsync.");
+        fixture.AttachWindowGuard(window);
+    }
+
+    private void AttachWindowGuard(Window window)
+    {
+        var typeName = window.GetType().Name;
+        var initialHandle = new WindowInteropHelper(window).Handle;
+        if (window.IsVisible || initialHandle != IntPtr.Zero)
+            RecordNativeWindowViolation($"{typeName} was already visible or had native HWND 0x{initialHandle.ToInt64():X} at creation.");
+
+        void OnSourceInitialized(object? sender, EventArgs e)
+        {
+            var handle = new WindowInteropHelper(window).Handle;
+            RecordNativeWindowViolation($"{typeName} raised SourceInitialized (HWND=0x{handle.ToInt64():X}).");
+        }
+
+        void OnIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            var handle = new WindowInteropHelper(window).Handle;
+            if (e.NewValue is true || window.IsVisible || handle != IntPtr.Zero)
+                RecordNativeWindowViolation($"{typeName} transitioned IsVisible={e.NewValue} (HWND=0x{handle.ToInt64():X}).");
+        }
+
+        void OnClosed(object? sender, EventArgs e)
+        {
+            var handle = new WindowInteropHelper(window).Handle;
+            if (window.IsVisible || handle != IntPtr.Zero)
+                RecordNativeWindowViolation($"{typeName} closed after becoming visible or creating HWND 0x{handle.ToInt64():X}.");
+            window.SourceInitialized -= OnSourceInitialized;
+            window.IsVisibleChanged -= OnIsVisibleChanged;
+            window.Closed -= OnClosed;
+        }
+
+        window.SourceInitialized += OnSourceInitialized;
+        window.IsVisibleChanged += OnIsVisibleChanged;
+        window.Closed += OnClosed;
+    }
+
+    private void RecordNativeWindowViolation(string detail)
+    {
+        if (!nativeWindowViolations.Contains(detail))
+            nativeWindowViolations.Add(detail);
+    }
+
     internal void AssertNoVisibleWindows()
     {
-        if (application is null) return;
-        foreach (var candidate in application.Windows.Cast<Window>())
+        if (application is not null)
         {
-            if (candidate.IsVisible || new WindowInteropHelper(candidate).Handle != IntPtr.Zero)
-                throw new InvalidOperationException(
-                    $"Layer 3 headless WPF test must never show a window or create a native HWND ({candidate.GetType().Name}).");
+            foreach (var candidate in application.Windows.Cast<Window>())
+            {
+                var handle = new WindowInteropHelper(candidate).Handle;
+                if (candidate.IsVisible || handle != IntPtr.Zero)
+                    RecordNativeWindowViolation(
+                        $"{candidate.GetType().Name} remained open with IsVisible={candidate.IsVisible}, HWND=0x{handle.ToInt64():X}.");
+            }
         }
+        if (nativeWindowViolations.Count == 0) return;
+        var summary = string.Join("; ", nativeWindowViolations);
+        nativeWindowViolations.Clear();
+        throw new InvalidOperationException(
+            $"Layer 3 headless WPF test must never show a window or create a native HWND: {summary}");
     }
 }

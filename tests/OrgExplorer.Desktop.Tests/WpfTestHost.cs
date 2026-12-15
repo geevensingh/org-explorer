@@ -253,6 +253,7 @@ internal sealed class WpfTestHost : IDisposable
             createUpdateTransport,
             createUpdateRestart,
             terminateProcess);
+        WpfStaFixture.TrackWindow(window);
         createdWindows.Add(window);
         AssertInvisible(window);
         return window;
@@ -512,12 +513,17 @@ internal sealed class WpfTestHost : IDisposable
         }
     }
 
-    private static bool IsWindowWorkDrained(MainWindow window)
+    private static bool IsWindowWorkflowDrained(MainWindow window)
     {
-        if (!window.WaitForUpdateCheckForTestAsync().IsCompleted) return false;
+        if (window.ImportPreviewStatus.Visibility == Visibility.Visible) return false;
+        if (window.PreviewButton.ReadLocalValue(UIElement.IsEnabledProperty) is false) return false;
+        if (AutomationProperties.GetName(window.WorkspaceSyncStatus) ==
+            "Synchronization status: Configuring synchronization folder")
+            return false;
         try
         {
             var model = ModelOf(window);
+            if (model.Opening is { Outcome: WorkspaceOpeningOutcome.Opening }) return false;
             return !model.IsSynchronizing &&
                    !model.IsConfiguringSynchronization &&
                    model.LocalSave.OutstandingRequests == 0;
@@ -528,18 +534,21 @@ internal sealed class WpfTestHost : IDisposable
         }
     }
 
-    private static void DrainWindowsSynchronously(IEnumerable<MainWindow> windows)
+    private static bool IsWindowWorkDrained(MainWindow window) =>
+        window.WaitForUpdateCheckForTestAsync().IsCompleted && IsWindowWorkflowDrained(window);
+
+    private static bool DrainWindowsSynchronously(IEnumerable<MainWindow> windows, Func<MainWindow, bool> isDrained)
     {
-        var pending = windows.Where(w => !IsWindowWorkDrained(w)).ToArray();
-        if (pending.Length == 0) return;
+        var pending = windows.Where(w => !isDrained(w)).ToArray();
+        if (pending.Length == 0) return true;
 
         var dispatcher = pending[0].Dispatcher;
-        if (dispatcher.HasShutdownStarted) return;
+        if (dispatcher.HasShutdownStarted) return false;
 
         var frame = new DispatcherFrame();
         void CheckAll()
         {
-            if (pending.All(IsWindowWorkDrained))
+            if (pending.All(isDrained))
                 frame.Continue = false;
         }
 
@@ -570,32 +579,23 @@ internal sealed class WpfTestHost : IDisposable
             poll.Stop();
             timeout.Stop();
         }
+        return pending.All(isDrained);
     }
 
     public static async Task CloseWindowCleanlyAsync(MainWindow window)
     {
         async Task ForceCloseAndDrainAsync()
         {
-            var currentModel = ModelOf(window);
-            if (!window.IsClosedForTest &&
-                (currentModel.IsSynchronizing || currentModel.IsConfiguringSynchronization ||
-                 currentModel.LocalSave.OutstandingRequests > 0))
+            if (!IsWindowWorkflowDrained(window))
             {
-                try
-                {
-                    await WaitUntilAsync(window, () =>
-                        !currentModel.IsSynchronizing &&
-                        !currentModel.IsConfiguringSynchronization &&
-                        currentModel.LocalSave.OutstandingRequests == 0,
-                        TimeSpan.FromSeconds(5));
-                }
-                catch (TimeoutException) { }
+                await WaitUntilAsync(window, () => IsWindowWorkflowDrained(window), TimeSpan.FromSeconds(5),
+                    "In-flight window workflow (Workspace open, Import preview, synchronization, or local save) did not drain before ForceCloseForTest.");
             }
             window.ForceCloseForTest();
             try { await window.WaitForUpdateCheckForTestAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
-            catch (TimeoutException) { }
             catch (OperationCanceledException) { }
-            DrainWindowsSynchronously([window]);
+            if (!DrainWindowsSynchronously([window], IsWindowWorkDrained))
+                throw new TimeoutException("Window background work did not drain after ForceCloseForTest.");
             window.ForceCloseForTest();
         }
 
@@ -630,8 +630,7 @@ internal sealed class WpfTestHost : IDisposable
             }
             catch (TimeoutException)
             {
-                window.ForceCloseForTest();
-                await SettleAsync();
+                // Fall through so ForceCloseAndDrainAsync waits for any in-flight workflow before force-closing.
             }
         }
         await ForceCloseAndDrainAsync();
@@ -640,26 +639,41 @@ internal sealed class WpfTestHost : IDisposable
 
     public void Dispose()
     {
-        foreach (var window in createdWindows)
+        try
         {
-            try { window.ForceCloseForTest(); }
-            catch (ObjectDisposedException) { }
+            if (!DrainWindowsSynchronously(createdWindows, IsWindowWorkflowDrained))
+            {
+                throw new TimeoutException(
+                    $"In-flight Desktop.Tests window workflow (Workspace open, Import preview, synchronization, or local save) did not drain before teardown; fixture directory '{Root}' was not deleted.");
+            }
+            foreach (var window in createdWindows)
+            {
+                try { window.ForceCloseForTest(); }
+                catch (ObjectDisposedException) { }
+            }
+            if (!DrainWindowsSynchronously(createdWindows, IsWindowWorkDrained))
+            {
+                throw new TimeoutException(
+                    $"Desktop.Tests window background work did not drain after ForceCloseForTest; fixture directory '{Root}' was not deleted.");
+            }
+            foreach (var window in createdWindows)
+            {
+                try { window.ForceCloseForTest(); }
+                catch (ObjectDisposedException) { }
+                try { ModelOf(window).Dispose(); }
+                catch (ObjectDisposedException) { }
+            }
+            createdWindows.Clear();
+
+            foreach (var resource in disposables)
+                resource.Dispose();
+            disposables.Clear();
         }
-        DrainWindowsSynchronously(createdWindows);
-        foreach (var window in createdWindows)
+        finally
         {
-            try { window.ForceCloseForTest(); }
-            catch (ObjectDisposedException) { }
-            try { ModelOf(window).Dispose(); }
-            catch (ObjectDisposedException) { }
+            Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettingsDirectory);
         }
-        createdWindows.Clear();
 
-        foreach (var resource in disposables)
-            resource.Dispose();
-        disposables.Clear();
-
-        Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettingsDirectory);
         if (Directory.Exists(Root))
         {
             try

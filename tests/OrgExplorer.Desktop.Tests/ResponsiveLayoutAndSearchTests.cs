@@ -615,6 +615,106 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
         }
     });
 
+    [Theory]
+    [InlineData(NoteScope.Person)]
+    [InlineData(NoteScope.Team)]
+    public Task Grouped_search_and_mouse_history_preserve_failed_secondary_note_selection_edit_mode_error_and_basis(
+        NoteScope scope) => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("search-note-" + scope);
+        var path = Path.Combine(host.Root, "workspace");
+        Guid ongoingId = Guid.Empty;
+        Guid secondaryId = Guid.Empty;
+        WpfTestHost.SeedWorkspace(path, """
+            {"schemaVersion":1,"batchId":"10000000-0000-4000-8000-000000000111",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"owner@example.com","displayName":"Owner","managerEmail":"manager@example.com","officeNumber":"001A"},
+             {"email":"manager@example.com","displayName":"Manager","managerEmail":null}]}
+            """, seed =>
+        {
+            ongoingId = scope == NoteScope.Person
+                ? seed.CreatePersonNote("owner@example.com", "Continuing", "Ordinary saved writing")!.Id
+                : seed.CreateTeamNote("owner@example.com", "Continuing", "Ordinary saved writing")!.Id;
+            secondaryId = scope == NoteScope.Person
+                ? seed.CreatePersonNote("owner@example.com", "Secondary", "Original secondary writing")!.Id
+                : seed.CreateTeamNote("owner@example.com", "Secondary", "Original secondary writing")!.Id;
+        });
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue(), noteAutosaveClock: host.NoteAutosaveClock);
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, path);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.Layout(window, 1100, 900);
+            WpfTestHost.SelectTreePerson(window, "owner@example.com");
+
+            UserControl surface = scope == NoteScope.Person ? window.PersonNotes : window.TeamNotes;
+            var otherNotes = (Expander)surface.FindName("OtherNotes");
+            var notesList = (ListBox)surface.FindName("NotesList");
+            var views = (TabControl)surface.FindName("Views");
+            var editTab = (TabItem)surface.FindName("EditTab");
+            var noteTitle = (TextBox)surface.FindName("NoteTitle");
+            var markdownEditor = (TextBox)surface.FindName("MarkdownEditor");
+            var noteStatus = (TextBlock)surface.FindName("NoteStatus");
+            var discardButton = (Button)surface.FindName("DiscardButton");
+
+            Assert.True(model.DesignateOngoingNote(scope, ongoingId));
+            otherNotes.IsExpanded = true;
+            notesList.SelectedItem = notesList.Items.Cast<OwnedNote>().Single(item => item.Id == secondaryId);
+            views.SelectedItem = editTab;
+            noteTitle.Text = "";
+            markdownEditor.Text = $"Exact retained {scope} writing";
+            host.NoteAutosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.GetRetainedNoteDraft(scope, secondaryId)?.Error is not null);
+            var retained = model.GetRetainedNoteDraft(scope, secondaryId)!;
+            Assert.False(string.IsNullOrWhiteSpace(retained.Error));
+
+            // Leave and return via grouped Search (including same-owner re-activation).
+            foreach (var destination in new[] { "manager@example.com", "owner@example.com", "owner@example.com" })
+            {
+                window.SearchQuery.Text = destination;
+                WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Enter);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    window.Email.Text == destination && window.SearchQuery.Text == "");
+            }
+
+            // Leave and return via mouse history Back and Forward.
+            WpfTestHost.RaiseHistoryMouse(markdownEditor, forward: false);
+            await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "manager@example.com");
+            WpfTestHost.RaiseHistoryMouse(markdownEditor, forward: true);
+            await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "owner@example.com");
+
+            var currentRetained = model.GetRetainedNoteDraft(scope, secondaryId);
+            Assert.Equal(secondaryId, model.GetOwnedNotesView(scope).SelectedNote?.Id);
+            Assert.True(model.GetOwnedNotesView(scope).IsEditing);
+            Assert.Same(editTab, views.SelectedItem);
+            Assert.Equal("", noteTitle.Text);
+            Assert.Equal(retained.Markdown, markdownEditor.Text);
+            Assert.NotNull(currentRetained);
+            Assert.Same(retained.Basis, currentRetained!.Basis);
+            Assert.Equal(retained.Error, currentRetained.Error);
+            Assert.Equal(Visibility.Visible, noteStatus.Visibility);
+            Assert.False(string.IsNullOrWhiteSpace(noteStatus.Text));
+            Assert.Equal(retained.Error, AutomationProperties.GetItemStatus(surface));
+
+            using (var independent = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(independent.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly));
+                Assert.Equal("Original secondary writing",
+                    independent.BeginNoteDraft(scope, "owner@example.com", secondaryId)?.Markdown);
+            }
+
+            WpfTestHost.Click(discardButton);
+            await WpfTestHost.WaitUntilAsync(window, () => model.CanSafelyClose);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
     private static CompactGestureCompletion RaiseCompactSearchEnter(MainWindow window, ListBox results)
     {
         var previous = SynchronizationContext.Current ??

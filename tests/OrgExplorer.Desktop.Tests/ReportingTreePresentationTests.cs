@@ -297,4 +297,94 @@ public sealed class ReportingTreePresentationTests(WpfStaFixture sta)
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });
+
+    [Fact]
+    public Task Settings_sync_now_adopts_incoming_selected_person_note_edits_in_read_mode_and_persists_both_revisions() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("incoming-note-sync");
+        var path = Path.Combine(host.Root, "workspace");
+        var syncFolder = Path.Combine(host.Root, "sync");
+        Directory.CreateDirectory(syncFolder);
+        Guid noteId = Guid.Empty;
+        WpfTestHost.SeedWorkspace(path, """
+            {"schemaVersion":1,"batchId":"10000000-0000-4000-8000-000000000115",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"owner@example.com","displayName":"Owner","managerEmail":null}]}
+            """, seed =>
+        {
+            noteId = seed.CreatePersonNote("owner@example.com", "Exact note", "# Original writing")!.Id;
+            Assert.True(seed.ConfigureSynchronizationFolder(syncFolder));
+            Assert.True(seed.SyncNow());
+        });
+
+        using var peer = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(peer.OpenWorkspace(Path.Combine(host.Root, "peer")));
+        Assert.True(peer.ConfigureSynchronizationFolder(syncFolder, joinExistingWorkspace: true));
+        Assert.True(peer.SyncNow());
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, path);
+            if (window.SettingsPanel.Visibility == Visibility.Visible)
+                WpfTestHost.Click(window.OpenSettingsButton);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.SelectTreePerson(window, "owner@example.com");
+            Assert.Equal(noteId, model.PersonNotesView.SelectedNote?.Id);
+            Assert.False(model.PersonNotesView.IsEditing);
+            Assert.Same(window.PersonNotes.ReadTab, window.PersonNotes.Views.SelectedItem);
+
+            var priorRevision = model.Synchronization.LocalRevision;
+
+            async Task SyncIncomingAndVerifyAsync(string preferredName, string markdown, string expectedReadingSubstring, Guid? previousRevision)
+            {
+                Assert.True(peer.EditPreferredName("owner@example.com", preferredName));
+                Assert.True(peer.EditPersonNote(noteId, "Exact note", markdown));
+                Assert.True(peer.SyncNow());
+                var incomingRevision = peer.Synchronization.LocalRevision;
+                Assert.NotEqual(previousRevision, incomingRevision);
+
+                if (window.SettingsPanel.Visibility != Visibility.Visible)
+                    WpfTestHost.Click(window.OpenSettingsButton);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    window.SettingsPanel.Visibility == Visibility.Visible && window.SyncNowButton.IsEnabled);
+
+                WpfTestHost.Click(window.SyncNowButton);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    !model.IsSynchronizing &&
+                    !model.Synchronization.HasUnpublishedChanges &&
+                    model.Synchronization.PublishedRevision == model.Synchronization.LocalRevision &&
+                    window.SyncNowButton.IsEnabled);
+
+                WpfTestHost.Click(window.OpenSettingsButton);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    window.ProfileHeading.Text == $"{preferredName} (Owner)" &&
+                    new TextRange(window.PersonNotes.Reading.Document.ContentStart,
+                        window.PersonNotes.Reading.Document.ContentEnd).Text
+                        .Contains(expectedReadingSubstring, StringComparison.Ordinal));
+
+                Assert.Equal("owner@example.com", model.PeopleNavigation.SelectedEmail);
+                Assert.Equal(noteId, model.PersonNotesView.SelectedNote?.Id);
+                Assert.False(model.PersonNotesView.IsEditing);
+                Assert.Same(window.PersonNotes.ReadTab, window.PersonNotes.Views.SelectedItem);
+
+                using var independent = ApplicationWorkflow.CreateFileBacked();
+                Assert.True(independent.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly));
+                Assert.Equal(incomingRevision, independent.Synchronization.LocalRevision);
+                Assert.Equal(incomingRevision, independent.Synchronization.PublishedRevision);
+                Assert.False(independent.Synchronization.HasUnpublishedChanges);
+                Assert.Equal(preferredName, independent.GetRelationships("owner@example.com")?.Person.PreferredName);
+                Assert.Equal(markdown, independent.BeginNoteDraft(NoteScope.Person, "owner@example.com", noteId)?.Markdown);
+            }
+
+            await SyncIncomingAndVerifyAsync("Incoming owner", "# Incoming exact writing", "Incoming exact writing", priorRevision);
+            var firstIncomingRevision = peer.Synchronization.LocalRevision;
+            await SyncIncomingAndVerifyAsync("Second incoming owner", "# Second incoming exact writing", "Second incoming exact writing", firstIncomingRevision);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
 }
