@@ -82,7 +82,12 @@ internal static partial class Program
                 !SetCursorPos((int)(sample.Left + sample.Width / 2), (int)(sample.Top + sample.Height / 2)))
                 throw new InvalidOperationException("Could not hover compact overlay backdrop.");
             var hover = Stopwatch.StartNew();
-            Await(() => hover.ElapsedMilliseconds >= 100 && ScreenContrast(sample) >= baselineContrast / 2);
+            Await(() =>
+            {
+                if (hover.ElapsedMilliseconds < 100) return false;
+                var dimmed = ScreenContrast(sample);
+                return dimmed >= baselineContrast * 0.5 && dimmed <= baselineContrast * 0.92;
+            });
 
             // Click backdrop to dismiss and restore focus to OpenPeople
             mouse_event(2, 0, 0, 0, 0);

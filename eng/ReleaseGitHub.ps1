@@ -54,6 +54,9 @@ function Assert-TrustedCi([string]$Candidate, [long]$CiRunId,
         (Compare-Object @($nativeNames | Sort-Object) @($nativeJobs.name | Sort-Object) -CaseSensitive)) {
         throw 'Required CI desktop layout differs from the candidate policy. Missing, duplicate, unexpected or mixed partitions are not approval.'
     }
+    if ($jobs.Count -ne $required.Count) {
+        throw 'Required CI job layout differs from the candidate policy. Unexpected or extra jobs are not approval.'
+    }
     foreach ($name in $required) {
         $matches = @($jobs | Where-Object { $_.name -ceq $name })
         if ($matches.Count -ne 1 -or $matches[0].status -cne 'completed' -or $matches[0].conclusion -cne 'success') {

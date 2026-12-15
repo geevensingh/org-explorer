@@ -314,6 +314,10 @@ $sLatestFail.ciLatest.run_attempt = 2
 $sLatestFail.ciLatest.conclusion = 'failure'
 Rejects { $null = Assert-ReleaseCiQualification -CiRunId 420 -CiRunAttempt 1 -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'workflow_run' -ReadApi (New-GateReadApi $sLatestFail) } 'latest CI attempt failing'
 
+$sExtraJob = New-GateState -ReleaseEvent 'workflow_run'
+$sExtraJob.ciJobs = @(New-CiJobs) + @(@{ name = 'Actual Windows desktop smoke (people)'; status = 'completed'; conclusion = 'success' })
+Rejects { $null = Assert-ReleaseCiQualification -CiRunId 420 -CiRunAttempt 1 -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'workflow_run' -ReadApi (New-GateReadApi $sExtraJob) } 'extra unexpected legacy CI job alongside the 9 required jobs'
+
 # 3b. Assert-ReleaseScaleJobs (live Publish attempt 1, attempt 2 carried-over rerun, hotfix bypass, and fail-closed checks)
 foreach ($attemptNum in @(1, 2)) {
     $sScaleLive = New-GateState -ReleaseAttempt $attemptNum -ReleaseEvent 'workflow_run'
