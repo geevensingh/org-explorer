@@ -76,96 +76,38 @@ suppression without changing saved bytes. It also drives
 the actual compiled controls through 1100/700/1100 widths, checking native text
 layout, inline/count/restoration, long/multiline/many differences and explicit
 Add/Archive/Reactivate fallback without opening a native window.
-The hosted `smoke-profile-and-pixels` journey separately checks representative
-native disclosure and Import preview rendering on the 96-DPI disposable desktop.
+The hosted `smoke-profile-and-pixels` journey separately checks the native
+Import preview and Apply flow (`SmokeProfileJourney.cs:70-77`, plus photo-update
+Import preview/Apply and returning to People) on the 96-DPI disposable desktop.
 Neither in-memory nor Layer 3 compiled checks are hosted WPF pixel/input evidence.
 
-The same compiled Import selector checks an 81-line valid value taller than the
-700x700 review viewport: scrolling to the end must expose its final character
-and the subsequent Office number and Office state fields. Ten real wrapping
-older-evidence warnings must remain complete and independently scrollable at
-700x700 and 700x500, with visible impact and at least three ordinary row-heights
-(72 DIPs) of Person review space. The hosted profile journey adds actual
-per-character TextPattern rectangles for the tall value's final line and both
-following fields. It also uses single Ctrl+Home/Ctrl+End actions on sixteen
-wrapping diagnostics to observe complete first/last warnings, visible counts
-and usable review space at both compact heights, followed by Space-key Person
-expansion/collapse. These assertions and their named captures need the existing
-isolated hosted desktop; compiled checks do not prove native input or pixels.
-The shared disclosure helper makes one focus request and one Space action per
-transition and only observes afterward; it does not retry actions.
-
-Import detail discovery matches the real `ImportDetail` Edit control and exact
-full value, not only its Name: the enclosing ItemsControl data-item peer exposes
-the same Name but no TextPattern. The compiled review (`ImportReviewAndSyncTests`) walks that actual nested
-automation peer tree and requires the selected text provider's complete
-payload, including reused Settings/folder-rejection state with its retained
-`Juniper` building baseline. Expected before-values distinguish that known
-fixture from the standalone fixture's absent building; exact full before/after,
-wrapping and final-character assertions remain. The diagnostics cap leaves room
-for nonzero action counts at 700x500 as well as the existing 72-DIP minimum
-review-space check.
-
-Adaptive disclosure acceptance intentionally reveals a requested detail in the
-outer Person review list before checking its glyphs. One focus request first
-establishes the actual read-only detail as the keyboard reading destination.
-A partially visible control
-or completed ExpandCollapse state does not prove its text is reached. When the
-detail is outside the current viewport, one scroll-percent request centers its
-actual bounds using the observed viewport and vertical view size; no action is
-retried. Fresh complete document/typography and every character rectangle must
-then pass within the existing 20-second observation budget. Collapsed one-line
-checks also observe actual settled glyphs, without relaxing their geometry.
-Timeout diagnostics retain the selected ID/type/name, offscreen state, control
-and viewport bounds, scroll percent/view size and last missing/clipped character.
-The tight Import selectors and full profile-refresh contract include a real
-six-entry compact fixture, sequential long/multiline/Archive disclosures and
-actual complete glyph geometry after outer scrolling. The text provider's
-own ScrollIntoView did not move this enclosing list in the observed regression;
-compiled success is still not a hosted physical-input or screen-rectangle pass.
-
-Those selectors and the full profile-refresh contract also replay the accepted
-ProfileJourney history before the actual adaptive, tall and many-warning inputs:
-the shared initial photo import, copied-profile Save/restore evidence, owned
-Team-name changes, the shared Morgan-to-Rowan import, inherited-owner edits,
-Preferred name and LinkedIn Save. The shared initial import retains the distant
-branching Manager's single-report ancestor and 24 earlier roots used by automatic
-Person-selection acceptance, plus the import-review archived reference: 30
-initial People and 31 after adding Rowan. The replay pins local recording time and checks
-the independently known restored values and Manager evidence. It retains the
-separate 700x500 glyph regression; the complete-history adaptive phase uses the
-hosted journey's 700-DIP height, followed by tall review and sixteen complete
-diagnostics at 700x700/500. Preview diagnostics record CanApply, errors, warnings,
-exact impact and per-Person changes. Sixteen genuine older warnings must produce
-only Avery's `007B` to `FINAL-0099` Office-number change, with four unchanged
-People and every action count zero: Morgan's supplied Manager remains Rowan.
-The entire preview sequence preserves saved bytes. Native keyboard, all required
-character rectangles and captures remain separate hosted acceptance.
-
-Read-only diagnostics retain a visible reading caret: WPF disables document
-navigation commands when a read-only TextBox hides its caret. The complete-history
-loop executes the actual document-start/end commands, requires the collapsed
-selection at the exact endpoint, and observes every first/last warning character.
-Its invisible window cannot activate native keyboard focus, so it explicitly
-reveals the command's actual caret rectangle through the public scrolling surface.
-That is not evidence of automatic scrolling or physical keyboard input.
-The hosted loop confirms focus before one Ctrl+Home/End action, then requires the
-exact native caret endpoint, complete document/typography and every requested
-warning glyph within the existing 20-second observation budget. Scroll percentage
-is diagnostic, not a substitute for visible content. State records include the
-actual focused element, selection/caret, native scrollbar offset/range and
-derived extent/viewport, outer review geometry and first/last glyph bounds.
-The tall disclosure's closing focus and the intervening Person disclosure are
-retained across both compact heights, with usable counts/list and saved bytes.
-Neither input nor scroll actions are retried; native glyph tolerances are unchanged.
-
-At that final many-warning disclosure, the shared rendered expectation is the
-complete `Office number: 007B → FINAL-0099` difference, distinct from the semantic
-`1 change` count. The full-history compiled loop checks the actual text-provider
-document and Segoe UI/10.5-point attributes, every identity/summary character and
-one-line geometry at both compact heights before expanding the Person. Hosted
-checks retain the same exact text, typography and complete glyph requirements;
-text/typography failures report expected and actual text and both font attributes.
+Layer 3 `ImportReviewAndSyncTests` (`OrgExplorer.Desktop.Tests` —
+`Import_review_disclosures_expose_long_multiline_archive_and_tall_details_to_ui_automation_and_scrolling`)
+owns all disclosure, tall-value `TextPattern`/scrollability, and warning
+overflow assertions without opening a native window:
+- Adaptive `1100`/`700`/`1100` summary transitions (inline to `2 changes` and
+  back) with per-character glyph bounds on `ImportIdentity` and `ImportSummary`.
+- Compact `700x500` six-entry disclosures expanding long, multiline, and Archive
+  rows via `IToggleProvider`, matching the nested `ImportDetail` Edit control
+  peer (distinct from the enclosing `ItemsControl` data-item peer that exposes
+  the same Name without `ITextProvider`), verifying complete `ITextProvider`
+  text with `Segoe UI` / `10.5`-point font attributes, centering offscreen
+  details in the outer `ScrollViewer` via one `IScrollProvider.SetScrollPercent`
+  request (the text provider's own `ScrollIntoView` did not move the enclosing
+  list in the observed regression), and checking every character glyph falls
+  inside the visible viewport.
+- An 81-line multiline value taller than the `700x700` review viewport:
+  `ScrollToEnd()` must expose its final character and the subsequent
+  `Office number: 007B → FINAL-0099` and `Office state: (none) → WA` fields.
+- Ten wrapping older-evidence warnings in `ImportDiagnostics` (a read-only
+  `TextBox` keeping `IsReadOnlyCaretVisible="True"` so WPF document navigation
+  commands remain enabled) at both `700x700` and `700x500`: `IScrollProvider`
+  scrolling to 100% must expose the final warning character while keeping
+  `ImportImpactText` visible without overlap and `PreviewText` at least three
+  ordinary row-heights (72 DIPs) of Person review space, with
+  `avery@example.com — 1 change` expanding to the complete
+  `Office number: 007B → FINAL-0099` detail and all preview steps preserving
+  saved Workspace bytes.
 
 ## Failed Apply, explicit discard and scoped reentry
 

@@ -29,8 +29,11 @@ native display capacity without changing it):
 - **`smoke-notes-search-and-refresh`** (`Desktop smoke (notes-search)`,
   untouched product build): Read-first Person/Team notes with Markdown
   rendering and loopback zero-remote-fetch verification; locked-SQLite autosave
-  refusal with retained writing and explicit Retry/Discard; four-step grouped
-  Search navigation (current, archived, inherited, and Historical team context);
+  refusal with retained writing and explicit Retry/Discard; grouped Search
+  4-step keyboard arrow traversal (`Up`/`Down`/`Down`/`Up` + `Enter`) and
+  grouped multi-field row activation on active profiles (archived, inherited,
+  and Historical team-context search is covered in `OrgExplorer.Core.Tests` and
+  `OrgExplorer.Desktop.Tests`);
   physical keyboard shortcuts, mouse `XBUTTON` / `Alt+Arrow` Person navigation
   history, and Favorites drag reordering; real second-store snapshot publication
   and live peer refresh (including green photo cache-busting); Person archival

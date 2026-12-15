@@ -56,19 +56,19 @@ leading-prefix/fallback rules, unrelated names/titles, accepted navigation,
 archival/reactivation and rejection.
 Real-folder cases reopen categories and default-category flags and accept
 delivered People while retaining private context and note writing. Layer 3
-`OrgExplorer.Desktop.Tests` (`ProfileEditingAndCopyTests`,
-`MainWindowStructureAndBindingsTests`) checks default-Employee badge omission
+`OrgExplorer.Desktop.Tests` (`ResponsiveLayoutAndSearchTests`,
+`MainWindowStructureAndBindingsTests`) owns compiled-XAML Employee/Vendor badge
+presence/absence and heading Tab order: default-Employee badge omission
 (collapsed container, cleared text and accessible name, excluded from layout,
-keyboard focus, heading Tab stops and identity automation peers across
-active/archived profiles, inline editing, external refresh, Vendor-to-Employee
-navigation and cleared selection) alongside visible, accessible non-default
-`Vendor` badges, heading-to-badge-to-Preferred-name Tab stops, report
-destinations and anchored geometry across its size matrix. Hosted native
-journeys cover rendered presentation and physical keyboard behavior:
-`smoke-profile-and-pixels` and `smoke-notes-search-and-refresh` assert UIA
-absence/presence for active and archived Employees and Vendors and external
-refresh, while `smoke-responsive-layout` verifies rendered `Vendor` badges and
-heading Tab order across compact and wide sizes. Layer 3 headless checks do not
+keyboard focus, and `ProfileHeadingRow` Tab stops across active/archived
+profiles, inline editing, narrow archived panes, and cleared selection)
+alongside visible, accessible non-default `Vendor` badges,
+heading-to-badge-to-Preferred-name Tab stops, and anchored geometry across its
+7-size compact/wide matrix (`684x461` through `1920x1040`). Hosted native
+journeys (`smoke-profile-and-pixels`, `smoke-notes-search-and-refresh`,
+`smoke-responsive-layout`) cover rendered profile reading, inline editing, live
+peer refresh, and physical keyboard/focus behavior on hosted Windows rather
+than dedicated category-badge UIA assertions; Layer 3 headless checks do not
 establish hosted pixel or physical keyboard evidence.
 Reporting-summary cases use that same public profile query for independent
 12/9/3 mixed graphs with Employee and Vendor roots, explicit single-category
@@ -76,20 +76,15 @@ zeros, accepted moves/imports, rejection, archival/reactivation and visible-subs
 independence. The 12,000-report wide and 1,024-level deep cases prove uncapped
 counts, not either separate scale suite or a latency SLA. Real-folder cases
 reopen current counts and refresh selected profiles/ancestors while retaining
-private context and note writing. The existing invisible profile-refresh contract
-observes the ordinary composition-aware fact, its real read-only selectable
-TextPattern provider and final-category character layout, accessible full text,
-placement, size matrix, delivered counts and eligibility changes without a
-native window. Independently specified exact outputs cover Employee-only and
-Vendor-only groups, singular nouns, mixed groups and a mixed pair; existing
-accepted-delivery/archival fixtures also refresh a mixed summary to a single
-category, omit its zero-count category and retain the absent/reappearing state.
-Underlying workflow count expectations remain zero-inclusive. The prior plain
-TextBlock had no TextPattern; source text and
-an outer control box alone cannot establish final-category glyph readability.
-Hosted native smoke (`smoke-profile-and-pixels`, `smoke-notes-search-and-refresh`,
-and `smoke-responsive-layout`) observes rendered reporting summaries, wrapping,
-Team-first order, and report destinations on hosted Windows.
+private context and note writing. Layer 3 `OrgExplorer.Desktop.Tests`
+(`ReportingTreePresentationTests` —
+`Live_preferred_name_refresh_preserves_manual_divider_pause_and_reporting_structure_shows_category_counts`)
+verifies compiled reporting-summary presentation (`ReportingStructureSlot` and
+`ReportingStructureValue` mixed employee/vendor descendant counts and leaf
+omission) alongside `ReportsSection` compact-vs-wide visibility without showing
+a native window. Hosted native smoke (`smoke-profile-and-pixels` and
+`smoke-responsive-layout`) covers native reporting-tree and Manager navigation
+on hosted Windows without dedicated reporting-summary UIA assertions.
 
 An independent invisible-window fixture checks reports and their count are
 hidden when empty and during wide tree browsing, but visible when populated in
@@ -111,10 +106,12 @@ rename, clear and Cancel; current-direct-report eligibility and commit-time
 rechecking; dormant/reappearing labels; private Import rejection/preservation;
 and exclusion from Profile changes and frozen Team context. Real folders cover
 visible/dormant reopening, archival restoration, direct delivery, stale saves,
-actual writer/selector locks and retained independent note writing. The ordinary
-profile/archival and responsive reading journeys observe the always-present first
-scrolling fact below anchored Manager, owner attribution on hover/focus and owner-only editing. They remain
-hosted-only interaction evidence, distinct from invisible compiled checks.
+actual writer/selector locks and retained independent note writing. Layer 3
+`OrgExplorer.Desktop.Tests` (`ProfileEditingAndCopyTests`,
+`ResponsiveLayoutAndSearchTests`, `MainWindowStructureAndBindingsTests`) checks
+the compiled Team-name fact slot, owner attribution, and owner-only editing
+without showing a native window; these compiled checks do not establish native
+tooltip opening or physical pointer/keyboard acceptance.
 The first label's placement accounts for the existing one-DIP border, eight-DIP
 padding and four-DIP slot margin; actual compiled layout must pass that same
 predicate while a later row or column must fail.
@@ -137,16 +134,19 @@ path change or no-change refresh.
 Inherited-name cases assert exact ordered labels and independent owners through
 the same workflow and real-folder seams: duplicate names, unnamed gaps, dormant
 owners retaining ancestor context, final imported graphs, refresh with retained
-writing, and unchanged frozen Team-note evidence. The hosted
-`smoke-profile-and-pixels` and `smoke-responsive-layout` journeys require actual
-` > ` separators, duplicate mouse/keyboard attribution, segment-only Copy
-through mouse and keyboard context menus, inherited read-only context, and
-owner-only editing.
-Layer 3 `ProfileEditingAndCopyTests` separately covers wrapping, exact
-segment/separator order, live attributed peers through rename/clear/restore and
-Cancel/resize, and the 700/1100 settled-editor-reveal / Cancel reading viewport
-regression without showing a native window; physical point eligibility, cursor,
-owner tooltip, and clipboard equality remain required in hosted smoke.
+writing, and unchanged frozen Team-note evidence. Layer 3
+`OrgExplorer.Desktop.Tests` (`ProfileEditingAndCopyTests`,
+`ResponsiveLayoutAndSearchTests`, `MainWindowStructureAndBindingsTests`) owns
+the compiled-XAML Team-name contracts without showing a native window: exact
+segment and non-focusable ` > ` separator order, distinct duplicate owner
+attribution (`HelpText`), focusable Tab-stop segments with segment-only
+`Copy value` context-menu bindings and `IInvokeProvider`, inherited read-only
+context, live attributed peers through rename/Save/Cancel/resize/clear, and
+owner-only `TeamNameEditor` visibility/bounds across the 7-size responsive
+matrix (including non-manager and archived omission). Physical pointer/keyboard/
+context-menu Copy, hand cursor, hover tooltip, OS clipboard lock rejection, and
+clipboard equality are exercised on ordinary profile fields in hosted
+`smoke-profile-and-pixels`.
 
 ## Durable saves and held navigation
 
@@ -210,10 +210,14 @@ Combined person-name displays (`Preferred name (Directory name)`, cleaning only
 balanced parenthetical groups from the directory portion and omitting empty or
 case-insensitive equivalent suffixes) are verified across workflow projections
 (`PersonAttributeTests`), real-folder SQLite reopen/snapshot refresh
-(`PersonAttributePersistenceTests`), invisible compiled-XAML bindings/raw
-`Directory name` Copy/raw `Preferred name` editing/primary-name-key avatar
-initials/long `Vendor` header bounds (`VerifyCombinedPersonNameDisplay`), and
-existing hosted desktop journeys.
+(`PersonAttributePersistenceTests`), Layer 3 `OrgExplorer.Desktop.Tests`
+compiled-XAML bindings/raw `Directory name` Copy/raw `Preferred name` editing/
+primary-name-key avatar initials/archival chrome
+(`MainWindowStructureAndBindingsTests` —
+`Combined_person_name_displays_raw_directory_copy_primary_initials_and_archival_chrome`,
+with multiline/long combined headings and `Vendor` header bounds in
+`ResponsiveLayoutAndSearchTests`), and hosted `smoke-profile-and-pixels` /
+`smoke-notes-search-and-refresh` rendered `ProfileHeading` checks.
 Edit-only whitespace is reclaimed rather than shrinking controls; this includes
 the taller Directory-name editor when its saved value contains a line break.
 These stored-relationship fixtures also require Manager's tooltip to retain the

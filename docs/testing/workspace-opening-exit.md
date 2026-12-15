@@ -208,20 +208,15 @@ Choose actions; absent Email/People controls are not provider faults. Observed
 retained identities or rows still fail, and observation faults never prove
 absence. Valid Person and starting-view readiness guards remain unchanged.
 
-The exit host's one preparation Open waits for the actual compiled Ready activity
-and enabled Open control inside its original bounded preparation observation.
-Product Loaded performs asynchronous startup/update recovery even with startup
-update checks opted out; a second Loaded handler cannot assume that work has
+Product `Loaded` performs asynchronous startup/update recovery even with startup
+update checks opted out; a second `Loaded` handler cannot assume that work has
 finished. Layer 3 `WorkspaceExitTests` (`OrgExplorer.Desktop.Tests`) replays
-Loaded startup readiness and normal exit without calling `Show` or creating a
-native handle. It does not establish hosted native startup/exit acceptance.
-Native exit cases retain bounded `*-sqlite-exit-<case>-readiness.json` sidecars
-even when window discovery or fixture readiness fails. They record the case,
-parent/child stages, actual process exit/code, available child stderr/error and
-observation-read failures; unknown live-host outcomes remain explicit. Child
-stages are capped at 24 and error text at 8192 characters with paths redacted;
-these observations contain no editor bodies or backing-store paths. Diagnostic
-write/report failures cannot replace the original case failure.
+`Loaded` startup readiness and normal exit without calling `Show` or creating a
+native handle, while hosted `smoke-lifecycle-and-updates` verifies native
+real-EXE `ExitDecision` termination and reopen (with `StartupDiagnostics`
+process/window/stderr reporting and failure-frame PNG capture on abnormal exit,
+covered in `OpeningWindowDiscoveryTests`). Layer 3 headless checks do not
+establish hosted native startup/exit acceptance.
 
 Startup restore observation likewise accepts an absent/offscreen recovery label
 only after the requested folder, Ready activity, current validation and exact

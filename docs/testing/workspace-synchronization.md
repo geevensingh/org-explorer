@@ -275,8 +275,11 @@ but read-only across reopen. Routine current/previous rotation preserves
 unknown files and provider-named snapshot copies; explicit fresh recovery
 deletion cannot erase the current version or unresolved conflicts.
 
-Layer 3 `OrgExplorer.Desktop.Tests` (`UnifiedInfobarNoticesTests`,
-`WorkspaceExitTests`, `ImportReviewAndSyncTests`) drives the actual compiled
-Settings review/list/Continue controls with no default choice, requiring edit
-pause, usable Person selection, and retained unchosen data without showing or
-creating a native window.
+Layer 3 `OrgExplorer.Desktop.Tests` (`ContextualInfobarTests`,
+`QuietSaveStatusTests`, and `WorkspaceExitTests`) drives the actual compiled
+Settings divergence Review/Continue controls (`ReviewWorkspaceVersionsButton`,
+`WorkspaceVersionChoices`, and `ChooseWorkspaceVersionButton`) with no default
+choice, verifies toolbar divergence ownership (`WorkspaceSyncStatus` Warning
+while `WorkspaceSaveStatus` stays healthy and the non-dismissible infobar keeps
+`NoticeReviewVersions`), and asserts divergence exit-risk copy without showing
+or creating a native window.
