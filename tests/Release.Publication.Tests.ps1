@@ -321,7 +321,7 @@ try {
     # Re-run failed jobs (attempt 2): GitHub Actions carries over passing scale jobs in /attempts/2/jobs!
     $script:effects.Clear()
     $script:relRun.run_attempt = 2
-    $attempt2Dir = Join-Path $fixture 'attempt2'
+    $attempt2Dir = "$fixture-attempt2"
     New-PackageDir $attempt2Dir '0.1.0'
     New-ReleaseProvenance -Plan $plan -ReleaseDirectory $attempt2Dir -CiRunId 420 -CiRunAttempt 2 `
         -VerificationRunId 780 -VerificationRunAttempt 2 -TriggerEvent 'workflow_run' -ScaleVerified $true
@@ -334,7 +334,7 @@ try {
     $script:uploadDirectory = $fixture
 
     # 3. Emergency hotfix workflow_dispatch publication (scaleVerified: false + hotfixReason)
-    $hotfixDir = Join-Path $fixture 'hotfix'
+    $hotfixDir = "$fixture-hotfix"
     New-PackageDir $hotfixDir '0.1.0'
     $script:relRun.event = 'workflow_dispatch'
     $script:relJobs = @(New-LiveRelScaleJobs -ScaleSkipped)
@@ -382,23 +382,27 @@ try {
     $script:relJobs = @(New-LiveRelScaleJobs)
     $script:uploadDirectory = $fixture
     foreach ($failCase in @(
-        @{ name = 'upload-failure'; set = { $script:failUpload = $true }; reset = { $script:failUpload = $false } },
-        @{ name = 'missing-digest'; set = { $script:badDigest = $true }; reset = { $script:badDigest = $false } },
-        @{ name = 'missing-asset'; set = { $script:missingRemoteAsset = $true }; reset = { $script:missingRemoteAsset = $false } },
-        @{ name = 'baseline-drift'; set = { $script:publishNewerOnUpload = $true }; reset = { $script:publishNewerOnUpload = $false; $script:releases = @($script:releases | Where-Object { $_.id -ne 555 }) } },
-        @{ name = 'live-ci-failed'; set = { $script:failLiveCiOnUpload = $true }; reset = { $script:failLiveCiOnUpload = $false; $script:ciLatest.run_attempt = 2; $script:ciLatest.conclusion = 'success' } },
-        @{ name = 'missing-scale-job'; set = { $script:relJobs = @($script:relJobs | Where-Object { $_.name -cne 'scale / UI 10K scale (prefix)' }) }; reset = { $script:relJobs = @(New-LiveRelScaleJobs) } },
-        @{ name = 'failed-scale-job'; set = { $script:relJobs = @($script:relJobs | ForEach-Object { if ($_.name -ceq 'scale / Higher-tier reporting graph') { @{ name = $_.name; status = 'completed'; conclusion = 'failure' } } else { $_ } }) }; reset = { $script:relJobs = @(New-LiveRelScaleJobs) } },
-        @{ name = 'scale-failed-before-promotion'; set = { $script:failScaleOnUpload = $true }; reset = { $script:failScaleOnUpload = $false; $script:relJobs = @(New-LiveRelScaleJobs) } }
+        @{ name = 'upload-failure'; expectEffects = 'tag,draft'; expectError = 'upload failed'; set = { $script:failUpload = $true }; reset = { $script:failUpload = $false } },
+        @{ name = 'missing-digest'; expectEffects = 'tag,draft,upload'; expectError = 'digest'; set = { $script:badDigest = $true }; reset = { $script:badDigest = $false } },
+        @{ name = 'missing-asset'; expectEffects = 'tag,draft,upload'; expectError = 'inventory is incomplete'; set = { $script:missingRemoteAsset = $true }; reset = { $script:missingRemoteAsset = $false } },
+        @{ name = 'baseline-drift'; expectEffects = 'tag,draft,upload'; expectError = 'Refusing to roll back'; set = { $script:publishNewerOnUpload = $true; $script:moveMainTargetOnUpload = $newerSource }; reset = { $script:publishNewerOnUpload = $false; $script:moveMainTargetOnUpload = $null; $script:main = $candidate; $script:releases = @($script:releases | Where-Object { $_.id -ne 555 }) } },
+        @{ name = 'live-ci-failed'; expectEffects = 'tag,draft,upload'; expectError = 'CI'; set = { $script:failLiveCiOnUpload = $true }; reset = { $script:failLiveCiOnUpload = $false; $script:ciLatest.run_attempt = 2; $script:ciLatest.conclusion = 'success' } },
+        @{ name = 'missing-scale-job'; expectEffects = ''; expectError = 'scale / UI 10K scale (prefix)'; set = { $script:relJobs = @($script:relJobs | Where-Object { $_.name -cne 'scale / UI 10K scale (prefix)' }) }; reset = { $script:relJobs = @(New-LiveRelScaleJobs) } },
+        @{ name = 'failed-scale-job'; expectEffects = ''; expectError = 'scale / Higher-tier reporting graph'; set = { $script:relJobs = @($script:relJobs | ForEach-Object { if ($_.name -ceq 'scale / Higher-tier reporting graph') { @{ name = $_.name; status = 'completed'; conclusion = 'failure' } } else { $_ } }) }; reset = { $script:relJobs = @(New-LiveRelScaleJobs) } },
+        @{ name = 'scale-failed-before-promotion'; expectEffects = 'tag,draft,upload'; expectError = 'scale / UI 10K scale (tail)'; set = { $script:failScaleOnUpload = $true }; reset = { $script:failScaleOnUpload = $false; $script:relJobs = @(New-LiveRelScaleJobs) } }
     )) {
         $script:effects.Clear()
         & $failCase.set
         try {
-            Rejects {
+            $errMsg = $null
+            try {
                 Publish-Release -Plan $plan -ReleaseDirectory $fixture -CiRunId 420 -CiRunAttempt 2 `
                     -ReleaseRunId 780 -ReleaseRunAttempt 1 -TriggerEvent 'workflow_run' -ScaleVerified $true `
                     -Key $key -KeyId 'prod-key' -Root $history
-            } $failCase.name
+            } catch { $errMsg = $_.Exception.Message }
+            Assert ($null -ne $errMsg) "Release accepted $($failCase.name)."
+            Assert ($errMsg.IndexOf($failCase.expectError, [StringComparison]::OrdinalIgnoreCase) -ge 0) "Failure $($failCase.name) hit unexpected error '$errMsg' (expected '$($failCase.expectError)')."
+            Assert (($script:effects -join ',') -ceq $failCase.expectEffects) "Failure $($failCase.name) stopped at unexpected stage '$($script:effects -join ',')' (expected '$($failCase.expectEffects)')."
             Assert ($script:effects -cnotcontains 'publish') "Failed case $($failCase.name) promoted draft."
         } finally { & $failCase.reset }
     }
@@ -426,7 +430,7 @@ try {
 } finally {
     Remove-Item Function:\gh -ErrorAction SilentlyContinue
     if ($key) { $key.Dispose() }
-    foreach ($dir in @($fixture, $history)) {
+    foreach ($dir in @($fixture, $history, "$fixture-attempt2", "$fixture-hotfix")) {
         if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
     }
 }

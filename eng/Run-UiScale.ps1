@@ -30,7 +30,7 @@ try {
 
     $results = [IO.Path]::GetFullPath($ResultsDirectory, $root)
     New-Item -ItemType Directory -Path $results -Force | Out-Null
-    foreach ($pattern in @('scenarios.json', 'summary.json', 'scale-measurements.log', '*-latency*.json', '*.png', '*.log')) {
+    foreach ($pattern in @('*.json', '*.png', '*.log')) {
         Get-ChildItem -LiteralPath $results -Filter $pattern -File -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction Stop
     }

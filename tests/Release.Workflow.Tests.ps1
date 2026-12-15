@@ -467,7 +467,7 @@ try {
     # Run-UiScale.ps1 must align GITHUB_SHA with checked-out candidate and clear stale worker evidence without touching handoff
     $uiScaleScript = Get-Content -LiteralPath (Join-Path $root 'eng\Run-UiScale.ps1') -Raw
     Assert ($uiScaleScript.Contains("'GITHUB_SHA'") -and $uiScaleScript.Contains('$env:GITHUB_SHA = $revision')) 'Run-UiScale.ps1 must save/set/restore GITHUB_SHA to the checked-out candidate.'
-    Assert ($uiScaleScript.Contains('*-latency*.json') -and $uiScaleScript.Contains('Remove-Item -Force')) 'Run-UiScale.ps1 must clear stale top-level worker evidence files before launching the harness.'
+    Assert ($uiScaleScript.Contains("'*.json'") -and $uiScaleScript.Contains('Remove-Item -Force')) 'Run-UiScale.ps1 must clear stale top-level worker evidence files before launching the harness.'
 
     Write-Host "PASS: $checks single-hop release, unified scale, standalone rehearsal, simplified CI, and Invoke-Release checks."
 } finally {
