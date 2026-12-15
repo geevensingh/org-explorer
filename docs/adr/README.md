@@ -12,3 +12,4 @@ feature and delivery requirements remain in [the design](../design.md).
 - [0007: Incremental readable-file workspace storage](0007-incremental-workspace-storage.md) (superseded; retired readable-file v3)
 - [0008: Local transactions with independent snapshot synchronization](0008-local-transactions-independent-sync.md) (normal SQLite path)
 - [0009: Git-tracked release intents and compatibility contracts](0009-release-versioning-intents.md)
+- [0010: Native GitHub Actions CI, release qualification, and scale gates](0010-native-github-actions-ci-and-scale-gates.md)

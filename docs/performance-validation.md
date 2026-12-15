@@ -2,18 +2,21 @@
 
 ## Current execution authority
 
-Read [Testing scale verification](testing/scale-verification.md#separate-scale-commands-and-results) for the current
-separate commands, selection, revision/results contracts, nightly/manual
-activation, hosted manual bridge and future pre-publication requirements.
-That is the single execution guide; this document preserves fixture detail and
-historical observations. Neither old combined runs nor non-UI passes prove the
-new separated WPF suite. The later
-[reliable-save contract](reliable-nonblocking-saves.md#acceptance-evidence) adds
-informational editor/navigation p95 observations and the one-second ordinary
-local-save target at this same rich population. The owner made UI timings
-informational on 2026-11-20; raw samples and historical 100-ms references remain.
-Historical measurements below do not establish durability or the SQLite
-cutover's acceptance.
+Read [Testing scale verification](testing/scale-verification.md#separate-scale-commands-and-results)
+for the current single-pass 10,000-Person commands, `scale-verification.yml`
+workflow (`workflow_call` from `release.yml`, nightly `main` schedule, and
+manual `workflow_dispatch`), C# hard p95 latency gates (`<= 1,000 ms` non-UI,
+`<= 1,500 ms` UI), and isolated `ui-scale-prefix` / `ui-scale-tail` handoff
+contract (see also [ADR 0010](adr/0010-native-github-actions-ci-and-scale-gates.md)).
+That guide is the single execution authority; this document preserves historical
+10,000-Person fixture details, product optimization checkpoints, and earlier
+observations. Retired commands and workflows referenced in the chronological
+records below (such as `Run-CiLane.ps1`, old combined runs, and the retired
+`ci.yml` manual scale bridge) are historical context only and do not reflect
+current execution. The [reliable-save contract](reliable-nonblocking-saves.md#acceptance-evidence)
+records the 10,000-Person save-durability targets and informational editor/navigation
+observations. Historical measurements below do not establish durability or
+current release acceptance.
 
 ## Separation checkpoints (2026-11-10)
 

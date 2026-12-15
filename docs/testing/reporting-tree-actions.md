@@ -55,23 +55,21 @@ reporting roots. A refused concurrent open leaves the uncommitted traversal
 available for the next batch. The compiled contract opens a second real Workspace
 after cancellation and checks that no previous counts or status remain.
 It also retains exact independent profile/note drafts.
-The focused non-UI selector below runs this same contract; it remains included
-in the existing full `--verify-profile-refresh` companion check:
+The focused Layer 3 STA xUnit command below runs this compiled reporting-tree
+contract without launching WPF or opening an interactive desktop:
 
 ```powershell
-dotnet run --project tests\OrgExplorer.Desktop.Smoke -c Release --no-build -- `
-  src\OrgExplorer.Desktop\bin\Release\net10.0-windows\OrgExplorer.Desktop.exe --verify-tree-presentation
+dotnet test tests\OrgExplorer.Desktop.Tests -c Release --filter FullyQualifiedName~ReportingTreePresentationTests
 ```
 
-The existing responsive reading and inline-profile size matrices additionally
-exercise actual right-click, Apps and Shift+F10 targeting, omitted/empty menus,
-target visibility, hidden-focus recovery versus preserved unrelated focus,
-search-clear retention and compact-overlay preservation. The responsive draft
-journey also keeps independent failed Person/Team-note writing during a tree
-action with a dirty profile. These are hosted-only native assertions; invisible
-compiled checks do not prove popup or keyboard-focus acceptance. Expansion
-reuses the reset-manager menu boundaries for real mouse, Apps and
-Shift+F10 actions without duplicating the full preparation/retention journeys.
+Hosted native `smoke-responsive-layout` (`Desktop smoke (responsive)`, 1920 x 1080,
+25-minute watchdog) additionally exercises actual right-click, Apps, and
+Shift+F10 context-menu targeting, omitted/empty menus, target visibility,
+hidden-focus recovery versus preserved unrelated focus, search-clear retention,
+and compact-overlay preservation. Invisible Layer 3 checks do not prove native
+popup or keyboard-focus acceptance. Expansion reuses the reset-manager menu
+boundaries for real mouse, Apps, and Shift+F10 actions without duplicating the
+full preparation/retention journeys.
 
 Outside-collapse checks share those same native journeys and their fixture
 preparation. A two-level outside Alex branch makes the existing leaf right-click
@@ -87,14 +85,12 @@ an unavailable or recycled identity is rediscovered before input. No cached
 identity/state frame is reused across an action, and all original retention, focus and
 geometry observations remain fresh. The runner rejects wrong identities without
 input replay; the compiled row contract observes a real disclosure transition
-without repeating row discovery. This addresses repeated discovery measured in
-reading attempt 4 of run 45768355665: all nine menus passed, but consumed about
-363 seconds with 1,112 discoveries (about 263 seconds), before the unchanged
-900-second lane watchdog fired. Provider reuse is a work-count fix; native
-elapsed savings and whole-lane completion still require hosted evidence.
-These assertions
-still require exact-candidate hosted acceptance; local compiled success does
-not establish native popup/focus behavior or whole-lane budget headroom.
+without repeating row discovery. This addressed repeated UIA discovery observed
+historically in reading attempt 4 of run 45768355665 (all nine menus passed,
+consuming ~363 s with 1,112 discoveries before the retired 900-second lane
+cutoff fired; `Desktop smoke (responsive)` now uses a native 25-minute job
+watchdog). Provider reuse is a work-count fix; native acceptance still requires
+hosted execution.
 
 Run `45748466369` reached the first dirty-profile leaf right-click with its header
 below the 92-pixel tree viewport, after outside-fixture expansion and focus setup
@@ -102,91 +98,70 @@ but before any menu command. That initial preparation now conditionally requests
 the leaf's ScrollItem provider once, then observes both leaf and ancestor headers
 under the original viewport predicate before any mouse input. Refused realization
 fails without replaying disclosures, scrolling or clicking. Command/no-op/search
-retention still never realizes a lost target. Runner cases replay the captured
-509-to-565 header displacement and the narrower/taller viewports; the invisible
-compiled check uses the actual data-item ScrollItem and disclosure providers with
-retained profile/note writing. Native focus/menu acceptance still requires hosted
-evidence; no matrix, predicate or deadline changes.
+retention still never realizes a lost target. `TreeItemRealizationTests`
+(`OrgExplorer.Core.Tests`) replays the captured 509-to-565 header displacement
+and narrower/taller viewports through `TreeItemRealization.PrepareMenuBranches`
+and `ReportingHeaderPoint`; Layer 3 `ReportingTreePresentationTests`
+(`OrgExplorer.Desktop.Tests`) exercises real compiled disclosure and tree
+presentation. Native focus/menu acceptance still requires hosted evidence; no
+matrix, predicate or deadline changes.
 
 The reporting-header request replays actual horizontally clipped UI Automation
-bounds from run `45688751967` through the shared runner seam. It chooses a
-physical pixel inside the visible header content, not the disclosure arrow or
-the descendant-inclusive TreeItem box; an offscreen header still fails without
-scroll/click replay. Run `45693688714` captured both new menu journeys changing
-from Avery/open People to a Manager/closed People at the ordinary external
-expansion request boundary. That navigation-capable provider is not a menu
-presentation command. Menu fixture preparation now uses the existing disclosure
-arrow's identity-bound Toggle provider once only when the fresh branch is
-collapsed, including initial setup and final fixture restoration.
-Already expanded state is observed without toggling;
-unreached state still fails without replaying input. The same full matrices,
-menu/writing/focus/visibility assertions and 20-second observation deadline remain.
-Runner cases replay the captured external effects through the actual preparation
-input-selection seam; the compiled contract also uses the actual non-focusable
-disclosure Toggle binding. Ordinary provider behavior is unchanged.
+bounds from run `45688751967` through `TreeItemRealization.ReportingHeaderPoint`.
+It chooses a physical pixel inside the visible header content, not the
+disclosure arrow or the descendant-inclusive TreeItem box; an offscreen header
+still fails without scroll/click replay. Run `45693688714` captured both new
+menu journeys changing from Avery/open People to a Manager/closed People at the
+ordinary external expansion request boundary. That navigation-capable provider
+is not a menu presentation command. Menu fixture preparation now uses the
+existing disclosure arrow's identity-bound Toggle provider once only when the
+fresh branch is collapsed, including initial setup and final fixture restoration.
+Already expanded state is observed without toggling; unreached state still fails
+without replaying input. `TreeItemRealizationTests` (`OrgExplorer.Core.Tests`)
+replays those captured external effects through
+`TreeItemRealization.PrepareMenuBranch`; Layer 3 `ReportingTreePresentationTests`
+also uses the actual non-focusable disclosure `Expander` `IToggleProvider`.
+Ordinary provider behavior is unchanged.
 Run `45717484494` later captured a coordinate disclosure request returning with
 the same branch still collapsed after focus/geometry changed. The fixture now
 resolves the target row's own enabled, visible `Expander` Toggle provider instead
 of a physical pointer coordinate; it never falls back to ordinary expansion or
-replays failed input. The connected runner case replays that captured refusal,
-and the compiled contract resolves the real row-owned disclosure peer. These
-checks do not establish the ordering or cause of native focus/scroll events.
+replays failed input. `TreeItemRealizationTests` (`TreeItemRealization.PrepareMenuBranch`)
+replays that captured refusal, and Layer 3 `ReportingTreePresentationTests`
+resolves the real row-owned `Expander` disclosure peer. These checks do not
+establish the ordering or cause of native focus/scroll events.
 The exact command-target viewport predicate remains required at every actual
 menu-action, no-op and search-clear boundary. Final ordinary fixture restoration
 still requires unchanged profile/writing and an open People panel, but its
 focus-induced scrolling is not attributed to the preceding Collapse command.
 Run `45698927097` captured this distinction after all command checks passed;
-connected runner regressions keep invisible command targets and lost writing
-as failures while permitting that later ordinary restoration.
+`TreeItemRealizationTests` (`TreeItemRealization.AssertMenuRetention`) keeps
+invisible command targets and lost writing as failures while permitting that
+later ordinary restoration.
 Run `45707651375` additionally captured an initially shown archived list consuming
-the entire current-tree viewport before any menu input. The menu subjourney
-captures that initial state, conditionally hides the list once, awaits a real
-current-tree viewport, and conditionally restores the list once after successful
-command checks. These two reconciled fixture inputs preserve the same archived
-profile/exact draft and the original archived reading/editing matrices; they are
-not input retries or product-layout changes. An unexpected visibility change or
-unreached preparation remains a failure, without repair. Runner and actual
-compiled CheckBox binding cases cover this setup/restoration; all actual
-mouse/keyboard/menu/target checks remain unchanged and require hosted evidence.
-`TREE-MENU-EXPANSION` retains request input, current provider state and focus.
-Detailed fresh row/profile/panel observations are captured on failure rather
-than rescanning the entire window at every successful diagnostic boundary.
-Required retention snapshots still freshly observe every original writing
-field, panel and the four exact reporting identities used by the command,
-target-viewport and outside-reset assertions; unrelated tree rows are not
-captured. This removes optional discovery work measured in run `46202431549`,
-without removing any menu case, assertion, input or capture on failure, or
-deducting diagnostic cost from the original 900-second lane budget.
-Retention uses the successful fresh capture only after the current Person
-identity provider is available under the existing 20-second observation bound.
-Provider absence during layout cannot trigger an unguarded lookup; an observed
-wrong owner, writing, target or viewport still fails immediately. No action is
-replayed while waiting for capture availability.
-Diagnostic refusal is separate and does not replace the original failure.
-These non-atomic observations and invisible checks do not establish native
-popup/focus acceptance or a defect inside the ordinary Windows provider.
-The same run's reading partition reached its enforced 900-second whole-lane
-ceiling after all nine menu states completed and later browsing restoration
-passed. Each menu subjourney now records the existing nested harness-runtime
-costs, followed by a parent checkpoint so completed-state costs survive a later
-watchdog interruption. These measurements are diagnostic, not product latency
-or budget deductions; all matrices, assertions and deadlines remain unchanged.
-Run `45730328088` measured 376.68 seconds across the nine reading menu calls,
-including approximately 252.28 seconds in 1,635 UIA discoveries. Menu retention
-now captures its original writing fields, Person identity, panel visibility and
-target/viewport geometry in one fresh cached-UIA batch per boundary, rather than
-rediscovering each control. The original value/help-text/name snapshot and exact
-target predicate are unchanged. A frame is never reused across an input or
-later boundary; runner regressions reject repeated capture, stale writing,
-changed content and invisible command targets. UIA caches are not atomic native
-snapshots, and reduced discovery count is not proof of meeting the hosted budget.
+the entire current-tree viewport before any menu input. `TreeItemRealization`
+(`PrepareArchivedListForMenu` / `RestoreArchivedListAfterMenu`, covered in
+`TreeItemRealizationTests`) captures that initial state, conditionally hides the
+list once, awaits a real current-tree viewport, and conditionally restores the
+list once after successful command checks, rejecting unexpected visibility
+changes or unreached preparation without repair. All actual mouse/keyboard/menu/
+target checks still require hosted evidence.
+Retention and readiness helpers (`ControlReadiness`, `TreeItemRealization`, and
+`ControlObservation.Capture` in `OrgExplorer.Desktop.Smoke`) observe each
+boundary in a fresh cached-UIA batch without unguarded lookups, frame reuse
+across inputs, or action replay; native smoke failures emit failure-frame PNG
+evidence without replacing the original failure. `TreeItemRealizationTests`
+(`TreeItemRealization.AssertMenuRetention`) rejects repeated capture, lost
+content, and invisible command targets. These non-atomic observations and
+Layer 3 checks do not establish native popup/focus acceptance or a defect inside
+the ordinary Windows provider.
 
 Run `45748466369` failed the rich `UI-tree` menu-open retention check before
 the first Collapse subtree input. Its UI dump contains the root Person twice:
 the Favorite ListItem precedes the reporting TreeItem. Scale retention now
-selects the requested email **and** TreeItem from the same fresh cached batch,
-never the first email match or a Favorite fallback. Runner replay and the real
-compiled Favorite/reporting controls reproduce that wrong-target geometry.
+selects the requested email **and** TreeItem from the same fresh cached batch
+(`TreeItemRealization.ReportingTarget`, covered in `TreeItemRealizationTests`),
+never the first email match or a Favorite fallback.
 The profile/target predicates, search/cancellation/full-population assertions,
 native inputs and deadlines are unchanged; native scale acceptance still
 requires a fresh complete exact-candidate hosted run.
@@ -200,8 +175,9 @@ expansion state, row/viewport bounds and current completion text. Direct
 element caches never scan the whole window. Unsupported values remain null,
 and diagnostic refusals/output failures are separate from the original error.
 A failure emits `TREE-SCALE-REALIZATION` and attempts one existing window
-screenshot/JSON pair; input count, predicates and 180/660-second budgets remain
-unchanged, including diagnostic overhead. This is not a repair or native proof.
+screenshot/JSON pair within `scale-navigation-rendering`'s 360-second
+`AwaitScaleTree` observation bound and 25-minute `ui-scale-tail` job watchdog.
+This is diagnostic instrumentation, not a repair or native proof.
 
 The compiled tree replay exercises WPF's actual item storage and container
 preparation after a recycled row's DataContext is restored. Stale cached

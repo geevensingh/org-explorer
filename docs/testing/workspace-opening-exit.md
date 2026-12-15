@@ -17,14 +17,14 @@ and above ten seconds without wall-clock sleeps. `WalWorkspaceTests` retains
 the genuine WAL-refusal matrix and additionally requires read-only browsing
 to reach the same Ready result.
 
-The invisible `--verify-workspace-opening` contract loads the actual BAML,
-replays normal Loaded startup with a held real read, and checks first-run
-Settings, initial automatic-reopen gating, current/completed progress outside
-collapsed Details, the exact elapsed threshold, diagnostic Copy, logical focus,
-manual reopen, chooser cancellation and explicit failure. It is included in
-the existing full `--verify-profile-refresh` selection. Remembered-Workspace
-compiled picker preparation now settles the actual Loaded lifecycle before
-entering Settings; it does not set view state to bypass the gate.
+Layer 3 `WorkspaceOpeningTests` in `OrgExplorer.Desktop.Tests` loads the actual
+BAML on the shared STA `Application` fixture, replays normal Loaded startup
+with a held real read, and checks first-run Settings, initial automatic-reopen
+gating, current/completed progress outside collapsed Details, the exact
+10-second `FakeTimeProvider` threshold, diagnostic Copy, logical focus, manual
+reopen, chooser cancellation, and explicit failure. Remembered-Workspace
+compiled picker preparation settles the actual Loaded lifecycle before entering
+Settings; it does not set view state to bypass the gate.
 These isolated fixtures disable startup update checks before replaying Loaded.
 The first-run gesture contract explicitly closes the initially visible Settings
 before testing its deliberate reopening and focus destination. The compiled
@@ -40,13 +40,13 @@ focus destination; explicit accepted search still requests row focus.
 This reproduces the delayed logical-focus competition, not native keyboard
 focus or the identity of an unspecified target in a partial hosted trace.
 
-The existing hosted `compatibility-settings` journey also requires first-run
-Settings and a representative native opening host using the same compiled
-MainWindow and real SQLite workflow. It holds the actual read while checking
-the first rendered frame, pointer/keyboard exclusion, Details/Copy, focus and
-normal restored browsing. First-frame JSON and named opening captures are
-hosted evidence only; invisible success does not attest to them. Scenario
-selections, ordinary fixtures and whole-execution budgets are unchanged.
+The hosted `smoke-lifecycle-and-updates` journey (`Desktop smoke (lifecycle-updates)`)
+also exercises first-run Settings and a representative native opening-fixture
+host using the same compiled `MainWindow` and real SQLite workflow. It holds
+the actual read while checking the first rendered frame, pointer/keyboard
+exclusion, Details/Copy, focus, and normal restored browsing. First-frame JSON
+and opening observations are hosted evidence only; Layer 3 headless success
+does not attest to them.
 `OpeningWindowDiscoveryTests` replays the failed hosted opening window's captured
 control IDs through the real runner readiness predicate. Only the held-opening
 host opts into loading-window discovery; ordinary callers still require Settings
@@ -93,24 +93,15 @@ uses ExistingOnly for that confirmed store. No folder/store/WAL is deleted or
 rolled back. Holding a completed creation return separately proves late
 unobserved Cancel still enters Ready and remembers normal success.
 
-`--verify-workspace-opening` drives the actual compiled Cancel control, disabled
-duplicate action, safe-stop heading, diagnostic access, competing-action gate,
-guarded Close/Cancel exit, neutral Settings/Open again and logical focus. It
-also holds the completed real opening return to require ordinary ready
-browsing after late Cancel. The representative hosted `compatibility-settings`
-opening host extends these two actual-work boundaries with pointer Cancel,
-keyboard Cancel, pending captures, native Open again focus and physical recovery.
-The same two native hosts continue through actual managed Create, pointer or
-keyboard Cancel, pending creation captures, retained-creation Settings/Open again
-or late-success Ready, correct focus and independent reopening. Existing
-publication and normal-close assertions remain. The invisible compiled contract
-replays these Create controls without Show, native handles or desktop access,
-including real access-failure precedence in persistent Settings during Cancel,
-using a short isolated fixture root to keep nested snapshot-publication paths
-within the native SQLite path limit.
-Hosted source and invisible passes alone are not native acceptance; fresh
-coordinator-owned hosted execution remains required. Scenario selections,
-matrices, policies and budgets are unchanged.
+Layer 3 `WorkspaceOpeningTests` (`OrgExplorer.Desktop.Tests`) drives the actual
+compiled Cancel control, disabled duplicate action, safe-stop heading,
+diagnostic access, competing-action gate, guarded Close/Cancel exit, neutral
+Settings/Open again, logical focus, and Create cancellation/access-failure
+precedence without calling `Show` or creating a native HWND. It also holds the
+completed real opening return to require ordinary ready browsing after late
+Cancel. Hosted `smoke-lifecycle-and-updates` covers the native opening-fixture
+Cancel and recovery path. Layer 3 headless passes alone are not native
+acceptance; hosted CI execution remains required.
 
 ## Failed-opening Settings recovery (#172)
 
@@ -124,24 +115,21 @@ the separately formatted copied diagnostics retain only the error type/code,
 never those values. Settings warns that local storage errors can contain private
 values before sharing.
 
-`--verify-workspace-opening` also drives actual compiled Settings Retry/Choose
-controls after missing automatic restore, manual switching and managed Create
-failure. It requires the persistent attempted identity/location, reason and
-actual failed step inside Settings, expandable real technical evidence, logical
-Retry focus, chooser cancellation/Settings-return retention and disabled
-competing recovery actions during a held real read. Retry preserves ExistingOnly
-without replacement, or OpenOrCreate with independently reopenable creation;
-preferences change only on actual success. Existing compiled draft-refusal and
-read-only WAL cases retain their owning assertions.
+Layer 3 `WorkspaceOpeningTests` (`OrgExplorer.Desktop.Tests`) also drives
+actual compiled Settings Retry/Choose controls after missing automatic restore,
+manual switching, and managed Create failure. It requires the persistent
+attempted identity/location, reason, and actual failed step inside Settings,
+expandable real technical evidence, logical Retry focus, chooser
+cancellation/Settings-return retention, and disabled competing recovery actions
+during a held real read. Retry preserves `ExistingOnly` without replacement, or
+`OpenOrCreate` with independently reopenable creation; preferences change only
+on actual success. Existing compiled draft-refusal and read-only WAL cases
+retain their owning assertions.
 
-The existing hosted `compatibility-settings` journey additionally requires visible
-Settings failure evidence and native Retry focus, keyboard successful startup
-Retry, physical failed Retry observing a newly introduced interrupted-store
-failure at Reading, native chooser cancellation preserving the notice/preferences,
-and deliberate alternate-folder recovery. Named startup/manual failure captures
-remain hosted evidence. The invisible checks do not prove native focus, pointer
-input, rendered content or exact-candidate acceptance; required selections,
-matrices and timing policies are unchanged.
+The hosted `smoke-lifecycle-and-updates` journey additionally exercises missing-folder
+startup recovery (`Retry` / `Choose`) and unsupported `v99` Workspace refusal
+without mutation on hosted Windows. Layer 3 headless checks do not prove native
+focus, pointer input, or rendered content.
 
 ## Create/Open and current-format compatibility
 
@@ -149,23 +137,19 @@ matrices and timing policies are unchanged.
 `IApplicationWorkflow` / `WorkspaceViewModel` seams. It covers ordinary Create/Open,
 reviewed People-only Import, all supplied attributes, exact accepted evidence and
 replay, startup reopening, stale review, actual file-access failure, unavailable
-or corrupt local storage, explicit unsupported actions and preservation of an
-existing retired Workspace. It does not inspect private tables as a business seam or substitute an
-in-memory success. The existing `compatibility-settings` hosted journey also
-creates the app-managed local format without an opt-in, previews/applies, browses rendered Person facts and reporting
-navigation, closes and reopens the same population, and checks the old Workspace
-bytes. All prior scenario steps remain. First-run Settings retains its visible
+or corrupt local storage, explicit unsupported actions, and preservation of an
+existing retired Workspace. It does not inspect private tables as a business seam
+or substitute an in-memory success. Hosted `smoke-lifecycle-and-updates` and
+`smoke-profile-and-pixels` cover native Workspace creation/refusal, Import,
+browsing, and process reopening. First-run Settings retains its visible
 management guidance; quiet everyday chrome is asserted after the chosen
 Workspace restores to Explorer.
 Compiling this journey or passing filesystem cases does not establish hosted
 WPF interaction evidence or any 10,000-Person responsiveness claim.
-The existing invisible `--verify-profile-refresh` contract also drives the
+Layer 3 `WorkspaceOpeningTests` and `ImportReviewAndSyncTests` also drive the
 compiled ordinary Open Workspace and SQLite Create actions, requiring both to
-return from Settings to the browsing/start view. It then invokes normal Settings
-Import and previews real initial People without accepting them before Apply.
-It never sets presentation state to bypass navigation or shows a native window.
-This guards the hosted helper's required starting view; the unchanged hosted
-journey still establishes actual create/import/browse/close/reopen interaction.
+return from Settings to the browsing/start view before invoking Settings Import
+and previewing real initial People without accepting them before Apply.
 
 ## Startup preferences and exact remembered destinations
 
@@ -224,22 +208,15 @@ Choose actions; absent Email/People controls are not provider faults. Observed
 retained identities or rows still fail, and observation faults never prove
 absence. Valid Person and starting-view readiness guards remain unchanged.
 
-The exit host's one preparation Open waits for the actual compiled Ready activity
-and enabled Open control inside its original bounded preparation observation.
-Product Loaded performs asynchronous startup/update recovery even with startup
-update checks opted out; a second Loaded handler cannot assume that work has
-finished. `--verify-exit-host-startup`, also included in the existing compiled
-profile/exit checks, replays both real Loaded handlers without Show or a native
-handle. It requires observed pending startup, exactly one subsequent Ready Open,
-the real populated/selected Workspace and actual owned process death/reopen.
-It does not establish hosted startup/exit acceptance.
-Native exit cases retain bounded `*-sqlite-exit-<case>-readiness.json` sidecars
-even when window discovery or fixture readiness fails. They record the case,
-parent/child stages, actual process exit/code, available child stderr/error and
-observation-read failures; unknown live-host outcomes remain explicit. Child
-stages are capped at 24 and error text at 8192 characters with paths redacted;
-these observations contain no editor bodies or backing-store paths. Diagnostic
-write/report failures cannot replace the original case failure.
+Product `Loaded` performs asynchronous startup/update recovery even with startup
+update checks opted out; a second `Loaded` handler cannot assume that work has
+finished. Layer 3 `WorkspaceExitTests` (`OrgExplorer.Desktop.Tests`) replays
+`Loaded` startup readiness and normal exit without calling `Show` or creating a
+native handle, while hosted `smoke-lifecycle-and-updates` verifies native
+real-EXE `ExitDecision` termination and reopen (with `StartupDiagnostics`
+process/window/stderr reporting and failure-frame PNG capture on abnormal exit,
+covered in `OpeningWindowDiscoveryTests`). Layer 3 headless checks do not
+establish hosted native startup/exit acceptance.
 
 Startup restore observation likewise accepts an absent/offscreen recovery label
 only after the requested folder, Ready activity, current validation and exact
@@ -335,61 +312,27 @@ later configuration, and normal exit completes cleanly without calling
 `SyncNow`—including after a failed Configure/Join leaving `Folder` null—while
 still blocking for explicit drafts, active note autosaves, unavailable local
 SQLite storage and unresolved sibling transactions.
-The invisible compiled `--verify-exit` check (also in the existing required
-`--verify-profile-refresh` command) drives the real BAML close/Cancel controls,
-repeated/canceled intents, newer writing, late exports, and local-only clean
-exit (including after failed Configure with `Folder` null, local-only explicit
-draft/pending-autosave holds, and active Configure hold/publish). Eight owned
-non-UI child processes invoke the compiled Exit anyway action with failed/hung
-publication, pending/stalled precommit writes, postcommit lost acknowledgment,
-failed local saving, an active explicit profile Save and real divergence, while
-the owned `unconfigured` startup/exit host verifies clean normal close without
-`ExitDecision` alongside the `NotConfigured` indicator and later publication.
-The existing pending-save case also holds a real same-process public SQLite
-reader at its known-held snapshot point; actual Exit anyway must terminate both
-it and the admitted writer without waiting for either disposal.
-It requires actual process death without returning through secondary Closed/
-disposal guards, then independently reopens and reconciles committed versus
-incomplete data, retained conflict versions and unpublished work. This never
-shows a window, creates a native handle or substitutes a success flag for exit.
-The existing ephemeral signed/effects `--verify-update-yield` command also requires
-an owned process to terminate through Exit anyway while the real signed update
-command waits at its safe point behind an admitted, held SQLite transaction.
-Its ordinary safe-drain and unsubmitted-Preferred-name refusal proofs remain.
+Layer 3 `WorkspaceExitTests` in `OrgExplorer.Desktop.Tests` drives the real
+compiled BAML close/Cancel controls, repeated/canceled intents, newer writing,
+late exports, local-only clean exit (including after failed Configure with
+`Folder` null, local-only explicit draft/pending-autosave holds, and active
+Configure hold/publish), and all eight `ExitDecision` risk-copy modes
+(failed/hung publication, pending/stalled precommit writes, postcommit lost
+acknowledgment, failed local saving, active explicit profile Save, and real
+divergence) without launching an 8-process native exit loop. Layer 3
+`UpdateYieldAndNoticeSuppressionTests` verifies safe-point update draining and
+unsubmitted-Preferred-name refusal headlessly.
 
-The existing hosted `compatibility-settings` journey adds the native counterpart
-using those actual compiled WPF processes and real SQLite/snapshot artifacts.
-It observes visible enabled exit choices, exact Cancel/owner writing and Person
-browsing, then actual Exit anyway process death for all eight configured and
-local-fault cases, plus a dedicated native `unconfigured` host verifying the
-visible `NotConfigured` toolbar indicator, local-only Settings summary, clean
-normal close without `ExitDecision`, and later folder publication.
-A separate native signed-update case requires the same forced termination
-without changing the updater's preexisting safe-point/edit-disable contract.
-A separate held-export journey cancels normal close, enters newer native note
-writing, independently reopens it before releasing the old export, requires the
-canceled process to remain open/unpublished, then requests normal close once and
-requires latest publication plus normal process death. Its candidate/run/attempt/
-product-hash-bound `*-sqlite-exit-lifecycle.json` and named `sqlite-exit-*` captures
-are hosted-only evidence. The normal creation/reopen fixture verifies the visible
-`NotConfigured` toolbar indicator and closes cleanly without `ExitDecision` once
-local writing settles, before later configuring synchronization on reopen.
-Existing rejected-close journeys now Cancel the decision before their original
-retry, preserving drafts/bytes and profile navigation Save/Discard/Stay without
-leaving a latent close intent.
-No scenario, sample, previous assertion scope, lane budget or latency target is
-removed or extended. Local compiled/process success is not hosted UI acceptance.
-The existing invisible Configure/Sync contract also queues both Configure and
-Join at the public workflow boundary, replaces the Workspace through actual
-compiled Open controls, and requires rejection without configuring the new
-Workspace or creating the captured folder. The Manager-choice and independent
-note-leave contracts pump through actual `Closed`; its normal handler owns model
-disposal, so a canceled close cannot be reported as completed cleanup.
-The compiled close contract also holds accepted folder configuration at that
-queue boundary. Cached publication cannot close the window before the operation
-finishes and its resulting folder is published; Exit anyway still bypasses waits.
-Waiting for window-level update/configuration/version work does not repeatedly
-read or hash its already published snapshot.
+Hosted `smoke-lifecycle-and-updates` provides the real-EXE native counterpart:
+it launches the normal WPF executable, triggers `ExitDecision` (`Exit anyway`),
+verifies genuine process termination and independent Workspace reopen, and
+exercises the two-launch controlled loopback signed update handoff. Local
+Layer 3 success is not hosted native process-termination acceptance.
+Layer 3 `WorkspaceExitTests` also queues Configure and Join at the public
+workflow boundary, replaces the Workspace through compiled Open controls, and
+requires rejection without configuring the new Workspace or creating the
+captured folder. Waiting for window-level update/configuration/version work
+does not repeatedly read or hash its already published snapshot.
 
 ## Exact publication preconditions and normal cleanup close
 
@@ -414,17 +357,15 @@ folder, no unpublished changes remain, and safe close is available. Otherwise
 the original synchronization and 20-second observation remain. The existing
 before/after identity, revision, publication and configured-folder checks are
 unchanged; general incoming synchronization is never skipped by this helper.
-The compiled close-preparation contract covers both already-published nonmutation
-and a genuinely newer unpublished revision that still synchronizes exactly once. The compiled
-`--verify-normal-close-publication-preparation` regression drives
-actual Configure/Sync, a genuinely
-newer Import and normal Closed with an independent complete-snapshot receiver.
-It remains in the full compiled selection. The complete later rich background
-export and profile phases and all original hosted exit cases remain required.
-After verifying and capturing the latest rich publication in Settings, the
-driver returns to browsing before the unchanged note-idle/normal-close checks.
-Those checks require the actual browsing note surfaces, not a Settings-only
-automation subtree. Neither local-idle criteria nor normal exit is bypassed.
+The compiled close-preparation contract (`WorkspaceExitTests` in
+`OrgExplorer.Desktop.Tests`) covers both already-published nonmutation and a
+genuinely newer unpublished revision that still synchronizes exactly once
+through actual Configure/Sync, Import, and normal `Closed` with an independent
+complete-snapshot receiver. After verifying the latest rich publication in
+Settings, the scale driver returns to browsing before the note-idle and
+normal-close checks. Those checks require the actual browsing note surfaces,
+not a Settings-only automation subtree. Neither local-idle criteria nor normal
+exit is bypassed.
 
 With no Email control, local-idle observation also recognizes visible Settings
 with the actual Workspace-unavailable notice and visible enabled recovery/Retry
@@ -432,14 +373,12 @@ actions. It retains Ready/non-Pending root guards and fresh per-poll snapshots;
 Settings alone or old startup feedback is not idle. Attempted Workspace identity
 is not normalized, and a present Person still requires both real note surfaces.
 
-The compiled local-recovery fixture uses a separate synchronization scheduling
-clock, releases and joins its own admitted local save, then publishes through
-the shared real lifecycle and waits for actual normal Closed before returning.
-`--verify-local-recovery-cleanup` and the full selection reject a leftover logical
-window/exit intent. A bare Close on an unpublished fixture is not cleanup: normal
-exit correctly remains pending and can keep reading its local head during
-directory removal. Production timer/disposal and forced nonjoining exit semantics
-are unchanged; actual save-request and three-second clocks remain real.
+The compiled local-recovery cleanup contract (`WorkspaceExitTests`) uses a
+separate `FakeTimeProvider` synchronization clock, releases and joins its own
+admitted local save, publishes through the shared real lifecycle, and waits for
+actual normal `Closed` before returning, rejecting any leftover logical
+window/exit intent. Production timer/disposal and forced nonjoining exit
+semantics are unchanged.
 The close-publication selector drives actual Closing/Closed and decision/Cancel
 controls. Fresh exact published heads avoid candidate-validation/export replay;
 real sibling-advanced heads reload and publish, with independent joined-data

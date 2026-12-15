@@ -444,58 +444,57 @@ effective dates.
 
 ## CI and GitHub enforcement
 
-The approved [testing strategy](testing.md) defines current commands, test
-placement and the separation of exhaustive desktop acceptance into
-focused WPF scenarios plus separate performance suites. It supersedes the
-earlier expectation that every full scale workload runs on every PR.
+The approved [testing strategy](testing.md) and
+[ADR 0010](adr/0010-native-github-actions-ci-and-scale-gates.md) define current
+commands, the four-layer WPF testing pyramid, and the separation of lean PR
+checks from explicit 10,000-Person scale verification.
 
-Run CI on every PR and after every commit reaches `main`, including documentation-
-only and test-only changes. Use separate parallel jobs with independently visible
-checks:
+Run CI (`ci.yml`) on every PR and every push to `main`, including
+documentation-only and test-only changes, with zero PR path filtering. Use
+eight parallel required worker jobs plus a trivial aggregate `CI` check on
+`windows-latest`:
 
-| Lane | Required coverage |
+| Job | Required coverage |
 |---|---|
-| Core and view models | Identity, explicit patch semantics, graph rules, inheritance, history, and view-model behavior. |
-| Filesystem integration | Actual temporary-folder import, validation/apply, saves, external refresh, photos, compatibility refusal, and recovery behavior. |
-| Desktop smoke | Actual Windows launch, open-profile, edit, and save flows; not a test-only success flag substituting for UI behavior. |
+| `Core and view models` (`core`) | In-memory `IApplicationWorkflow` and `WorkspaceViewModel` domain, import, graph, inheritance, history, and update-protocol behavior (`OrgExplorer.Core.Tests`, `Category!=HigherTierGraph`). |
+| `Real filesystem persistence` (`filesystem`) | Real isolated-folder SQLite durability, WAL/lock recovery, snapshot publication/adoption/divergence, compatibility refusal, and crash recovery (`OrgExplorer.Persistence.Tests`, `Category!=Performance`). |
+| `Release, packaging, and repo contracts` (`contracts`) | ADR `0009` PR guardrails (`Assert-ReleasePrGuardrail`), the eight sequential ADR `0006`/`0009` and application-icon PowerShell contract suites (`eng/Test-Contracts.ps1`), production Release publish, embedded trust verification, native icon PE inspection, and product-output isolation. |
+| `Desktop XAML and layout` (`desktop-xaml`) | Headless STA xUnit compiled-XAML/BAML loading, bindings, accessibility, focus/shortcuts, chrome, opening/exit copy, and responsive layout matrices (`OrgExplorer.Desktop.Tests`). |
+| `Desktop smoke (profile)`, `(notes-search)`, `(lifecycle-updates)`, `(responsive)` | Four thin, single-journey native WPF UI Automation jobs (three at 1024 x 768 and one at 1920 x 1080) covering real pixels/HICON/pickers/clipboard, notes/search/shortcuts/refresh, lifecycle/exit/controlled loopback signed updates, and responsive rendering/context menus. |
 
 Use fictitious people and local fixtures, never company data. Exercise the
-10,000-person target in explicit performance suites while retaining targeted
-large-graph correctness in normal PR coverage. Both complete non-UI performance
-and genuine WPF-scale suites have explicit commands and share nightly/manual
-verification; required desktop smoke retains ordinary WPF-specific journeys.
-Future publication must run both commands fresh against its exact candidate
-and fail closed; this callable contract is not an implemented publication gate.
-See the testing strategy for commands, schedule activation and revision evidence.
-Test updater verification, failure, and restart behavior
-without acquiring real releases or using production secrets.
+10,000-Person target in the unified `scale-verification.yml` workflow
+(10,001-Person reporting-chain import graph, 10,000-Person non-UI SQLite
+workload with C# hard `p95 <= 1,000 ms`, and isolated 1920 x 1080
+`ui-scale-prefix` -> `ui-scale-tail` WPF workers with C# hard `p95 <= 1,500 ms`),
+which runs automatically inline during every product release (`release.yml`),
+nightly on `main`, and manually on any pushed branch. Test updater verification,
+failure, and restart behavior without acquiring real releases or using
+production secrets.
 
-A stable aggregate check, named `CI`, must pass only when every required lane
+A stable aggregate check named `CI` passes only when every required worker job
 succeeds. Failures, skipped required work, cancellations, and timeouts cannot
-produce a passing aggregate. Parallelize lanes and cache dependencies without
-introducing a long serialized critical path.
-
-Aim for five minutes of CI execution. The user-directed required high-resolution
-split retains independent 5/11/11-minute ordinary lanes, adds its own 11-minute
-disposable Windows lane, and retains the 2-minute aggregate: 40 minutes summed
-and at most 13 minutes on the parallel critical path. Do not serialize these
-budgets or reduce rendered coverage to fit the ordinary 1024 x 768 runner.
-Hosted runner queues and subsequent CD packaging and
-publication are measured separately. Verify timings once real workflows exist.
+produce a passing aggregate. Every worker uses generous native GitHub Actions
+`timeout-minutes` watchdogs (20 minutes non-UI, 25 minutes native smoke, 5
+minutes aggregate) with no custom whole-lane wall-clock self-kill cutoffs,
+targeting <= 10 minutes end-to-end on PRs and uploading diagnostic artifacts
+only on failure (14-day retention).
 
 Use **GitHub rulesets, not classic branch protections**, to require PRs and the
-passing CI gate for `main`, including the owner's changes. Do not allow direct
-pushes as an owner bypass. Only squash PR merges are allowed; disable merge-commit
-and rebase merging.
-
-These rules and merge options need authorized configuration. They have not been
-changed by writing this specification.
+passing `CI` gate for `main`, including the owner's changes. Do not allow direct
+pushes as an owner bypass. Only squash PR merges are allowed; disable
+merge-commit and rebase merging (`eng/Configure-Repository.ps1`).
 
 ## Automatic product releases
 
-After successful `main` CI, publish automatically only when product-impacting
-changes exist relative to the last successfully published release. Generate
-versions and tags; do not require a manual tag or per-release selection step.
+After a passing `main`-push `ci.yml` run, `release.yml` (`workflow_run`,
+serialized in `org-explorer-production-release` with `cancel-in-progress: false`,
+plus a once-daily `schedule` sweep and emergency `workflow_dispatch`) publishes
+automatically only when product-impacting changes or bump-bearing
+**Release intents** exist relative to the last successfully published
+**Release version**. Non-product merges (such as docs-only or test-only PRs)
+exit cleanly in `plan` as an expected no-op (`publish=false`) without running
+scale verification or publishing a release.
 
 | Normally product-impacting | Normally not product-impacting |
 |---|---|
@@ -505,17 +504,26 @@ versions and tags; do not require a manual tag or per-release selection step.
 | Build, packaging, and update-publication logic affecting the product | CI-only changes that do not alter product output |
 
 Classify paths by effect on the released product, not file extension. Shipped
-Markdown help counts; a repository design note does not. Mixed commits count if
-they contain product changes.
+Markdown help (`docs/INSTALLATION.md`, `docs/update-protocol.md`) counts; a
+repository design note does not. Mixed commits count if they contain product
+changes. When publication is required, `release.yml` runs secret-free reusable
+`scale-verification.yml` inline before packaging, signing under ADR `0006`,
+verifying SHA-256 digests, and promoting a verified GitHub Release draft (unless
+the owner explicitly dispatches an emergency `skip_scale` hotfix with a
+recorded `hotfix_reason`).
 
 Compare against the last successful release, not the previous commit: a failed
-product release followed by a docs-only commit must not strand pending product
-changes. Handle the first release explicitly. Serialize or guard publication so
-an older finishing build cannot replace the newest release/feed.
+product release followed by a docs-only commit still carries pending product
+changes, and rapid `main` merges coalesce into the newest qualified first-parent
+`main` commit via `Resolve-NewestQualifiedMainCandidate`. Generate versions and
+tags deterministically from Git history under ADR `0009` (`eng/release-intents/`
+and `eng/compatibility-contracts.json`); do not require a manual tag or
+per-release selection step. See [Product releases](releasing.md) for full
+qualification, emergency bypass, and 14-day signed metadata renewal rules.
 
 Published packages contain the app and required resources, never the user's
-workspace, actual employee fixtures, credentials, or private signing keys.
-Version the app, import contract, workspace, and update protocol deliberately;
+Workspace, actual employee fixtures, credentials, or private signing keys.
+Version the app, import contract, Workspace, and update protocol deliberately;
 one new app build does not automatically mean a new data format.
 
 ## Installer and automatic updates

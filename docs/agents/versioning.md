@@ -76,7 +76,7 @@ All five Compatibility contract surfaces are tracked in
 When a change intentionally modifies a tracked contract value, update
 `eng/compatibility-contracts.json` in the same PR and add a Release intent
 (`breaking`, `major`, or `compatible-contract`) listing every changed contract
-ID in `contracts`. Core contract tests verify live code and files match the
+ID in `contracts`. Release contract tests verify live code and files match the
 manifest, and PR CI rejects unaccounted contract diffs.
 
 ## Authoring lifecycle integration

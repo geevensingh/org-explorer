@@ -1,86 +1,91 @@
 # Product releases
 
-By default, `release.yml` publishes automatically only after an **authoritative passing
-`Main validation` run on `main`** in `geevensingh/org-explorer`: either directly via
-`workflow_run` strictly filtered to `github.event.workflow_run.event == 'workflow_run'`
-on `main` (so human `diagnostic-manual` and `queue-status` dispatches on `main` never
-invoke `Product release`), or via the trusted `main` 2-hourly `schedule`
-pending-qualification sweep and renewal check
-(`17 1,3,5,7,9,11,13,15,17,19,21,23 * * *`) that discovers durable `ci-health-data`
-`main-qualification` records strictly ahead of the last published product release
-(including queued `main-push` `queue-drain` completions where `GITHUB_TOKEN`-initiated
-dispatches do not fire `workflow_run`). **Automatic product release never triggers from
-lower-tier `ci.yml` alone, and `release.yml` runs zero scale or performance suites
-itself.**
+*(See [ADR 0006](adr/0006-project-key-update-authentication.md),
+[ADR 0009](adr/0009-release-versioning-intents.md), and
+[ADR 0010](adr/0010-native-github-actions-ci-and-scale-gates.md).)*
 
-When the repository owner explicitly chooses to publish a `main` commit from a passing
-lower-tier `Continuous integration` (`ci.yml`) run without waiting on `Main validation`,
-`release.yml` also provides an optional, non-default **`workflow_dispatch`** entry
-strictly restricted to `geevensingh/org-explorer` `refs/heads/main`:
+**Product release** (`.github/workflows/release.yml`) runs a single-hop
+`plan` -> `scale` -> `publish` pipeline exclusively on `geevensingh/org-explorer`
+`refs/heads/main`, serialized by native GitHub Actions concurrency
+(`group: org-explorer-production-release`, `cancel-in-progress: false`; ignored
+non-qualifying `workflow_run` events isolate into
+`org-explorer-production-release-ignored-<run_id>` so they never block real
+releases):
+
+1. **Automatic `workflow_run` from `Continuous integration` (`ci.yml`):** fires
+   when a `main`-push `ci.yml` run completes with `conclusion == 'success'` on
+   `geevensingh/org-explorer`. `plan` (`eng\Invoke-Release.ps1 -Mode Plan`)
+   authenticates the triggering `ci.yml` run via `Assert-TrustedCi`, checks
+   first-parent mainline ancestry and anti-rollback ordering, calls
+   `Resolve-NewestQualifiedMainCandidate` to recover any newer qualified
+   first-parent `main` commit coalesced while an earlier release ran, and runs
+   deterministic ADR `0009` `Get-ReleasePlan` against the last successfully
+   published app release.
+2. **Once-daily `schedule` sweep (`17 9 * * *` UTC on `main`):** first runs
+   `plan` with `Resolve-NewestQualifiedMainCandidate` to recover any coalesced
+   qualified product release ahead of the last published app release; when no
+   new product publication occurs (`needs.publish.result != 'success'`),
+   `renewal-plan` -> `renew-metadata` evaluates the **14-day** signed manifest
+   validity window (renewing at `<= 7` days remaining or after expiry).
+3. **Emergency `workflow_dispatch` on `geevensingh/org-explorer` `refs/heads/main`:**
+   allows the repository owner to publish a specific passing `main`-push
+   `ci.yml` run—optionally bypassing 10,000-Person scale verification for an
+   urgent hotfix with explicit `skip_scale: true` and a required single-line
+   `hotfix_reason` (<= 500 characters, no control characters):
 
 ```powershell
 gh workflow run release.yml --repo geevensingh/org-explorer --ref main `
   -f ci_run_id=PASSING_MAIN_PUSH_CI_RUN_ID `
   -f ci_run_attempt=1
-# Optional: -f candidate=FULL_40_CHARACTER_MAIN_SHA (blank resolves to the CI run's head_sha; if supplied, must match)
+# Optional: -f candidate=FULL_40_CHARACTER_MAIN_SHA (blank resolves from CI head_sha; if supplied, must match)
+# Emergency hotfix bypass only:
+#   -f skip_scale=true -f hotfix_reason="Concise single-line reason"
 ```
 
-Before planning or publication on `workflow_dispatch`, `eng\Invoke-Release.ps1` and
-`eng\ReleaseGates.ps1` (`Assert-ManualReleaseDispatchRun` +
-`Assert-ReleaseManualCiQualification`) authenticate:
+When `plan` emits `publish=true` and `skip_scale != 'true'`, the secret-free
+`scale` job invokes reusable `.github/workflows/scale-verification.yml` via
+`workflow_call` (`permissions: { contents: read }`, zero signing secrets)
+against the exact qualified `candidate` SHA. `publish` (`needs: [plan, scale]`,
+`timeout-minutes: 15`, `permissions: { contents: write, actions: read }`) runs
+only when `!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true'`
+and either `needs.scale.result == 'success'` or
+`(needs.plan.outputs.skip_scale == 'true' && needs.scale.result == 'skipped')`
+so failed or cancelled scale jobs always fail closed.
 
-- The executing `release.yml` run (`GITHUB_RUN_ID`) as a real `workflow_dispatch` run on
-  `refs/heads/main` in `geevensingh/org-explorer`.
-- The exact `ci_run_id` / `ci_run_attempt` via `Assert-TrustedCi` (`ci.yml`,
-  `event == 'push'`, `head_branch == 'main'`, `head_repository == 'geevensingh/org-explorer'`,
-  `status == 'completed'`, `conclusion == 'success'`, all six required lower-tier workers
-  plus `CI` gate passing, compatible with retry-composed `ci-two-tier-v2` runs), while
-  rejecting PR, fork, manual, incomplete, or failed CI runs and any `candidate` mismatch.
-- First-parent mainline ancestry and anti-rollback ordering against the last published
-  release (already-published/superseded commits are a `plan` no-op and refused in
-  `publish`; off-mainline commits and rollbacks are always rejected), product-impact
-  classification, packaging, trust checks, owner signing, SHA256 asset verification, and
-  `BeforePromotion` live re-authentication of the CI run, baseline, and mainline order.
-- Honest provenance: `release-provenance.json` records `kind=product-release` and an
-  explicit `manualCiDispatch` block (`source=manual-ci-dispatch`,
-  `authority=owner-manual-ci-dispatch`, `mainValidationRun=false`, exact `ciRunId` /
-  `ciRunAttempt` and `releaseRunId` / `releaseRunAttempt`) rather than fabricating a
-  `main-qualification-v1` record, and the GitHub Release body states owner-dispatched
-  trusted `main` CI provenance instead of claiming `Main validation`. Metadata renewal
-  (`renewal-plan` / `renew-metadata`) stays strictly `schedule`-only and never executes
-  on `workflow_dispatch`.
+Before packaging and again immediately before draft creation and promotion,
+`eng\Invoke-Release.ps1` and `eng\ReleaseGates.ps1` authenticate:
 
-On the automatic `workflow_run` / `schedule` paths, `eng\ReleaseGates.ps1`
-(`Assert-ReleaseUpstreamQualification`) authenticates:
+- The executing `release.yml` run (`Assert-ReleaseExecutionRun`) on `main` in
+  `geevensingh/org-explorer`.
+- The exact `main`-push `ci.yml` run/attempt via `Assert-TrustedCi` (single
+  current-layout verification requiring all eight required workers plus `CI`:
+  `Core and view models`, `Real filesystem persistence`,
+  `Release, packaging, and repo contracts`, `Desktop XAML and layout`,
+  `Desktop smoke (profile)`, `Desktop smoke (notes-search)`,
+  `Desktop smoke (lifecycle-updates)`, `Desktop smoke (responsive)`, and `CI`).
+  PR, fork, manual, incomplete, extra/missing-job, or failed CI runs are always
+  rejected.
+- All four reusable `scale` jobs (`Assert-ReleaseScaleJobs`) completing with
+  `success` when `scaleVerified=true`, or all skipped when `skip_scale=true`.
+- First-parent mainline ancestry, anti-rollback ordering against the last
+  published app release (already-published or superseded candidates exit
+  cleanly as a `plan` no-op and fail closed in `publish`), packaging, embedded
+  trust verification, owner signing, and uploaded asset SHA-256 verification.
+- Honest provenance: `release-provenance.json` records `kind=product-release`,
+  `triggerEvent`, exact `ciRunId`/`ciRunAttempt` and
+  `verificationRunId`/`verificationRunAttempt`, `scaleVerified` (`true`/`false`),
+  and (only when `scaleVerified=false`) `hotfixReason`; the GitHub Release body
+  explicitly states either `10,000-Person scale verified` or
+  `10,000-Person scale bypassed — scaleVerified: false` with the escaped
+  `Hotfix reason`. Metadata renewal (`renewal-plan` / `renew-metadata`) stays
+  strictly `schedule`-only and never executes on `workflow_run` or
+  `workflow_dispatch`.
 
-- The live completed passing `Main validation` run/attempt and jobs on `main`
-  (`.github/workflows/main-validation.yml`).
-- The unique durable `main-qualification` record on `ci-health-data`
-  (`qualifications/<revision>/<runId>/<runAttempt>.json`), its pinned `performance-cohort`,
-  `timing-plan`, `timing-decision`, `timing-bootstrap`, and (for queued drains) durable
-  `main-push` queue claim and original `workflow_run` enqueue.
-- The candidate's authenticated `ci-two-tier-v2` lower-tier CI run on `main` (all six
-  required workers plus `CI` aggregate, supporting valid failed-job-only retry composition
-  while keeping reused lower-tier workers separate from cohort samples).
-- The exact once-per-validation `Higher-tier graph correctness` pass and complete
-  3-sample (or policy-extended 5-sample) non-UI and isolated rich WPF cohort verdict.
-
-Workflow-level green status alone, candidate-supplied unauthenticated JSON, PRs, forks,
-nightly `schedule` runs, diagnostic manual runs, legacy `non-ui-cohorts.yml` /
-`scale-verification.yml` runs, and stale/mismatched/currently failing upstream runs cannot
-authorize production publication. Deferred queued `workflow_run` waiters on `main`
-(`collect=false`) cleanly emit `publish=false` (`authorized=false`) in `plan` without
-falsely authorizing release, while `publish` and `Assert-ReleaseUpstreamQualification`
-fail closed on every non-authoritative run.
-Ordinary lower-tier CI still runs for every PR/`main` commit, and `Main validation` keeps
-every `main` commit in scope, including repository documentation and tests.
-
-A source-qualified `ci-two-tier-v2` (and retained historical `ci-retry-v1`) trusted-`main`
-CI success may compose workers from different producer attempts of that same run and exact
-candidate. Lower-tier eligibility comes from authenticated successful effective jobs and
-the bound `ci-selection-attempt-<consumingAttempt>` artifact verified by `Main validation`,
-never a standalone selection report or compact timing-history summary. See
-[retry selection and recovery](testing/ci-and-artifacts.md#retry-receipts-and-selection-reports).
+Native GitHub Actions **Re-run failed jobs** is permitted on `release.yml`. If
+a late `publish` failure on attempt 1 already reserved a `patch` or `minor`
+tag pointing at the same candidate SHA, retry attempt `> 1` validates that
+reserved tag and advances deterministically to the next unreserved `patch`
+version rather than failing on a version mismatch or force-updating the tag.
 
 ## What causes a release
 
@@ -99,11 +104,13 @@ unpublished drafts. An already reserved explicit `targetVersion` tag (such as
 attempt. Component exhaustion (`999999999`) fails for an owner-reviewed policy
 change, rather than inventing a fourth component.
 
-Classification includes `src`, assets/schemas, runtime dependencies and locks,
-SDK/NuGet/MSBuild inputs, the pinned packager and production release scripts/
-workflow. It also reads linked shipped resources from the source projects at
-**both** comparison endpoints: Markdown copied into the app counts, as does a
-removed shipped resource. Unknown inputs conservatively count as product.
+Classification (`Test-ProductImpact` in `eng\Release.ps1`) includes `src/`,
+`assets/`, `schemas/`, runtime dependencies and locks, SDK/NuGet/MSBuild inputs,
+the pinned packager (`eng\Package-Windows.ps1`), production release/renewal
+scripts, and `.github/workflows/release.yml`. It also reads linked shipped
+resources from `src\*.csproj` at **both** comparison endpoints: Markdown copied
+into the app (`docs\INSTALLATION.md`, `docs\update-protocol.md`) counts, as
+does a removed shipped resource. Unknown inputs conservatively count as product.
 Simple project-property and output-copy resource paths are included; unsupported
 dynamic MSBuild resource expressions fail planning instead of silently excluding
 their shipped effects. Adding a bump-bearing Release intent (`minor`,
@@ -112,21 +119,20 @@ publication even without other product-file changes, allowing milestone-only
 graduations (such as `1.0.0`) or explicitly agreed minor milestones. Adding a
 `compatible-contract` intent alone or deleting/pruning already-released intent
 files does not trigger a release.
-Repository-only docs, tests, skills and unrelated test tooling normally do not.
+Repository-only docs, tests, skills, and unrelated CI/test tooling do not.
 Mixed changes count. A failed product attempt followed by a docs-only commit
 still includes that pending product effect and gets a new attempt.
 
 The Actions run's job summary explains the planning decision, with links to the
-last published app, candidate source, and authenticated upstream `Main validation`
-qualification, plus the changed files. **No release published - expected no-op**
-means upstream `Main validation` qualification succeeded for this candidate while
-the current app release remains unchanged; product packaging and publication were
-intentionally skipped (this never implies that validation was skipped). **No release
-published - non-publishing Main validation run** means a diagnostic, `queue-status`,
-or queued non-collecting `Main validation` run completed without authorizing release.
-**Release planned - publication pending** means product changes were detected and
-upstream qualification is authenticated, but does not claim that packaging or
-publication succeeded; inspect the `publish` job for its outcome.
+last published app, candidate source, and authenticated `main`-push CI run,
+plus the changed files. **No release published - expected no-op** means trusted
+`main` CI succeeded for this candidate while no shipped product inputs changed
+(or the candidate is already published/superseded); scale verification, product
+packaging, and publication were intentionally skipped.
+**Release planned - publication pending** means product changes were detected
+and trusted `main` CI is authenticated, but does not claim that scale,
+packaging, or publication succeeded; inspect `scale` and `publish` for their
+outcomes.
 
 App assembly/package/feed versions are generated together. Import schema,
 Workspace format, snapshot/note/favorites interchange, signed-update protocol/
@@ -192,11 +198,12 @@ All five Compatibility contract surfaces are recorded in
 5. Windows packaging identity (`packaging.identity`: `appId`, `platform`,
    `channel`, `minimumWindowsBuild`).
 
-Core contract tests verify live source and packaging files match
-`eng/compatibility-contracts.json`. PR CI and `Get-ReleasePlan` diff the
-manifest against the comparison baseline and fail closed if any tracked contract
-ID changed without an added `breaking`, `major`, or `compatible-contract`
-Release intent naming that contract ID in `contracts`.
+Release contract tests (`eng\Test-Contracts.ps1` and PR `Assert-ReleasePrGuardrail`)
+verify live source and packaging files match `eng/compatibility-contracts.json`.
+PR CI and `Get-ReleasePlan` diff the manifest against the comparison baseline
+and fail closed if any tracked contract ID changed without an added `breaking`,
+`major`, or `compatible-contract` Release intent naming that contract ID in
+`contracts`.
 
 ## Native application identity
 
@@ -224,41 +231,35 @@ publisher/update trust. Preserve the signing warnings and ordinary release gates
 ## Publication gates and provenance
 
 One non-cancelling production concurrency group (`org-explorer-production-release`)
-covers planning (`plan -> publish`) and scheduled metadata-only renewal
-(`renewal-plan -> renew-metadata`). Neither Product Release nor metadata renewal
-invokes scale/performance workflows or runners; all higher-tier graph correctness
-and 3-5-sample performance/rich-UI cohort verification is owned upstream by unified
-`Main validation` (`main-validation.yml`). See the
-[canonical commands and cohort contract](testing/scale-verification.md#separate-scale-commands-and-results)
-for source-bound `ci-timing-v5` (and retained v2/v3/v4) budgets, 1,000-ms goal /
-1,500-ms inclusive rich ceilings, v4/v5 signed disposable-hosted build-housekeeping
-disposition, and serious-relative regression blocking.
-
-The independent `lane-health.yml` observer reports release/renewal controller phases
-after the source run completes, and `non-ui-cohort-history.yml` observes `Main validation`
-runs (plus a periodic `main` schedule sweep) for nonexecution, incomplete attempts, and
-stalled-claim/queue recovery. Neither observer
-delays publication or rewrites an authoritative release or qualification verdict.
+covers planning, inline scale verification, product publication
+(`plan -> scale -> publish`), and scheduled metadata-only renewal
+(`renewal-plan -> renew-metadata`). Every normal product release invokes
+single-pass 10,000-Person `scale-verification.yml` inline (secret-free) with
+C# hard p95 latency ceilings (`<= 1,000 ms` non-UI SQLite, `<= 1,500 ms` native
+WPF; see [scale verification](testing/scale-verification.md#separate-scale-commands-and-results)).
+Metadata-only renewal never runs scale suites.
 
 Qualification and publication ordering follow **actual first-parent mainline ancestry**,
 never workflow completion timestamps:
 
-- An earlier qualified `main` commit remains eligible to publish while a newer `main`
-  commit is still pending in the `Main validation` queue or has failed validation.
-- A passing descendant commit on `main` may qualify and ship without requiring an earlier
-  failed ancestor commit to be rerun and pass.
-- Publication **always refuses to roll back or replace an already-published newer product
-  revision**, even if an older validation finishes late.
+- Rapid `main` merges coalesce into the newest qualified first-parent `main`
+  commit via `Resolve-NewestQualifiedMainCandidate`, evaluating `Get-ReleasePlan`
+  over the accumulated range since the last published app release.
+- A passing descendant commit on `main` may qualify and ship without requiring
+  an earlier failed ancestor commit to be rerun and pass.
+- Publication **always refuses to roll back or replace an already-published newer
+  product revision**, even if an older run finishes late.
 
-The publisher checks mainline ancestry, the last successful product baseline, and live
-upstream `Main validation` qualification during `plan`, and rechecks exact inventory,
-mainline order, baseline, and live upstream qualification immediately before tag/draft
-creation and immediately before draft promotion. GitHub does not offer an atomic
-compare-main-and-publish API: the last remote check immediately precedes promotion; the
-signed payload and tag still pin exact source and bytes if state changes in that network
-interval. The serialization applies to this workflow, not an owner concurrently editing
-GitHub Releases. Owners must not manually move tags, replace assets or alter latest
-during publication.
+The publisher checks mainline ancestry, the last successful product baseline,
+and live `ci.yml` qualification during `plan`, and rechecks exact inventory,
+mainline order, baseline, live `ci.yml`, and `scale` job outcomes immediately
+before tag/draft creation and immediately before draft promotion. GitHub does
+not offer an atomic compare-main-and-publish API: the last remote check
+immediately precedes promotion; the signed payload and tag still pin exact
+source and bytes if state changes in that network interval. The serialization
+applies to this workflow, not an owner concurrently editing GitHub Releases.
+Owners must not manually move tags, replace assets or alter latest during
+publication.
 
 For `minor` and `major` releases, app release descriptions open with a concise
 **Release highlights** section stating the version transition and resolved bump
@@ -279,10 +280,10 @@ A first product publication explicitly says there is no previous successful app
 release and lists the complete mainline history through its candidate, without
 inventing a comparison baseline. A separate **Technical provenance** section
 retains `Source commit: <subject>` for the exact final candidate, plus the exact
-source SHA, trusted CI run/attempt, either authoritative `Main validation`
-qualification run/attempt and cohort ID (for automatic releases) or owner-dispatched
-`release.yml` run/attempt with `Main validation not run` (for manual CI dispatches),
-asset-provenance reference and signing explanation.
+source SHA, trusted `main` CI run/attempt, `Product release` run/attempt with
+either `10,000-Person scale verified` or `10,000-Person scale bypassed — scaleVerified: false`
+and the escaped `Hotfix reason`, asset-provenance reference, and signing
+explanation.
 Subjects come from local Git at these exact sources, never the checkout's HEAD,
 full commit bodies or fetched PR descriptions. Padded inline code spans keep every
 subject's Unicode and Markdown-significant punctuation literal, including embedded
@@ -302,17 +303,13 @@ Only a completely uploaded, verified **draft** becomes public/latest. Assets:
 - `releases.win.json`, `assets.win.json`, `RELEASES`;
 - unsigned `package-metadata.json` inventory;
 - protocol-1 `org-explorer-update.win-x64.json`;
-- `release-provenance.json`, recording `kind=product-release`, exact source, comparison
-  baseline, `versionDecision` (previous version, resolved version, resolved bump
-  level, contributing Release intent records and rationales, and accounted
-  Compatibility contract changes), CI and verification/release run IDs, either durable `upstreamQualification`
-  provenance (for automatic `Main validation`-qualified releases, binding the
-  `ci-health-data` qualification path/commit/digest, cohort identity/health,
-  higher-tier graph selection/job, and lower-tier CI provenance) or explicit
-  `manualCiDispatch` provenance (for owner-dispatched `workflow_dispatch` CI releases,
-  recording `source=manual-ci-dispatch`, `authority=owner-manual-ci-dispatch`,
-  `mainValidationRun=false`, CI run/attempt, and release run/attempt), and actual
-  artifact SHA256/lengths.
+- `release-provenance.json`, recording `kind=product-release`, exact source,
+  comparison baseline, `versionDecision` (previous version, resolved version,
+  resolved bump level, contributing Release intent records and rationales, and
+  accounted Compatibility contract changes), `triggerEvent`, `ciRunId` /
+  `ciRunAttempt`, `verificationRunId` / `verificationRunAttempt`,
+  `scaleVerified` (and `hotfixReason` when `false`), and actual artifact
+  SHA256/lengths.
 
 The three feeds must identify the same full package/version. Legacy SHA1 is
 checked for index consistency only; it is never authentication. There is no
@@ -325,11 +322,12 @@ resource and contain no controlled-effects marker. The private key stays in the
 signing process, not a file, build property, artifact, log or package.
 
 Tags and assets are never force-updated. An upload or stale-main failure leaves
-an unpublished draft/tag; the next successful main attempt skips reserved tags
-while still comparing against the last **published** product. Owners may inspect
-and remove obsolete drafts after investigation, but automation does not overwrite
-or promote them. A legacy/ambiguous public release without valid provenance
-blocks planning and needs owner reconciliation, never an adjacent-commit guess.
+an unpublished draft/tag; the next successful main attempt (or a retry attempt
+on the same release run) skips reserved `patch`/`minor` tags while still
+comparing against the last **published** product. Owners may inspect and remove
+obsolete drafts after investigation, but automation does not overwrite or
+promote them. A legacy/ambiguous public release without valid provenance blocks
+planning and needs owner reconciliation, never an adjacent-commit guess.
 
 ## Owner-controlled prerequisites
 
@@ -360,7 +358,9 @@ Before real publication, the owner must:
 ### Expiry and safe renewal policy
 
 Manifests are valid for **14 days**, within protocol 1's 31-day maximum.
-`release.yml` evaluates renewal **daily at 09:17 UTC** once registered on main.
+`release.yml` evaluates renewal **once daily at 09:17 UTC** (`17 9 * * *`) on
+`main` whenever the scheduled sweep did not just publish a new product release
+(`needs.publish.result != 'success'`).
 With no published app it does nothing: it cannot invent the first product release.
 With more than seven days of authenticated validity remaining it also does
 nothing. At seven days or less, including recovery after expiry, it renews
@@ -379,42 +379,30 @@ all three Velopack indexes and `package-metadata.json` are copied byte-for-byte
 from the original `v{appVersion}` release. Only the envelope and
 `release-provenance.json` are new. Renewal provenance explicitly links the
 original release ID/provenance SHA256, app source/version/tag/CI, current trusted
-main controller/CI, preceding publication, renewal run ID, and `originalQualification`
-provenance (`main-validation` durable `ci-health-data` record or preserved
-`historical-pre-cutover-release` verification source).
+main controller/CI, preceding publication, renewal run ID, and
+`originalQualification` (`source=github-actions-release`).
 Product-effect comparisons and generated app versions always use the last actual
 app release, not intervening metadata releases.
 
 The same non-cancelling production concurrency group covers product publication
 and metadata renewal (`renewal-plan -> renew-metadata`). **Metadata-only renewal
-runs zero scale or performance suites.** Instead, it reuses the unchanged
-application binaries' durable original qualification:
+runs zero scale or performance suites.** Instead, `Assert-RenewalOriginalQualification`
+in `eng\ReleaseGates.ps1` authenticates the unchanged binaries' original
+qualification strictly via the GitHub Actions API using a single current-layout
+schema:
 
-- **Post-cutover product releases (`upstreamQualification` present):**
-  `Assert-RenewalOriginalQualification` verifies the durable `main-qualification`
-  record on `ci-health-data` offline (`-OfflineHistoryOnly`), confirming the
-  record's commit ancestry, immutable digest, and exact binding to the published
-  `release-provenance.json`. Expiry of raw 30-day GitHub Actions artifacts does
-  not break renewal of unchanged binaries.
-- **Owner-dispatched manual-CI product releases (`manualCiDispatch` present):**
-  `Assert-RenewalOriginalQualification` authenticates the original `main`-push
-  `ci.yml` run/attempt via `Assert-TrustedCi` and the original passing `release.yml`
-  `workflow_dispatch` run/attempt (`plan` + `publish` passing, zero renewal jobs
-  executed, without depending on 30-day Actions artifacts), and records
-  `source=manual-ci-dispatch` (`relabeledAsMainValidation=false`,
-  `mainValidationRun=false`) without relabelling it as `Main validation`.
-- **Pre-cutover historical product releases (neither `upstreamQualification` nor
-  `manualCiDispatch`, source predating `ci-two-tier-v2`):** renewal authenticates
-  the release's actual original `release.yml` verification run and original `ci.yml`
-  layout (pinned in `ReleaseGitHub.ps1`) and records
-  `source=historical-pre-cutover-release` without relabelling it as a
-  `Main validation` run. If that historic proof cannot be authenticated, renewal
-  fails closed with an actionable **Migration blocker** instructing the owner to
-  ship a new authoritative `Main validation`-qualified product release rather than
-  inventing acceptance or running hidden scale tests.
-- **Changed binaries:** any change to shipped application binaries requires a new
-  authoritative `main`-push `Main validation` qualification and product release,
-  never a metadata-only renewal exemption.
+- Authenticates the original `main`-push `ci.yml` run/attempt via
+  `Assert-TrustedCi` (eight current workers plus `CI`).
+- Authenticates the original passing `release.yml` run/attempt (`plan` and
+  `publish` succeeded, zero renewal jobs ran, and `Assert-ReleaseScaleJobs`
+  confirms all four `scale / ...` jobs succeeded when `scaleVerified=true`, or
+  all skipped when `scaleVerified=false` with valid `hotfixReason`).
+- Rejects legacy or incomplete provenance (such as retired `upstreamQualification`
+  or `manualCiDispatch` schemas) fail-closed, instructing the owner to ship a
+  new product release instead of fabricating acceptance or maintaining historical
+  renewal branches.
+- Any change to shipped application binaries requires a new `main`-push CI +
+  `release.yml` product release, never a metadata-only renewal exemption.
 
 When a renewal is due (at seven days or less remaining, or after expiry), the
 renewal controller must itself be current `main` with successful required push CI
@@ -448,61 +436,35 @@ Old-key bridge/rebootstrap policy remains [unchanged](update-protocol.md#rotatio
 
 ## Safe hosted proof before merge
 
-**Product release rehearsal** (`release-verification.yml`) is a reusable,
-non-publishing workflow (`package` job only — zero rehearsal-time scale execution).
-It has no separate **Run workflow** button. First run **Main validation**
-(`main-validation.yml`) in `diagnostic-manual` mode for your pushed candidate so
-it produces a fresh passing diagnostic qualification artifact. Then in Actions,
-open **Continuous integration**, select **Run workflow**, choose the candidate
-branch, enable `run_release_verification` ("Rehearse a product release with test
-keys using matching diagnostic Main validation; never publish"), and provide
-`diagnostic_validation_run_id` and `diagnostic_validation_run_attempt`. The option
-is **manual-only and defaults to false**. Its jobs and evidence appear inside that
-CI run, not as separate runs on the reusable workflow's page.
-
-The equivalent commands, on a pushed candidate branch with the
-repository-authorized account, are:
+**Product release rehearsal** (`.github/workflows/release-verification.yml`) is
+a standalone, secret-free `workflow_dispatch` workflow that can run on any
+pushed branch with zero prerequisite scale run IDs and zero production secrets:
 
 ```powershell
-# 1. Produce matching diagnostic higher-tier validation proof for the exact candidate:
-gh workflow run main-validation.yml --repo geevensingh/org-explorer --ref main -f mode=diagnostic-manual -f target_ref=YOUR_PUSHED_BRANCH
-
-# 2. Rehearse packaging, ephemeral signing, and metadata renewal consuming that diagnostic run:
-gh workflow run ci.yml --repo geevensingh/org-explorer --ref YOUR_PUSHED_BRANCH `
-  -f run_release_verification=true `
-  -f diagnostic_validation_run_id=DIAGNOSTIC_MAIN_VALIDATION_RUN_ID `
-  -f diagnostic_validation_run_attempt=1
+gh workflow run release-verification.yml --repo geevensingh/org-explorer --ref YOUR_PUSHED_BRANCH
+# Optional: -f candidate=FULL_40_CHARACTER_SHA
 ```
 
-Do not also set `run_scale_verification`: rehearsal consumes the matching
-diagnostic `Main validation` run and executes zero scale suites inside
-`release-verification.yml`. Check `headSha`, all four required lower-tier CI lanes,
-and the `package` rehearsal job. `CI` alone still attests only its four lower-tier
-lanes.
-The bridge uses no production secrets (`Test-ReleaseCandidate.ps1` fails closed if
-`ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8` is present) and has no `contents: write`
-permission. It verifies the diagnostic `Main validation` proof via
-`Assert-ReleaseRehearsalQualification`, packages real runtime-included fixture
-binaries, signs with an in-memory ephemeral key, validates all feeds/manifests and
-performs a genuine metadata-only renewal of that exact package with identical
-bootstrap bytes and unchanged app version (`-AllowDiagnosticRehearsal`). It verifies
-repeat evaluation is a no-op, records `scaleExecutedInRehearsal=false`,
-`authoritative=false`, `productionQualified=false`, then rebuilds and checks
-production trust isolation. It never installs, downloads a production update, or
-publishes. Only named JSON evidence is uploaded; test packages/private material
-are not. This is not owner-key provisioning, public release, Windows publisher
-trust, Windows 11 client certification or installed lifecycle evidence.
+The workflow runs with `permissions: { contents: read }` (`timeout-minutes: 15`),
+executes the seven offline release and trust-lifetime contract suites, and runs
+`.\eng\Test-ReleaseCandidate.ps1 -Candidate $candidate`. `Test-ReleaseCandidate.ps1`
+fails closed if `ORG_EXPLORER_UPDATE_PRIVATE_KEY_PKCS8` is present in the
+environment, packages real runtime-included fixture binaries, signs with an
+in-memory ephemeral P-256 key, validates all feeds/manifests, rehearses a
+genuine due metadata-only renewal of that exact package (confirming
+`-AllowRehearsal` artifacts are rejected by production renewal verification and
+that repeat evaluation is an idempotent no-op), rebuilds and verifies production
+trust isolation, and verifies complete cleanup of temporary fixture/build
+outputs. It never installs, downloads a production update, or publishes. Only
+named JSON evidence (`result.json`, `ephemeral-signed-manifest.json`,
+`ephemeral-renewal-manifest.json`, `package-metadata.json`) is uploaded for 14
+days. This is not owner-key provisioning, public release, Windows publisher
+trust, Windows 11 client certification, or installed lifecycle evidence.
 
 Local non-UI contract checks:
 
 ```powershell
-.\tests\Release.Tests.ps1
-.\tests\Release.Gates.Tests.ps1
-.\tests\Release.Publication.Tests.ps1
-.\tests\Release.Renewal.Tests.ps1
-.\tests\Release.Payload.Tests.ps1
-.\tests\Release.Workflow.Tests.ps1
-.\tests\Update.TrustLifetime.Tests.ps1
+.\eng\Test-Contracts.ps1
 ```
 
 Publication-effect tests use controlled fake GitHub responses and bytes, not
