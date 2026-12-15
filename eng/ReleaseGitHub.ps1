@@ -35,16 +35,27 @@ function Assert-TrustedCi([string]$Candidate, [long]$CiRunId,
         ((Test-ReleaseProperty $run 'repository') -and $run.repository.full_name -cne $ReleaseRepository)) {
         throw 'Publication requires successful ci.yml push CI from this repository main at the exact candidate. PR/manual/fork runs cannot authorize production.'
     }
-    $required = @('Core and view models', 'Real filesystem persistence',
-        'Actual Windows desktop smoke (people)', 'Actual Windows desktop smoke (workspace)',
-        'High-resolution Windows smoke (reading)', 'High-resolution Windows smoke (context)', 'CI')
+    $required = @(
+        'Core and view models',
+        'Real filesystem persistence',
+        'Release, packaging, and repo contracts',
+        'Desktop XAML and layout',
+        'Desktop smoke (profile)',
+        'Desktop smoke (notes-search)',
+        'Desktop smoke (lifecycle-updates)',
+        'Desktop smoke (responsive)',
+        'CI'
+    )
     $pages = & $read "$runPath/jobs?per_page=100" $true
     $jobs = @($pages | ForEach-Object { $_.jobs })
-    $nativeNames = @($required | Where-Object { $_ -match '^(Actual Windows desktop smoke|High-resolution Windows smoke)' })
-    $nativeJobs = @($jobs | Where-Object { $_.name -match '^(Actual Windows desktop smoke|High-resolution Windows smoke)' })
+    $nativeNames = @($required | Where-Object { $_ -match '^Desktop smoke \(' })
+    $nativeJobs = @($jobs | Where-Object { $_.name -match '^Desktop smoke \(' })
     if ($nativeJobs.Count -ne $nativeNames.Count -or
         (Compare-Object @($nativeNames | Sort-Object) @($nativeJobs.name | Sort-Object) -CaseSensitive)) {
         throw 'Required CI desktop layout differs from the candidate policy. Missing, duplicate, unexpected or mixed partitions are not approval.'
+    }
+    if ($jobs.Count -ne $required.Count) {
+        throw 'Required CI job layout differs from the candidate policy. Unexpected or extra jobs are not approval.'
     }
     foreach ($name in $required) {
         $matches = @($jobs | Where-Object { $_.name -ceq $name })

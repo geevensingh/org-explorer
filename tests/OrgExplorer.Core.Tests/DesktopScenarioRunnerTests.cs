@@ -52,16 +52,14 @@ public sealed class DesktopScenarioRunnerTests : IDisposable
     public void Non_update_fixtures_opt_out_of_production_updates_before_any_application_can_launch()
     {
         var observed = new List<string>();
-        var names = new[] { "profile-journey", "draft-navigation", "person-note-rendering", "team-context-history",
-            "search-favorites", "archival-navigation", "compatibility-settings", "external-refresh",
-            "responsive-workspace", "responsive-draft-navigation", "responsive-team-history",
+        var names = new[] { "smoke-profile-and-pixels", "smoke-notes-search-and-refresh", "smoke-responsive-layout",
             "scale-navigation-rendering", "scale-mutation-save-prefix", "scale-mutation-delivery-tail", "installer-create", "installer-reopen",
-            "update-settings", "installer-update" };
+            "smoke-lifecycle-and-updates", "installer-update" };
         var runner = new SmokeScenarioRunner(names.Select(name => new SmokeScenario(name, fixture =>
         {
             Assert.False(File.Exists(Path.Combine(fixture, "app-settings", "workspace-settings.json")));
             var preference = Path.Combine(fixture, "app-settings", "update-settings.json");
-            if (name is not ("update-settings" or "installer-update"))
+            if (name is not ("smoke-lifecycle-and-updates" or "installer-update"))
             {
                 using var json = JsonDocument.Parse(File.ReadAllText(preference));
                 Assert.Equal(1, json.RootElement.GetProperty("schemaVersion").GetInt32());

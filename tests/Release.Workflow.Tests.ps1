@@ -173,26 +173,47 @@ try { $null = & $negHarness { throw 'Simulated unrelated tamper failure.' } }
 catch { $unrelatedRethrown = ($_.Exception.Message -ceq 'Simulated unrelated tamper failure.') }
 Assert $unrelatedRethrown 'Test-ReleaseCandidate.ps1 must rethrow unrelated exceptions.'
 
-# 5. Simplified ci.yml contract (6 existing worker job names preserved + additive desktop-xaml + trivial CI aggregator, zero receipts/bridges)
+# 5. Final 8-worker + CI aggregator ci.yml contract (zero path filtering, no self-kill cutoffs, failure-only 14-day artifacts)
 $ci = $allWorkflows['ci.yml']
-$ciCoreJob = [regex]::Match($ci, '(?ms)^  core:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
-Assert ($ciCoreJob -match '(?s)-\s+uses:\s+actions/checkout@v4\r?\n\s+with:\r?\n\s+fetch-depth:\s*0\b' -and
-    $ciCoreJob -match '(?s)env:\r?\n\s+PR_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}\r?\n\s+GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}\r?\n\s+run:\s*\.\\eng\\Run-CiLane\.ps1 core\b') `
-    'ci.yml core job must keep fetch-depth: 0, PR_BASE_SHA, and GH_TOKEN.'
+Assert ($ci -notmatch '(?m)^\s+paths(-ignore)?:') 'ci.yml must have zero PR/push path filtering.'
 foreach ($requiredJobContract in @(
-    @{ id = 'core'; name = 'Core and view models' },
-    @{ id = 'filesystem'; name = 'Real filesystem persistence' },
-    @{ id = 'desktop-xaml'; name = 'Desktop XAML and layout' },
-    @{ id = 'desktop'; name = 'Actual Windows desktop smoke (${{ matrix.partition }})'; partitions = 'partition: [people, workspace]' },
-    @{ id = 'high-resolution'; name = 'High-resolution Windows smoke (${{ matrix.partition }})'; partitions = 'partition: [reading, context]' },
-    @{ id = 'ci'; name = 'CI' }
+    @{ id = 'core'; name = 'Core and view models'; timeout = 'timeout-minutes: 20' },
+    @{ id = 'filesystem'; name = 'Real filesystem persistence'; timeout = 'timeout-minutes: 20' },
+    @{ id = 'contracts'; name = 'Release, packaging, and repo contracts'; timeout = 'timeout-minutes: 20' },
+    @{ id = 'desktop-xaml'; name = 'Desktop XAML and layout'; timeout = 'timeout-minutes: 20' },
+    @{ id = 'desktop-smoke'; name = 'Desktop smoke (${{ matrix.journey }})'; timeout = 'timeout-minutes: 25' },
+    @{ id = 'ci'; name = 'CI'; timeout = 'timeout-minutes: 5' }
 )) {
     $jobBody = [regex]::Match($ci, "(?ms)^  $([regex]::Escape($requiredJobContract.id)):\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)").Groups['body'].Value
-    Assert ($jobBody -and $jobBody.Contains("name: $($requiredJobContract.name)")) "ci.yml must retain job name '$($requiredJobContract.name)'."
-    if ($requiredJobContract.ContainsKey('partitions')) {
-        Assert ($jobBody.Contains($requiredJobContract.partitions)) "ci.yml must retain '$($requiredJobContract.partitions)'."
-    }
+    Assert ($jobBody -and $jobBody.Contains("name: $($requiredJobContract.name)") -and $jobBody.Contains($requiredJobContract.timeout)) `
+        "ci.yml job '$($requiredJobContract.id)' must declare name '$($requiredJobContract.name)' and $($requiredJobContract.timeout)."
 }
+
+$ciCoreJob = [regex]::Match($ci, '(?ms)^  core:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+Assert ($ciCoreJob.Contains('dotnet restore tests\OrgExplorer.Core.Tests --locked-mode') -and
+    $ciCoreJob.Contains('dotnet test tests\OrgExplorer.Core.Tests -c Release --no-restore --filter Category!=HigherTierGraph --logger trx --results-directory .ci-results\core') -and
+    $ciCoreJob.Contains('if: ${{ failure() }}') -and $ciCoreJob.Contains('retention-days: 14') -and
+    !$ciCoreJob.Contains('fetch-depth: 0') -and !$ciCoreJob.Contains('PR_BASE_SHA') -and !$ciCoreJob.Contains('GH_TOKEN')) `
+    'ci.yml core job must be pure C# shallow checkout with locked-mode restore/test and failure-only 14-day TRX upload.'
+
+$ciFsJob = [regex]::Match($ci, '(?ms)^  filesystem:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+Assert ($ciFsJob.Contains('dotnet restore tests\OrgExplorer.Persistence.Tests --locked-mode') -and
+    $ciFsJob.Contains('dotnet test tests\OrgExplorer.Persistence.Tests -c Release --no-restore --filter Category!=Performance --logger trx --results-directory .ci-results\filesystem') -and
+    $ciFsJob.Contains('if: ${{ failure() }}') -and $ciFsJob.Contains('retention-days: 14') -and
+    !$ciFsJob.Contains('fetch-depth: 0')) `
+    'ci.yml filesystem job must be pure C# shallow checkout with locked-mode restore/test and failure-only 14-day TRX upload.'
+
+$ciContractsJob = [regex]::Match($ci, '(?ms)^  contracts:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+Assert ($ciContractsJob -match '(?s)-\s+uses:\s+actions/checkout@v4\r?\n\s+with:\r?\n\s+fetch-depth:\s*0\b' -and
+    $ciContractsJob.Contains("github.event_name == 'pull_request'") -and
+    $ciContractsJob.Contains('PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}') -and
+    $ciContractsJob.Contains('GH_TOKEN: ${{ github.token }}') -and
+    $ciContractsJob.Contains('Assert-ReleasePrGuardrail') -and
+    $ciContractsJob.Contains('-FromCiEnvironment') -and
+    $ciContractsJob.Contains('.\eng\Test-Contracts.ps1') -and
+    $ciContractsJob.Contains('if: ${{ failure() }}') -and $ciContractsJob.Contains('retention-days: 14')) `
+    'ci.yml contracts job must fetch full history, run explicit named PR guardrail step on pull_request, run eng\Test-Contracts.ps1, and upload failure-only 14-day diagnostics.'
+
 $desktopXamlJob = [regex]::Match($ci, '(?ms)^  desktop-xaml:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
 Assert ($desktopXamlJob.Contains('timeout-minutes: 20') -and
     $desktopXamlJob.Contains('dotnet restore tests\OrgExplorer.Desktop.Tests --locked-mode') -and
@@ -203,13 +224,52 @@ Assert ($desktopXamlJob.Contains('timeout-minutes: 20') -and
     !$desktopXamlJob.Contains('dotnet publish') -and
     !$desktopXamlJob.Contains('--prepare-high-resolution')) `
     'ci.yml desktop-xaml job must be shallow-checkout, locked-mode, failure-only 14-day TRX, no display prep, and no duplicate publish.'
+
+$desktopSmokeJob = [regex]::Match($ci, '(?ms)^  desktop-smoke:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
+Assert ($desktopSmokeJob.Contains('fail-fast: false') -and
+    $desktopSmokeJob.Contains('journey: profile') -and $desktopSmokeJob.Contains('scenario: smoke-profile-and-pixels') -and
+    $desktopSmokeJob.Contains('journey: notes-search') -and $desktopSmokeJob.Contains('scenario: smoke-notes-search-and-refresh') -and
+    $desktopSmokeJob.Contains('journey: lifecycle-updates') -and $desktopSmokeJob.Contains('scenario: smoke-lifecycle-and-updates') -and
+    $desktopSmokeJob.Contains('journey: responsive') -and $desktopSmokeJob.Contains('scenario: smoke-responsive-layout') -and
+    $desktopSmokeJob.Contains('.\eng\Invoke-DesktopSmoke.ps1') -and
+    $desktopSmokeJob.Contains('if: ${{ failure() }}') -and $desktopSmokeJob.Contains('retention-days: 14') -and
+    ([regex]::Matches($desktopSmokeJob, 'controlled_updates:\s*true').Count -eq 1) -and
+    ([regex]::Matches($desktopSmokeJob, 'high_resolution:\s*true').Count -eq 1) -and
+    !$desktopSmokeJob.Contains('fetch-depth: 0')) `
+    'ci.yml desktop-smoke job must declare the 4-journey matrix with controlled_updates only on lifecycle-updates, high_resolution only on responsive, and failure-only 14-day uploads.'
+
 foreach ($forbidden in @('Write-CiReceipt', 'CiGate', 'ci-selection', 'core_capacity_diagnostic', 'run_scale_verification',
-    'run_release_verification', 'diagnostic_validation_run_id', 'core-capacity:', 'main-validation-diagnostic')) {
-    Assert (!$ci.Contains($forbidden)) "ci.yml must drop retired receipt/bridge plumbing: $forbidden"
+    'run_release_verification', 'diagnostic_validation_run_id', 'core-capacity:', 'main-validation-diagnostic',
+    'LANE_STARTED_AT', 'Run-CiLane', 'CoreContracts', 'DesktopResults', 'Actual Windows desktop smoke', 'High-resolution Windows smoke')) {
+    Assert (!$ci.Contains($forbidden)) "ci.yml must drop retired runner/cutoff/partition plumbing: $forbidden"
 }
 $ciAggBlock = [regex]::Match($ci, '(?ms)^  ci:\r?\n(?<body>.*?)(?=^  [\w-]+:|\z)').Groups['body'].Value
-Assert (!$ciAggBlock.Contains('actions/checkout') -and $ciAggBlock.Contains('needs: [core, filesystem, desktop-xaml, desktop, high-resolution]')) `
-    'ci.yml CI aggregator must be checkout-free and check needs.*.result directly.'
+Assert (!$ciAggBlock.Contains('actions/checkout') -and $ciAggBlock.Contains('needs: [core, filesystem, contracts, desktop-xaml, desktop-smoke]')) `
+    'ci.yml CI aggregator must be checkout-free and check all 5 worker job IDs directly.'
+
+# Verify Release.Tests.ps1 extracted live PR guardrail, Test-Contracts.ps1/Invoke-DesktopSmoke.ps1 parse cleanly, and Run-UiScale.ps1 dropped DesktopResults.ps1
+$releaseTestsText = Get-Content -LiteralPath (Join-Path $root 'tests\Release.Tests.ps1') -Raw
+Assert (!$releaseTestsText.Contains('$liveGuardrail = Assert-ReleasePrGuardrail')) 'tests/Release.Tests.ps1 must stay pure offline unit tests without live PR guardrail execution.'
+Assert (!$uiScaleText.Contains('DesktopResults.ps1')) 'eng/Run-UiScale.ps1 must not dot-source retired DesktopResults.ps1.'
+foreach ($scriptRel in @('eng\Test-Contracts.ps1', 'eng\Invoke-DesktopSmoke.ps1')) {
+    $scriptPath = Join-Path $root $scriptRel
+    Assert (Test-Path -LiteralPath $scriptPath -PathType Leaf) "Missing required script: $scriptRel"
+    $sTokens = $null; $sErrors = $null
+    $null = [Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$sTokens, [ref]$sErrors)
+    Assert ($sErrors.Count -eq 0) "Parse errors in ${scriptRel}: $($sErrors -join '; ')"
+}
+$invokeSmokeText = Get-Content -LiteralPath (Join-Path $root 'eng\Invoke-DesktopSmoke.ps1') -Raw
+Assert ($invokeSmokeText.Contains('New-UpdateTestFixture.ps1') -and $invokeSmokeText.Contains('finally') -and
+    $invokeSmokeText.Contains('Remove-Item') -and $invokeSmokeText.Contains('UpdateTrustFile') -and $invokeSmokeText.Contains('UpdateEffectsFile')) `
+    'eng/Invoke-DesktopSmoke.ps1 must isolate controlled update trust/effects and guarantee ephemeral key removal in finally.'
+$testContractsText = Get-Content -LiteralPath (Join-Path $root 'eng\Test-Contracts.ps1') -Raw
+foreach ($suiteName in @('Release.Tests.ps1', 'Release.Gates.Tests.ps1', 'Release.Publication.Tests.ps1',
+    'Release.Renewal.Tests.ps1', 'Release.Workflow.Tests.ps1', 'Release.Payload.Tests.ps1',
+    'Update.TrustLifetime.Tests.ps1', 'ApplicationIcon.Tests.ps1', 'Update.Trust.Tests.ps1')) {
+    Assert ($testContractsText.Contains($suiteName)) "eng/Test-Contracts.ps1 missing required contract check: $suiteName"
+}
+Assert ($testContractsText.Contains('UseSharedCompilation=false') -and $testContractsText.Contains('ControlledUpdateEffects')) `
+    'eng/Test-Contracts.ps1 must perform non-UI Release publish isolation and product-output leak verification.'
 
 # 6. End-to-end Invoke-Release.ps1 Plan orchestration boundary tests
 $work = Join-Path $root ('.test-workspaces\rw-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -237,10 +297,12 @@ $shaProd = (git -C $repo rev-parse HEAD).Trim()
 $ciJobs = @(
     @{ name = 'Core and view models'; status = 'completed'; conclusion = 'success' },
     @{ name = 'Real filesystem persistence'; status = 'completed'; conclusion = 'success' },
-    @{ name = 'Actual Windows desktop smoke (people)'; status = 'completed'; conclusion = 'success' },
-    @{ name = 'Actual Windows desktop smoke (workspace)'; status = 'completed'; conclusion = 'success' },
-    @{ name = 'High-resolution Windows smoke (reading)'; status = 'completed'; conclusion = 'success' },
-    @{ name = 'High-resolution Windows smoke (context)'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'Release, packaging, and repo contracts'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'Desktop XAML and layout'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'Desktop smoke (profile)'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'Desktop smoke (notes-search)'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'Desktop smoke (lifecycle-updates)'; status = 'completed'; conclusion = 'success' },
+    @{ name = 'Desktop smoke (responsive)'; status = 'completed'; conclusion = 'success' },
     @{ name = 'CI'; status = 'completed'; conclusion = 'success' }
 )
 $relScaleJobs = @(

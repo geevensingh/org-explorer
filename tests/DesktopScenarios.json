@@ -1,11 +1,6 @@
 [
-  "profile-journey",
-  "draft-navigation",
-  "person-note-rendering",
-  "team-context-history",
-  "search-favorites",
-  "archival-navigation",
-  "compatibility-settings",
-  "update-settings",
-  "external-refresh"
+  "smoke-profile-and-pixels",
+  "smoke-notes-search-and-refresh",
+  "smoke-lifecycle-and-updates",
+  "smoke-responsive-layout"
 ]

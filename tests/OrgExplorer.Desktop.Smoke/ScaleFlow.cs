@@ -764,4 +764,32 @@ internal static partial class Program
         }
         throw new TimeoutException($"Actual scale UI did not reach the expected state within the bounded {seconds}-second test deadline.");
     }
+
+    private sealed record ReviewedManagerChange(string Email, string OldManager, string NewManager,
+        Guid BatchId, DateTimeOffset ObservedAt);
+
+    private static bool ReviewedImportApplied(Func<string> activity, Func<string> status,
+        Func<bool> controlsReady, string workspace, ReviewedManagerChange expected)
+    {
+        if (activity() != "Ready" || status().StartsWith("Pending", StringComparison.Ordinal) || !controlsReady())
+            return false;
+        using var reading = OpenSmokeWorkspace(workspace);
+        return reading.GetRelationships(expected.Email)?.Person.ManagerEmail == expected.NewManager &&
+            reading.GetProfileTimeline(expected.Email)?.Changes.Count(change =>
+                change.Field == "managerEmail" && change.OldValue.ValueKind == JsonValueKind.String &&
+                change.OldValue.GetString() == expected.OldManager &&
+                change.NewValue.ValueKind == JsonValueKind.String &&
+                change.NewValue.GetString() == expected.NewManager && change.Evidence.Source == ProfileChangeSource.Import &&
+                change.Evidence.BatchId == expected.BatchId && change.Evidence.ObservedAt == expected.ObservedAt) == 1;
+    }
+
+    private static void RequireUnappliedReviewedImport(string workspace, ReviewedManagerChange expected)
+    {
+        using var reading = OpenSmokeWorkspace(workspace);
+        var timeline = reading.GetProfileTimeline(expected.Email);
+        if (reading.GetRelationships(expected.Email)?.Person.ManagerEmail != expected.OldManager || timeline is null ||
+            timeline.Observations.Any(evidence => evidence.BatchId == expected.BatchId) ||
+            timeline.Changes.Any(change => change.Evidence.BatchId == expected.BatchId))
+            throw new InvalidOperationException("The reviewed Import does not start from its exact unapplied Manager/batch baseline.");
+    }
 }

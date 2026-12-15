@@ -33,8 +33,9 @@ function Rejects([scriptblock]$Action, [string]$Reason) {
 
 $jobNames = @(
     'Core and view models', 'Real filesystem persistence',
-    'Actual Windows desktop smoke (people)', 'Actual Windows desktop smoke (workspace)',
-    'High-resolution Windows smoke (reading)', 'High-resolution Windows smoke (context)', 'CI'
+    'Release, packaging, and repo contracts', 'Desktop XAML and layout',
+    'Desktop smoke (profile)', 'Desktop smoke (notes-search)',
+    'Desktop smoke (lifecycle-updates)', 'Desktop smoke (responsive)', 'CI'
 )
 $ciRun = @{
     id = 420; run_attempt = 2; event = 'push'; head_branch = 'main'; head_sha = $candidate
