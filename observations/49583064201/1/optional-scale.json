@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 2,
+  "recordType": "lane-observation",
+  "repository": "geevensingh/org-explorer",
+  "lane": "optional-scale",
+  "revision": "ef829c342ef7561247a8b9271f120102fc0afa0d",
+  "controllerRevision": "ef829c342ef7561247a8b9271f120102fc0afa0d",
+  "runId": "49583064201",
+  "runAttempt": "1",
+  "writerRevision": "b716e0b18dc260e8e24aacd067503912f9b16a94",
+  "writerRunId": "49587737243",
+  "writerScope": "workflow controller",
+  "candidateState": "source-run-identity-only; runner identity unverified",
+  "authority": "trusted-controller-observation",
+  "baselineEligible": false,
+  "comparisonInputEligible": false,
+  "sourceEvent": "pull_request",
+  "sourceBranch": "ci-pr2-release-scale-cutover",
+  "sourceRepository": "geevensingh/org-explorer",
+  "workflowPath": ".github/workflows/ci.yml",
+  "jobId": null,
+  "jobName": "Optional manual scale verification",
+  "jobOutcome": "missing",
+  "observedAt": "2026-12-15T16:21:52.6550692+00:00",
+  "hosted": {
+    "seconds": null,
+    "startedAt": null,
+    "steps": [],
+    "scope": "API job wall time including setup and post/upload, not product latency",
+    "finishedAt": null,
+    "clockValid": false
+  },
+  "measuredAt": null,
+  "policyVersion": "lane-observation-v2",
+  "originalPolicy": "unverified",
+  "effectivePolicyVersion": "rich-scale-original-v1",
+  "sourcePolicyRevision": "ef829c342ef7561247a8b9271f120102fc0afa0d",
+  "seriesKey": null,
+  "configuration": null,
+  "nativeBinding": null,
+  "selector": null,
+  "validation": "incomplete",
+  "verificationScope": "controller job only",
+  "diagnostics": [
+    "Missing or duplicate current-attempt artifact; stale evidence cannot fill the gap.",
+    "Unsupported/missing hosted job outcome: missing",
+    "Missing/nonterminal current-attempt job.",
+    "Controller/job outcome only: optional skips or planning no-ops are not executed scale, product publication or release acceptance.",
+    "Comparison unavailable: Resolved configuration or measurement clock unavailable."
+  ],
+  "measurements": null,
+  "tests": null,
+  "runnerOutcome": null,
+  "runnerComplete": null,
+  "correctnessChecks": "not separately established",
+  "originalPolicyAcceptance": "incomplete",
+  "timingHealth": "inconclusive",
+  "reference": null,
+  "variability": null,
+  "reliability": {
+    "attempts": 277,
+    "success": 0,
+    "failure": 0,
+    "incomplete": 12,
+    "cancelled": 0,
+    "skipped": 265,
+    "failureRatePercent": 0
+  },
+  "recent": [
+    {
+      "runAttempt": "2",
+      "runId": "49577118425",
+      "validation": "incomplete",
+      "executionSeconds": null,
+      "revision": "5fb4544b58801280001107c7e65c19d8db3ca0de"
+    },
+    {
+      "runAttempt": "1",
+      "runId": "49577118425",
+      "validation": "incomplete",
+      "executionSeconds": null,
+      "revision": "5fb4544b58801280001107c7e65c19d8db3ca0de"
+    },
+    {
+      "runAttempt": "1",
+      "runId": "49572643990",
+      "validation": "incomplete",
+      "executionSeconds": null,
+      "revision": "33a0fc25fabbf36d536923ac5b85725986ae0c00"
+    },
+    {
+      "runAttempt": "2",
+      "runId": "49565315902",
+      "validation": "incomplete",
+      "executionSeconds": null,
+      "revision": "57e58e46d26e304feac19acffb67dca91d6a31a0"
+    },
+    {
+      "runAttempt": "1",
+      "runId": "49565315902",
+      "validation": "incomplete",
+      "executionSeconds": null,
+      "revision": "57e58e46d26e304feac19acffb67dca91d6a31a0"
+    },
+    {
+      "runAttempt": "1",
+      "runId": "49496556049",
+      "validation": "skipped",
+      "executionSeconds": null,
+      "revision": "b716e0b18dc260e8e24aacd067503912f9b16a94"
+    },
+    {
+      "runAttempt": "2",
+      "runId": "49491152825",
+      "validation": "skipped",
+      "executionSeconds": null,
+      "revision": "6526d8095e718f6366c5244595db7c16f49c6ce5"
+    },
+    {
+      "runAttempt": "1",
+      "runId": "49491152825",
+      "validation": "skipped",
+      "executionSeconds": null,
+      "revision": "6526d8095e718f6366c5244595db7c16f49c6ce5"
+    },
+    {
+      "runAttempt": "1",
+      "runId": "49489222646",
+      "validation": "skipped",
+      "executionSeconds": null,
+      "revision": "523fb2cf1da38dbc6b6e49226062c73898b35885"
+    },
+    {
+      "runAttempt": "1",
+      "runId": "49424241670",
+      "validation": "skipped",
+      "executionSeconds": null,
+      "revision": "21cc08d1f509787033ed28463f63dc5d37fe4e70"
+    }
+  ],
+  "historySnapshot": "bcf6149f3ed156654aab61a27bfa29b65df21171",
+  "evidence": {
+    "artifactId": null,
+    "digest": null,
+    "state": "missing",
+    "url": "https://github.com/geevensingh/org-explorer/actions/runs/49583064201/attempts/1",
+    "expiresAt": null
+  }
+}
