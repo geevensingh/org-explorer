@@ -193,8 +193,30 @@ try {
         return
     }
 
-    if (!$plan.publish -or $ExpectedVersion -cne $plan.version -or $resolvedCandidate -cne $trimmedCandidate) {
+    if (!$plan.publish -or $resolvedCandidate -cne $trimmedCandidate) {
         throw 'The publication plan, version, or qualified candidate changed; obtain fresh planning for the current candidate.'
+    }
+    if ($ExpectedVersion -cne $plan.version) {
+        $retryAllowed = $false
+        if ($releaseRunAttempt -gt 1 -and
+            $ExpectedVersion -cmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\z' -and
+            $ExpectedVersion -cin $reserved -and
+            ($null -eq $last -or $last.version -cne $ExpectedVersion) -and
+            $plan.versionDecision.bump -cin @('patch', 'minor')) {
+            $expParts = $ExpectedVersion.Split('.')
+            $planParts = $plan.version.Split('.')
+            if ($expParts[0] -ceq $planParts[0] -and $expParts[1] -ceq $planParts[1] -and
+                [int]$expParts[2] -lt [int]$planParts[2]) {
+                $reservedTag = Invoke-ReleaseApi "repos/$ReleaseRepository/git/ref/tags/v$ExpectedVersion"
+                if ($reservedTag -and $reservedTag.object.type -ceq 'commit' -and $reservedTag.object.sha -ceq $resolvedCandidate) {
+                    $retryAllowed = $true
+                    Write-Host "Retrying publication on attempt ${releaseRunAttempt}: planned version $ExpectedVersion was reserved for this candidate by an earlier failed attempt; advancing to next unreserved version $($plan.version)."
+                }
+            }
+        }
+        if (!$retryAllowed) {
+            throw 'The publication plan, version, or qualified candidate changed; obtain fresh planning for the current candidate.'
+        }
     }
     $null = Assert-ReleaseScaleJobs -ReleaseRunId $releaseRunId -ReleaseRunAttempt $releaseRunAttempt -ScaleVerified $qual.scaleVerified
 

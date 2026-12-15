@@ -14,7 +14,7 @@ $root = Split-Path $PSScriptRoot -Parent
 . "$PSScriptRoot\DesktopResults.ps1"
 
 Push-Location $root
-$envKeys = @('UI_SCALE_REVISION', 'GITHUB_RUN_ID', 'UI_SCALE_HANDOFF_DIRECTORY', 'DESKTOP_RESULTS_DIRECTORY', 'SCALE_TIMING_FILE', 'SCALE_DEADLINE_AT')
+$envKeys = @('GITHUB_SHA', 'UI_SCALE_REVISION', 'GITHUB_RUN_ID', 'UI_SCALE_HANDOFF_DIRECTORY', 'DESKTOP_RESULTS_DIRECTORY', 'SCALE_TIMING_FILE', 'SCALE_DEADLINE_AT')
 $previous = @{}
 foreach ($k in $envKeys) { $previous[$k] = [Environment]::GetEnvironmentVariable($k) }
 try {
@@ -30,6 +30,10 @@ try {
 
     $results = [IO.Path]::GetFullPath($ResultsDirectory, $root)
     New-Item -ItemType Directory -Path $results -Force | Out-Null
+    foreach ($pattern in @('scenarios.json', 'summary.json', 'scale-measurements.log', '*-latency*.json', '*.png', '*.log')) {
+        Get-ChildItem -LiteralPath $results -Filter $pattern -File -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction Stop
+    }
     $buildDir = Join-Path $results 'build'
     $handoffDir = if ($Worker -ceq 'prefix') {
         $dir = Join-Path $results 'handoff'
@@ -51,6 +55,7 @@ try {
         $resolvedHandoff
     }
 
+    $env:GITHUB_SHA = $revision
     $env:UI_SCALE_REVISION = $revision
     $env:GITHUB_RUN_ID = $resolvedRunId
     $env:UI_SCALE_HANDOFF_DIRECTORY = $handoffDir

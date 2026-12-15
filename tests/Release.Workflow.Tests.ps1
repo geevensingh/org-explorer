@@ -243,6 +243,7 @@ $global:ReleaseWorkflowTestApiState = @{
     lastPublishedSha = $shaBase
     lastPublishedVersion = '0.1.24'
     lastPublishedTag = 'v0.1.24'
+    extraReservedTags = @()
     ciJobs = $ciJobs
     relJobs = $relScaleJobs
 }
@@ -254,8 +255,16 @@ function gh {
     $ep = [string]$arguments[1]
     switch -Regex ($ep) {
         '/git/ref/heads/main$' { @{ object = @{ sha = $st.mainHead } } | ConvertTo-Json -Compress; return }
-        '/git/matching-refs/tags/v$' { ConvertTo-Json -InputObject @(@(@{ ref = "refs/tags/$($st.lastPublishedTag)" })) -Depth 6 -Compress; return }
-        '/git/ref/tags/' { @{ object = @{ sha = $st.lastPublishedSha; type = 'commit' } } | ConvertTo-Json -Compress; return }
+        '/git/matching-refs/tags/v$' {
+            $refs = @(@{ ref = "refs/tags/$($st.lastPublishedTag)" }) + @($st.extraReservedTags | ForEach-Object { @{ ref = "refs/tags/$($_.tag)" } })
+            ConvertTo-Json -InputObject @(,$refs) -Depth 6 -Compress; return
+        }
+        '/git/ref/tags/(.+)$' {
+            $tagName = $Matches[1]
+            $extra = @($st.extraReservedTags | Where-Object { $_.tag -ceq $tagName })
+            $targetSha = if ($extra.Count -gt 0) { $extra[0].sha } else { $st.lastPublishedSha }
+            @{ object = @{ sha = $targetSha; type = 'commit' } } | ConvertTo-Json -Compress; return
+        }
         '/releases$' {
             ConvertTo-Json -InputObject @(@(@{
                 id = 1; draft = $false; prerelease = $false; published_at = '2026-12-14T00:00:00Z'
@@ -434,7 +443,31 @@ try {
         $msgAfterScale = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CandidateRoot = $repo; CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; ExpectedVersion = '0.1.25' } $shaProd
         Assert (!$msgAfterScale.Contains('scale job') -and !$msgAfterScale.Contains('clean checkout')) "Publish mode attempt $att unexpectedly failed before signing-key load: $msgAfterScale"
     }
+
+    # Retry-aware Publish after failed tag creation: attempt 2 advances past a tag reserved for THIS exact candidate,
+    # while attempt 1 or a tag pointing to another commit still fails closed!
+    $global:ReleaseWorkflowTestApiState.extraReservedTags = @(@{ tag = 'v0.1.25'; sha = $shaProd })
+    $global:ReleaseWorkflowTestApiState.relAttempt = 2
+    $global:ReleaseWorkflowTestApiState.relJobs = $relScaleJobs
+    $msgRetryOk = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CandidateRoot = $repo; CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; ExpectedVersion = '0.1.25' } $shaProd
+    Assert ($msgRetryOk.Contains('Release signing is not configured')) "Attempt-2 publish retry after reserved candidate tag did not advance to signing: $msgRetryOk"
+
     $global:ReleaseWorkflowTestApiState.relAttempt = 1
+    $msgRetryAtt1 = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CandidateRoot = $repo; CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; ExpectedVersion = '0.1.25' } $shaProd
+    Assert ($msgRetryAtt1.Contains('publication plan, version, or qualified candidate changed')) "Attempt-1 publish must not skip an already-reserved expected version: $msgRetryAtt1"
+
+    $global:ReleaseWorkflowTestApiState.extraReservedTags = @(@{ tag = 'v0.1.25'; sha = $shaDocs })
+    $global:ReleaseWorkflowTestApiState.relAttempt = 2
+    $msgRetryWrongSha = Invoke-ReleasePublishExpectFailure 'workflow_run' @{ CandidateRoot = $repo; CiRunId = '500'; CiRunAttempt = '1'; Candidate = $shaProd; ExpectedVersion = '0.1.25' } $shaProd
+    Assert ($msgRetryWrongSha.Contains('publication plan, version, or qualified candidate changed')) "Attempt-2 publish retry must reject a reserved tag pointing to another commit: $msgRetryWrongSha"
+
+    $global:ReleaseWorkflowTestApiState.extraReservedTags = @()
+    $global:ReleaseWorkflowTestApiState.relAttempt = 1
+
+    # Run-UiScale.ps1 must align GITHUB_SHA with checked-out candidate and clear stale worker evidence without touching handoff
+    $uiScaleScript = Get-Content -LiteralPath (Join-Path $root 'eng\Run-UiScale.ps1') -Raw
+    Assert ($uiScaleScript.Contains("'GITHUB_SHA'") -and $uiScaleScript.Contains('$env:GITHUB_SHA = $revision')) 'Run-UiScale.ps1 must save/set/restore GITHUB_SHA to the checked-out candidate.'
+    Assert ($uiScaleScript.Contains('*-latency*.json') -and $uiScaleScript.Contains('Remove-Item -Force')) 'Run-UiScale.ps1 must clear stale top-level worker evidence files before launching the harness.'
 
     Write-Host "PASS: $checks single-hop release, unified scale, standalone rehearsal, simplified CI, and Invoke-Release checks."
 } finally {
