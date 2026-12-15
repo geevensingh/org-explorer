@@ -187,6 +187,8 @@ internal static partial class Program
                 try
                 {
                     var color = GetPixel(dc, (int)(bounds.Left + bounds.Width / 2), (int)(bounds.Top + bounds.Height / 2));
+                    if (color == uint.MaxValue)
+                        throw new InvalidOperationException("Interactive desktop is unavailable; GetPixel returned CLR_INVALID.");
                     return (color & 0xff) < 20 && ((color >> 8) & 0xff) > 240 && ((color >> 16) & 0xff) < 20;
                 }
                 finally { ReleaseDC(IntPtr.Zero, dc); }

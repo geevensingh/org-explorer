@@ -318,7 +318,7 @@ internal static partial class Program
 
     private static int RunWorkspaceOpeningFixture(string[] args)
     {
-        if (args.Length != 5 || !Path.IsPathFullyQualified(args[2]) ||
+        if (args.Length != 4 || !Path.IsPathFullyQualified(args[2]) ||
             !args[2].Contains(Path.DirectorySeparatorChar + ".test-workspaces" + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
             !args[3].StartsWith("OrgExplorer-Opening-", StringComparison.Ordinal))
             throw new ArgumentException("Opening host requires an owned isolated fixture and event identity.");

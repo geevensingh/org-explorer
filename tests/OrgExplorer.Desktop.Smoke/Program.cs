@@ -420,6 +420,7 @@ internal static partial class Program
         {
             if (!string.IsNullOrWhiteSpace(diagnostics))
                 File.AppendAllText(diagnostics, report);
+            try { CaptureFailureEvidence(FindWindow(process, allowOpening: true), $"failure-frame-{process.Id}"); } catch { }
         }
         finally
         {

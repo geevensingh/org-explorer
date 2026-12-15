@@ -126,7 +126,20 @@ internal static partial class Program
                     bounds.Top < viewport.Top - scale || bounds.Bottom > viewport.Bottom + scale ||
                     field.Bounds("Email") != identityBounds || field.Bounds("SaveProfile") != saveBounds)
                     throw new InvalidOperationException($"Compact inline profile field {id} clipped or shifted header: {bounds} vs {viewport}.");
-                if (id is not "ManagerChoice") PressCopyKey(0x09);
+                if (id is "LinkedInProfileUrl")
+                {
+                    PressCopyKey(0x09);
+                    if (FindOptional(window, "OpenLinkedIn") is { } openLinkedIn &&
+                        !openLinkedIn.Current.IsOffscreen && openLinkedIn.Current.IsEnabled)
+                    {
+                        Await(() => openLinkedIn.Current.HasKeyboardFocus);
+                        PressCopyKey(0x09);
+                    }
+                }
+                else if (id is not "ManagerChoice")
+                {
+                    PressCopyKey(0x09);
+                }
             }
             CancelProfileEditing(window);
 

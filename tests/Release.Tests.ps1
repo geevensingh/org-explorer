@@ -191,6 +191,7 @@ foreach ($badManifestJson in @(
 )) {
     Rejects { Read-CompatibilityContractsManifest -Json $badManifestJson } "Malformed compatibility-contracts manifest must fail closed: $badManifestJson"
 }
+Assert-ReleaseIntentsInTree -Root $root
 
 $slotCoreAndVersioning = {
     param([string]$root)
