@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -15,6 +16,7 @@ public sealed class WpfStaFixture : IAsyncLifetime
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource threadExited =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private ExceptionDispatchInfo? staFailure;
     private Dispatcher? dispatcher;
     private Application? application;
     private Thread? staThread;
@@ -28,12 +30,17 @@ public sealed class WpfStaFixture : IAsyncLifetime
                 VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
                 var currentDispatcher = Dispatcher.CurrentDispatcher;
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(currentDispatcher));
+                currentDispatcher.UnhandledException += (_, e) =>
+                {
+                    Interlocked.CompareExchange(ref staFailure, ExceptionDispatchInfo.Capture(e.Exception), null);
+                };
                 application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 dispatcherReady.TrySetResult(currentDispatcher);
                 Dispatcher.Run();
             }
             catch (Exception error)
             {
+                Interlocked.CompareExchange(ref staFailure, ExceptionDispatchInfo.Capture(error), null);
                 dispatcherReady.TrySetException(error);
             }
             finally
@@ -52,9 +59,9 @@ public sealed class WpfStaFixture : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
-        if (dispatcher is { HasShutdownStarted: false })
+        if (dispatcher is { HasShutdownStarted: false } && !threadExited.Task.IsCompleted)
         {
-            await dispatcher.InvokeAsync(() =>
+            var shutdown = dispatcher.InvokeAsync(() =>
             {
                 try
                 {
@@ -74,7 +81,10 @@ public sealed class WpfStaFixture : IAsyncLifetime
                     catch (Exception) { }
                     dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);
                 }
-            }).Task.WaitAsync(TimeSpan.FromSeconds(15));
+            }).Task;
+            var finished = await Task.WhenAny(shutdown, threadExited.Task).WaitAsync(TimeSpan.FromSeconds(15));
+            if (ReferenceEquals(finished, shutdown) && !shutdown.IsCanceled)
+                await shutdown;
         }
         await threadExited.Task.WaitAsync(TimeSpan.FromSeconds(15));
     }
@@ -87,8 +97,9 @@ public sealed class WpfStaFixture : IAsyncLifetime
 
     public async Task RunAsync(Func<Task> action)
     {
+        ThrowIfStaFailed();
         var current = dispatcher ?? throw new InvalidOperationException("WPF STA fixture is not initialized.");
-        await current.InvokeAsync(async () =>
+        var work = current.InvokeAsync(async () =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(current));
             try
@@ -100,6 +111,36 @@ public sealed class WpfStaFixture : IAsyncLifetime
                 AssertNoVisibleWindows();
             }
         }).Task.Unwrap();
+
+        var completed = await Task.WhenAny(work, threadExited.Task);
+        if (Volatile.Read(ref staFailure) is { } failure)
+        {
+            _ = work.ContinueWith(static t => _ = t.Exception,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+            failure.Throw();
+        }
+        if (ReferenceEquals(completed, threadExited.Task))
+        {
+            if (work.IsCompleted)
+            {
+                await work;
+                return;
+            }
+            _ = work.ContinueWith(static t => _ = t.Exception,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+            throw new InvalidOperationException("WPF STA dispatcher exited before the queued work completed.");
+        }
+        await work;
+        if (Volatile.Read(ref staFailure) is { } trailingFailure)
+            trailingFailure.Throw();
+    }
+
+    private void ThrowIfStaFailed()
+    {
+        if (Volatile.Read(ref staFailure) is { } failure)
+            failure.Throw();
+        if (threadExited.Task.IsCompleted)
+            throw new InvalidOperationException("WPF STA dispatcher exited unexpectedly.");
     }
 
     internal void AssertNoVisibleWindows()

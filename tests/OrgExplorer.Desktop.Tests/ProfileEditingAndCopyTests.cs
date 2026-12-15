@@ -63,9 +63,9 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
             WpfTestHost.Layout(window, 1100, 900);
             var beforeBytes = WorkspaceFixtures.Bytes(folder);
 
-            async Task ExpireFeedbackAsync(bool checkExactThreshold)
+            async Task<bool> ExpireFeedbackAsync(bool checkExactThreshold)
             {
-                if (window.ProfileCopyFeedback.Visibility != Visibility.Visible) return;
+                if (window.ProfileCopyFeedback.Visibility != Visibility.Visible) return false;
                 if (checkExactThreshold)
                 {
                     host.CopyFeedbackClock.Advance(TimeSpan.FromMilliseconds(1999));
@@ -80,6 +80,7 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
                 }
                 await WpfTestHost.WaitUntilAsync(window, () => window.ProfileCopyFeedback.Visibility == Visibility.Collapsed);
                 Assert.Equal(Visibility.Collapsed, window.ProfileCopyFeedbackChrome.Visibility);
+                return checkExactThreshold;
             }
 
             var fields = new (TextBlock Control, string Expected, string Label)[]
@@ -112,8 +113,8 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
                 {
                     if (ReferenceEquals(value, window.Email) || ReferenceEquals(value, window.OfficeNumberValue))
                     {
-                        await ExpireFeedbackAsync(!checkedThreshold);
-                        checkedThreshold = true;
+                        if (await ExpireFeedbackAsync(!checkedThreshold))
+                            checkedThreshold = true;
                     }
                     copied = "";
                     switch (gesture)
@@ -146,6 +147,7 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
                     Assert.False(window.ProfileCopyFeedbackChrome.IsHitTestVisible);
                 }
             }
+            Assert.True(checkedThreshold);
             await ExpireFeedbackAsync(false);
 
             // Missing values on unset@example.com show neutral dash and are not copyable.

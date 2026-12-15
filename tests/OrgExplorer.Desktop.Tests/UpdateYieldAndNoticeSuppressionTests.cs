@@ -231,8 +231,9 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
             WpfTestHost.Click(window.CheckForUpdatesButton);
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.CheckForUpdatesButton.IsEnabled &&
-                window.NoticeSummary.Text.Contains("download", StringComparison.OrdinalIgnoreCase));
-            AssertNoticeTone(window, WpfTestHost.AmberBackground, WpfTestHost.AmberBorder, true, "download");
+                window.NoticeSummary.Text.Contains("Update DownloadFailed:", StringComparison.Ordinal));
+            AssertNoticeTone(window, WpfTestHost.AmberBackground, WpfTestHost.AmberBorder, true,
+                "Update DownloadFailed: Missing package");
             WpfTestHost.Click(window.DismissNoticeButton);
             Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
 
@@ -242,7 +243,8 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.CheckForUpdatesButton.IsEnabled &&
                 window.OperationalNotice.Visibility == Visibility.Visible);
-            AssertNoticeTone(window, WpfTestHost.AmberBackground, WpfTestHost.AmberBorder, true, "failed");
+            AssertNoticeTone(window, WpfTestHost.AmberBackground, WpfTestHost.AmberBorder, true,
+                "Update VerificationFailed: Package bytes do not match the project-authorized size and SHA256.");
 
             // 3. Unconfirmed Preferred-name writing refused (LocalWorkBlocked) -> warm amber dismissible, zero handoff, bytes unchanged.
             transport.Handler = (_, _) => Task.FromResult<Stream>(new MemoryStream(fixture.Package, writable: false));
@@ -277,8 +279,9 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
 
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.CheckForUpdatesButton.IsEnabled &&
-                window.NoticeSummary.Text.Contains("Simulated restart failure", StringComparison.Ordinal));
-            AssertNoticeTone(window, WpfTestHost.AmberBackground, WpfTestHost.AmberBorder, true, "Simulated restart failure");
+                window.NoticeSummary.Text.Contains("Update InstallFailed:", StringComparison.Ordinal));
+            AssertNoticeTone(window, WpfTestHost.AmberBackground, WpfTestHost.AmberBorder, true,
+                "Update InstallFailed: Simulated restart failure");
 
             feed.Handler = _ => Task.FromResult(fixture.Sign(fixture.Manifest(installedVersion)));
             WpfTestHost.Click(window.CheckForUpdatesButton);
@@ -347,6 +350,7 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
         var enabledDescriptor = DependencyPropertyDescriptor.FromProperty(UIElement.IsEnabledProperty, typeof(FrameworkElement))!;
         Task<bool>? noteFlush = null;
 
+        var listenerRegistered = false;
         EventHandler onImportEnabled = (_, _) =>
         {
             if (window.OpenImportButton.IsEnabled || intercepted) return;
@@ -371,7 +375,6 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
                 }
             }, DispatcherPriority.Normal);
         };
-        enabledDescriptor.AddValueChanged(window.OpenImportButton, onImportEnabled);
 
         try
         {
@@ -398,6 +401,10 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
                 window.PersonNotes.MarkdownEditor.Text = finalWriting;
             }
 
+            Assert.True(window.OpenImportButton.IsEnabled);
+            enabledDescriptor.AddValueChanged(window.OpenImportButton, onImportEnabled);
+            listenerRegistered = true;
+
             feedRelease.TrySetResult();
             await observedDone.Task.WaitAsync(WpfTestHost.DefaultTimeout);
             await handoffObserved.Task.WaitAsync(WpfTestHost.DefaultTimeout);
@@ -420,7 +427,8 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
         {
             feedRelease.TrySetResult();
             commitGate.Release();
-            enabledDescriptor.RemoveValueChanged(window.OpenImportButton, onImportEnabled);
+            if (listenerRegistered)
+                enabledDescriptor.RemoveValueChanged(window.OpenImportButton, onImportEnabled);
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });

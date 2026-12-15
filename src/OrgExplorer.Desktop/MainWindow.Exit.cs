@@ -8,6 +8,7 @@ namespace OrgExplorer.Desktop;
 public partial class MainWindow
 {
     private readonly TimeProvider exitClock;
+    private readonly Action<int> terminateProcess;
     private CancellationTokenSource? exitIntent;
     private bool normalExitReady;
     private bool forceCloseForTest;
@@ -169,6 +170,6 @@ public partial class MainWindow
     {
         // Do not run Closing/owned-window vetoes or wait for workers/Dispose.
         // SQLite rolls back incomplete transactions; committed recovery evidence stays on disk.
-        Environment.Exit(0);
+        terminateProcess(0);
     }
 }

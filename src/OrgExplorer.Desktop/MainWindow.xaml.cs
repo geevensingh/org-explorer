@@ -68,7 +68,8 @@ public partial class MainWindow : Window
         Func<UpdateTrust>? loadUpdateTrust,
         Func<HttpClient, UpdateTrust, IReleaseFeed>? createReleaseFeed,
         Func<HttpClient, IReleasePackageTransport>? createUpdateTransport,
-        Func<UpdateRestartJournal, IUpdateRestart>? createUpdateRestart)
+        Func<UpdateRestartJournal, IUpdateRestart>? createUpdateRestart,
+        Action<int>? terminateProcess = null)
     {
         this.chooseWorkspaceFolder = chooseWorkspaceFolder;
         this.writeClipboard = writeClipboard;
@@ -77,6 +78,7 @@ public partial class MainWindow : Window
         this.copyFeedbackClock = copyFeedbackClock;
         this.treeSizingClock = treeSizingClock;
         this.exitClock = exitClock;
+        this.terminateProcess = terminateProcess ?? Environment.Exit;
         workflow = new(application, workspaceSettings, timeProvider: workflowClock,
             synchronizationTimeProvider: synchronizationClock, openingTimeProvider: openingClock,
             noteAutosaveTimeProvider: noteAutosaveClock);

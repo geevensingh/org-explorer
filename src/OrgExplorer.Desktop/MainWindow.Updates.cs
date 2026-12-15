@@ -14,6 +14,7 @@ public partial class MainWindow
     private readonly HttpClient updateHttp = new();
     private readonly CancellationTokenSource updateLifetime = new();
     private bool updateLifetimeDisposed;
+    private Task? activeUpdateCheck;
     private string? updateConfigurationError;
     private bool updateCheckPending;
     private bool manualUpdateCheck;
@@ -82,13 +83,10 @@ public partial class MainWindow
             if (updates is null || !updates.CheckOnStartup) return;
             await RunUpdateCheck(manual: false);
         };
-        Closed += (_, _) =>
-        {
-            DisposeUpdateLifetime();
-            if (forceCloseForTest || updateInstaller?.Status != UpdateInstallStatus.Restarting)
-                updateInstaller?.Dispose();
-        };
+        Closed += (_, _) => DisposeUpdateLifetime();
     }
+
+    internal Task WaitForUpdateCheckForTestAsync() => activeUpdateCheck ?? Task.CompletedTask;
 
     private void DisposeUpdateLifetime()
     {
@@ -101,16 +99,23 @@ public partial class MainWindow
 
     private async void CheckForUpdates(object sender, RoutedEventArgs e) => await RunUpdateCheck(manual: true);
 
-    private async Task RunUpdateCheck(bool manual)
+    private Task RunUpdateCheck(bool manual)
     {
-        if (updates is null || updateCheckPending) return;
+        if (updates is null || updateCheckPending || updateLifetimeDisposed) return Task.CompletedTask;
+        var task = RunUpdateCheckCoreAsync(manual);
+        activeUpdateCheck = task;
+        return task;
+    }
+
+    private async Task RunUpdateCheckCoreAsync(bool manual)
+    {
         updateCheckPending = true;
         manualUpdateCheck = manual;
         showInstallProgress = false;
         ShowUpdates();
         // HTTP/cryptographic work never owns the Workspace work gate or dispatcher.
         var lifetime = updateLifetime.Token;
-        try { await Task.Run(() => updates.CheckAsync(lifetime)); }
+        try { await Task.Run(() => updates!.CheckAsync(lifetime)); }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         finally
         {

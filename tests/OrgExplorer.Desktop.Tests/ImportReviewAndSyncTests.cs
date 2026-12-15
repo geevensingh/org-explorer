@@ -5,7 +5,10 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Threading;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
@@ -185,32 +188,14 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
             Assert.Contains("Preview again", window.ImportDiagnostics.Text, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(window.ImportDiagnostics.Text, AutomationProperties.GetName(window.ImportDiagnostics));
 
-            // 4. Adaptive compact Import disclosure renders cleanly at 700x500 without mutating bytes, and missing file shows ImportDiagnostics.
+            // 4. Missing import file surfaces ImportDiagnostics and disables Apply without mutating Workspace bytes.
             var beforeBytes = WorkspaceFixtures.Bytes(path);
-            var adaptiveFile = Path.Combine(host.Root, "adaptive.json");
-            File.WriteAllText(adaptiveFile, JsonSerializer.Serialize(new
-            {
-                schemaVersion = 1,
-                batchId = Guid.NewGuid(),
-                observedAt = "2026-11-26T17:00:00Z",
-                people = new object[]
-                {
-                    new { email = "report@example.com", officeBuilding = new string('W', 140) + " complete end" },
-                    new { email = "new.person@example.com", displayName = "New Person", managerEmail = (string?)null }
-                }
-            }));
-            window.ImportPath.Text = adaptiveFile;
-            WpfTestHost.Click(window.PreviewButton);
-            await WpfTestHost.WaitUntilAsync(window, () => window.ApplyButton.IsEnabled);
-            WpfTestHost.Layout(window, 700, 500);
-            Assert.True(window.PreviewText.Items.Count >= 2);
-            WpfTestHost.AssertWorkspaceBytesUnchanged(path, beforeBytes);
-
             window.ImportPath.Text = Path.Combine(host.Root, "does-not-exist.json");
             WpfTestHost.Click(window.PreviewButton);
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.WorkflowActivity.Text == "Ready" && window.ImportDiagnostics.Visibility == Visibility.Visible);
             Assert.False(window.ApplyButton.IsEnabled);
+            WpfTestHost.AssertWorkspaceBytesUnchanged(path, beforeBytes);
         }
         finally
         {
@@ -220,6 +205,273 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });
+
+    [Fact]
+    public Task Import_review_disclosures_expose_long_multiline_archive_and_tall_details_to_ui_automation_and_scrolling() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("import-review-ui");
+        var path = Path.Combine(host.Root, "local");
+        WpfTestHost.SeedWorkspace(path, """
+            {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000077",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"avery@example.com","displayName":"Avery","managerEmail":"morgan@example.com",
+              "department":"Research","officeCountry":"Canada","officeNumber":"007B"},
+             {"email":"morgan@example.com","displayName":"Morgan","managerEmail":null},
+             {"email":"V-reference@example.com","displayName":"Vendor","managerEmail":"morgan@example.com"},
+             {"email":"v-child@example.com","displayName":"Vendor child","managerEmail":"V-reference@example.com"},
+             {"email":"archived.reference@example.com","displayName":"Archived","managerEmail":null,"archived":true}]}
+            """);
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, path);
+            var beforeBytes = WorkspaceFixtures.Bytes(path);
+            WpfTestHost.Click(window.OpenSettingsButton);
+            WpfTestHost.Click(window.OpenImportButton);
+
+            // 1. Enter on ImportPath previews, shows impact/diagnostics/unchanged list, and invalid graph blocks whole batch.
+            var importFile = Path.Combine(host.Root, "review.json");
+            File.WriteAllText(importFile, """
+                {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000073",
+                 "observedAt":"2026-10-02T17:00:00Z","people":[
+                 {"email":"morgan@example.com"},
+                 {"email":"avery@example.com","officeNumber":"123","department":null},
+                 {"email":"archived.reference@example.com","archived":true}]}
+                """);
+            window.ImportPath.Text = importFile;
+            var enter = WpfTestHost.RaiseKey(window, window.ImportPath, Key.Enter, Keyboard.KeyDownEvent);
+            Assert.True(enter.Handled);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ApplyButton.IsEnabled);
+            WpfTestHost.Layout(window, 1100, 900);
+
+            var rootVisual = (FrameworkElement)window.Content;
+            Assert.Equal(2, window.PreviewText.Items.Count);
+            Assert.Equal("People added: 0; Existing people changed: 1; No Person changes: 2", window.ImportImpactText.Text);
+            Assert.Equal(Visibility.Visible, window.ImportDiagnostics.Visibility);
+            Assert.Contains("older evidence", window.ImportDiagnostics.Text, StringComparison.Ordinal);
+            Assert.Equal(window.ImportDiagnostics.Text,
+                UIElementAutomationPeer.CreatePeerForElement(window.ImportDiagnostics)!.GetName());
+            Assert.True(
+                window.ImportDiagnostics.TransformToAncestor(rootVisual).Transform(new Point(0, window.ImportDiagnostics.ActualHeight)).Y <=
+                window.ImportImpactText.TransformToAncestor(rootVisual).Transform(new Point()).Y);
+
+            var unchanged = WpfTestHost.VisualDescendants(window.PreviewText).OfType<Expander>()
+                .Single(e => AutomationProperties.GetAutomationId(e) == "ImportUnchanged");
+            Assert.False(unchanged.IsExpanded);
+            Assert.Equal("No Person changes: 2", AutomationProperties.GetName(unchanged));
+            unchanged.IsExpanded = true;
+            rootVisual.UpdateLayout();
+            var identities = WpfTestHost.VisualDescendants(unchanged).OfType<ListBox>().Single();
+            Assert.Equal(["morgan@example.com", "archived.reference@example.com"], identities.Items.Cast<string>().ToArray());
+            Assert.True(VirtualizingPanel.GetIsVirtualizing(identities));
+            Assert.Equal(VirtualizationMode.Recycling, VirtualizingPanel.GetVirtualizationMode(identities));
+            unchanged.IsExpanded = false;
+
+            File.WriteAllText(importFile, """
+                {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000074",
+                 "observedAt":"2026-11-02T17:00:00Z","people":[
+                 {"email":"avery@example.com","managerEmail":"missing@example.com"}]}
+                """);
+            WpfTestHost.Click(window.PreviewButton);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.PreviewButton.IsEnabled && window.StatusText.Text.Contains("Import rejected", StringComparison.Ordinal));
+            Assert.False(window.ApplyButton.IsEnabled);
+            Assert.Empty(window.PreviewText.Items);
+            Assert.Equal(Visibility.Collapsed, window.ImportImpactText.Visibility);
+            Assert.Contains("missing@example.com", window.ImportDiagnostics.Text, StringComparison.Ordinal);
+
+            // 2. Summary adapts inline -> count -> inline across 1100/700/1100 without clipping glyphs.
+            File.WriteAllText(importFile, """
+                {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000075",
+                 "observedAt":"2026-11-02T17:00:00Z","people":[
+                 {"email":"avery@example.com","officeState":"Washington","officeCountry":"United States of America"}]}
+                """);
+            WpfTestHost.Click(window.PreviewButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ApplyButton.IsEnabled);
+            foreach (var (width, expectedSummary) in new[]
+            {
+                (1100, "Office state: (none) → Washington; Office country: Canada → United States of America"),
+                (700, "2 changes"),
+                (1100, "Office state: (none) → Washington; Office country: Canada → United States of America")
+            })
+            {
+                WpfTestHost.Layout(window, width, 900);
+                var single = WpfTestHost.VisualDescendants(window.PreviewText).OfType<Expander>().Single();
+                Assert.False(single.IsExpanded);
+                var summary = WpfTestHost.VisualDescendants(single).OfType<TextBox>()
+                    .Single(t => AutomationProperties.GetAutomationId(t) == "ImportSummary");
+                var identity = WpfTestHost.VisualDescendants(single).OfType<TextBox>()
+                    .Single(t => AutomationProperties.GetAutomationId(t) == "ImportIdentity");
+                Assert.Equal(expectedSummary, summary.Text);
+                Assert.Equal(TextWrapping.NoWrap, summary.TextWrapping);
+                foreach (var text in new[] { identity, summary })
+                {
+                    for (var index = 0; index < text.Text.Length; index++)
+                    {
+                        var glyph = text.GetRectFromCharacterIndex(index);
+                        Assert.False(glyph.IsEmpty);
+                        Assert.True(glyph.Height > 0 && glyph.Left >= 0 &&
+                            glyph.Right <= text.ActualWidth && glyph.Bottom <= text.ActualHeight,
+                            $"Clipped Import header glyph at width={width}, index={index}: '{text.Text[index]}'.");
+                    }
+                }
+            }
+
+            // 3. Compact 700x500 multi-entry disclosure: expand long, multiline, and Archive rows and verify UIA + scroll reachability.
+            var longValue = new string('W', 160) + " complete end";
+            File.WriteAllText(importFile, $$"""
+                {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000078",
+                 "observedAt":"2026-11-03T17:00:00Z","people":[
+                 {"email":"avery@example.com","displayName":"Updated Avery","alias":"updated","jobTitle":"Engineer",
+                  "department":"Research","officeNumber":"0099","officeState":"WA","officeCountry":"USA","isFavorite":true},
+                 {"email":"morgan@example.com","officeBuilding":{{JsonSerializer.Serialize(longValue)}}},
+                 {"email":"V-reference@example.com","officeBuilding":"North floor\nSouth floor"},
+                 {"email":"v-child@example.com","officeBuilding":{{JsonSerializer.Serialize(longValue)}},"managerEmail":null,"archived":true,"isFavorite":true},
+                 {"email":"archived.reference@example.com","officeBuilding":{{JsonSerializer.Serialize(longValue)}},"archived":false},
+                 {"email":"new.reference@example.com","displayName":"New reference","managerEmail":null}]}
+                """);
+            WpfTestHost.Click(window.PreviewButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ApplyButton.IsEnabled);
+            WpfTestHost.Layout(window, 700, 500);
+
+            var scrolling = WpfTestHost.VisualDescendants(window.PreviewText).OfType<ScrollViewer>().First();
+            var viewport = (ScrollContentPresenter)scrolling.Template.FindName("PART_ScrollContentPresenter", scrolling);
+            var scrollProvider = (IScrollProvider)UIElementAutomationPeer.CreatePeerForElement(scrolling)!
+                .GetPattern(PatternInterface.Scroll)!;
+            Assert.True(scrollProvider.VerticallyScrollable);
+
+            var allDisclosures = WpfTestHost.VisualDescendants(window.PreviewText).OfType<Expander>().ToArray();
+            Assert.Equal("archived.reference@example.com — Reactivate; 2 changes",
+                AutomationProperties.GetName(allDisclosures.Single(e => AutomationProperties.GetAutomationId(e) == "ImportPerson:archived.reference@example.com")));
+            Assert.Equal("new.reference@example.com — Add",
+                AutomationProperties.GetName(allDisclosures.Single(e => AutomationProperties.GetAutomationId(e) == "ImportPerson:new.reference@example.com")));
+
+            foreach (var (email, expectedDetail) in new[]
+            {
+                ("morgan@example.com", "Office building: (none) → " + longValue),
+                ("V-reference@example.com", "Office building: (none) → North floor\nSouth floor"),
+                ("v-child@example.com", "Archive: Current → Archived; retain profile and local context")
+            })
+            {
+                var disclosure = WpfTestHost.VisualDescendants(window.PreviewText).OfType<Expander>()
+                    .Single(e => AutomationProperties.GetAutomationId(e) == "ImportPerson:" + email);
+                Assert.False(disclosure.IsExpanded);
+                var toggle = WpfTestHost.VisualDescendants(disclosure).OfType<ToggleButton>().First();
+                Assert.True(toggle.Focusable && KeyboardNavigation.GetIsTabStop(toggle));
+
+                var toggleProvider = (IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(toggle)!
+                    .GetPattern(PatternInterface.Toggle)!;
+                toggleProvider.Toggle();
+                rootVisual.UpdateLayout();
+                Assert.True(disclosure.IsExpanded);
+
+                var detail = WpfTestHost.VisualDescendants(disclosure).OfType<TextBox>()
+                    .Single(t => t.Text == expectedDetail);
+                Assert.Equal(TextWrapping.Wrap, detail.TextWrapping);
+
+                var disclosurePeer = UIElementAutomationPeer.CreatePeerForElement(disclosure)!;
+                disclosurePeer.ResetChildrenCache();
+                var detailPeer = WpfTestHost.AutomationPeerDescendants(disclosurePeer).Single(p =>
+                    p.GetAutomationId() == "ImportDetail" &&
+                    p.GetAutomationControlType() == AutomationControlType.Edit &&
+                    p.GetName() == expectedDetail);
+                var textProvider = Assert.IsAssignableFrom<ITextProvider>(detailPeer.GetPattern(PatternInterface.Text));
+                Assert.Equal(expectedDetail, textProvider.DocumentRange.GetText(-1).Replace("\r\n", "\n"));
+                Assert.Equal("Segoe UI", textProvider.DocumentRange.GetAttributeValue(TextPattern.FontNameAttribute.Id));
+                Assert.Equal(10.5d, textProvider.DocumentRange.GetAttributeValue(TextPattern.FontSizeAttribute.Id));
+
+                var reading = detail.TransformToAncestor(rootVisual).TransformBounds(new Rect(detail.RenderSize));
+                var currentViewport = viewport.TransformToAncestor(rootVisual).TransformBounds(new Rect(viewport.RenderSize));
+                if (!currentViewport.Contains(reading))
+                {
+                    scrollProvider.SetScrollPercent(-1, ImportDetailScrollPercent(
+                        currentViewport, reading, scrollProvider.VerticalScrollPercent, scrollProvider.VerticalViewSize));
+                    await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+                    rootVisual.UpdateLayout();
+                }
+
+                var visible = viewport.TransformToAncestor(rootVisual).TransformBounds(new Rect(viewport.RenderSize));
+                for (var index = 0; index < expectedDetail.Length; index++)
+                {
+                    if (expectedDetail[index] is '\r' or '\n') continue;
+                    var character = detail.GetRectFromCharacterIndex(index);
+                    character.Union(detail.GetRectFromCharacterIndex(index, trailingEdge: true));
+                    var glyph = detail.TransformToAncestor(rootVisual).TransformBounds(character);
+                    Assert.False(glyph.IsEmpty);
+                    Assert.True(glyph.Width > 0 && glyph.Height > 0 && visible.Contains(glyph),
+                        $"Import detail glyph not reachable by scrolling: email={email}; index={index}; glyph={glyph}; viewport={visible}; offset={scrolling.VerticalOffset}.");
+                }
+
+                toggleProvider.Toggle();
+                rootVisual.UpdateLayout();
+                Assert.False(disclosure.IsExpanded);
+            }
+
+            // 4. Viewport-taller 80-line multiline detail reaches its final characters and following fields via scrolling.
+            var tallMultiline = string.Join("\n", Enumerable.Range(1, 80).Select(line => $"Floor {line:00} complete value")) +
+                "\nFinal building characters";
+            File.WriteAllText(importFile, $$"""
+                {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000079",
+                 "observedAt":"2026-11-04T17:00:00Z","people":[
+                 {"email":"avery@example.com","officeBuilding":{{JsonSerializer.Serialize(tallMultiline)}},
+                  "officeNumber":"FINAL-0099","officeState":"WA"}]}
+                """);
+            WpfTestHost.Click(window.PreviewButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ApplyButton.IsEnabled);
+            WpfTestHost.Layout(window, 700, 700);
+
+            var tallDisclosure = WpfTestHost.VisualDescendants(window.PreviewText).OfType<Expander>().Single();
+            tallDisclosure.IsExpanded = true;
+            rootVisual.UpdateLayout();
+            var tallBuilding = WpfTestHost.VisualDescendants(tallDisclosure).OfType<TextBox>()
+                .Single(t => t.Text.StartsWith("Office building:", StringComparison.Ordinal));
+            var tallNumber = WpfTestHost.VisualDescendants(tallDisclosure).OfType<TextBox>()
+                .Single(t => t.Text == "Office number: 007B → FINAL-0099");
+            var tallState = WpfTestHost.VisualDescendants(tallDisclosure).OfType<TextBox>()
+                .Single(t => t.Text == "Office state: (none) → WA");
+            Assert.Equal("Office building: (none) → " + tallMultiline, tallBuilding.Text);
+            Assert.True(tallBuilding.ActualHeight > viewport.ActualHeight);
+
+            scrolling.ScrollToEnd();
+            await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+            rootVisual.UpdateLayout();
+            var scrolledViewport = viewport.TransformToAncestor(rootVisual).TransformBounds(new Rect(viewport.RenderSize));
+            foreach (var text in new[] { tallBuilding, tallNumber, tallState })
+            {
+                var finalChar = text.GetRectFromCharacterIndex(text.Text.Length - 1);
+                finalChar.Union(text.GetRectFromCharacterIndex(text.Text.Length - 1, trailingEdge: true));
+                var finalGlyph = text.TransformToAncestor(rootVisual).TransformBounds(finalChar);
+                Assert.False(finalGlyph.IsEmpty);
+                Assert.True(finalGlyph.Width > 0 && finalGlyph.Height > 0 && scrolledViewport.Contains(finalGlyph),
+                    $"Scrolling tall Import detail did not expose final glyph for '{text.Text[^24..]}': glyph={finalGlyph}; viewport={scrolledViewport}.");
+            }
+
+            WpfTestHost.AssertWorkspaceBytesUnchanged(path, beforeBytes);
+            var back = WpfTestHost.LogicalDescendants(window.ImportPanel).OfType<Button>()
+                .Single(b => AutomationProperties.GetAutomationId(b) == "BackToPeople");
+            WpfTestHost.Click(back);
+            Assert.False(window.ApplyButton.IsEnabled);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    private static double ImportDetailScrollPercent(Rect viewport, Rect detail, double percent, double viewSize)
+    {
+        Assert.False(viewport.IsEmpty || detail.IsEmpty);
+        Assert.True(viewport.Height > 0 && detail.Height > 0 && detail.Height <= viewport.Height,
+            $"Import detail reveal requires a fitting height: detail={detail}; viewport={viewport}.");
+        Assert.True(double.IsFinite(percent) && percent is >= 0 and <= 100 &&
+            double.IsFinite(viewSize) && viewSize is > 0 and < 100,
+            $"Scrollable viewport required: percent={percent}; viewSize={viewSize}.");
+        var extent = viewport.Height * (100 / viewSize - 1);
+        var delta = detail.Top + detail.Height / 2 - viewport.Top - viewport.Height / 2;
+        return Math.Clamp(percent + delta * 100 / extent, 0, 100);
+    }
 
     [Fact]
     public Task Import_recovery_admission_allows_retrying_own_failed_import_while_independent_invalid_note_still_blocks() => sta.RunAsync(async () =>

@@ -48,6 +48,7 @@ internal sealed class PhaseGateObserver : IWorkspaceFileObserver, IDisposable
     private WorkspaceStoragePhaseKind kindToHold = WorkspaceStoragePhaseKind.Begin;
     private TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ManualResetEventSlim release = new(initialState: true);
+    private Exception? releaseError;
 
     public Task EnteredTask
     {
@@ -62,6 +63,7 @@ internal sealed class PhaseGateObserver : IWorkspaceFileObserver, IDisposable
         lock (gate)
         {
             entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            releaseError = null;
             release.Reset();
             kindToHold = kind;
             phaseToHold = phaseName;
@@ -70,7 +72,21 @@ internal sealed class PhaseGateObserver : IWorkspaceFileObserver, IDisposable
 
     public void Release()
     {
-        lock (gate) phaseToHold = null;
+        lock (gate)
+        {
+            phaseToHold = null;
+            releaseError = null;
+        }
+        release.Set();
+    }
+
+    public void FailAndRelease(Exception error)
+    {
+        lock (gate)
+        {
+            phaseToHold = null;
+            releaseError = error;
+        }
         release.Set();
     }
 
@@ -87,6 +103,9 @@ internal sealed class PhaseGateObserver : IWorkspaceFileObserver, IDisposable
         signal.TrySetResult();
         if (!release.Wait(TimeSpan.FromSeconds(20)))
             throw new TimeoutException($"PhaseGateObserver hold on '{phase.Name}:{phase.Kind}' was not released.");
+        Exception? failure;
+        lock (gate) failure = releaseError;
+        if (failure is not null) throw failure;
     }
 
     public void Dispose()
@@ -214,7 +233,8 @@ internal sealed class WpfTestHost : IDisposable
         Func<UpdateTrust>? loadUpdateTrust = null,
         Func<HttpClient, UpdateTrust, IReleaseFeed>? createReleaseFeed = null,
         Func<HttpClient, IReleasePackageTransport>? createUpdateTransport = null,
-        Func<UpdateRestartJournal, IUpdateRestart>? createUpdateRestart = null)
+        Func<UpdateRestartJournal, IUpdateRestart>? createUpdateRestart = null,
+        Action<int>? terminateProcess = null)
     {
         var window = new MainWindow(
             application ?? ApplicationWorkflow.CreateFileBacked(),
@@ -230,7 +250,8 @@ internal sealed class WpfTestHost : IDisposable
             loadUpdateTrust,
             createReleaseFeed,
             createUpdateTransport,
-            createUpdateRestart);
+            createUpdateRestart,
+            terminateProcess);
         createdWindows.Add(window);
         AssertInvisible(window);
         return window;
@@ -492,10 +513,18 @@ internal sealed class WpfTestHost : IDisposable
 
     public static async Task CloseWindowCleanlyAsync(MainWindow window)
     {
+        async Task ForceCloseAndDrainUpdatesAsync()
+        {
+            window.ForceCloseForTest();
+            try { await window.WaitForUpdateCheckForTestAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (TimeoutException) { }
+            window.ForceCloseForTest();
+        }
+
         AssertInvisible(window);
         if (window.IsClosedForTest)
         {
-            window.ForceCloseForTest();
+            await ForceCloseAndDrainUpdatesAsync();
             AssertInvisible(window);
             return;
         }
@@ -509,7 +538,7 @@ internal sealed class WpfTestHost : IDisposable
         }
         if (!model.ExitStatus.CanClose)
         {
-            window.ForceCloseForTest();
+            await ForceCloseAndDrainUpdatesAsync();
             await SettleAsync();
             AssertInvisible(window);
             return;
@@ -527,7 +556,7 @@ internal sealed class WpfTestHost : IDisposable
                 await SettleAsync();
             }
         }
-        window.ForceCloseForTest();
+        await ForceCloseAndDrainUpdatesAsync();
         AssertInvisible(window);
     }
 

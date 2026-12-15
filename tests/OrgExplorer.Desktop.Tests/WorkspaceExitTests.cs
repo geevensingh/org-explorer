@@ -367,10 +367,13 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
             switch (mode)
             {
                 case "failed-export":
+                    Assert.Contains("remains on this computer", risk, StringComparison.OrdinalIgnoreCase);
+                    Assert.Contains("synchronization folder is unavailable", risk, StringComparison.OrdinalIgnoreCase);
+                    Assert.False(model.ExitStatus.HasUnsavedChanges);
+                    break;
                 case "active-export":
                     Assert.Contains("remains on this computer", risk, StringComparison.OrdinalIgnoreCase);
-                    if (mode == "active-export")
-                        Assert.Contains("in progress", risk, StringComparison.OrdinalIgnoreCase);
+                    Assert.Contains("in progress", risk, StringComparison.OrdinalIgnoreCase);
                     Assert.False(model.ExitStatus.HasUnsavedChanges);
                     break;
                 case "pending-save":
@@ -382,7 +385,10 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
                     break;
                 case "divergence":
                     Assert.True(model.Synchronization.Diverged);
+                    Assert.True(model.ExitStatus.HasConflict);
                     Assert.Contains("diverg", risk, StringComparison.OrdinalIgnoreCase);
+                    Assert.Contains("conflict is unresolved", risk, StringComparison.OrdinalIgnoreCase);
+                    Assert.Contains("remains on this computer", risk, StringComparison.OrdinalIgnoreCase);
                     break;
             }
 
@@ -402,17 +408,28 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
     });
 
     [Fact]
-    public Task Exit_decision_reports_pending_update_handoff_risk_copy() => sta.RunAsync(async () =>
+    public Task Exit_anyway_terminates_during_pending_update_handoff_and_held_save_and_preserves_recoverable_workspace() => sta.RunAsync(async () =>
     {
         using var host = new WpfTestHost("exit-update-handoff");
         var path = Path.Combine(host.Root, "local");
+        var syncFolder = Path.Combine(host.Root, "sync");
         WpfTestHost.SeedRecoveryWorkspace(path);
+        Guid? initialRevision;
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(seed.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly));
+            Assert.True(seed.ConfigureSynchronizationFolder(syncFolder));
+            Assert.True(seed.SyncNow());
+            initialRevision = seed.Synchronization.LocalRevision;
+        }
 
         using var fixture = new SignedReleaseFixture { Package = WpfTestHost.CreateValidVelopackFullPackage("9999.0.0") };
         var trust = UpdateTrust.Parse(fixture.Configuration());
         var envelope = fixture.Sign(fixture.Manifest("9999.0.0"));
         using var commitGate = new PhaseGateObserver();
         var handoffInvoked = false;
+        int? terminatedCode = null;
+        var closed = false;
 
         var choices = new Queue<string?>();
         var window = host.CreateWindow(
@@ -421,7 +438,9 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
             loadUpdateTrust: () => trust,
             createReleaseFeed: (_, _) => new SignedReleaseFixture.FixtureFeed(envelope),
             createUpdateTransport: _ => new InMemoryPackageTransport(fixture.Package),
-            createUpdateRestart: _ => new DelegateUpdateRestart(() => handoffInvoked = true));
+            createUpdateRestart: _ => new DelegateUpdateRestart(() => handoffInvoked = true),
+            terminateProcess: code => terminatedCode = code);
+        window.Closed += (_, _) => closed = true;
         try
         {
             await WpfTestHost.OpenWorkspaceAsync(window, choices, path);
@@ -442,17 +461,59 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.ExitDecision.Visibility == Visibility.Visible &&
                 window.ExitRisk.Text.Contains("Update handoff is pending", StringComparison.Ordinal));
+            Assert.Contains("may be lost", window.ExitRisk.Text, StringComparison.Ordinal);
+            Assert.False(closed);
+            Assert.Null(terminatedCode);
 
+            // Cancel preserves the held state without terminating, then confirmed Exit anyway terminates immediately
+            // while both the signed updater handoff and the held local save are still blocked.
             WpfTestHost.Click(window.CancelExitButton);
-            commitGate.Release();
+            await WpfTestHost.WaitUntilAsync(window, () => window.ExitDecision.Visibility == Visibility.Collapsed);
+            Assert.Null(terminatedCode);
+            Assert.False(closed);
+            Assert.False(handoffInvoked);
+            Assert.Equal("Held during update handoff", window.Department.Text);
+
+            window.Close();
             await WpfTestHost.WaitUntilAsync(window, () =>
-                window.CheckForUpdatesButton.IsEnabled || handoffInvoked);
+                window.ExitDecision.Visibility == Visibility.Visible &&
+                window.ExitRisk.Text.Contains("Update handoff is pending", StringComparison.Ordinal));
+
+            WpfTestHost.Click(window.ExitAnywayButton);
+            Assert.Equal(0, terminatedCode);
+            Assert.False(closed);
+            Assert.False(handoffInvoked);
+            Assert.True(commitGate.IsEntered && !commitGate.IsReleased);
+            Assert.False(window.ExplorerPanel.IsEnabled);
+            Assert.False(window.OpenImportButton.IsEnabled);
+            Assert.NotEmpty(Directory.GetFiles(path, "local-write-*.json"));
+
+            // Simulate process exit rolling back the uncommitted SQLite transaction and releasing the intent lease.
+            commitGate.FailAndRelease(new IOException("Simulated process termination during Exit anyway."));
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+            Assert.False(handoffInvoked);
         }
         finally
         {
-            commitGate.Release();
+            if (!commitGate.IsReleased)
+                commitGate.FailAndRelease(new IOException("Test teardown rollback."));
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
+
+        // Verify full Workspace recovery & republication from the orphaned write-intent receipt on disk.
+        Assert.NotEmpty(Directory.GetFiles(path, "local-write-*.json"));
+        using var reopened = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(reopened.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly), reopened.Status);
+        if (reopened.LocalSave.EditsPaused)
+            Assert.True(reopened.ReconcileLocalSaves(), reopened.Status);
+        Assert.Empty(Directory.GetFiles(path, "local-write-*.json"));
+        Assert.Null(reopened.GetRelationships("morgan@example.com")!.Person.Department);
+        Assert.Equal("Independent exact recovery writing",
+            reopened.GetPersonNotes("morgan@example.com").Single().Markdown);
+        Assert.Equal(initialRevision, reopened.Synchronization.LocalRevision);
+        Assert.True(reopened.SyncNow(), reopened.Status);
+        Assert.False(reopened.Synchronization.HasUnpublishedChanges);
+        Assert.Equal(initialRevision, reopened.Synchronization.LocalRevision);
     });
 
     [Fact]
