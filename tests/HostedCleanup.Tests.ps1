@@ -1,23 +1,13 @@
 param([string]$NativeLibraryPath)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-& "$PSScriptRoot\CleanupRecord.Tests.ps1"
 $fixture = Join-Path $root ('.ci-results\hosted-cleanup-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixture | Out-Null
 $startProcess = Get-Command Start-Process -CommandType Cmdlet
 $holder = $null
+$signerHost = $null
+$signer = $null
 try {
-    if ($NativeLibraryPath -and (Test-Path -LiteralPath $NativeLibraryPath -PathType Leaf)) {
-        $native = Get-Item -LiteralPath $NativeLibraryPath
-    } else {
-        $nativeBuild = Join-Path $fixture 'native-build'
-        & dotnet build "$root\tests\OrgExplorer.Storage.ProcessFixture" --artifacts-path $nativeBuild `
-            -c Release -p:RestoreLockedMode=true --nologo --verbosity quiet
-        if ($LASTEXITCODE -ne 0) { throw 'The controlled native fixture could not be built.' }
-        $native = @(Get-ChildItem -LiteralPath $nativeBuild -Filter e_sqlite3.dll -Recurse |
-            Where-Object { $_.FullName.EndsWith('\runtimes\win-x64\native\e_sqlite3.dll') })[0]
-        if (!$native) { throw 'The controlled fixture requires a real compiled x64 SQLite native image.' }
-    }
     $stepResults = Join-Path $fixture 'step-lifetime'
     $stepStartInfo = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
     $stepStartInfo.UseShellExecute = $false
@@ -31,6 +21,18 @@ try {
     $stepStartProc = [Diagnostics.Process]::Start($stepStartInfo)
     $stepStartOut = $stepStartProc.StandardOutput.ReadToEndAsync()
     $stepStartErr = $stepStartProc.StandardError.ReadToEndAsync()
+    & "$PSScriptRoot\CleanupRecord.Tests.ps1"
+    if ($NativeLibraryPath -and (Test-Path -LiteralPath $NativeLibraryPath -PathType Leaf)) {
+        $native = Get-Item -LiteralPath $NativeLibraryPath
+    } else {
+        $nativeBuild = Join-Path $fixture 'native-build'
+        & dotnet build "$root\tests\OrgExplorer.Storage.ProcessFixture" --artifacts-path $nativeBuild `
+            -c Release -p:RestoreLockedMode=true --nologo --verbosity quiet
+        if ($LASTEXITCODE -ne 0) { throw 'The controlled native fixture could not be built.' }
+        $native = @(Get-ChildItem -LiteralPath $nativeBuild -Filter e_sqlite3.dll -Recurse |
+            Where-Object { $_.FullName.EndsWith('\runtimes\win-x64\native\e_sqlite3.dll') })[0]
+        if (!$native) { throw 'The controlled fixture requires a real compiled x64 SQLite native image.' }
+    }
     $signerAssembly = Join-Path $fixture 'CleanupProvenanceFixture.dll'
     Add-Type -Path "$root\tests\CleanupProvenanceFixture.cs" -OutputAssembly $signerAssembly -ReferencedAssemblies `
         System.Security.Cryptography.Pkcs,System.Security.Cryptography,System.Formats.Asn1,System.Text.Json,System.Runtime,System.Runtime.Numerics,System.Collections
@@ -177,6 +179,66 @@ try {
             processors = 4; image = 'win25'; imageVersion = '20261126'; powershell = '7.6'
             setup = 'locked-restore;isolated-build;setup-and-cleanup-included' }
     }
+    $signingHostScript = Join-Path $fixture 'external-attestation-host.ps1'
+    @'
+param([string]$Assembly)
+$ErrorActionPreference = 'Stop'
+[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($Assembly))
+[Console]::Out.WriteLine('READY')
+[Console]::Out.Flush()
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    if ($line -ceq 'QUIT') { break }
+    if ($line.StartsWith('WATCH ')) {
+        $req = $line.Substring(6) | ConvertFrom-Json
+        $directory = Split-Path $req.proof -Parent
+        $watcher = [IO.FileSystemWatcher]::new($directory, 'cleanup-proof.json')
+        try {
+            $watcher.EnableRaisingEvents = $true
+            [Console]::Out.WriteLine('WATCHING')
+            [Console]::Out.Flush()
+            if (!(Test-Path -LiteralPath $req.proof)) {
+                $event = $watcher.WaitForChanged(([IO.WatcherChangeTypes]::Created -bor [IO.WatcherChangeTypes]::Renamed), 30000)
+                if ($event.TimedOut) { throw 'External fixture received no proof.' }
+            }
+            $data = Get-Content -LiteralPath $req.proof -Raw | ConvertFrom-Json
+            $bundle = Join-Path $directory "$($data.runDirectory)\cleanup-attestation.json"
+            if ($req.delaySeconds) { Start-Sleep -Seconds ([int]$req.delaySeconds) }
+            if ($req.replayBundle) { [IO.File]::WriteAllText("$bundle.writing", (Get-Content -LiteralPath $req.replayBundle -Raw)) }
+            else {
+                $hosting = if ($req.hosting) { [string]$req.hosting } else { 'github-hosted' }
+                [CleanupProvenanceFixture]::Sign($req.proof, "$bundle.writing", $req.trust, $req.revision, '321', '1', $hosting)
+            }
+            [IO.File]::Move("$bundle.writing", $bundle)
+            [Console]::Out.WriteLine('SIGNED')
+            [Console]::Out.Flush()
+        } finally { $watcher.Dispose() }
+    }
+}
+'@ | Set-Content -LiteralPath $signingHostScript
+    $signerHostStart = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    $signerHostStart.UseShellExecute = $false
+    $signerHostStart.CreateNoWindow = $true
+    $signerHostStart.RedirectStandardInput = $true
+    $signerHostStart.RedirectStandardOutput = $true
+    foreach ($arg in @('-NoProfile', '-File', $signingHostScript, $signerAssembly)) { $signerHostStart.ArgumentList.Add($arg) }
+    $signerHost = [Diagnostics.Process]::Start($signerHostStart)
+    $readyTask = $signerHost.StandardOutput.ReadLineAsync()
+    if (!$readyTask.Wait(15000) -or $readyTask.Result -cne 'READY') { throw 'External signing host did not start.' }
+    $script:pendingSignTask = $null
+    function Start-HostedSignWatch([string]$Proof, [string]$TrustPath, [string]$Revision, [string]$ReplayBundle = '', [string]$Hosting = 'github-hosted') {
+        $reqJson = @{ proof = $Proof; trust = $TrustPath; revision = $Revision; replayBundle = $ReplayBundle; delaySeconds = 0; hosting = $Hosting } | ConvertTo-Json -Compress
+        $script:signerHost.StandardInput.WriteLine("WATCH $reqJson")
+        $script:signerHost.StandardInput.Flush()
+        $ack = $script:signerHost.StandardOutput.ReadLineAsync()
+        if (!$ack.Wait(10000) -or $ack.Result -cne 'WATCHING') { throw 'External signing host did not arm watcher.' }
+        $script:pendingSignTask = $script:signerHost.StandardOutput.ReadLineAsync()
+    }
+    function Wait-HostedSignComplete([int]$TimeoutMs = 10000) {
+        if ($null -eq $script:pendingSignTask) { return }
+        $task = $script:pendingSignTask
+        $script:pendingSignTask = $null
+        if (!$task.Wait($TimeoutMs) -or $task.Result -cne 'SIGNED') { throw 'The actual controlled signer did not finish.' }
+    }
     $signing = Join-Path $fixture 'external-attestation-action.ps1'
     @'
 param([string]$Proof, [string]$Trust, [string]$Assembly, [string]$Revision, [string]$ReplayBundle, [int]$DelaySeconds,
@@ -200,8 +262,7 @@ try {
 } finally { $watcher.Dispose() }
 '@ | Set-Content -LiteralPath $signing
     New-Item -ItemType Directory -Path $results -Force | Out-Null
-    $signer = & $startProcess pwsh -ArgumentList @('-NoProfile', '-File', "`"$signing`"",
-        "`"$results\cleanup-proof.json`"", "`"$trust`"", "`"$signerAssembly`"", $controllerRevision) -PassThru -NoNewWindow
+    Start-HostedSignWatch -Proof "$results\cleanup-proof.json" -TrustPath $trust -Revision $controllerRevision
     $previousHosting = @($env:GITHUB_ACTIONS, $env:RUNNER_ENVIRONMENT, $env:RUNNER_OS)
     $previousGhHost = $env:GH_HOST
     $env:GITHUB_ACTIONS = 'true'; $env:RUNNER_ENVIRONMENT = 'github-hosted'; $env:RUNNER_OS = 'Windows'
@@ -339,14 +400,12 @@ try {
     }
     Write-Host 'PASS: public reader rejects forged scope/context, failed work, missing signatures, inflated/expired limits and legacy downgrade.'
     Unlock-ControlledNative
-    if (!$signer.WaitForExit(5000)) { throw 'Controlled signing fixture did not exit.' }
-    $signer.Dispose(); $signer = $null
+    Wait-HostedSignComplete 5000
     $originalHostedReport = $report
     $case = 'hosted'
     $results = Join-Path $source '.results\prepared'
     New-Item -ItemType Directory -Path $results | Out-Null
-    $signer = & $startProcess pwsh -ArgumentList @('-NoProfile', '-File', "`"$signing`"",
-        "`"$results\cleanup-proof.json`"", "`"$trust`"", "`"$signerAssembly`"", $controllerRevision) -PassThru -NoNewWindow
+    Start-HostedSignWatch -Proof "$results\cleanup-proof.json" -TrustPath $trust -Revision $controllerRevision
     try {
         Invoke-ScaleSuite -Suite non-ui-performance -Label 'Prepared cleanup contract' `
             -ResultsDirectory $results -ExpectedRevision $revision -ExpectedPolicyVersion ci-timing-v4 `
@@ -361,7 +420,7 @@ try {
         Read-NonUiCohortSample $pending $results $revision "$revision-321-1" '321' '1' `
             -RequirePairedReport -ExpectedPolicyVersion ci-timing-v4
         if ($pending.validation -ceq 'success') { throw 'Unsigned prepared evidence passed the public result reader.' }
-        if (!$signer.WaitForExit(10000) -or $signer.ExitCode -ne 0) { throw 'The actual controlled signer did not finish.' }
+        Wait-HostedSignComplete 10000
         $preparedText = $prepared | ConvertTo-Json -Depth 40
         $bundlePath = Join-Path $results "$($prepared.runDirectory)\cleanup-attestation.json"
         $bundleText = Get-Content -LiteralPath $bundlePath -Raw
@@ -409,13 +468,15 @@ try {
         if ($case -ceq 'expired') { $env:SCALE_STARTED_AT = [DateTimeOffset]::UtcNow.AddSeconds(-658).ToString('O') }
         $probeFailure = $null
         try {
-            if ($case -cin @('replay', 'forged-host', 'forged-source', 'expired')) {
+            if ($case -cin @('replay', 'forged-host', 'forged-source')) {
                 $signingRevision = if ($case -ceq 'forged-source') { $revision } else { $controllerRevision }
+                $signingReplay = if ($case -ceq 'replay') { $replay } else { '' }
+                $signingHost = if ($case -ceq 'forged-host') { 'self-hosted' } else { 'github-hosted' }
+                Start-HostedSignWatch -Proof "$results\cleanup-proof.json" -TrustPath $trust -Revision $signingRevision `
+                    -ReplayBundle $signingReplay -Hosting $signingHost
+            } elseif ($case -ceq 'expired') {
                 $signerArguments = @('-NoProfile', '-File', "`"$signing`"", '-Proof', "`"$results\cleanup-proof.json`"",
-                    '-Trust', "`"$trust`"", '-Assembly', "`"$signerAssembly`"", '-Revision', $signingRevision)
-                if ($case -ceq 'replay') { $signerArguments += @('-ReplayBundle', "`"$replay`"") }
-                elseif ($case -ceq 'expired') { $signerArguments += @('-DelaySeconds', '3') }
-                elseif ($case -ceq 'forged-host') { $signerArguments += @('-Hosting', 'self-hosted') }
+                    '-Trust', "`"$trust`"", '-Assembly', "`"$signerAssembly`"", '-Revision', $controllerRevision, '-DelaySeconds', '3')
                 $signer = & $startProcess pwsh -ArgumentList $signerArguments -PassThru -NoNewWindow
             }
             try {
@@ -433,6 +494,7 @@ try {
         } finally {
             $env:SCALE_STARTED_AT = $previousStarted
             Unlock-ControlledNative
+            if ($case -cin @('replay', 'forged-host', 'forged-source')) { Wait-HostedSignComplete 5000 }
             if ($signer) {
                 if ($case -ceq 'expired' -and !$signer.HasExited) { $signer.Kill($true); $signer.WaitForExit() }
                 elseif (!$signer.WaitForExit(5000)) { $signer.Kill($true); $signer.WaitForExit() }
@@ -533,6 +595,15 @@ throw 'Intentional failure after terminal result writing.'
                 if (!$holder.WaitForExit(5000)) { $holder.Kill($true); $holder.WaitForExit() }
             }
         } finally { $holder.Dispose() }
+    }
+    if ($signerHost) {
+        try {
+            if (!$signerHost.HasExited) {
+                $signerHost.StandardInput.WriteLine('QUIT')
+                $signerHost.StandardInput.Close()
+                if (!$signerHost.WaitForExit(5000)) { $signerHost.Kill($true); $signerHost.WaitForExit() }
+            }
+        } finally { $signerHost.Dispose() }
     }
     if ($signer) {
         if (!$signer.WaitForExit(5000)) { $signer.Kill($true); $signer.WaitForExit() }

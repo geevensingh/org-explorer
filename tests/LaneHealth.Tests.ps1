@@ -155,9 +155,16 @@ function gh {
             if ($global:LaneHealthFixture.ContainsKey('activeDesktopPolicy') -and $global:LaneHealthFixture.activeDesktopPolicy) {
                 $tree.tree += @{ path = 'eng/desktop-timing-policy.json'; type = 'blob'; sha = 'd' * 40 }
             }
+            if ($global:LaneHealthFixture.ContainsKey('failCoreContractsBlob') -and $global:LaneHealthFixture.failCoreContractsBlob) {
+                $tree.tree += @{ path = 'eng/CoreContracts.ps1'; type = 'blob'; sha = 'f' * 40 }
+            }
             $tree | ConvertTo-Json -Depth 8; return
         }
         '/git/blobs/[0-9a-f]{40}$' {
+            if ($arguments[1].EndsWith('/' + ('f' * 40)) -and
+                $global:LaneHealthFixture.ContainsKey('failCoreContractsBlob') -and $global:LaneHealthFixture.failCoreContractsBlob) {
+                $global:LASTEXITCODE = 1; return
+            }
             $version = if ($arguments[1].EndsWith('/' + ('e' * 40))) {
                 $global:LaneHealthFixture.highResolutionPolicy
             } elseif ($arguments[1].EndsWith('/' + ('d' * 40))) { 'desktop-reading-safety-v2' }
@@ -594,7 +601,8 @@ try {
     }
     $core = Join-Path $evidence 'core-attempt-1'
     New-Item -ItemType Directory -Path $core | Out-Null
-    $companions = @('CiGate', 'CiRunner', 'FilesystemHealth', 'LaneHealth', 'MixedHealth', 'ImplementationBaseline',
+    $companions = @('CiGate', 'CiRunner', 'CoreContracts', 'CoreContracts.Failures', 'HigherTierGraph',
+        'FilesystemHealth', 'LaneHealth', 'MixedHealth', 'ImplementationBaseline',
         'DocumentationHandoff', 'TestingDocumentation', 'DraftDiscard', 'Performance', 'HostedCleanup', 'NonUiCohort', 'DesktopResults', 'UiScale', 'Release',
         'Release.Gates', 'Release.Publication', 'Release.Renewal', 'Release.Workflow', 'Release.Payload',
         'Update.TrustLifetime', 'ApplicationIcon')
@@ -647,7 +655,7 @@ try {
     }
     $execution.configuration.coreContracts = @{
         scheduling = 'bounded-process-queue-v1'; maxParallelism = 2
-        manifest = 'core-contracts-v1'; process = 'pwsh-no-profile'; ownership = 'windows-job-admission-v1'
+        manifest = 'core-contracts-v2'; process = 'pwsh-no-profile'; ownership = 'windows-job-admission-v1'
     }
     $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
     $twoMeasurement = Get-CoreHealthMeasurement $core $run
@@ -660,6 +668,38 @@ try {
     Assert ($fourProcesses.seriesKey -cne $twoProcesses.seriesKey -and
         $fourProcesses.configuration.coreContracts.maxParallelism -eq 4 -and
         [int](git --git-dir=$remote rev-list --count refs/heads/ci-health-data) -eq $publicationCount) 'Resolved parallelism was omitted from comparison identity or rewrote historical evidence.'
+    # Historical core-contracts-v1 (22 companions) remains accepted for pre-v2 sources, while a v2 source refuses v1 downgrade.
+    $v1Steps = @(Get-CoreHealthSteps 'core-contracts-v1' | ForEach-Object { @{ name = $_; seconds = 1; status = 'Passed' } })
+    $execution.steps = $v1Steps
+    $execution.configuration.coreContracts.manifest = 'core-contracts-v1'
+    $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
+    $legacyV1 = Get-CoreHealthMeasurement $core $run
+    Assert ($legacyV1.validation -ceq 'success' -and (Get-LaneHealthSeriesKey $legacyV1) -cne $fourProcesses.seriesKey) 'Historical core-contracts-v1 evidence was rejected or merged into the core-contracts-v2 series.'
+    $v2SourceDir = Join-Path $fixture 'core-manifest-v2-source'
+    New-Item -ItemType Directory -Path (Join-Path $v2SourceDir 'eng') -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $root 'eng\CoreContracts.ps1') -Destination (Join-Path $v2SourceDir 'eng\CoreContracts.ps1')
+    git -C $v2SourceDir init --quiet -b main
+    git -C $v2SourceDir -c core.autocrlf=false add eng/CoreContracts.ps1
+    git -C $v2SourceDir -c core.autocrlf=false -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m 'v2 core manifest'
+    $v2SourceSha = (git -C $v2SourceDir rev-parse HEAD).Trim()
+    $execution.revision = $v2SourceSha
+    $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
+    $downgradedV1 = Get-CoreHealthMeasurement $core @{ head_sha = $v2SourceSha; id = 51; run_attempt = 1 } -SourceGitDirectory (Join-Path $v2SourceDir '.git')
+    Assert ($downgradedV1.validation -ceq 'incomplete') 'A core-contracts-v2 candidate accepted a downgraded core-contracts-v1 step list.'
+    # A source lookup failure during core-contracts-v1 fallback must fail closed, never accept v1.
+    $v1LookupFailed = $false
+    $originalTreeHook = $global:LaneHealthFixture.ContainsKey('failCoreContractsBlob')
+    $global:LaneHealthFixture['failCoreContractsBlob'] = $true
+    $execution.revision = $run.head_sha
+    $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
+    try {
+        $null = Get-CoreHealthMeasurement $core $run
+    } catch { $v1LookupFailed = $true }
+    finally {
+        if (!$originalTreeHook) { $global:LaneHealthFixture.Remove('failCoreContractsBlob') }
+    }
+    Assert $v1LookupFailed 'A source lookup failure fell back to core-contracts-v1 instead of failing closed.'
+    $execution.steps = $completeCoreSteps
     $execution.configuration.Remove('coreContracts')
     $execution | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $core 'execution.json')
     $lanePreview = Observe -TimingPolicyPreview

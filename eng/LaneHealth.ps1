@@ -14,8 +14,8 @@ foreach ($_dep in @('FilesystemHealth.ps1', 'DesktopResults.ps1', 'PerformanceSu
     if ($script:OrgExplorerLoadedScripts[$_dep] -cne $_depPath) { . $_depPath }
 }
 
-function Get-CoreHealthSteps {
-    return @('restore', 'test') + @((Get-CoreContractManifest $PSScriptRoot).name)
+function Get-CoreHealthSteps([string]$ManifestVersion = 'core-contracts-v2') {
+    return @('restore', 'test') + @((Get-CoreContractManifest $PSScriptRoot -Version $ManifestVersion).name)
 }
 
 function Get-LaneHealthJobs($Run, $Jobs) {
@@ -398,8 +398,25 @@ function Get-CoreHealthMeasurement([string]$Directory, $Run, [string]$SourceGitD
     $validation = if ($execution.outcome -ceq 'failure') { 'failure' } else { 'incomplete' }
     $tests = Read-FilesystemTests $Directory
     Assert-LowerTierCoreTrxExclusion -Directory $Directory -ExpectedSelector $expectedSelector
-    $expected = @(Get-CoreHealthSteps)
     $steps = @($execution.steps)
+    $expectedManifest = 'core-contracts-v2'
+    $claimedManifest = if ($execution.ContainsKey('configuration') -and $execution.configuration -is [Collections.IDictionary] -and
+        $execution.configuration.Contains('coreContracts') -and $execution.configuration.coreContracts -is [Collections.IDictionary] -and
+        $execution.configuration.coreContracts.Contains('manifest')) {
+        [string]$execution.configuration.coreContracts.manifest
+    } else { $null }
+    $v1StepCount = @(Get-CoreHealthSteps 'core-contracts-v1').Count
+    if ($claimedManifest -ceq 'core-contracts-v1' -or ($null -eq $claimedManifest -and $steps.Count -eq $v1StepCount)) {
+        $readApi = if (!$SourceGitDirectory) {
+            { param($Endpoint, $Paginate) Invoke-HealthApi ($Endpoint -creplace '^repos/geevensingh/org-explorer/', '') }
+        } else { $null }
+        $sourceCoreContracts = Get-SourcePolicyText -Revision $Run.head_sha -Path 'eng/CoreContracts.ps1' `
+            -GitDirectory $SourceGitDirectory -ReadApi $readApi
+        if ($null -eq $sourceCoreContracts -or !$sourceCoreContracts.Contains("manifest = 'core-contracts-v2'")) {
+            $expectedManifest = 'core-contracts-v1'
+        }
+    }
+    $expected = @(Get-CoreHealthSteps $expectedManifest)
     foreach ($step in $steps) { Assert-HealthNumber $step.seconds $step.name }
     if ($execution.complete -and $execution.outcome -ceq 'success' -and
         ($steps.name -join "`n") -ceq ($expected -join "`n") -and

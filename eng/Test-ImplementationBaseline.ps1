@@ -20,9 +20,13 @@ $null = Invoke-BaselineGit @('check-ref-format', "refs/heads/$BaseBranch")
 $branch = Invoke-BaselineGit @('symbolic-ref', '--quiet', '--short', 'HEAD')
 $startingSha = Invoke-BaselineGit @('rev-parse', '--verify', 'HEAD')
 Write-Host "Starting branch: $branch; SHA: $startingSha"
-foreach ($operation in @('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer', 'BISECT_START')) {
-    $path = Invoke-BaselineGit @('rev-parse', '--path-format=absolute', '--git-path', $operation)
-    if (Test-Path -LiteralPath $path) { throw "Finish or explicitly abort the in-progress $operation before implementation." }
+$operations = @('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer', 'BISECT_START')
+$gitPathArgs = @('rev-parse', '--path-format=absolute')
+foreach ($operation in $operations) { $gitPathArgs += @('--git-path', $operation) }
+$operationPaths = @(Invoke-BaselineGit $gitPathArgs)
+if ($operationPaths.Count -ne $operations.Count) { throw 'Baseline Git command failed: could not resolve in-progress operation paths.' }
+for ($i = 0; $i -lt $operations.Count; $i++) {
+    if (Test-Path -LiteralPath $operationPaths[$i]) { throw "Finish or explicitly abort the in-progress $($operations[$i]) before implementation." }
 }
 if (@(Invoke-BaselineGit @('status', '--porcelain=v1', '--untracked-files=all')).Count -ne 0) {
     throw 'Implementation preflight requires a clean worktree. Preserve existing work and follow Gate recovery in docs\agents\implementation-preflight.md; ask only when its disposition needs a decision or authorization.'

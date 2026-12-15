@@ -46,9 +46,15 @@ $queueCall = {
         $node.CommandElements[0].Extent.Text -ceq 'Invoke-CoreContracts'
 }
 . "$root\eng\CoreContracts.ps1"
+$manifestNames = @((Get-CoreContractManifest $PSScriptRoot).name)
+foreach ($requiredCompanion in @('TestingDocumentation.Tests.ps1', 'CoreContracts.Tests.ps1',
+    'CoreContracts.Failures.Tests.ps1', 'HigherTierGraph.Tests.ps1')) {
+    if (@($manifestNames | Where-Object { $_ -ceq $requiredCompanion }).Count -ne 1) {
+        throw "Required core companion must run exactly once in the core manifest: $requiredCompanion"
+    }
+}
 if (@($coreClause.FindAll($queueCall, $true)).Count -ne 1 -or
-    @($runner.FindAll($queueCall, $true)).Count -ne 1 -or
-    @((Get-CoreContractManifest $PSScriptRoot) | Where-Object name -CEQ 'TestingDocumentation.Tests.ps1').Count -ne 1) {
+    @($runner.FindAll($queueCall, $true)).Count -ne 1) {
     throw 'Testing documentation fixtures and the real graph must run exactly once, only in the existing core lane.'
 }
 $uiScale = Get-Content (Join-Path $root 'eng\Run-UiScale.ps1') -Raw
@@ -84,29 +90,7 @@ $artifactBuild = Join-Path $results 'build output'
 $steps = [Collections.Generic.List[object]]::new()
 $index = 0
 $null = New-Item -ItemType Directory -Path $results
-$graphProc = $null
-$graphOut = $null
-$graphErr = $null
 try {
-    # Launch independent HigherTierGraph.Tests.ps1 in its own process right away so it finishes
-    # during CiRunner's own checks and CoreContracts Phase 1 (well before Phase 2 overlap/timeout controls).
-    $graphStart = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
-    $graphStart.UseShellExecute = $false
-    $graphStart.CreateNoWindow = $true
-    $graphStart.RedirectStandardOutput = $true
-    $graphStart.RedirectStandardError = $true
-    $graphStart.WorkingDirectory = $root
-    foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', "$PSScriptRoot\HigherTierGraph.Tests.ps1")) {
-        $graphStart.ArgumentList.Add($arg)
-    }
-    if ($Assembly) {
-        $graphStart.ArgumentList.Add('-Assembly')
-        $graphStart.ArgumentList.Add($Assembly)
-    }
-    $graphProc = [Diagnostics.Process]::Start($graphStart)
-    $graphOut = $graphProc.StandardOutput.ReadToEndAsync()
-    $graphErr = $graphProc.StandardError.ReadToEndAsync()
-
     $companionSteps = [Collections.Generic.List[object]]::new()
     'published component' | Set-Content -LiteralPath (Join-Path $results 'component.txt')
     $component = Invoke-CiCompanion 'read-published-component' {
@@ -134,8 +118,7 @@ try {
         $admittedSeconds = if ($Lane -eq 'high-resolution') { 901 } else { 661 }
         $started = [DateTimeOffset]::UtcNow.AddSeconds(-$admittedSeconds)
         $previousSteps = $steps.Count
-        $restoreArgs = @('restore', (Join-Path $root 'tests\OrgExplorer.Core.Tests'), '--locked-mode')
-        if ($Lane -eq 'high-resolution') { $restoreArgs += '--no-dependencies' }
+        $restoreArgs = @('restore', (Join-Path $root 'tests\OrgExplorer.Core.Tests'), '--locked-mode', '--no-dependencies')
         Invoke-BudgetedDotnet restore $restoreArgs
         if (!(Test-Path -LiteralPath (Join-Path $artifactBuild 'obj\OrgExplorer.Core.Tests\project.assets.json')) -or
             $steps.Count -ne $previousSteps + 1 -or $steps[$previousSteps].name -ne 'restore') {
@@ -275,24 +258,6 @@ try {
         }
     }
     Write-Host 'PASS: failed command metadata stays failed and desktop partitioning cannot alter another lane.'
-    # CoreContracts.Tests.ps1 proves real Run-CiLane.ps1 core execution under ci-two-tier-v2 / core-goal-safety-v2
-    # (including Category!=HigherTierGraph selection and exclusion of the throwing moved higher-tier graph test).
-    & "$PSScriptRoot\CoreContracts.Tests.ps1"
-    if (!$graphProc.WaitForExit(180000)) {
-        $graphProc.Kill($true)
-        $graphProc.WaitForExit()
-        throw 'HigherTierGraph.Tests.ps1 timed out.'
-    }
-    $graphStdout = $graphOut.GetAwaiter().GetResult()
-    $graphStderr = $graphErr.GetAwaiter().GetResult()
-    if ($graphStdout) { Write-Host $graphStdout.TrimEnd("`r", "`n") }
-    if ($graphProc.ExitCode -ne 0) {
-        throw "HigherTierGraph.Tests.ps1 failed (exit $($graphProc.ExitCode)):`n$graphStderr"
-    }
 } finally {
-    if ($null -ne $graphProc) {
-        if (!$graphProc.HasExited) { $graphProc.Kill($true); $graphProc.WaitForExit() }
-        $graphProc.Dispose()
-    }
     Remove-Item -LiteralPath $results -Recurse -Force
 }

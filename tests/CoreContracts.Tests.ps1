@@ -1,16 +1,15 @@
-param([ValidateRange(0, 60000)][int]$HolderStartupDelayMilliseconds = 10000, [switch]$TerminalBudgetOnly)
+param(
+    [ValidateRange(0, 60000)][int]$HolderStartupDelayMilliseconds = 10000,
+    [switch]$TerminalBudgetOnly,
+    [ValidateSet('All', 'Core', 'Failures')][string]$ControlGroup = 'All'
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
+. "$root\eng\CoreContracts.ps1"
 $fixtureRoot = Join-Path $root ('.ci-results\core contracts ' + [guid]::NewGuid().ToString('N'))
 $template = Join-Path $fixtureRoot 'template'
-$names = @('CiGate.Tests.ps1', 'CiRunner.Tests.ps1', 'FilesystemHealth.Tests.ps1',
-    'LaneHealth.Tests.ps1', 'MixedHealth.Tests.ps1', 'ImplementationBaseline.Tests.ps1',
-    'DocumentationHandoff.Tests.ps1', 'TestingDocumentation.Tests.ps1', 'DraftDiscard.Tests.ps1', 'Performance.Tests.ps1',
-    'HostedCleanup.Tests.ps1', 'NonUiCohort.Tests.ps1', 'DesktopResults.Tests.ps1', 'UiScale.Tests.ps1',
-    'Release.Tests.ps1', 'Release.Gates.Tests.ps1', 'Release.Publication.Tests.ps1',
-    'Release.Renewal.Tests.ps1', 'Release.Workflow.Tests.ps1', 'Release.Payload.Tests.ps1',
-    'Update.TrustLifetime.Tests.ps1', 'ApplicationIcon.Tests.ps1')
+$names = @((Get-CoreContractManifest $root).name)
 $pwshExe = (Get-Command pwsh).Source
 
 function Assert([bool]$Condition, [string]$Reason) {
@@ -216,7 +215,7 @@ Start-Sleep -Seconds 60
 '@ | Set-Content -LiteralPath (Join-Path $template 'held-child.ps1')
     foreach ($name in $names) {
         @'
-param([string]$Assembly)
+param([string]$Assembly, [string]$ControlGroup, [string]$NativeLibraryPath)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $name = Split-Path $PSCommandPath -Leaf
@@ -235,10 +234,13 @@ foreach ($channel in @('GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV')) {
 if (!(Get-ChildItem -LiteralPath (Join-Path $root '.ci-results\core') -Filter *.trx)) {
     throw 'A companion started before compiled test completion.'
 }
-if ($name -ceq 'DraftDiscard.Tests.ps1' -and
+if ($name -cin @('DraftDiscard.Tests.ps1', 'HigherTierGraph.Tests.ps1') -and
     ($Assembly -cne (Join-Path $root '.ci-results\core\build\bin\OrgExplorer.Core.Tests\release\OrgExplorer.Core.Tests.dll') -or
         !(Test-Path -LiteralPath $Assembly))) {
-    throw 'The already-built draft-discard assembly argument was lost.'
+    throw "The already-built assembly argument was lost for $name."
+}
+if ($name -ceq 'CoreContracts.Tests.ps1' -and $ControlGroup -cne 'Core') {
+    throw 'CoreContracts.Tests.ps1 lost its manifest ControlGroup argument.'
 }
 if ((Get-Location).Path -cne $root) { throw 'A companion lost its runner-owned working directory.' }
 if ($env:CORE_CONTRACT_MODE -ceq 'timeout') {
@@ -292,9 +294,12 @@ if ($env:CORE_CONTRACT_MODE -ceq 'failure' -and $name -ceq 'FilesystemHealth.Tes
     } else { $scopeAssemblyPath = $null }
 
     $f1 = Join-Path $fixtureRoot 'slot 1'
-    $f2 = Join-Path $fixtureRoot 'slot 2'
     Copy-Item -LiteralPath $template -Destination $f1 -Recurse
-    Copy-Item -LiteralPath $template -Destination $f2 -Recurse
+    $f2 = $null
+    if ($TerminalBudgetOnly -or $ControlGroup -ceq 'All') {
+        $f2 = Join-Path $fixtureRoot 'slot 2'
+        Copy-Item -LiteralPath $template -Destination $f2 -Recurse
+    }
 
     if ($TerminalBudgetOnly) {
         $ctx = @{ root = $root; pwshExe = $pwshExe; holderDelayMs = $HolderStartupDelayMilliseconds; names = $names; f1 = $f1; f2 = $f2; scopeAssemblyPath = $scopeAssemblyPath }
@@ -335,10 +340,14 @@ return 'ok'
     }
 
     # Independent control groups share the admitted runtime budget; explicit runner configurations remain under test.
-    $phase1Ctx = @{ root = $root; pwshExe = $pwshExe; holderDelayMs = $HolderStartupDelayMilliseconds; names = $names; f1 = $f1; f2 = $f2; scopeAssemblyPath = $scopeAssemblyPath }
-    $phase1Slots = @(
-        @{
-            name = 'slot1'
+    $runCore = $ControlGroup -cin @('All', 'Core')
+    $runFailures = $ControlGroup -cin @('All', 'Failures')
+    $failuresFixture = if ($ControlGroup -ceq 'All') { $f2 } else { $f1 }
+    $phase1Ctx = @{ root = $root; pwshExe = $pwshExe; holderDelayMs = $HolderStartupDelayMilliseconds; names = $names; f1 = $f1; f2 = $failuresFixture; scopeAssemblyPath = $scopeAssemblyPath }
+    $phase1Slots = [Collections.Generic.List[object]]::new()
+    if ($runCore) {
+        $phase1Slots.Add(@{
+            name = 'core-serial'
             body = @'
 $serial = Invoke-ControlledCore $ctx.f1 -Mode serial -ProcessorCount 1
 Assert ($serial.exitCode -eq 0 -and $serial.execution.complete -and $serial.execution.outcome -ceq 'success') "One-CPU serial execution failed: $($serial.errors)`n$($serial.output)"
@@ -367,31 +376,33 @@ Assert ($compiledFailure.exitCode -ne 0 -and !$compiledFailure.execution.complet
     !$compiledFailure.output.Contains('CONTROLLED-COMPANION ')) 'A failed compiled core selection launched companions or acquired success.'
 $projection = Export-LocalCoreHealth (Join-Path $ctx.f1 '.ci-results\core') (Join-Path $ctx.f1 'compiled failure projection') $compiledFailure.exitCode
 Assert ($projection.validation -ceq 'failure' -and $projection.tests.failed -eq 1) 'Real failed compiled test evidence lost its failure.'
+return 'ok'
+'@
+        })
+    }
+    if ($runFailures) {
+        $phase1Slots.Add(@{
+            name = 'failures-terminal'
+            body = @'
+$failure = Invoke-ControlledCore $ctx.f2 'failure' -ProcessorCount 3
+Assert ($failure.exitCode -ne 0 -and !$failure.execution.complete -and $failure.execution.outcome -ceq 'failure') 'A real required assertion failure became successful execution.'
+Assert (($failure.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $ctx.names) -join "`n")) 'Failure lost complete ordered receipts.'
+$failed = @($failure.execution.steps | Where-Object { $_.name -ceq 'FilesystemHealth.Tests.ps1' })[0]
+Assert ($null -ne $failed -and $failed.status -ceq 'Failed' -and $failed.exitCode -ne 0 -and
+    (Get-Content -LiteralPath (Join-Path $ctx.f2 ".ci-results\core\$($failed.stderr)") -Raw).Contains('Controlled required assertion failed.')) 'An actual child failure lost its error stream or exit.'
+$projection = Export-LocalCoreHealth (Join-Path $ctx.f2 '.ci-results\core') (Join-Path $ctx.f2 'failure projection') $failure.exitCode
+Assert ($projection.validation -ceq 'failure' -and $projection.observedCommandExitCode -ne 0) 'Local validation hid a real companion failure.'
 
-$blockedLog = Join-Path $ctx.f1 '.ci-results\core\2-CiGate.Tests.ps1.log'
-Remove-Item -LiteralPath $blockedLog
+$blockedLog = Join-Path $ctx.f2 '.ci-results\core\2-CiGate.Tests.ps1.log'
+if (Test-Path -LiteralPath $blockedLog) { Remove-Item -LiteralPath $blockedLog -Force }
 New-Item -ItemType Directory -Path $blockedLog | Out-Null
 try {
-    $reportFailure = Invoke-ControlledCore $ctx.f1 'report-failure' -ProcessorCount 2
+    $reportFailure = Invoke-ControlledCore $ctx.f2 'report-failure' -ProcessorCount 2
     Assert ($reportFailure.exitCode -ne 0 -and !$reportFailure.execution.complete -and
         $reportFailure.execution.outcome -ceq 'failure' -and $reportFailure.execution.error.Contains('WriteAllText')) 'Reporting failure hid its initiating write refusal or became successful execution.'
     Assert (($reportFailure.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $ctx.names) -join "`n") -and
         @($reportFailure.execution.steps | Where-Object { $_.status -cne 'Passed' }).Count -gt 0) 'Reporting failure lost ordered nonaccepting receipts.'
 } finally { Remove-Item -LiteralPath $blockedLog }
-return 'ok'
-'@
-        },
-        @{
-            name = 'slot2'
-            body = @'
-$failure = Invoke-ControlledCore $ctx.f2 'failure' -ProcessorCount 3
-Assert ($failure.exitCode -ne 0 -and !$failure.execution.complete -and $failure.execution.outcome -ceq 'failure') 'A real required assertion failure became successful execution.'
-Assert (($failure.execution.steps.name -join "`n") -ceq ((@('restore', 'test') + $ctx.names) -join "`n")) 'Failure lost complete ordered receipts.'
-$failed = $failure.execution.steps[4]
-Assert ($failed.status -ceq 'Failed' -and $failed.exitCode -ne 0 -and
-    (Get-Content -LiteralPath (Join-Path $ctx.f2 ".ci-results\core\$($failed.stderr)") -Raw).Contains('Controlled required assertion failed.')) 'An actual child failure lost its error stream or exit.'
-$projection = Export-LocalCoreHealth (Join-Path $ctx.f2 '.ci-results\core') (Join-Path $ctx.f2 'failure projection') $failure.exitCode
-Assert ($projection.validation -ceq 'failure' -and $projection.observedCommandExitCode -ne 0) 'Local validation hid a real companion failure.'
 
 $terminal = Invoke-ControlledCore $ctx.f2 'terminal-budget' -ProcessorCount 3
 Assert ($terminal.exitCode -ne 0 -and !$terminal.execution.complete -and
@@ -410,14 +421,22 @@ $projection = Export-LocalCoreHealth (Join-Path $ctx.f2 '.ci-results\core') (Joi
 Assert ($projection.validation -cne 'success') 'Terminal expiry acquired successful local acceptance.'
 return 'ok'
 '@
-        }
-    )
-    $phase1Out = Invoke-ParallelSlots $phase1Slots $phase1Ctx
-    Assert ($phase1Out['slot1'][0] -ceq 'ok' -and $phase1Out['slot2'][0] -ceq 'ok') 'Not all Phase 1 core contract controls completed.'
+        })
+    }
+    $phase1Out = Invoke-ParallelSlots @($phase1Slots.ToArray()) $phase1Ctx
+    foreach ($slot in $phase1Slots) {
+        Assert ($phase1Out[$slot.name][0] -ceq 'ok') "Phase 1 core contract control '$($slot.name)' did not complete."
+    }
+    if ($runFailures) {
+        Write-Host 'PASS: a real failing child retains its failure, diagnostics, every ordered receipt and failed local projection.'
+        Write-Host 'PASS: reporting refusal preserves its initiating error and nonaccepting ordered receipts.'
+        Write-Host 'PASS: actual successful compiled/companion receipts remain nonaccepting after terminal safety expiry.'
+    }
+    if (!$runCore) { return }
     Write-Host 'PASS: one-CPU execution serializes every required companion with complete ordered receipts and successful local validation.'
 
-    # Phase 2: run timing-sensitive 4-CPU overlap and deadline/owned-descendant cancellation solo on warm slot 2.
-    $fixture = $f2
+    # Phase 2: run timing-sensitive 4-CPU overlap and deadline/owned-descendant cancellation solo on warm fixture.
+    $fixture = if ($ControlGroup -ceq 'All') { $f2 } else { $f1 }
     $success = Invoke-ControlledCore $fixture
     $execution = $success.execution
     Assert ($success.exitCode -eq 0) "Controlled runner failed: $($success.errors)`n$($success.output)"
@@ -456,9 +475,6 @@ return 'ok'
     Assert ($projection.validation -cne 'success') 'Artifact-advertised legacy selection omitted required native cleanup conformance.'
     Write-Host 'PASS: public core execution overlaps isolated companions after compiled success with ordered complete receipts.'
     Write-Host 'PASS: compiled failure starts no companions and remains failed through actual TRX validation.'
-    Write-Host 'PASS: a real failing child retains its failure, diagnostics, every ordered receipt and failed local projection.'
-    Write-Host 'PASS: reporting refusal preserves its initiating error and nonaccepting ordered receipts.'
-    Write-Host 'PASS: actual successful compiled/companion receipts remain nonaccepting after terminal safety expiry.'
 
     $unrelatedStart = [Diagnostics.ProcessStartInfo]::new($pwshExe)
     $unrelatedStart.UseShellExecute = $false
