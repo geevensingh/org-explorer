@@ -192,7 +192,7 @@ try {
                 } -StepResults $companionSteps
                 Invoke-CiCompanion 'product-output-isolation' {
                     $files = Get-ChildItem (Join-Path $results 'product-check') -Recurse -File
-                    if ($files | Where-Object { $_.FullName -match '(?i)fixtures|test-workspaces|OrgExplorer\.(Core\.Tests|Persistence\.Tests|Desktop\.Smoke)|ScaleFixture' }) {
+                    if ($files | Where-Object { $_.FullName -match '(?i)fixtures|test-workspaces|OrgExplorer\.(Core\.Tests|Persistence\.Tests|Desktop\.Tests|Desktop\.Smoke)|ScaleFixture' }) {
                         throw 'Fictitious fixtures or test assemblies leaked into the product publish output.'
                     }
                 } -StepResults $companionSteps

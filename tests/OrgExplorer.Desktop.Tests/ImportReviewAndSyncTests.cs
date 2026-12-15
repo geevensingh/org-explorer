@@ -317,9 +317,9 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
     });
 
     [Fact]
-    public Task Incoming_snapshot_waits_for_sixty_second_cadence_and_queued_configure_rejects_replaced_workspace() => sta.RunAsync(async () =>
+    public Task Incoming_snapshot_waits_for_sixty_second_cadence_and_sync_now_adopts_immediately() => sta.RunAsync(async () =>
     {
-        using var host = new WpfTestHost("sync-cadence-owner");
+        using var host = new WpfTestHost("sync-cadence");
         var workspace = Path.Combine(host.Root, "incoming");
         var syncFolder = Path.Combine(host.Root, "sync");
         Directory.CreateDirectory(syncFolder);
@@ -369,8 +369,14 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
         {
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
+    });
 
-        // Queued Configure rejects a replaced Workspace without mutating or creating the captured folder.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Queued_configure_and_join_synchronization_folder_reject_replaced_workspace_without_creating_folder(bool join) => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost(join ? "sync-join-own" : "sync-cfg-own");
         var source = Path.Combine(host.Root, "cfg-src");
         var replacement = Path.Combine(host.Root, "cfg-rep");
         var blockedFolder = Path.Combine(host.Root, "cfg-dir");
@@ -382,10 +388,19 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
         try
         {
             var cfgModel = WpfTestHost.ModelOf(cfgWindow);
+            if (cfgWindow.SettingsPanel.Visibility != Visibility.Visible)
+                WpfTestHost.Click(cfgWindow.OpenSettingsButton);
             WpfTestHost.Click(cfgWindow.OpenWorkspaceButton);
             await WpfTestHost.WaitUntilAsync(cfgWindow, () =>
                 cfgModel.IsWorkspaceCurrent && cfgWindow.OpenWorkspaceButton.IsEnabled);
             var originalId = cfgModel.Synchronization.WorkspaceId;
+
+            if (cfgWindow.SettingsPanel.Visibility != Visibility.Visible)
+                WpfTestHost.Click(cfgWindow.OpenSettingsButton);
+            var triggerButton = join
+                ? cfgWindow.JoinSynchronizationFolderButton
+                : cfgWindow.ConfigureSynchronizationFolderButton;
+            Assert.True(triggerButton.IsEnabled);
 
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var release = new ManualResetEventSlim();
@@ -396,8 +411,7 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
                     throw new TimeoutException("BeforeConfigure gate was not released.");
             };
             nextChoice = blockedFolder;
-            WpfTestHost.Click(cfgWindow.OpenSettingsButton);
-            WpfTestHost.Click(cfgWindow.ConfigureSynchronizationFolderButton);
+            WpfTestHost.Click(triggerButton);
             try
             {
                 await entered.Task.WaitAsync(WpfTestHost.DefaultTimeout);
@@ -418,6 +432,9 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
             Assert.Null(cfgModel.Synchronization.Folder);
             Assert.False(Directory.Exists(blockedFolder));
             Assert.Contains("changed", cfgModel.Status, StringComparison.OrdinalIgnoreCase);
+
+            Assert.True(cfgModel.ConfigureSynchronizationFolder(Path.Combine(host.Root, "cfg-cleanup")));
+            Assert.True(cfgModel.SyncNow());
         }
         finally
         {

@@ -56,10 +56,24 @@ public sealed class WpfStaFixture : IAsyncLifetime
         {
             await dispatcher.InvokeAsync(() =>
             {
-                foreach (Window open in application?.Windows.Cast<Window>().ToArray() ?? [])
-                    open.Close();
-                application?.Shutdown();
-                dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);
+                try
+                {
+                    foreach (Window open in application?.Windows.Cast<Window>().ToArray() ?? [])
+                    {
+                        try
+                        {
+                            if (open is MainWindow main) main.ForceCloseForTest();
+                            else open.Close();
+                        }
+                        catch (Exception) { }
+                    }
+                }
+                finally
+                {
+                    try { application?.Shutdown(); }
+                    catch (Exception) { }
+                    dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);
+                }
             }).Task.WaitAsync(TimeSpan.FromSeconds(15));
         }
         await threadExited.Task.WaitAsync(TimeSpan.FromSeconds(15));

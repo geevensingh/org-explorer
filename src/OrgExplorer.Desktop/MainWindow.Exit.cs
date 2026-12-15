@@ -10,6 +10,8 @@ public partial class MainWindow
     private readonly TimeProvider exitClock;
     private CancellationTokenSource? exitIntent;
     private bool normalExitReady;
+    private bool forceCloseForTest;
+    private bool windowClosed;
     private ITimer? exitFeedbackTimer;
 
     private bool HasUnsavedWindowChanges => workPending || HasPreferredNameDraft || HasUnsavedRelationship ||
@@ -17,11 +19,27 @@ public partial class MainWindow
     private bool CanFinishNormalExit => !updateHandoffPending && !synchronizationPending &&
         !HasUnsavedWindowChanges && workflow.ExitStatus.CanClose;
 
+    internal bool IsClosedForTest => windowClosed;
+
+    internal void ForceCloseForTest()
+    {
+        forceCloseForTest = true;
+        favoriteScrollTimer.Stop();
+        if (!windowClosed)
+        {
+            CancelExitIntent();
+            Close();
+        }
+        DisposeUpdateLifetime();
+        updateInstaller?.Dispose();
+    }
+
     private void InitializeExit()
     {
         Closing += RequestWindowExit;
         Closed += (_, _) =>
         {
+            windowClosed = true;
             CancelExitIntent();
             workflow.Dispose();
         };
@@ -42,6 +60,7 @@ public partial class MainWindow
 
     private void RequestWindowExit(object? sender, CancelEventArgs e)
     {
+        if (forceCloseForTest) return;
         // The signed updater retains its own safe-point/restart contract.
         if (updateInstaller?.Status == UpdateInstallStatus.Restarting &&
             !updateHandoffPending && !HasUnsavedWindowChanges && !workflow.Synchronization.Diverged &&

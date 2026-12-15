@@ -337,6 +337,8 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
                 handoffSqliteHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(sqliteFile)));
                 handoffObserved.TrySetResult();
             }));
+        var windowClosed = false;
+        window.Closed += (_, _) => windowClosed = true;
 
         var intercepted = false;
         var heldBeforeRelease = false;
@@ -400,6 +402,7 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
             await observedDone.Task.WaitAsync(WpfTestHost.DefaultTimeout);
             await handoffObserved.Task.WaitAsync(WpfTestHost.DefaultTimeout);
             if (noteFlush is not null) Assert.True(await noteFlush);
+            await WpfTestHost.WaitUntilAsync(window, () => windowClosed);
 
             Assert.True(intercepted);
             Assert.True(heldBeforeRelease);

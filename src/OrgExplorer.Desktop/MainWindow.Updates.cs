@@ -13,6 +13,7 @@ public partial class MainWindow
     private UpdateSettings? updates;
     private readonly HttpClient updateHttp = new();
     private readonly CancellationTokenSource updateLifetime = new();
+    private bool updateLifetimeDisposed;
     private string? updateConfigurationError;
     private bool updateCheckPending;
     private bool manualUpdateCheck;
@@ -81,7 +82,21 @@ public partial class MainWindow
             if (updates is null || !updates.CheckOnStartup) return;
             await RunUpdateCheck(manual: false);
         };
-        Closed += (_, _) => { updateLifetime.Cancel(); updateHttp.Dispose(); updateLifetime.Dispose(); };
+        Closed += (_, _) =>
+        {
+            DisposeUpdateLifetime();
+            if (forceCloseForTest || updateInstaller?.Status != UpdateInstallStatus.Restarting)
+                updateInstaller?.Dispose();
+        };
+    }
+
+    private void DisposeUpdateLifetime()
+    {
+        if (updateLifetimeDisposed) return;
+        updateLifetimeDisposed = true;
+        updateLifetime.Cancel();
+        updateHttp.Dispose();
+        updateLifetime.Dispose();
     }
 
     private async void CheckForUpdates(object sender, RoutedEventArgs e) => await RunUpdateCheck(manual: true);
@@ -102,6 +117,7 @@ public partial class MainWindow
             updateCheckPending = false;
             updateCheckNoticeGeneration++;
             if (!lifetime.IsCancellationRequested) ShowUpdates();
+            if (forceCloseForTest) updateInstaller?.Dispose();
         }
         if (updateInstaller?.Status == UpdateInstallStatus.Restarting && !lifetime.IsCancellationRequested) Close();
     }

@@ -539,14 +539,70 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
         }
     });
 
+    private static CompactGestureCompletion RaiseCompactSearchEnter(MainWindow window, ListBox results)
+    {
+        var previous = SynchronizationContext.Current ??
+            throw new InvalidOperationException("Actual Enter activation requires its dispatcher synchronization context.");
+        var gesture = new CompactGestureCompletion(previous);
+        SynchronizationContext.SetSynchronizationContext(gesture);
+        try
+        {
+            WpfTestHost.RaiseKey(window, results, Key.Enter);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        Assert.Equal(1, gesture.Starts);
+        return gesture;
+    }
+
+    private sealed class CompactGestureCompletion(SynchronizationContext dispatcher) : SynchronizationContext
+    {
+        // Observe the actual async-void routed handler ending on the STA dispatcher.
+        private readonly TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int pending;
+        internal int Starts { get; private set; }
+        internal Task Completion => completion.Task;
+        public override void Post(SendOrPostCallback callback, object? state) => dispatcher.Post(callback, state);
+        public override void Send(SendOrPostCallback callback, object? state) => dispatcher.Send(callback, state);
+        public override void OperationStarted()
+        {
+            Starts++;
+            Interlocked.Increment(ref pending);
+            dispatcher.OperationStarted();
+        }
+        public override void OperationCompleted()
+        {
+            dispatcher.OperationCompleted();
+            if (Interlocked.Decrement(ref pending) == 0) completion.TrySetResult();
+        }
+    }
+
     public class SearchFenceProxy : DispatchProxy
     {
+        private readonly object gateLock = new();
+        private bool gatesClosed;
+        private int activeGates;
+        private TaskCompletionSource? gatesDrained;
+        private int searchEntryTarget;
+        private TaskCompletionSource? searchEntrySignal;
         public IApplicationWorkflow Inner = null!;
+        public volatile bool HoldProfile;
         public volatile bool HoldSearch;
         public string? Query;
         public int SearchEntries;
-        public TaskCompletionSource SearchEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public ManualResetEventSlim ReleaseSearch { get; } = new(true);
+        public TaskCompletionSource ProfileReturned { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim ReleaseProfile { get; } = new(false);
+        public ManualResetEventSlim ReleaseSearch { get; } = new(false);
+
+        public Task WaitForSearchEntriesAsync(int expectedCount)
+        {
+            lock (gateLock)
+            {
+                if (SearchEntries >= expectedCount) return Task.CompletedTask;
+                searchEntryTarget = expectedCount;
+                searchEntrySignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                return searchEntrySignal.Task;
+            }
+        }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -557,16 +613,162 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
                 ExceptionDispatchInfo.Capture(inner).Throw();
                 throw;
             }
-            if (HoldSearch && targetMethod.Name == nameof(IApplicationWorkflow.SearchPeople) && args?[0] as string == Query)
+            ManualResetEventSlim? release = null;
+            TaskCompletionSource? entrySignal = null;
+            lock (gateLock)
             {
-                Interlocked.Increment(ref SearchEntries);
-                SearchEntered.TrySetResult();
-                if (!ReleaseSearch.Wait(TimeSpan.FromSeconds(15)))
-                    throw new TimeoutException("SearchFenceProxy was not released.");
+                if (!gatesClosed && HoldProfile && targetMethod.Name == nameof(IApplicationWorkflow.SaveProfileEdit) && result is true)
+                {
+                    HoldProfile = false;
+                    ProfileReturned.TrySetResult();
+                    release = ReleaseProfile;
+                }
+                else if (!gatesClosed && HoldSearch && targetMethod.Name == nameof(IApplicationWorkflow.SearchPeople) && args?[0] as string == Query)
+                {
+                    var count = ++SearchEntries;
+                    if (searchEntrySignal is not null && count >= searchEntryTarget)
+                    {
+                        entrySignal = searchEntrySignal;
+                        searchEntrySignal = null;
+                    }
+                    release = ReleaseSearch;
+                }
+                if (release is not null) activeGates++;
+            }
+            entrySignal?.TrySetResult();
+            if (release is not null)
+            {
+                try
+                {
+                    if (!release.Wait(TimeSpan.FromSeconds(15)))
+                        throw new TimeoutException("SearchFenceProxy was not released.");
+                }
+                finally
+                {
+                    TaskCompletionSource? drained = null;
+                    lock (gateLock)
+                    {
+                        if (--activeGates == 0 && gatesClosed) drained = gatesDrained;
+                    }
+                    drained?.TrySetResult();
+                }
             }
             return result;
         }
+
+        public async Task DisposeGatesAsync()
+        {
+            Task? drain = null;
+            lock (gateLock)
+            {
+                gatesClosed = true;
+                HoldProfile = false;
+                HoldSearch = false;
+                if (activeGates > 0)
+                {
+                    gatesDrained ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    drain = gatesDrained.Task;
+                }
+            }
+            ReleaseProfile.Set();
+            ReleaseSearch.Set();
+            if (drain is not null) await drain.WaitAsync(WpfTestHost.DefaultTimeout);
+            ReleaseProfile.Dispose();
+            ReleaseSearch.Dispose();
+        }
     }
+
+    [Fact]
+    public Task Compact_single_enter_activates_selected_person_across_overlapping_profile_save_and_same_query_refresh() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("search-overlap");
+        var path = Path.Combine(host.Root, "overlap");
+        var target = CompactIdentityStateCases[0].Email;
+        var batch = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = Guid.NewGuid(),
+            observedAt = "2026-11-01T17:00:00Z",
+            people = BuildCompactIdentityPeople()
+        });
+        WpfTestHost.SeedWorkspace(path, """
+            {"schemaVersion":1,"batchId":"96000000-0000-4000-8000-000000000001",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"morgan@example.com","displayName":"Morgan Example","managerEmail":null},
+             {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"morgan@example.com"}]}
+            """, seed =>
+        {
+            var preview = seed.PreviewImport(batch);
+            Assert.True(preview.CanApply && seed.ApplyImport(preview.Id));
+        });
+
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, SearchFenceProxy>();
+        var boundary = (SearchFenceProxy)(object)proxy;
+        boundary.Inner = ApplicationWorkflow.CreateFileBacked();
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(application: proxy, chooseFolder: _ => choices.Dequeue());
+        var descriptor = DependencyPropertyDescriptor.FromProperty(UIElement.IsEnabledProperty, typeof(Button))!;
+        var armEnter = false;
+        var enterRequests = 0;
+        var enterRaised = new TaskCompletionSource<CompactGestureCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CompactGestureCompletion? gesture = null;
+        EventHandler ready = (_, _) =>
+        {
+            if (!armEnter || !window.OpenWorkspaceButton.IsEnabled) return;
+            armEnter = false;
+            _ = window.Dispatcher.BeginInvoke(() =>
+            {
+                window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>()
+                    .Single(result => result.Person.Email == target);
+                enterRequests++;
+                gesture = RaiseCompactSearchEnter(window, window.SearchResults);
+                enterRaised.TrySetResult(gesture);
+            }, DispatcherPriority.Send);
+        };
+        descriptor.AddValueChanged(window.OpenWorkspaceButton, ready);
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, path);
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+            WpfTestHost.Click(window.EditProfileButton);
+            window.OfficeNumber.Text = "Committed before compact navigation";
+            window.SearchQuery.Text = target;
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.SearchResults.Items.Cast<PersonSearchResult>().Any(result => result.Person.Email == target));
+
+            boundary.HoldProfile = true;
+            WpfTestHost.Click(window.SaveProfileButton);
+            await boundary.ProfileReturned.Task.WaitAsync(WpfTestHost.DefaultTimeout);
+            await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+
+            boundary.Query = target;
+            boundary.HoldSearch = true;
+            armEnter = true;
+            boundary.ReleaseProfile.Set();
+
+            var completedGesture = await enterRaised.Task.WaitAsync(WpfTestHost.DefaultTimeout);
+            await boundary.WaitForSearchEntriesAsync(2).WaitAsync(WpfTestHost.DefaultTimeout);
+            boundary.ReleaseSearch.Set();
+            await completedGesture.Completion.WaitAsync(WpfTestHost.DefaultTimeout);
+
+            Assert.Equal(target, window.Email.Text);
+            Assert.Equal(1, enterRequests);
+            using var independent = ApplicationWorkflow.CreateFileBacked();
+            Assert.True(independent.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly));
+            Assert.Equal("Committed before compact navigation",
+                independent.GetRelationships("avery@example.com")!.Person.OfficeNumber);
+        }
+        finally
+        {
+            descriptor.RemoveValueChanged(window.OpenWorkspaceButton, ready);
+            boundary.ReleaseProfile.Set();
+            boundary.ReleaseSearch.Set();
+            if (gesture is not null) await gesture.Completion.WaitAsync(WpfTestHost.DefaultTimeout);
+            await WpfTestHost.WaitUntilAsync(window, () => window.OpenWorkspaceButton.IsEnabled);
+            await boundary.DisposeGatesAsync();
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
 
     [Theory]
     [InlineData("PendingSelection")]
@@ -597,6 +799,7 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
         boundary.Inner = ApplicationWorkflow.CreateFileBacked();
         var choices = new Queue<string?>();
         var window = host.CreateWindow(application: proxy, chooseFolder: _ => choices.Dequeue());
+        CompactGestureCompletion? gesture = null;
         try
         {
             await WpfTestHost.OpenWorkspaceAsync(window, choices, path);
@@ -612,20 +815,24 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
                     .Single(r => r.Person.Email == target);
             }
 
+            var originalIdentity = model.Synchronization.WorkspaceId;
             boundary.Query = target;
-            boundary.ReleaseSearch.Reset();
             boundary.HoldSearch = true;
             if (scenario == "PendingSelection")
             {
                 window.SearchQuery.Text = target;
-                await boundary.SearchEntered.Task.WaitAsync(WpfTestHost.DefaultTimeout);
+                await boundary.WaitForSearchEntriesAsync(1).WaitAsync(WpfTestHost.DefaultTimeout);
                 Assert.Null(window.SearchResults.SelectedItem);
             }
 
-            WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
-            await boundary.SearchEntered.Task.WaitAsync(WpfTestHost.DefaultTimeout);
+            gesture = RaiseCompactSearchEnter(window, window.SearchResults);
+            await boundary.WaitForSearchEntriesAsync(1).WaitAsync(WpfTestHost.DefaultTimeout);
 
-            if (scenario == "QueryAwayAndBack")
+            if (scenario == "PendingSelection")
+            {
+                Assert.False(gesture.Completion.IsCompleted);
+            }
+            else if (scenario == "QueryAwayAndBack")
             {
                 window.SearchQuery.Text = "morgan@example.com";
                 window.SearchQuery.Text = target;
@@ -633,30 +840,34 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
             else if (scenario == "WorkspaceReplacement")
             {
                 await WpfTestHost.OpenWorkspaceAsync(window, choices, replacement);
+                Assert.NotEqual(originalIdentity, model.Synchronization.WorkspaceId);
             }
             else if (scenario == "BrowsingAwayAndBack")
             {
+                Assert.True(window.Manager.IsEnabled);
                 WpfTestHost.Click(window.Manager);
                 Assert.Equal("morgan@example.com", window.Email.Text);
                 window.ReportsList.SelectedItem = window.ReportsList.Items.Cast<PersonProfile>()
                     .Single(p => p.Email == "avery@example.com");
                 Assert.Equal("avery@example.com", window.Email.Text);
+                Assert.Equal(target, window.SearchQuery.Text);
             }
 
             var expectedEmail = scenario == "PendingSelection" ? target : window.Email.Text;
             boundary.HoldSearch = false;
             boundary.ReleaseSearch.Set();
-            await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
-            if (scenario == "PendingSelection")
-                await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == target);
+            await gesture.Completion.WaitAsync(WpfTestHost.DefaultTimeout);
             Assert.Equal(expectedEmail, window.Email.Text);
             Assert.Equal(scenario == "WorkspaceReplacement" ? replacement : path, model.Compatibility.WorkspacePath);
         }
         finally
         {
             boundary.HoldSearch = false;
+            boundary.ReleaseProfile.Set();
             boundary.ReleaseSearch.Set();
-            boundary.ReleaseSearch.Dispose();
+            if (gesture is not null) await gesture.Completion.WaitAsync(WpfTestHost.DefaultTimeout);
+            await WpfTestHost.WaitUntilAsync(window, () => window.OpenWorkspaceButton.IsEnabled);
+            await boundary.DisposeGatesAsync();
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });

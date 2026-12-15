@@ -40,7 +40,8 @@ try {
     $releases = Join-Path $output 'releases'
     dotnet publish $app -c Release --runtime win-x64 --self-contained true --no-restore --output $publish `
         "-p:Version=$Version" "-p:InformationalVersion=$Version" -p:IncludeSourceRevisionInInformationalVersion=false `
-        -p:DebugType=None -p:DebugSymbols=false -p:PublishSingleFile=false -p:PublishTrimmed=false @updateArguments
+        -p:DebugType=None -p:DebugSymbols=false -p:PublishSingleFile=false -p:PublishTrimmed=false `
+        -p:UseSharedCompilation=false @updateArguments
     if ($LASTEXITCODE -ne 0) { throw 'Self-contained .NET 10 WPF publish failed.' }
     dotnet tool run vpk -- pack --packId geevensingh.OrgExplorer --packTitle 'Org explorer' `
         --packAuthors 'Geeven Singh' --packVersion $Version --mainExe OrgExplorer.Desktop.exe `

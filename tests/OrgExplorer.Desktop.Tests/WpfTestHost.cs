@@ -493,6 +493,12 @@ internal sealed class WpfTestHost : IDisposable
     public static async Task CloseWindowCleanlyAsync(MainWindow window)
     {
         AssertInvisible(window);
+        if (window.IsClosedForTest)
+        {
+            window.ForceCloseForTest();
+            AssertInvisible(window);
+            return;
+        }
         var closed = false;
         window.Closed += (_, _) => closed = true;
         var model = ModelOf(window);
@@ -503,10 +509,7 @@ internal sealed class WpfTestHost : IDisposable
         }
         if (!model.ExitStatus.CanClose)
         {
-            if (window.ExitDecision.Visibility == Visibility.Visible)
-                Click(window.CancelExitButton);
-            model.CancelProfileEdit();
-            model.Dispose();
+            window.ForceCloseForTest();
             await SettleAsync();
             AssertInvisible(window);
             return;
@@ -520,13 +523,11 @@ internal sealed class WpfTestHost : IDisposable
             }
             catch (TimeoutException)
             {
-                if (window.ExitDecision.Visibility == Visibility.Visible)
-                    Click(window.CancelExitButton);
-                model.CancelProfileEdit();
-                model.Dispose();
+                window.ForceCloseForTest();
                 await SettleAsync();
             }
         }
+        window.ForceCloseForTest();
         AssertInvisible(window);
     }
 
@@ -534,14 +535,9 @@ internal sealed class WpfTestHost : IDisposable
     {
         foreach (var window in createdWindows)
         {
-            try
-            {
-                var model = ModelOf(window);
-                if (window.ExitDecision.Visibility == Visibility.Visible)
-                    Click(window.CancelExitButton);
-                model.CancelProfileEdit();
-                model.Dispose();
-            }
+            try { window.ForceCloseForTest(); }
+            catch (ObjectDisposedException) { }
+            try { ModelOf(window).Dispose(); }
             catch (ObjectDisposedException) { }
         }
         createdWindows.Clear();

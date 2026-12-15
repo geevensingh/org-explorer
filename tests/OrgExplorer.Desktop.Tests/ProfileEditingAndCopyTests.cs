@@ -10,7 +10,6 @@ using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Threading;
-using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
 using Xunit;
@@ -20,41 +19,6 @@ namespace OrgExplorer.Desktop.Tests;
 [Collection("WpfSta")]
 public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
 {
-    [Fact]
-    public void Profile_submission_readiness_deadline_expires_deterministically_with_FakeTimeProvider_without_saving()
-    {
-        var clock = new FakeTimeProvider();
-        var deadline = TimeSpan.FromSeconds(20);
-        var started = clock.GetTimestamp();
-        var observations = 0;
-        var saves = 0;
-
-        bool TryPrepareAndSave()
-        {
-            observations++;
-            // Required DirectoryNameEditor remains absent; Save must never be invoked.
-            string? directoryNameEditor = null;
-            if (directoryNameEditor is null) return false;
-            saves++;
-            return true;
-        }
-
-        var error = Assert.Throws<TimeoutException>(() =>
-        {
-            while (!TryPrepareAndSave())
-            {
-                if (clock.GetElapsedTime(started) >= deadline)
-                    throw new TimeoutException("Actual UI condition did not become true within 20 seconds.");
-                clock.Advance(TimeSpan.FromMilliseconds(100));
-            }
-        });
-
-        Assert.Equal("Actual UI condition did not become true within 20 seconds.", error.Message);
-        Assert.True(clock.GetElapsedTime(started) >= TimeSpan.FromSeconds(20));
-        Assert.True(observations >= 200);
-        Assert.Equal(0, saves);
-    }
-
     [Fact]
     public Task Profile_copy_matrix_covers_all_ten_fields_five_gestures_two_second_expiry_missing_dashes_and_recovered_retry() => sta.RunAsync(async () =>
     {
@@ -557,6 +521,70 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
         finally
         {
             observer.Release();
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Incoming_snapshot_archival_defers_behind_retained_preferred_name_draft_until_cancel_releases_adoption() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("pref-snap-defer");
+        var folder = Path.Combine(host.Root, "workspace");
+        var transport = Path.Combine(host.Root, "snapshots");
+        WpfTestHost.SeedWorkspace(folder, """
+            {"schemaVersion":1,"batchId":"88000000-0000-4000-8000-000000000001",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"avery@example.com","displayName":"Directory name","preferredName":"Saved name","managerEmail":null}]}
+            """);
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        using var peer = ApplicationWorkflow.CreateFileBacked();
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            if (window.SettingsPanel.Visibility == Visibility.Visible)
+                WpfTestHost.Click(window.OpenSettingsButton);
+            var model = WpfTestHost.ModelOf(window);
+
+            using (var source = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(source.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
+                Assert.True(peer.OpenWorkspace(Path.Combine(host.Root, "peer")));
+                WorkspaceFixtures.JoinSnapshot(source, peer, transport);
+            }
+            Assert.True(model.RefreshWorkspace());
+
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+            Assert.Equal("avery@example.com", window.Email.Text);
+
+            WpfTestHost.Click(window.EditPreferredNameButton);
+            window.PreferredName.Text = "Retained local entry";
+
+            Assert.True(peer.EditPreferredName("avery@example.com", "Changed externally"));
+            Assert.True(peer.EditPersonArchived("avery@example.com", true));
+            Assert.True(peer.SyncNow());
+
+            model.SyncNow();
+            Assert.Equal(Visibility.Visible, window.PreferredNameEditorPanel.Visibility);
+            Assert.Equal("Retained local entry", window.PreferredName.Text);
+            Assert.Equal("avery@example.com", window.Email.Text);
+            Assert.Equal("Saved name", model.GetRelationships("avery@example.com")!.Person.PreferredName);
+            Assert.False(model.GetRelationships("avery@example.com")!.Person.Archived);
+            Assert.False(model.CanSafelyClose);
+
+            WpfTestHost.Click(window.CancelPreferredNameButton);
+            Assert.True(model.SyncNow());
+
+            Assert.Equal(Visibility.Collapsed, window.PreferredNameEditorPanel.Visibility);
+            using var durable = ApplicationWorkflow.CreateFileBacked();
+            Assert.True(durable.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
+            var adopted = durable.GetRelationships("avery@example.com")!.Person;
+            Assert.True(adopted.Archived);
+            Assert.Equal("Changed externally", adopted.PreferredName);
+        }
+        finally
+        {
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });

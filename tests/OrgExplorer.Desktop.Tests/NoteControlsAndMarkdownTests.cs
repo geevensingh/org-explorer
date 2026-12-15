@@ -9,6 +9,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Threading;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
 using Xunit;
@@ -522,5 +523,99 @@ public sealed class NoteControlsAndMarkdownTests(WpfStaFixture sta)
         Refresh();
         AssertReceipt(second);
         AssertCached();
+    });
+
+    [Fact]
+    public Task Retained_note_creation_failure_survives_refresh_and_deferred_snapshot_with_local_writing_details_until_reconciled() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("note-create-fail");
+        var folder = Path.Combine(host.Root, "workspace");
+        var transport = Path.Combine(host.Root, "snapshots");
+        WpfTestHost.SeedWorkspace(folder, """
+            {"schemaVersion":1,"batchId":"89000000-0000-4000-8000-000000000001",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"avery@example.com","displayName":"Avery","managerEmail":null}]}
+            """);
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            if (window.SettingsPanel.Visibility == Visibility.Visible)
+                WpfTestHost.Click(window.OpenSettingsButton);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+
+            foreach (var scope in new[] { NoteScope.Person, NoteScope.Team })
+            {
+                UserControl notes = scope == NoteScope.Person ? window.PersonNotes : window.TeamNotes;
+                var status = (TextBlock)notes.FindName("NoteStatus");
+                var newButton = (Button)notes.FindName("NewButton");
+                int Count() => scope == NoteScope.Person
+                    ? model.GetPersonNotes("avery@example.com").Count
+                    : model.GetTeamNotes("avery@example.com").Count;
+
+                var originalCount = Count();
+                using (WorkspaceFixtures.LockLocalStore(folder))
+                {
+                    WpfTestHost.Click(newButton);
+                    await WpfTestHost.WaitUntilAsync(window, () =>
+                        model.LocalSaveError is not null && status.Text.Contains("NOT saved", StringComparison.Ordinal));
+                }
+
+                var retained = model.LocalSaveError!;
+                var retainedNoteStatus = status.Text;
+                Assert.Equal(originalCount, Count());
+                Assert.False(model.CanSafelyClose);
+
+                using (var peer = ApplicationWorkflow.CreateFileBacked())
+                {
+                    using (var source = ApplicationWorkflow.CreateFileBacked())
+                    {
+                        Assert.True(source.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
+                        Assert.True(peer.OpenWorkspace(Path.Combine(host.Root, "peer-" + scope)));
+                        WorkspaceFixtures.JoinSnapshot(source, peer, transport);
+                    }
+                    Assert.True(peer.EditPersonText("avery@example.com", PersonTextField.OfficeNumber, "Delivered " + scope));
+                    Assert.True(peer.SyncNow());
+                }
+
+                Assert.True(model.RefreshWorkspace());
+                model.SyncNow();
+                await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+
+                Assert.Equal(retained, model.LocalSaveError);
+                Assert.False(model.CanSafelyClose);
+                Assert.Equal(Visibility.Visible, status.Visibility);
+                Assert.Equal(retainedNoteStatus, status.Text);
+                Assert.Contains("NOT saved", status.Text, StringComparison.Ordinal);
+                Assert.Equal(retained, window.LocalWritingDetails.Text);
+                Assert.Equal(retained, AutomationProperties.GetItemStatus(notes));
+
+                using (File.Open(Path.Combine(folder, "workspace.sqlite"), FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Assert.False(model.RefreshWorkspace());
+                    await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+                    Assert.False(model.IsWorkspaceCurrent);
+                    Assert.Contains("NOT saved", status.Text, StringComparison.Ordinal);
+                }
+
+                Assert.True(model.ReconcileLocalSaves());
+                Assert.True(model.RefreshWorkspace());
+                model.DiscardUnsavedChanges();
+                Assert.True(model.SyncNow());
+
+                WpfTestHost.Click(newButton);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    Count() == originalCount + 1 &&
+                    status.Visibility == Visibility.Collapsed &&
+                    model.LocalSaveError is null);
+            }
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
     });
 }
