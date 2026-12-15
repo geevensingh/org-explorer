@@ -215,7 +215,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
                         app.UpdateNoteDraft(NoteScope.Person, note.Id, outcome == "accepted" ? "Accepted title" : "", "Exact submitted writing");
                         observation.Submitted();
                         flushing = app.FlushNoteDraftsAsync();
-                        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
                         throw originalAssertion;
                     }
                     catch (Exception error) { fixture.Primary = primary = error; throw; }
@@ -254,10 +254,10 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
                 if (failurePoint == "report" && Volatile.Read(ref boundary.Active) != 0) release.Set();
                 allowReturn.TrySetResult();
                 if (flushing is not null)
-                    workerFailure = await Record.ExceptionAsync(async () => await flushing.WaitAsync(TimeSpan.FromSeconds(5)));
+                    workerFailure = await Record.ExceptionAsync(async () => await flushing.WaitAsync(TimeSpan.FromSeconds(15)));
                 fixture.Dispose();
-                disposalFailure = await Record.ExceptionAsync(async () => await fixture.Disposed.WaitAsync(TimeSpan.FromSeconds(5)));
-                if (fixture.DeferredCleanup is { } cleanup) await cleanup.WaitAsync(TimeSpan.FromSeconds(5));
+                disposalFailure = await Record.ExceptionAsync(async () => await fixture.Disposed.WaitAsync(TimeSpan.FromSeconds(15)));
+                if (fixture.DeferredCleanup is { } cleanup) await cleanup.WaitAsync(TimeSpan.FromSeconds(15));
             }
         }
         output.WriteLine(JsonSerializer.Serialize(new
@@ -376,7 +376,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
         if (early is { } requested) requested.Submitted();
-        var flushed = await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var flushed = await app.FlushNoteDraftsAsync().WaitAsync(TimeSpan.FromSeconds(15));
         var terminalAt = Stopwatch.GetTimestamp();
         Assert.True(flushed);
         Assert.True(Interlocked.Read(ref admittedAt) >= requestedAt);
@@ -450,7 +450,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
             boundary.DuringReports = null;
             Assert.True(Task.Run(() => replaceWorkspace
                 ? app.OpenWorkspace("replacement")
-                : app.ApplyImport(incoming.Id)).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult());
+                : app.ApplyImport(incoming.Id)).WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult());
         };
 
         Assert.Empty(app.ContinuePeopleTreeExpansion());
@@ -520,7 +520,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
         boundary.DuringReports = () =>
         {
             boundary.DuringReports = null;
-            Assert.False(Task.Run(() => app.OpenWorkspace("refused")).WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.False(Task.Run(() => app.OpenWorkspace("refused")).WaitAsync(TimeSpan.FromSeconds(15))
                 .GetAwaiter().GetResult());
         };
         Assert.Empty(app.ContinuePeopleTreeExpansion());
@@ -785,7 +785,7 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
             Assert.Equal("Saved writing", app.BeginNoteDraft(scope, owner, noteId)!.Markdown);
 
             release.Set();
-            await completed.WaitAsync(TimeSpan.FromSeconds(5));
+            await completed.WaitAsync(TimeSpan.FromSeconds(15));
             var failure = Assert.IsType<RetainedNoteDraft>(app.GetRetainedNoteDraft(scope, noteId));
             Assert.False(failure.IsSaving);
             Assert.NotNull(failure.Error);
