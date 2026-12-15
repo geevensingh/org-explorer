@@ -11,6 +11,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
@@ -511,20 +512,97 @@ internal sealed class WpfTestHost : IDisposable
         }
     }
 
+    private static bool IsWindowWorkDrained(MainWindow window)
+    {
+        if (!window.WaitForUpdateCheckForTestAsync().IsCompleted) return false;
+        try
+        {
+            var model = ModelOf(window);
+            return !model.IsSynchronizing &&
+                   !model.IsConfiguringSynchronization &&
+                   model.LocalSave.OutstandingRequests == 0;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
+    }
+
+    private static void DrainWindowsSynchronously(IEnumerable<MainWindow> windows)
+    {
+        var pending = windows.Where(w => !IsWindowWorkDrained(w)).ToArray();
+        if (pending.Length == 0) return;
+
+        var dispatcher = pending[0].Dispatcher;
+        if (dispatcher.HasShutdownStarted) return;
+
+        var frame = new DispatcherFrame();
+        void CheckAll()
+        {
+            if (pending.All(IsWindowWorkDrained))
+                frame.Continue = false;
+        }
+
+        foreach (var window in pending)
+        {
+            var updateTask = window.WaitForUpdateCheckForTestAsync();
+            if (!updateTask.IsCompleted)
+                _ = updateTask.ContinueWith(completed =>
+                {
+                    _ = completed.Exception;
+                    if (!dispatcher.HasShutdownStarted)
+                        _ = dispatcher.BeginInvoke(CheckAll, DispatcherPriority.Background);
+                }, TaskScheduler.Default);
+        }
+
+        var poll = new DispatcherTimer(TimeSpan.FromMilliseconds(15), DispatcherPriority.Background, (_, _) => CheckAll(), dispatcher);
+        var timeout = new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, (_, _) => frame.Continue = false, dispatcher);
+        poll.Start();
+        timeout.Start();
+        try
+        {
+            CheckAll();
+            if (frame.Continue)
+                Dispatcher.PushFrame(frame);
+        }
+        finally
+        {
+            poll.Stop();
+            timeout.Stop();
+        }
+    }
+
     public static async Task CloseWindowCleanlyAsync(MainWindow window)
     {
-        async Task ForceCloseAndDrainUpdatesAsync()
+        async Task ForceCloseAndDrainAsync()
         {
+            var currentModel = ModelOf(window);
+            if (!window.IsClosedForTest &&
+                (currentModel.IsSynchronizing || currentModel.IsConfiguringSynchronization ||
+                 currentModel.LocalSave.OutstandingRequests > 0))
+            {
+                try
+                {
+                    await WaitUntilAsync(window, () =>
+                        !currentModel.IsSynchronizing &&
+                        !currentModel.IsConfiguringSynchronization &&
+                        currentModel.LocalSave.OutstandingRequests == 0,
+                        TimeSpan.FromSeconds(5));
+                }
+                catch (TimeoutException) { }
+            }
             window.ForceCloseForTest();
             try { await window.WaitForUpdateCheckForTestAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (TimeoutException) { }
+            catch (OperationCanceledException) { }
+            DrainWindowsSynchronously([window]);
             window.ForceCloseForTest();
         }
 
         AssertInvisible(window);
         if (window.IsClosedForTest)
         {
-            await ForceCloseAndDrainUpdatesAsync();
+            await ForceCloseAndDrainAsync();
             AssertInvisible(window);
             return;
         }
@@ -538,7 +616,7 @@ internal sealed class WpfTestHost : IDisposable
         }
         if (!model.ExitStatus.CanClose)
         {
-            await ForceCloseAndDrainUpdatesAsync();
+            await ForceCloseAndDrainAsync();
             await SettleAsync();
             AssertInvisible(window);
             return;
@@ -556,12 +634,18 @@ internal sealed class WpfTestHost : IDisposable
                 await SettleAsync();
             }
         }
-        await ForceCloseAndDrainUpdatesAsync();
+        await ForceCloseAndDrainAsync();
         AssertInvisible(window);
     }
 
     public void Dispose()
     {
+        foreach (var window in createdWindows)
+        {
+            try { window.ForceCloseForTest(); }
+            catch (ObjectDisposedException) { }
+        }
+        DrainWindowsSynchronously(createdWindows);
         foreach (var window in createdWindows)
         {
             try { window.ForceCloseForTest(); }
@@ -578,9 +662,24 @@ internal sealed class WpfTestHost : IDisposable
         Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettingsDirectory);
         if (Directory.Exists(Root))
         {
-            try { Directory.Delete(Root, recursive: true); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                SqliteConnection.ClearAllPools();
+                try
+                {
+                    Directory.Delete(Root, recursive: true);
+                }
+                catch (Exception retryError) when (retryError is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException(
+                        $"Failed to clean up Desktop.Tests fixture directory '{Root}': {retryError.Message}",
+                        retryError);
+                }
+            }
         }
     }
 }

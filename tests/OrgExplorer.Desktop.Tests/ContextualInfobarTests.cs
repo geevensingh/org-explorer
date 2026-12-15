@@ -406,4 +406,72 @@ public sealed class ContextualInfobarTests(WpfStaFixture sta)
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });
+
+    [Fact]
+    public Task Discarding_failed_import_while_local_store_lock_is_still_held_clears_preview_without_clearing_fault_or_importing_people() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("import-discard-locked");
+        var workspace = Path.Combine(host.Root, "workspace");
+        Directory.CreateDirectory(workspace);
+        var importFile = Path.Combine(host.Root, "failed-import.json");
+        File.WriteAllText(importFile, """
+            {"schemaVersion":1,"batchId":"10000000-0000-4000-8000-000000000104",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"imported@example.com","displayName":"Never partially accepted","managerEmail":null}]}
+            """);
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, workspace);
+            var model = WpfTestHost.ModelOf(window);
+            Assert.Empty(model.People);
+
+            WpfTestHost.Click(window.OpenSettingsButton);
+            WpfTestHost.Click(window.OpenImportButton);
+            window.ImportPath.Text = importFile;
+            WpfTestHost.Click(window.PreviewButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ApplyButton.IsEnabled);
+
+            using (WorkspaceFixtures.LockLocalStore(workspace))
+            {
+                WpfTestHost.Click(window.ApplyButton);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    model.HasFailedImport && window.DiscardImportButton.IsEnabled && window.NoticeRetryButton.IsEnabled);
+                AssertButtons(window, retry: true, choose: true, discardImport: true, details: true);
+
+                // Click Discard while the SQLite lock is STILL held (before reconciliation makes editing available again).
+                WpfTestHost.Click(window.DiscardImportButton);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    !model.HasFailedImport && window.DiscardImportButton.Visibility == Visibility.Collapsed);
+
+                Assert.False(window.ApplyButton.IsEnabled);
+                Assert.DoesNotContain(window.PreviewText.Items.Cast<object>(), item => item is not string);
+                Assert.Contains("preview again", AutomationProperties.GetName(window.PreviewText), StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(Visibility.Collapsed, window.DiscardImportButton.Visibility);
+                Assert.Equal(Visibility.Collapsed, window.ImportImpactText.Visibility);
+                Assert.Equal(LocalSavePhase.Failed, model.LocalSave.Phase);
+                Assert.False(model.CanSafelyClose);
+                Assert.False(model.CanEditLocalWorkspace);
+                Assert.Equal(Visibility.Visible, window.OperationalNotice.Visibility);
+                AssertButtons(window, retry: true, choose: true, discardImport: false, details: true);
+                Assert.Empty(model.People);
+
+                using var unchanged = ApplicationWorkflow.CreateFileBacked();
+                Assert.True(unchanged.OpenWorkspace(workspace, WorkspaceOpenMode.ExistingOnly));
+                Assert.Empty(unchanged.People);
+            }
+
+            WpfTestHost.Click(window.NoticeRetryButton);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.CanSafelyClose && model.CanEditLocalWorkspace &&
+                window.OperationalNotice.Visibility == Visibility.Collapsed);
+            Assert.Empty(model.People);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
 }

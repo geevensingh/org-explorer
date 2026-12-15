@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
 using OrgExplorer.Workflow.Updates;
@@ -588,7 +589,12 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
 
         var supWindow = host.CreateWindow(application: proxy);
         var supClosed = false;
-        supWindow.Closed += (_, _) => supClosed = true;
+        var supClosedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        supWindow.Closed += (_, _) =>
+        {
+            supClosed = true;
+            supClosedTcs.TrySetResult();
+        };
         try
         {
             var model = WpfTestHost.ModelOf(supWindow);
@@ -597,7 +603,10 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
             host.SyncClock.Advance(TimeSpan.FromSeconds(20));
             supWindow.Close();
             Assert.Equal(Visibility.Visible, supWindow.ExitDecision.Visibility);
-            host.SyncClock.Advance(TimeSpan.FromSeconds(55));
+            host.SyncClock.Advance(TimeSpan.FromSeconds(40));
+            Assert.False(model.IsSynchronizing);
+            Assert.Equal(0, Volatile.Read(ref syncCalls));
+            host.SyncClock.Advance(TimeSpan.FromSeconds(15));
             Assert.Equal(0, Volatile.Read(ref syncCalls));
 
             WpfTestHost.Click(supWindow.CancelExitButton);
@@ -605,21 +614,78 @@ public sealed class WorkspaceExitTests(WpfStaFixture sta)
             await WpfTestHost.SettleAsync();
             model.DiscardPersonTextDraft(owner, PersonTextField.PreferredName);
             Assert.True(model.EditPreferredName("owner@example.com", "Published after cancel"));
+            var latest = model.Synchronization.LocalRevision;
 
             host.SyncClock.Advance(TimeSpan.FromSeconds(44));
+            Assert.False(model.IsSynchronizing);
             Assert.Equal(0, Volatile.Read(ref syncCalls));
+            Assert.True(model.Synchronization.HasUnpublishedChanges);
             host.SyncClock.Advance(TimeSpan.FromSeconds(1));
             await WpfTestHost.WaitUntilAsync(supWindow, () =>
                 !model.IsSynchronizing && !model.Synchronization.HasUnpublishedChanges);
             Assert.Equal(1, Volatile.Read(ref syncCalls));
+            Assert.Equal(latest, model.Synchronization.PublishedRevision);
+            Assert.Null(model.Synchronization.Error);
 
-            supWindow.Close();
-            host.SyncClock.Advance(TimeSpan.FromSeconds(60));
-            await WpfTestHost.WaitUntilAsync(supWindow, () => supClosed);
+            // Probe both pre-PrepareForExitAsync and post-PrepareForExitAsync/pre-Close yield gaps via dispatcher barrier.
+            var exitVerified = 0;
+            var gapProbePosted = 0;
+            var gapProbed = false;
+            Exception? probeFailure = null;
+
+            void OnOperationPosted(object? sender, DispatcherHookEventArgs e)
+            {
+                // ContinueExitAsync yields at DispatcherPriority.Background immediately after PrepareForExitAsync finishes
+                // and before Close() runs. Posting at Input (higher than Background) deterministically intercepts that gap.
+                if (Volatile.Read(ref exitVerified) == 0 ||
+                    e.Operation.Priority != DispatcherPriority.Background ||
+                    Interlocked.Exchange(ref gapProbePosted, 1) != 0)
+                    return;
+                _ = supWindow.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+                {
+                    try
+                    {
+                        if (supClosed)
+                            throw new InvalidOperationException("Window closed before the post-PrepareForExitAsync yield probe ran.");
+                        host.SyncClock.Advance(TimeSpan.FromSeconds(60));
+                        if (model.IsSynchronizing || Volatile.Read(ref syncCalls) != 1)
+                            throw new InvalidOperationException("A 60 s periodic tick fired during the post-PrepareForExitAsync yield/close gap.");
+                        gapProbed = true;
+                    }
+                    catch (Exception error)
+                    {
+                        probeFailure = error;
+                    }
+                });
+            }
+
+            supWindow.Dispatcher.Hooks.OperationPosted += OnOperationPosted;
+            boundary.AfterExitVerification = () => Volatile.Write(ref exitVerified, 1);
+            try
+            {
+                supWindow.Close();
+                // Pre-PrepareForExitAsync yield gap check.
+                host.SyncClock.Advance(TimeSpan.FromSeconds(60));
+                Assert.False(model.IsSynchronizing);
+                Assert.Equal(1, Volatile.Read(ref syncCalls));
+
+                await supClosedTcs.Task.WaitAsync(WpfTestHost.DefaultTimeout);
+            }
+            finally
+            {
+                supWindow.Dispatcher.Hooks.OperationPosted -= OnOperationPosted;
+                boundary.AfterExitVerification = null;
+            }
+            if (probeFailure is not null) ExceptionDispatchInfo.Capture(probeFailure).Throw();
+            Assert.Equal(1, Volatile.Read(ref exitVerified));
+            Assert.True(gapProbed, "Post-PrepareForExitAsync/pre-Close dispatcher barrier probe did not execute.");
+            Assert.True(supClosed);
             Assert.Equal(1, Volatile.Read(ref syncCalls));
+            Assert.Null(model.Synchronization.Error);
         }
         finally
         {
+            boundary.AfterExitVerification = null;
             if (!supClosed) await WpfTestHost.CloseWindowCleanlyAsync(supWindow);
         }
 

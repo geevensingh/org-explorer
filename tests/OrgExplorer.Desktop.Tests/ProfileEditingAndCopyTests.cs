@@ -434,9 +434,34 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
             Assert.Equal(Visibility.Visible, window.PreferredNameEditorPanel.Visibility);
             Assert.Equal("Avery", window.PreferredName.Text);
             Assert.Equal(basis, retained.Basis);
+            Assert.Equal(failure, retained.Error);
+            Assert.Equal(Visibility.Visible, window.PreferredNameError.Visibility);
             Assert.Equal(failure, window.PreferredNameErrorDetails.Text);
+            Assert.False(model.CanSafelyClose);
+
+            // Retry Save BEFORE cancelling: draft must retain original immutable basis & error and not overwrite external name.
+            WpfTestHost.Click(window.SavePreferredNameButton);
+            Assert.False(window.SavePreferredNameButton.IsEnabled);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.SavePreferredNameButton.IsEnabled &&
+                model.LocalSave.OutstandingRequests == 0);
+            var retried = model.GetPersonTextDraft("avery@example.com", PersonTextField.PreferredName)!;
+            Assert.Equal(basis, retried.Basis);
+            Assert.Equal("Avery", retried.Value);
+            Assert.Equal(failure, retried.Error);
+            Assert.Equal(Visibility.Visible, window.PreferredNameEditorPanel.Visibility);
+            Assert.Equal(Visibility.Visible, window.PreferredNameError.Visibility);
+            Assert.Contains(failure, window.PreferredNameErrorDetails.Text, StringComparison.Ordinal);
+            Assert.False(model.CanSafelyClose);
+            using (var reopened = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(reopened.OpenWorkspace(folder, WorkspaceOpenMode.ExistingOnly));
+                Assert.Equal("Delivered Preferred name", reopened.GetRelationships("avery@example.com")!.Person.PreferredName);
+            }
+
             WpfTestHost.Click(window.CancelPreferredNameButton);
             Assert.Null(model.GetPersonTextDraft("avery@example.com", PersonTextField.PreferredName));
+            Assert.Equal(Visibility.Collapsed, window.PreferredNameEditorPanel.Visibility);
 
             // 3. Held reconciliation permits Search & inherited Team-note reading without submitting another owner's unsubmitted draft.
             WpfTestHost.SelectTreePerson(window, "casey@example.com");

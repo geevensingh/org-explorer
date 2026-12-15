@@ -386,6 +386,35 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
         }
     });
 
+    private sealed class HeadlessPresentationSource : PresentationSource, IDisposable
+    {
+        private Visual? rootVisual;
+        private bool disposed;
+
+        public HeadlessPresentationSource(Visual root) => RootVisual = root;
+
+        public override Visual RootVisual
+        {
+            get => rootVisual!;
+            set
+            {
+                var previous = rootVisual;
+                rootVisual = value;
+                RootChanged(previous, value);
+            }
+        }
+
+        public override bool IsDisposed => disposed;
+        protected override CompositionTarget GetCompositionTargetCore() => null!;
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            RootVisual = null!;
+        }
+    }
+
     [Theory]
     [InlineData(1100, 900, false)]
     [InlineData(700, 500, true)]
@@ -410,6 +439,9 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
 
         var choices = new Queue<string?>();
         var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        // Root window.Content in a headless PresentationSource (no native HWND) so WPF's real
+        // VirtualizingStackPanel.MakeVisible / ListBox.ScrollIntoView executes during arrow-key scrolling.
+        using var presentation = new HeadlessPresentationSource((Visual)window.Content);
         try
         {
             await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
@@ -417,36 +449,79 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
             WpfTestHost.SelectTreePerson(window, "owner@example.com");
             WpfTestHost.Layout(window, width, height);
 
+            async Task<ScrollViewer> AssertHighlightVisibleAsync(string expectedEmail)
+            {
+                var highlighted = model.PeopleNavigation.HighlightedResult;
+                Assert.NotNull(highlighted);
+                Assert.Equal(expectedEmail, highlighted!.Person.Email);
+                Assert.Same(highlighted, window.SearchResults.SelectedItem);
+
+                var content = (FrameworkElement)window.Content;
+                WpfTestHost.Layout(window, width, height);
+                await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+                content.UpdateLayout();
+
+                var item = Assert.IsType<ListBoxItem>(
+                    window.SearchResults.ItemContainerGenerator.ContainerFromItem(highlighted));
+                Assert.True(item.IsSelected);
+                Assert.Equal(Visibility.Visible, item.Visibility);
+
+                var scrollViewer = WpfTestHost.VisualDescendants(window.SearchResults).OfType<ScrollViewer>().First();
+                var viewport = (FrameworkElement)(scrollViewer.Template.FindName("PART_ScrollContentPresenter", scrollViewer) ?? scrollViewer);
+                var viewportBounds = WpfTestHost.BoundsIn(content, viewport);
+                var listBounds = WpfTestHost.BoundsIn(content, window.SearchResults);
+                var itemBounds = WpfTestHost.BoundsIn(content, item);
+
+                Assert.True(itemBounds.Width > 0 && itemBounds.Height > 0,
+                    $"Selected search row '{expectedEmail}' had empty bounds {itemBounds} at {width}x{height}.");
+                Assert.True(viewportBounds.Width > 0 && viewportBounds.Height > 0,
+                    $"Search viewport had empty bounds {viewportBounds} at {width}x{height}.");
+                Assert.True(
+                    itemBounds.Top >= viewportBounds.Top - 0.5 && itemBounds.Bottom <= viewportBounds.Bottom + 0.5 &&
+                    itemBounds.Left >= viewportBounds.Left - 0.5 && itemBounds.Right <= viewportBounds.Right + 0.5,
+                    $"Selected search row '{expectedEmail}' fell outside SearchResults viewport at {width}x{height}: item={itemBounds}; viewport={viewportBounds}; offset={scrollViewer.VerticalOffset}.");
+                Assert.True(
+                    itemBounds.Top >= listBounds.Top - 0.5 && itemBounds.Bottom <= listBounds.Bottom + 0.5,
+                    $"Selected search row '{expectedEmail}' fell outside SearchResults list bounds at {width}x{height}: item={itemBounds}; list={listBounds}.");
+                return scrollViewer;
+            }
+
             window.SearchQuery.Text = "browse";
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.SearchCount.Text == "People found: 40 — local profiles and notes");
-            Assert.Equal("browse01@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+            await AssertHighlightVisibleAsync("browse01@example.com");
 
             // Up at top clamps at browse01; Down advances to browse02.
             WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Up);
-            Assert.Equal("browse01@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+            await AssertHighlightVisibleAsync("browse01@example.com");
             WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Down);
-            Assert.Equal("browse02@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+            await AssertHighlightVisibleAsync("browse02@example.com");
 
             // Narrowing resets highlight to browse01 across 9 matches.
             window.SearchQuery.Text = "browse0";
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.SearchCount.Text == "People found: 9 — local profiles and notes");
-            Assert.Equal("browse01@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+            await AssertHighlightVisibleAsync("browse01@example.com");
 
-            // Full 40-item Down walk clamps at browse40, Up returns to browse39 without changing open profile.
+            // Full 40-item Down walk clamps at browse40, keeping every selected ListBoxItem inside the visible viewport,
+            // then Up returns to browse39 without changing the open profile.
             window.SearchQuery.Text = "browse";
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.SearchCount.Text == "People found: 40 — local profiles and notes");
+            await AssertHighlightVisibleAsync("browse01@example.com");
+            ScrollViewer? lastScroll = null;
             for (var i = 2; i <= 40; i++)
             {
                 WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Down);
-                Assert.Equal($"browse{i:00}@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+                lastScroll = await AssertHighlightVisibleAsync($"browse{i:00}@example.com");
             }
+            Assert.NotNull(lastScroll);
+            Assert.True(lastScroll!.ScrollableHeight > 0 && lastScroll.VerticalOffset > 0,
+                $"40-result list did not scroll to keep browse40 in viewport at {width}x{height}: scrollable={lastScroll.ScrollableHeight}; offset={lastScroll.VerticalOffset}.");
             WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Down);
-            Assert.Equal("browse40@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+            await AssertHighlightVisibleAsync("browse40@example.com");
             WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Up);
-            Assert.Equal("browse39@example.com", model.PeopleNavigation.HighlightedResult?.Person.Email);
+            await AssertHighlightVisibleAsync("browse39@example.com");
             Assert.Equal("owner@example.com", window.Email.Text);
 
             // Enter activates browse39, clears query, and dismisses compact overlay.
@@ -467,6 +542,7 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
         }
         finally
         {
+            presentation.Dispose();
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });

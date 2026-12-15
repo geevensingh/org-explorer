@@ -165,7 +165,8 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
             Assert.Equal(Visibility.Collapsed, window.ImportPreviewStatus.Visibility);
             Assert.Equal("", window.ImportPreviewStatus.Text);
 
-            // 3. External SQLite commit + periodic sync changes revision and invalidates stale preview cleanly.
+            // 3. External SQLite commit + periodic sync changes revision and invalidates stale preview immediately
+            //    during slow publication (before releasing publisher) as well as after sync finishes.
             using (var external = ApplicationWorkflow.CreateFileBacked())
             {
                 Assert.True(external.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly));
@@ -175,8 +176,32 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
                      {"email":"external@example.com","displayName":"External Person","managerEmail":null}]}
                     """).Id));
             }
+            publisher.Reset();
+            Volatile.Write(ref holdPublish, true);
             var syncInvalid = Volatile.Read(ref boundary.SyncCompletions);
-            host.SyncClock.Advance(TimeSpan.FromSeconds(60));
+            try
+            {
+                host.SyncClock.Advance(TimeSpan.FromSeconds(60));
+                await publisher.EnteredTask.WaitAsync(WpfTestHost.DefaultTimeout);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    model.IsSynchronizing && model.Synchronization.Phase == WorkspaceSynchronizationPhase.Publishing);
+                await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+
+                Assert.True(model.IsSynchronizing);
+                Assert.False(window.ApplyButton.IsEnabled);
+                Assert.True(window.PreviewButton.IsEnabled);
+                Assert.Equal(Visibility.Collapsed, window.ImportImpactText.Visibility);
+                Assert.Equal(Visibility.Visible, window.ImportDiagnostics.Visibility);
+                Assert.Contains("Preview again", window.ImportDiagnostics.Text, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(window.ImportDiagnostics.Text, AutomationProperties.GetName(window.ImportDiagnostics));
+                Assert.DoesNotContain(window.PreviewText.Items.Cast<object>(), item => item is not string);
+                Assert.Contains("Preview again", AutomationProperties.GetName(window.PreviewText), StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                Volatile.Write(ref holdPublish, false);
+                publisher.Release();
+            }
             await WpfTestHost.WaitUntilAsync(window, () =>
                 Volatile.Read(ref boundary.SyncCompletions) > syncInvalid && !model.IsSynchronizing);
             await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
@@ -448,6 +473,90 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
                     $"Scrolling tall Import detail did not expose final glyph for '{text.Text[^24..]}': glyph={finalGlyph}; viewport={scrolledViewport}.");
             }
 
+            // 5. Ten-warning overflow scrolls independently to the final warning character at both 700x700 and 700x500
+            //    while keeping the impact count and Person review visible and usable.
+            File.WriteAllText(importFile, """
+                {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000076",
+                 "observedAt":"2026-10-02T17:00:00Z","people":[
+                 {"email":"avery@example.com","displayName":"Avery","managerEmail":"morgan@example.com",
+                  "department":"Research","officeCountry":"Canada","officeNumber":"FINAL-0099"},
+                 {"email":"morgan@example.com","displayName":"Morgan","managerEmail":null},
+                 {"email":"archived.reference@example.com","displayName":"Archived","managerEmail":null,"archived":true}]}
+                """);
+            string expectedWarnings;
+            using (var checkWorkflow = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(checkWorkflow.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly));
+                var tenWarningPreview = checkWorkflow.PreviewImportFile(importFile);
+                Assert.True(tenWarningPreview.CanApply);
+                Assert.Equal(10, tenWarningPreview.Warnings.Count);
+                expectedWarnings = string.Join("\n",
+                    tenWarningPreview.Errors.Concat(tenWarningPreview.Warnings).Concat(tenWarningPreview.Messages));
+            }
+            WpfTestHost.Click(window.PreviewButton);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.ApplyButton.IsEnabled && window.ImportDiagnostics.Text == expectedWarnings);
+
+            foreach (var height in new[] { 700d, 500d })
+            {
+                WpfTestHost.Layout(window, 700, height);
+                var diagBounds = window.ImportDiagnostics.TransformToAncestor(rootVisual)
+                    .TransformBounds(new Rect(window.ImportDiagnostics.RenderSize));
+                var impactBounds = window.ImportImpactText.TransformToAncestor(rootVisual)
+                    .TransformBounds(new Rect(window.ImportImpactText.RenderSize));
+                var listBounds = window.PreviewText.TransformToAncestor(rootVisual)
+                    .TransformBounds(new Rect(window.PreviewText.RenderSize));
+
+                Assert.Equal(expectedWarnings,
+                    UIElementAutomationPeer.CreatePeerForElement(window.ImportDiagnostics)!.GetName());
+                Assert.False(impactBounds.IsEmpty);
+                Assert.True(impactBounds.Bottom <= height,
+                    $"ImportImpactText clipped at 700x{height}: counts={impactBounds}.");
+                Assert.True(diagBounds.Bottom <= impactBounds.Top,
+                    $"ImportDiagnostics overlapped ImportImpactText at 700x{height}: diag={diagBounds}; counts={impactBounds}.");
+                Assert.True(listBounds.Height >= 72 && listBounds.Bottom <= height,
+                    $"PreviewText lost usable space at 700x{height}: list={listBounds}.");
+
+                var diagScroll = Assert.IsAssignableFrom<IScrollProvider>(
+                    UIElementAutomationPeer.CreatePeerForElement(window.ImportDiagnostics)!
+                        .GetPattern(PatternInterface.Scroll));
+                Assert.True(diagScroll.VerticallyScrollable,
+                    $"Ten-warning ImportDiagnostics must be vertically scrollable at 700x{height}.");
+                diagScroll.SetScrollPercent(-1, 100);
+                await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+                rootVisual.UpdateLayout();
+
+                Assert.Equal(expectedWarnings, window.ImportDiagnostics.Text);
+                var finalWarningGlyph = window.ImportDiagnostics.GetRectFromCharacterIndex(
+                    window.ImportDiagnostics.Text.Length - 1);
+                Assert.False(finalWarningGlyph.IsEmpty);
+                Assert.True(finalWarningGlyph.Top >= 0 && finalWarningGlyph.Bottom <= window.ImportDiagnostics.ActualHeight,
+                    $"Scrolling ten warnings at 700x{height} did not expose final character: glyph={finalWarningGlyph}; height={window.ImportDiagnostics.ActualHeight}.");
+
+                var averyDisclosure = WpfTestHost.VisualDescendants(window.PreviewText).OfType<Expander>()
+                    .Single(e => AutomationProperties.GetAutomationId(e) == "ImportPerson:avery@example.com");
+                Assert.False(averyDisclosure.IsExpanded);
+                Assert.Equal("avery@example.com — 1 change",
+                    UIElementAutomationPeer.CreatePeerForElement(averyDisclosure)!.GetName());
+                var averyBounds = averyDisclosure.TransformToAncestor(rootVisual)
+                    .TransformBounds(new Rect(averyDisclosure.RenderSize));
+                Assert.True(listBounds.Contains(averyBounds),
+                    $"Person review entry clipped at 700x{height}: entry={averyBounds}; list={listBounds}.");
+
+                var averyToggle = (IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(
+                    WpfTestHost.VisualDescendants(averyDisclosure).OfType<ToggleButton>().First())!
+                    .GetPattern(PatternInterface.Toggle)!;
+                averyToggle.Toggle();
+                rootVisual.UpdateLayout();
+                Assert.True(averyDisclosure.IsExpanded);
+                Assert.Contains(WpfTestHost.VisualDescendants(averyDisclosure).OfType<TextBox>(),
+                    t => AutomationProperties.GetAutomationId(t) == "ImportDetail" &&
+                         t.Text == "Office number: 007B → FINAL-0099");
+                averyToggle.Toggle();
+                rootVisual.UpdateLayout();
+                Assert.False(averyDisclosure.IsExpanded);
+            }
+
             WpfTestHost.AssertWorkspaceBytesUnchanged(path, beforeBytes);
             var back = WpfTestHost.LogicalDescendants(window.ImportPanel).OfType<Button>()
                 .Single(b => AutomationProperties.GetAutomationId(b) == "BackToPeople");
@@ -561,6 +670,128 @@ public sealed class ImportReviewAndSyncTests(WpfStaFixture sta)
             Assert.False(model.CanEnterImport);
             WpfTestHost.Click(window.PersonNotes.DiscardButton);
             await WpfTestHost.WaitUntilAsync(window, () => model.CanSafelyClose);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Reviewed_import_apply_keeps_import_controls_usable_across_periodic_sync_and_updates_manager_on_return_to_people() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("import-apply-obs");
+        var path = Path.Combine(host.Root, "local");
+        var syncFolder = Path.Combine(host.Root, "sync");
+        var batchId = Guid.Parse("91000000-0000-4000-8000-000000000011");
+        var observedAt = DateTimeOffset.Parse("2026-11-02T17:00:00Z");
+
+        WpfTestHost.SeedWorkspace(path, """
+            {"schemaVersion":1,"batchId":"91000000-0000-4000-8000-000000000010",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"report@example.com","displayName":"Report","managerEmail":"old@example.com"},
+             {"email":"old@example.com","displayName":"Old manager","managerEmail":null},
+             {"email":"new@example.com","displayName":"New manager","managerEmail":null}]}
+            """, seed =>
+        {
+            Assert.True(seed.ConfigureSynchronizationFolder(syncFolder));
+            Assert.True(seed.SyncNow());
+        });
+
+        var importFile = Path.Combine(host.Root, "reviewed-manager.json");
+        File.WriteAllText(importFile, """
+            {"schemaVersion":1,"batchId":"91000000-0000-4000-8000-000000000011",
+             "observedAt":"2026-11-02T17:00:00Z","people":[
+             {"email":"report@example.com","managerEmail":"new@example.com"}]}
+            """);
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, path);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.SelectTreePerson(window, "report@example.com");
+            Assert.Equal("Old manager", window.Manager.Content?.ToString());
+
+            WpfTestHost.Click(window.OpenSettingsButton);
+            WpfTestHost.Click(window.OpenImportButton);
+            window.ImportPath.Text = importFile;
+            WpfTestHost.Click(window.PreviewButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ApplyButton.IsEnabled);
+
+            void AssertFreshManagerCommitted()
+            {
+                using var reopened = ApplicationWorkflow.CreateFileBacked();
+                Assert.True(reopened.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly));
+                Assert.Equal("new@example.com", reopened.GetRelationships("report@example.com")!.Person.ManagerEmail);
+                var timeline = reopened.GetProfileTimeline("report@example.com")!;
+                Assert.Single(timeline.Changes, change =>
+                    change.Field == "managerEmail" &&
+                    change.OldValue.ValueKind == JsonValueKind.String &&
+                    change.OldValue.GetString() == "old@example.com" &&
+                    change.NewValue.ValueKind == JsonValueKind.String &&
+                    change.NewValue.GetString() == "new@example.com" &&
+                    change.Evidence.Source == ProfileChangeSource.Import &&
+                    change.Evidence.BatchId == batchId &&
+                    change.Evidence.ObservedAt == observedAt);
+            }
+
+            void AssertImportControlsUsable()
+            {
+                Assert.True(model.IsImportOpen);
+                Assert.Equal("Ready", AutomationProperties.GetItemStatus(window));
+                Assert.False(AutomationProperties.GetHelpText(window).StartsWith("Pending", StringComparison.Ordinal));
+                Assert.True(window.PreviewButton.IsEnabled);
+                Assert.True(window.ImportPath.IsEnabled);
+                Assert.False(window.ApplyButton.IsEnabled);
+            }
+
+            // Refused Apply leaves baseline unapplied.
+            using (WorkspaceFixtures.LockLocalStore(path))
+            {
+                WpfTestHost.Click(window.ApplyButton);
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    model.HasFailedImport && model.LocalSave.Phase == LocalSavePhase.Failed &&
+                    window.OpenWorkspaceButton.IsEnabled);
+                using var unchanged = ApplicationWorkflow.CreateFileBacked();
+                Assert.True(unchanged.OpenWorkspace(path, WorkspaceOpenMode.ExistingOnly));
+                Assert.Equal("old@example.com", unchanged.GetRelationships("report@example.com")!.Person.ManagerEmail);
+                Assert.DoesNotContain(unchanged.GetProfileTimeline("report@example.com")!.Observations,
+                    evidence => evidence.BatchId == batchId);
+            }
+
+            WpfTestHost.Click(window.NoticeRetryButton);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.CanEditLocalWorkspace && model.CanEnterImport && window.OpenWorkspaceButton.IsEnabled);
+            WpfTestHost.Click(window.PreviewButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ApplyButton.IsEnabled);
+
+            WpfTestHost.Click(window.ApplyButton);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.WorkflowActivity.Text == "Ready" && window.PreviewButton.IsEnabled && !window.ApplyButton.IsEnabled);
+
+            // Before periodic synchronization tick: Import controls remain usable and Manager change is durable.
+            AssertImportControlsUsable();
+            AssertFreshManagerCommitted();
+
+            // Periodic synchronization tick publishes and updates status without breaking Import controls.
+            host.SyncClock.Advance(TimeSpan.FromSeconds(60));
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                !model.IsSynchronizing && !model.Synchronization.HasUnpublishedChanges &&
+                !AutomationProperties.GetHelpText(window).Contains("Import applied", StringComparison.Ordinal));
+            await WpfTestHost.SettleAsync(DispatcherPriority.ContextIdle);
+
+            // After periodic synchronization tick: Import controls remain usable and Manager change stays intact.
+            AssertImportControlsUsable();
+            AssertFreshManagerCommitted();
+
+            var back = WpfTestHost.LogicalDescendants(window.ImportPanel).OfType<Button>()
+                .Single(b => AutomationProperties.GetAutomationId(b) == "BackToPeople");
+            WpfTestHost.Click(back);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.Email.Text == "report@example.com" &&
+                window.Manager.Content?.ToString() == "New manager");
         }
         finally
         {

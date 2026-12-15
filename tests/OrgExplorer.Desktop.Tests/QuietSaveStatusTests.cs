@@ -141,17 +141,50 @@ public sealed class QuietSaveStatusTests(WpfStaFixture sta)
 
             WpfTestHost.SelectTreePerson(window, "avery@example.com");
 
-            // 3. Explicit profile & Preferred-name edits blank ONLY Local save while Sync stays independent.
+            // 3. Explicit profile & Preferred-name edits blank ONLY Local save while Sync stays independent;
+            //    a healthy held profile Save shows the save spinner while keeping infobar and profile Retry/Discard hidden.
             WpfTestHost.Click(window.EditProfileButton);
             AssertStatusControl(window.WorkspaceSaveStatus, "Saved", "All local changes saved");
+            Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.RetryProfileButton.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.DiscardProfileButton.Visibility);
             window.Department.Text = "Unsubmitted department";
             AssertStatusControl(window.WorkspaceSaveStatus, "Blank", null);
             AssertStatusControl(window.WorkspaceSyncStatus, "NotConfigured",
                 "No synchronization folder configured — changes stay on this computer only");
             Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.RetryProfileButton.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.DiscardProfileButton.Visibility);
             AssertSameToolbar(window, wideBaseline, MeasureToolbar(window, 1100, 900));
             WpfTestHost.Click(window.CancelProfileButton);
             AssertStatusControl(window.WorkspaceSaveStatus, "Saved", "All local changes saved");
+
+            WpfTestHost.Click(window.EditProfileButton);
+            window.Department.Text = "Research";
+            AssertStatusControl(window.WorkspaceSaveStatus, "Blank", null);
+            Assert.StartsWith("Pending", window.WorkflowActivity.Text, StringComparison.Ordinal);
+            observer.Hold("local-sqlite-commit");
+            try
+            {
+                WpfTestHost.Click(window.SaveProfileButton);
+                await observer.EnteredTask.WaitAsync(WpfTestHost.DefaultTimeout);
+                await WpfTestHost.SettleAsync();
+
+                AssertStatusControl(window.WorkspaceSaveStatus, "Saving", "Saving locally...");
+                Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+                Assert.Equal(Visibility.Collapsed, window.RetryProfileButton.Visibility);
+                Assert.Equal(Visibility.Collapsed, window.DiscardProfileButton.Visibility);
+                AssertSameToolbar(window, wideBaseline, MeasureToolbar(window, 1100, 900));
+            }
+            finally { observer.Release(); }
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.ProfileEdit is null && window.WorkflowActivity.Text == "Ready" && model.CanSafelyClose);
+            AssertStatusControl(window.WorkspaceSaveStatus, "Saved", "All local changes saved");
+            Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.RetryProfileButton.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.DiscardProfileButton.Visibility);
+            AssertSameToolbar(window, wideBaseline, MeasureToolbar(window, 1100, 900));
+            Assert.Equal("Research", model.GetRelationships("avery@example.com")!.Person.Department);
 
             WpfTestHost.Click(window.EditPreferredNameButton);
             window.PreferredName.Text = "Ave";

@@ -367,11 +367,15 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
 
                     noEarlyHandoff = handoffSqliteHash is null;
                     heldBeforeRelease = commitGate.IsEntered && !commitGate.IsReleased;
+                    observedDone.TrySetResult();
+                }
+                catch (Exception ex)
+                {
+                    observedDone.TrySetException(ex);
                 }
                 finally
                 {
                     commitGate.Release();
-                    observedDone.TrySetResult();
                 }
             }, DispatcherPriority.Normal);
         };
