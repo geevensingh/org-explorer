@@ -129,7 +129,8 @@ internal static partial class Program
                 if (id is "LinkedInProfileUrl")
                 {
                     PressCopyKey(0x09);
-                    if (FindOptional(window, "OpenLinkedIn") is { } openLinkedIn &&
+                    if (window.FindFirst(TreeScope.Descendants,
+                            new PropertyCondition(AutomationElement.AutomationIdProperty, "OpenLinkedIn")) is { } openLinkedIn &&
                         !openLinkedIn.Current.IsOffscreen && openLinkedIn.Current.IsEnabled)
                     {
                         Await(() => openLinkedIn.Current.HasKeyboardFocus);
