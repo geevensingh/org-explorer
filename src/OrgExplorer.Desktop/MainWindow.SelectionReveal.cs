@@ -41,38 +41,46 @@ public partial class MainWindow
     private int? queuedPeopleRevealRequest;
     private int peopleBrowseRequest;
     private int peopleScrollInteractionGeneration;
+    private int archivedScrollInteractionGeneration;
 
     private void InitializeSelectionRevealScrollTracking()
     {
-        PeopleList.PreviewMouseWheel += (_, _) => NotePeopleListUserScroll();
-        PeopleList.PreviewMouseDown += (_, e) =>
+        AttachUserScrollTracking(PeopleList, NotePeopleListUserScroll);
+        AttachUserScrollTracking(ArchivedPeopleList, NoteArchivedListUserScroll);
+    }
+
+    private static void AttachUserScrollTracking(ItemsControl control, Action onUserScroll)
+    {
+        control.PreviewMouseWheel += (_, _) => onUserScroll();
+        control.PreviewMouseDown += (_, e) =>
         {
             if (IsInScrollBar(e.OriginalSource as DependencyObject))
-                NotePeopleListUserScroll();
+                onUserScroll();
         };
-        PeopleList.AddHandler(ScrollBar.ScrollEvent,
-            new ScrollEventHandler((_, _) => NotePeopleListUserScroll()), handledEventsToo: true);
-        PeopleList.AddHandler(Thumb.DragStartedEvent,
+        control.AddHandler(ScrollBar.ScrollEvent,
+            new ScrollEventHandler((_, _) => onUserScroll()), handledEventsToo: true);
+        control.AddHandler(Thumb.DragStartedEvent,
             new DragStartedEventHandler((_, e) =>
             {
                 if (IsInScrollBar(e.OriginalSource as DependencyObject))
-                    NotePeopleListUserScroll();
+                    onUserScroll();
             }), handledEventsToo: true);
-        PeopleList.AddHandler(Thumb.DragDeltaEvent,
+        control.AddHandler(Thumb.DragDeltaEvent,
             new DragDeltaEventHandler((_, e) =>
             {
                 if (IsInScrollBar(e.OriginalSource as DependencyObject))
-                    NotePeopleListUserScroll();
+                    onUserScroll();
             }), handledEventsToo: true);
-        PeopleList.AddHandler(CommandManager.PreviewExecutedEvent,
+        control.AddHandler(CommandManager.PreviewExecutedEvent,
             new ExecutedRoutedEventHandler((_, e) =>
             {
                 if (IsVerticalScrollBarCommand(e.Command))
-                    NotePeopleListUserScroll();
+                    onUserScroll();
             }), handledEventsToo: true);
     }
 
     private void NotePeopleListUserScroll() => peopleScrollInteractionGeneration++;
+    private void NoteArchivedListUserScroll() => archivedScrollInteractionGeneration++;
 
     private static bool IsInScrollBar(DependencyObject? source)
     {
@@ -408,20 +416,24 @@ public partial class MainWindow
         var historyFocusGuard = reveal.HistoryFocusGuard;
         var preservedOffset = reveal.PreservedScrollOffset;
         var request = ++peopleBrowseRequest;
-        var scrollGeneration = peopleScrollInteractionGeneration;
+        var reportingScrollGeneration = peopleScrollInteractionGeneration;
+        var archivedScrollGeneration = archivedScrollInteractionGeneration;
+        bool HasUserScrolled(bool archivedTarget) => archivedTarget
+            ? archivedScrollGeneration != archivedScrollInteractionGeneration
+            : reportingScrollGeneration != peopleScrollInteractionGeneration;
         queuedPeopleRevealRequest = request;
 
         Dispatcher.BeginInvoke(() =>
         {
-            if (scrollGeneration != peopleScrollInteractionGeneration || !IsPeopleRevealCurrent(request, email))
+            var isArchived = workflow.GetRelationships(email)?.Person is { Archived: true };
+            if (HasUserScrolled(isArchived) || !IsPeopleRevealCurrent(request, email))
             {
                 if (queuedPeopleRevealRequest == request) queuedPeopleRevealRequest = null;
-                if (scrollGeneration != peopleScrollInteractionGeneration && ReferenceEquals(pendingPeopleReveal, reveal))
+                if (HasUserScrolled(isArchived) && ReferenceEquals(pendingPeopleReveal, reveal))
                     pendingPeopleReveal = null;
                 return;
             }
 
-            var isArchived = workflow.GetRelationships(email)?.Person is { Archived: true };
             FrameworkElement? row;
             PersonProfile? archivedItem = null;
             var scrolledToRealize = false;
@@ -457,9 +469,9 @@ public partial class MainWindow
             Dispatcher.BeginInvoke(() =>
             {
                 if (queuedPeopleRevealRequest == request) queuedPeopleRevealRequest = null;
-                if (scrollGeneration != peopleScrollInteractionGeneration || !IsPeopleRevealCurrent(request, email))
+                if (HasUserScrolled(isArchived) || !IsPeopleRevealCurrent(request, email))
                 {
-                    if (scrollGeneration != peopleScrollInteractionGeneration && ReferenceEquals(pendingPeopleReveal, reveal))
+                    if (HasUserScrolled(isArchived) && ReferenceEquals(pendingPeopleReveal, reveal))
                         pendingPeopleReveal = null;
                     return;
                 }
@@ -510,7 +522,7 @@ public partial class MainWindow
                 // sibling subtrees above the target shifted extent or recycled the container, then capture browsing.
                 Dispatcher.BeginInvoke(() =>
                 {
-                    if (scrollGeneration != peopleScrollInteractionGeneration || !IsPeopleRevealCurrent(request, email))
+                    if (HasUserScrolled(isArchived) || !IsPeopleRevealCurrent(request, email))
                         return;
                     if (!isArchived && needsUpperThird)
                     {

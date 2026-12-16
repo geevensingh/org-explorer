@@ -1108,15 +1108,16 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
 
             // 2. RevealSelectedPerson final ContextIdle settlement: user scrollbar input after pass-1 ContextIdle
             //    must cancel the final ContextIdle re-framing instead of forcing the row back to upper third.
+            //    Mark root35 as Favorite so selection triggers RevealSelectedPerson() synchronously without Task.Run timing.
+            Assert.True(model.EditFavorite("root35@example.com", true), model.Status);
+            await LayoutAndSettleAsync(window, 1100, 720);
             scroll.ScrollToVerticalOffset(0);
             await LayoutAndSettleAsync(window, 1100, 720);
 
-            window.SearchQuery.Text = "root35@example.com";
-            await WpfTestHost.WaitUntilAsync(window, () =>
-                window.SearchResults.Items.Cast<PersonSearchResult>().Any(r => r.Person.Email == "root35@example.com"));
-            window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>()
-                .Single(r => r.Person.Email == "root35@example.com");
-            WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
+            var root35Fav = window.FavoritesList.Items.Cast<object>().Single(item =>
+                item.ToString()!.Contains("root35@example.com", StringComparison.OrdinalIgnoreCase));
+            window.FavoritesList.SelectedItem = root35Fav;
+            Assert.Equal("root35@example.com", window.Email.Text);
 
             // Wait for Loaded pass (queues pass-1 ContextIdle), then enqueue user scrollbar interaction right behind pass-1
             // so FIFO ContextIdle runs: [pass-1 ContextIdle -> user scrollbar input -> final ContextIdle settlement].
@@ -1143,6 +1144,121 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
                 $"Precondition: expected pass-1 ContextIdle to have framed root35 near upper third, got {pass1Offset:F1}.");
             Assert.True(Math.Abs(scroll.VerticalOffset - userScrollbarOffset) <= 1.0,
                 $"Expected final ContextIdle reveal settlement to skip after user scrollbar input ({userScrollbarOffset:F1}), got {scroll.VerticalOffset:F1}.");
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Archived_list_user_wheel_and_scrollbar_input_between_loaded_and_context_idle_cancels_reveal_framing() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-archived-user-scroll-cancels");
+        var folder = Path.Combine(host.Root, "workspace");
+        var people = new JsonArray
+        {
+            new JsonObject { ["email"] = "active@example.com", ["displayName"] = "Active Root", ["managerEmail"] = null }
+        };
+        for (var i = 0; i < 40; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"arch{i:00}@example.com",
+                ["displayName"] = $"Archived {i:00}",
+                ["managerEmail"] = null,
+                ["isFavorite"] = i is 20 or 25 or 30
+            });
+        }
+        WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98000000-0000-4000-8000-000000000113",
+            observedAt = "2026-11-01T17:00:00Z",
+            people
+        }), seed =>
+        {
+            for (var i = 0; i < 40; i++)
+                Assert.True(seed.EditPersonArchived($"arch{i:00}@example.com", true));
+        });
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            window.ShowArchivedPeople.IsChecked = true;
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var archivedScroll = FindScrollViewer(window.ArchivedPeopleList);
+            var archivedViewport = ViewportHostOf(window.ArchivedPeopleList, archivedScroll);
+            Assert.True(archivedScroll.ScrollableHeight >= 25,
+                $"Precondition: expected scrollable ArchivedPeopleList, got ScrollableHeight={archivedScroll.ScrollableHeight:F1}.");
+
+            object FindFav(string email) => window.FavoritesList.Items.Cast<object>().Single(item =>
+                item.ToString()!.Contains(email, StringComparison.OrdinalIgnoreCase));
+
+            // 1. User wheel input on ArchivedPeopleList between Loaded realization and ContextIdle framing
+            //    must cancel the ContextIdle framing instead of overwriting the user's new offset.
+            archivedScroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            window.FavoritesList.SelectedItem = FindFav("arch25@example.com");
+            Assert.Equal("arch25@example.com", window.Email.Text);
+
+            // Drain all Loaded work while pausing strictly before ContextIdle framing.
+            await WpfTestHost.SettleAsync(DispatcherPriority.Background);
+            var arch25 = window.ArchivedPeopleList.Items.Cast<PersonProfile>().Single(p => p.Email == "arch25@example.com");
+            Assert.NotNull(window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(arch25));
+
+            var userWheelOffset = 2.0;
+            window.ArchivedPeopleList.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120)
+            {
+                RoutedEvent = UIElement.PreviewMouseWheelEvent,
+                Source = window.ArchivedPeopleList
+            });
+            archivedScroll.ScrollToVerticalOffset(userWheelOffset);
+            window.ArchivedPeopleList.UpdateLayout();
+
+            await WpfTestHost.SettleAsync();
+            Assert.Equal("arch25@example.com", window.Email.Text);
+            Assert.True(Math.Abs(archivedScroll.VerticalOffset - userWheelOffset) <= 0.5,
+                $"Expected archived reveal ContextIdle framing to skip after user wheel input ({userWheelOffset:F1}), got {archivedScroll.VerticalOffset:F1}.");
+
+            // 2. User scrollbar input on ArchivedPeopleList between Loaded realization and ContextIdle framing
+            //    must also cancel the ContextIdle framing.
+            window.FavoritesList.SelectedItem = FindFav("arch30@example.com");
+            Assert.Equal("arch30@example.com", window.Email.Text);
+
+            await WpfTestHost.SettleAsync(DispatcherPriority.Background);
+            var arch30 = window.ArchivedPeopleList.Items.Cast<PersonProfile>().Single(p => p.Email == "arch30@example.com");
+            Assert.NotNull(window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(arch30));
+
+            var userScrollbarOffset = 4.0;
+            window.ArchivedPeopleList.RaiseEvent(new ScrollEventArgs(ScrollEventType.ThumbPosition, userScrollbarOffset)
+            {
+                RoutedEvent = ScrollBar.ScrollEvent,
+                Source = window.ArchivedPeopleList
+            });
+            archivedScroll.ScrollToVerticalOffset(userScrollbarOffset);
+            window.ArchivedPeopleList.UpdateLayout();
+
+            await WpfTestHost.SettleAsync();
+            Assert.Equal("arch30@example.com", window.Email.Text);
+            Assert.True(Math.Abs(archivedScroll.VerticalOffset - userScrollbarOffset) <= 0.5,
+                $"Expected archived reveal ContextIdle framing to skip after user scrollbar input ({userScrollbarOffset:F1}), got {archivedScroll.VerticalOffset:F1}.");
+
+            // 3. Positive control: revealing an off-screen Archived person without user scroll input frames them in upper third.
+            window.FavoritesList.SelectedItem = FindFav("arch20@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+            var arch20 = window.ArchivedPeopleList.Items.Cast<PersonProfile>().Single(p => p.Email == "arch20@example.com");
+            var arch20Row = Assert.IsType<ListBoxItem>(window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(arch20));
+            var arch20Bounds = HeaderBoundsInViewport(arch20Row, archivedViewport);
+            Assert.True(Math.Abs(arch20Bounds.Top - archivedViewport.ActualHeight / 3.0) <= arch20Bounds.Height + 2,
+                $"Positive control failed: expected arch20 framed in upper third ({archivedViewport.ActualHeight / 3.0:F1}), got Top={arch20Bounds.Top:F1}.");
         }
         finally
         {
