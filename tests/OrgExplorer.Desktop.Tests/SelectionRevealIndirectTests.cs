@@ -749,9 +749,9 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
             await LayoutAndSettleAsync(window, 1100, 900);
 
             var model = WpfTestHost.ModelOf(window);
-            Assert.NotEqual(true, window.ShowArchivedPeople.IsChecked);
+            Assert.False(window.ArchivedPeopleDisclosure.IsExpanded);
             Assert.False(model.PeopleNavigation.ArchivedPeopleVisible);
-            Assert.Equal(Visibility.Collapsed, window.ArchivedPeoplePanel.Visibility);
+            Assert.Equal(Visibility.Visible, window.ArchivedPeopleSection.Visibility);
 
             ListBoxItem FindArchivedRow(string email)
             {
@@ -760,17 +760,18 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
                 return Assert.IsType<ListBoxItem>(window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(item));
             }
 
-            // 1. Selecting an off-screen Archived Favorite checks ShowArchivedPeople synchronously, reveals & frames in upper third, keeps focus on FavoritesList.
+            // 1. Selecting an off-screen Archived Favorite expands ArchivedPeopleDisclosure synchronously, reveals & frames in upper third, keeps focus on FavoritesList.
             var arch15Fav = FindFavoriteRow(window, "arch15@example.com");
             FocusManager.SetFocusedElement(window, arch15Fav);
             window.FavoritesList.SelectedItem = arch15Fav.DataContext;
             Assert.True(model.PeopleNavigation.ArchivedPeopleVisible);
-            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
             await LayoutAndSettleAsync(window, 1100, 900);
 
             Assert.Equal("arch15@example.com", window.Email.Text);
             Assert.True(model.GetRelationships("arch15@example.com")!.Person.Archived);
-            Assert.Equal(Visibility.Visible, window.ArchivedPeoplePanel.Visibility);
+            Assert.Equal(Visibility.Visible, window.ArchivedPeopleSection.Visibility);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
             Assert.DoesNotContain(window.PeopleList.Items.OfType<ReportingNode>(),
                 n => n.Person.Email.Equals("arch15@example.com", StringComparison.OrdinalIgnoreCase));
             Assert.Same(arch15Fav, FocusManager.GetFocusedElement(window));
@@ -808,14 +809,14 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
             window.FavoritesList.SelectedItem = FindFavoriteRow(window, "arch29@example.com").DataContext;
             await LayoutAndSettleAsync(window, 1100, 900);
             Assert.True(Math.Abs(archivedScroll.VerticalOffset - archivedScroll.ScrollableHeight) <= 1);
-            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
 
-            // 4. Re-selecting already-selected Archived Favorite after unchecking ShowArchivedPeople re-enables and reveals.
+            // 4. Re-selecting already-selected Archived Favorite after collapsing ArchivedPeopleDisclosure re-expands and reveals.
             window.FavoritesList.SelectedItem = arch15Fav.DataContext;
             await LayoutAndSettleAsync(window, 1100, 900);
-            window.ShowArchivedPeople.IsChecked = false;
+            window.ArchivedPeopleDisclosure.IsExpanded = false;
             await LayoutAndSettleAsync(window, 1100, 900);
-            Assert.Equal(Visibility.Collapsed, window.ArchivedPeoplePanel.Visibility);
+            Assert.False(window.ArchivedPeopleDisclosure.IsExpanded);
 
             var arch15Label = WpfTestHost.VisualDescendants(arch15Fav).OfType<TextBlock>()
                 .First(t => t.Text == "Archived 15");
@@ -825,37 +826,38 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
                 RoutedEvent = Mouse.PreviewMouseDownEvent
             });
             await LayoutAndSettleAsync(window, 1100, 900);
-            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
-            Assert.Equal(Visibility.Visible, window.ArchivedPeoplePanel.Visibility);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
+            Assert.Equal(Visibility.Visible, window.ArchivedPeopleSection.Visibility);
             Assert.True(FindArchivedRow("arch15@example.com").IsSelected);
             var arch15ReBounds = HeaderBoundsInViewport(FindArchivedRow("arch15@example.com"), archivedViewport);
             Assert.True(Math.Abs(arch15ReBounds.Top - viewportHeight / 3.0) <= arch15ReBounds.Height + 2);
             Assert.Same(arch15Fav, FocusManager.GetFocusedElement(window));
 
-            // 5. ShowArchivedPeople remains checked after subsequently selecting a current Person.
+            // 5. ArchivedPeopleDisclosure remains expanded after subsequently selecting a current Person.
             window.FavoritesList.SelectedItem = FindFavoriteRow(window, "active00@example.com").DataContext;
             await LayoutAndSettleAsync(window, 1100, 900);
             Assert.Equal("active00@example.com", window.Email.Text);
-            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
-            Assert.Equal(Visibility.Visible, window.ArchivedPeoplePanel.Visibility);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
+            Assert.Equal(Visibility.Visible, window.ArchivedPeopleSection.Visibility);
 
-            // 6. Archived Manager link (arch05 -> arch22): checks & retains ShowArchivedPeople, reveals & frames arch22 in ArchivedPeopleList, never inserts into tree, preserves focus outside PeoplePanel.
+            // 6. Archived Manager link (arch05 -> arch22): expands & retains ArchivedPeopleDisclosure, reveals & frames arch22 in ArchivedPeopleList, never inserts into tree, preserves focus outside PeoplePanel.
             window.FavoritesList.SelectedItem = FindFavoriteRow(window, "arch05@example.com").DataContext;
             await LayoutAndSettleAsync(window, 1100, 900);
-            window.ShowArchivedPeople.IsChecked = false;
+            window.ArchivedPeopleDisclosure.IsExpanded = false;
             await LayoutAndSettleAsync(window, 1100, 900);
-            Assert.Equal(Visibility.Collapsed, window.ArchivedPeoplePanel.Visibility);
+            Assert.False(window.ArchivedPeopleDisclosure.IsExpanded);
             Assert.True(window.Manager.IsEnabled);
 
             FocusManager.SetFocusedElement(window, window.ProfileHeading);
             WpfTestHost.Click(window.Manager);
             Assert.True(model.PeopleNavigation.ArchivedPeopleVisible);
-            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
             await LayoutAndSettleAsync(window, 1100, 900);
 
             Assert.Equal("arch22@example.com", window.Email.Text);
             Assert.True(model.GetRelationships("arch22@example.com")!.Person.Archived);
-            Assert.Equal(Visibility.Visible, window.ArchivedPeoplePanel.Visibility);
+            Assert.Equal(Visibility.Visible, window.ArchivedPeopleSection.Visibility);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
             Assert.DoesNotContain(window.PeopleList.Items.OfType<ReportingNode>(),
                 n => n.Person.Email.Equals("arch22@example.com", StringComparison.OrdinalIgnoreCase));
             var arch22Row = FindArchivedRow("arch22@example.com");
@@ -865,10 +867,10 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
                 $"Expected Archived Manager arch22 in upper third ({viewportHeight / 3.0:F1}), got Top={arch22Bounds.Top:F1}.");
             Assert.Same(window.ProfileHeading, FocusManager.GetFocusedElement(window));
 
-            // Still checked after switching back to a current Person.
+            // Still expanded after switching back to a current Person.
             window.FavoritesList.SelectedItem = FindFavoriteRow(window, "active15@example.com").DataContext;
             await LayoutAndSettleAsync(window, 1100, 900);
-            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
         }
         finally
         {
@@ -995,21 +997,22 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
             Assert.True(Math.Abs(root25WideHeader.Top - viewport.ActualHeight / 3.0) <= 30,
                 $"Expected compact re-click reveal on widen in upper third ({viewport.ActualHeight / 3.0:F1}), got Top={root25WideHeader.Top:F1}.");
 
-            // 3. Compact Archived Favorite dismisses overlay, focuses Email, checks ShowArchivedPeople, and reveals in ArchivedPeopleList on widen.
+            // 3. Compact Archived Favorite dismisses overlay, focuses Email, expands ArchivedPeopleDisclosure, and reveals in ArchivedPeopleList on widen.
             await LayoutAndSettleAsync(window, 700, 500);
             WpfTestHost.Click(window.OpenPeopleButton);
             await LayoutAndSettleAsync(window, 700, 500);
-            Assert.NotEqual(true, window.ShowArchivedPeople.IsChecked);
+            Assert.False(window.ArchivedPeopleDisclosure.IsExpanded);
 
             window.FavoritesList.SelectedItem = FindFavoriteRow(window, "arch15@example.com").DataContext;
             await LayoutAndSettleAsync(window, 700, 500);
             Assert.Equal("arch15@example.com", window.Email.Text);
             Assert.Equal(Visibility.Collapsed, window.PeoplePanel.Visibility);
-            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
             Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
 
             await LayoutAndSettleAsync(window, 1100, 900);
-            Assert.Equal(Visibility.Visible, window.ArchivedPeoplePanel.Visibility);
+            Assert.Equal(Visibility.Visible, window.ArchivedPeopleSection.Visibility);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
             var archivedScroll = FindScrollViewer(window.ArchivedPeopleList);
             var archivedViewport = ViewportHostOf(window.ArchivedPeopleList, archivedScroll);
             var arch15Item = window.ArchivedPeopleList.Items.Cast<PersonProfile>().Single(p => p.Email == "arch15@example.com");
@@ -1019,8 +1022,8 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
             Assert.True(Math.Abs(arch15Bounds.Top - archivedViewport.ActualHeight / 3.0) <= arch15Bounds.Height + 2,
                 $"Expected compact deferred Archived Favorite reveal in upper third ({archivedViewport.ActualHeight / 3.0:F1}), got Top={arch15Bounds.Top:F1}.");
 
-            // Reset archived panel closed so reporting-tree viewport has full height for remaining compact checks.
-            window.ShowArchivedPeople.IsChecked = false;
+            // Reset archived disclosure collapsed so reporting-tree viewport has full height for remaining compact checks.
+            window.ArchivedPeopleDisclosure.IsExpanded = false;
             window.FavoritesList.SelectedItem = FindFavoriteRow(window, "l2-03@example.com").DataContext;
             await LayoutAndSettleAsync(window, 1100, 900);
             scroll.ScrollToVerticalOffset(0);

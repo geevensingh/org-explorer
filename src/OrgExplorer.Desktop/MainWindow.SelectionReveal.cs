@@ -136,12 +136,6 @@ public partial class MainWindow
         peopleBrowseRequest++;
     }
 
-    private void SyncArchivedPeopleVisibility()
-    {
-        if (workflow.PeopleNavigation.ArchivedPeopleVisible && ShowArchivedPeople.IsChecked != true)
-            ShowArchivedPeople.IsChecked = true;
-    }
-
     private bool NavigateIndirectPerson(string email)
     {
         if (PeopleSearchWorkBlocked)
@@ -151,7 +145,6 @@ public partial class MainWindow
         }
         if (!TryLeaveLocalEdits(browsing: true)) return false;
         if (!NavigateTo(email)) return false;
-        SyncArchivedPeopleVisibility();
         SchedulePeopleReveal(email, PeopleRevealFocus.Preserve);
         UpdatePeopleNavigation();
         return true;
@@ -440,10 +433,14 @@ public partial class MainWindow
 
             if (isArchived)
             {
-                if (ShowArchivedPeople.IsChecked != true) ShowArchivedPeople.IsChecked = true;
                 if (!workflow.PeopleNavigation.ArchivedPeopleVisible) workflow.ShowArchivedPeople(true);
                 RefreshArchivedPeople();
-                ArchivedPeoplePanel.UpdateLayout();
+                BrowsingPanel.UpdateLayout();
+                UpdateArchivedPeopleMaxHeight();
+                BrowsingPanel.UpdateLayout();
+                ArchivedPeopleSection.UpdateLayout();
+                ArchivedPeopleDisclosure.ApplyTemplate();
+                ArchivedPeopleDisclosure.UpdateLayout();
                 ArchivedPeopleList.ApplyTemplate();
                 ArchivedPeopleList.UpdateLayout();
                 archivedItem = ArchivedPeopleList.Items.Cast<PersonProfile>().FirstOrDefault(p =>
@@ -580,6 +577,16 @@ public partial class MainWindow
             return generated;
         ArchivedPeopleList.ScrollIntoView(item);
         ArchivedPeopleList.UpdateLayout();
+        if (ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(item) is not ListBoxItem &&
+            FindScrollViewer(ArchivedPeopleList) is { ScrollableHeight: > 0, CanContentScroll: true } scroll)
+        {
+            var index = ArchivedPeopleList.Items.IndexOf(item);
+            if (index >= 0)
+            {
+                scroll.ScrollToVerticalOffset(Math.Clamp(index, 0, scroll.ScrollableHeight));
+                ArchivedPeopleList.UpdateLayout();
+            }
+        }
         scrolledToRealize = true;
         return ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(item) as ListBoxItem;
     }

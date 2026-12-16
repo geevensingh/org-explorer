@@ -29,7 +29,6 @@ public partial class MainWindow
                 ClearSearchContext();
                 TeamNotes.OpenNote(noteId);
                 TeamNotes.BringIntoView();
-                SyncArchivedPeopleVisibility();
                 SchedulePeopleReveal(ownerEmail, PeopleRevealFocus.Preserve);
                 ShowStatus();
             }

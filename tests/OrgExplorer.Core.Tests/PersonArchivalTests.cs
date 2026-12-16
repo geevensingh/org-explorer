@@ -1,3 +1,4 @@
+using System.Reflection;
 using OrgExplorer.Workflow;
 using Xunit;
 
@@ -412,5 +413,292 @@ public sealed class PersonArchivalTests
         Assert.Empty(app.ReportingRoots);
         Assert.False(app.ApplyImport(preview.Id));
         Assert.Null(app.GetRelationships("avery@example.com")!.Person.OfficeCountry);
+    }
+
+    [Fact]
+    public void Archived_people_visibility_starts_collapsed_normalizes_at_zero_and_resets_on_reactivation_and_import()
+    {
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateInMemory());
+        Assert.True(app.OpenWorkspace("fictitious-archival-visibility"));
+        Apply(app, Batch("""
+            {"email":"alex@example.com","displayName":"Alex","managerEmail":null},
+            {"email":"avery@example.com","displayName":"Avery","managerEmail":"alex@example.com"}
+            """, 1));
+
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        app.ShowArchivedPeople(true);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.Single(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Active-person navigation leaves collapsed state unchanged; indirect navigation to an archived person auto-expands.
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Collapsing and re-navigating to the already-selected archived person auto-expands again.
+        app.ShowArchivedPeople(false);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Active-person navigation preserves expanded state as well.
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Manual reactivation of the last archived person normalizes ArchivedPeopleVisible to false.
+        var notifications = new List<string?>();
+        app.PropertyChanged += (_, e) => notifications.Add(e.PropertyName);
+        Assert.True(app.EditPersonArchived("avery@example.com", false));
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.Contains(nameof(app.PeopleNavigation), notifications);
+
+        // Subsequent 0 -> 1 archival stays collapsed.
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Accepted Import reactivating the last archived person also normalizes to false.
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        Apply(app, Batch("""{"email":"avery@example.com","archived":false}""", 2));
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Subsequent 0 -> 1 archival stays collapsed; search/history navigation still reveals archived person.
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        app.ChangePeopleQuery("avery");
+        Assert.True(app.NavigateSearchResult(app.PeopleNavigation.HighlightedResult!));
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        app.ShowArchivedPeople(false);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.NavigateBack());
+        Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
+    [Fact]
+    public void Archived_people_projection_is_cached_and_search_and_note_notifications_do_not_query_archived_people()
+    {
+        using var inner = ApplicationWorkflow.CreateInMemory();
+        var (proxy, spy) = ArchivedPeopleSpyProxy.Create(inner);
+        using var app = new WorkspaceViewModel(proxy);
+        Assert.True(app.OpenWorkspace("fictitious-archival-cache"));
+        Apply(app, Batch("""
+            {"email":"alex@example.com","displayName":"Alex","managerEmail":null},
+            {"email":"avery@example.com","displayName":"Avery","managerEmail":"alex@example.com"}
+            """, 1));
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+
+        var cached = inner.ArchivedPeople;
+        Assert.Same(cached, inner.ArchivedPeople);
+        var note = app.CreatePersonNote("alex@example.com", "Check-in", "Initial text")!;
+        Assert.Same(cached, inner.ArchivedPeople);
+        Assert.True(app.EditPersonNote(note.Id, "Check-in", "Updated text"));
+        Assert.Same(cached, inner.ArchivedPeople);
+
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        spy.ResetCount();
+        var searchRequest = app.BeginPeopleSearch("a");
+        Assert.True(app.PublishPeopleSearchResults(searchRequest, inner.SearchPeople("a")));
+        app.MoveSearchHighlight(1);
+        app.HighlightSearchResult(app.PeopleNavigation.HighlightedResult);
+        app.ShowPeopleOverlay(true);
+        app.ShowPeopleOverlay(false);
+        Assert.True(app.EditPersonNote(note.Id, "Check-in", "Typed while disclosure expanded"));
+        spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.SynchronizationStatus);
+        Assert.Equal(0, spy.ArchivedPeopleReads);
+
+        Assert.True(inner.EditPersonArchived("avery@example.com", false));
+        Assert.NotSame(cached, inner.ArchivedPeople);
+        Assert.Empty(inner.ArchivedPeople);
+
+        spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.Workspace);
+        Assert.Equal(1, spy.ArchivedPeopleReads);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
+    [Fact]
+    public void Concurrent_archival_reset_preserves_navigation_updates_atomically()
+    {
+        using var inner = ApplicationWorkflow.CreateInMemory();
+        var (proxy, spy) = ArchivedPeopleSpyProxy.Create(inner);
+        using var app = new WorkspaceViewModel(proxy);
+        Assert.True(app.OpenWorkspace("fictitious-archival-concurrent-reset"));
+        Apply(app, Batch("""
+            {"email":"alex@example.com","displayName":"Alex","managerEmail":null},
+            {"email":"morgan@example.com","displayName":"Morgan","managerEmail":"alex@example.com"},
+            {"email":"avery@example.com","displayName":"Avery","managerEmail":"alex@example.com"}
+            """, 1));
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Simulate background adoption reactivating the last Archived person, then a concurrent UI navigation
+        // updating SelectedEmail and OverlayOpen while archival normalization is in flight.
+        Assert.True(inner.EditPersonArchived("avery@example.com", false));
+        var interleaved = false;
+        spy.OnArchivedPeopleRead = () =>
+        {
+            if (interleaved) return;
+            interleaved = true;
+            Assert.True(app.NavigatePerson("morgan@example.com"));
+            app.ShowPeopleOverlay(true);
+        };
+
+        spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.Workspace);
+        Assert.True(interleaved);
+        Assert.Equal("morgan@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.PeopleNavigation.OverlayOpen);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
+    [Fact]
+    public void Concurrent_expansion_and_navigation_recheck_zero_archived_count_after_race()
+    {
+        using var inner = ApplicationWorkflow.CreateInMemory();
+        var (proxy, spy) = ArchivedPeopleSpyProxy.Create(inner);
+        using var app = new WorkspaceViewModel(proxy);
+        Assert.True(app.OpenWorkspace("fictitious-archival-expansion-race"));
+        Apply(app, Batch("""
+            {"email":"alex@example.com","displayName":"Alex","managerEmail":null},
+            {"email":"avery@example.com","displayName":"Avery","managerEmail":"alex@example.com"}
+            """, 1));
+
+        // 1. ShowArchivedPeople(true) reads stale count 1, then background sync reactivates the last
+        // archived person and normalizes while ArchivedPeopleVisible is still false.
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        var racedShow = false;
+        spy.OnAfterArchivedPeopleRead = () =>
+        {
+            if (racedShow) return;
+            racedShow = true;
+            Assert.True(inner.EditPersonArchived("avery@example.com", false));
+            spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.Workspace);
+        };
+        app.ShowArchivedPeople(true);
+        spy.OnAfterArchivedPeopleRead = null;
+        Assert.True(racedShow);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 2. NavigatePerson reads Archived == true right before background sync reactivates the last archived person.
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        var racedNavigate = false;
+        spy.ResetCount();
+        spy.OnAfterGetRelationships = (email, result) =>
+        {
+            if (racedNavigate || !email.Equals("avery@example.com", StringComparison.OrdinalIgnoreCase) ||
+                result?.Person.Archived != true ||
+                !string.Equals(app.PeopleNavigation.SelectedEmail, "avery@example.com", StringComparison.OrdinalIgnoreCase))
+                return;
+            racedNavigate = true;
+            Assert.True(inner.EditPersonArchived("avery@example.com", false));
+            spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.Workspace);
+        };
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        spy.OnAfterGetRelationships = null;
+        Assert.True(racedNavigate);
+        Assert.True(spy.ArchivedPeopleReads > 0);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 3. NavigateSearchResult (CompletePersonBrowsing) reads Archived == true right before background reactivation.
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        app.ChangePeopleQuery("avery");
+        var searchMatch = app.PeopleNavigation.HighlightedResult!;
+        Assert.NotNull(searchMatch);
+        Assert.Equal("avery@example.com", searchMatch.Person.Email);
+        var selectedGetRelationshipsCalls = 0;
+        var racedSearch = false;
+        spy.ResetCount();
+        spy.OnAfterGetRelationships = (email, result) =>
+        {
+            if (racedSearch || !email.Equals("avery@example.com", StringComparison.OrdinalIgnoreCase) ||
+                result?.Person.Archived != true ||
+                !string.Equals(app.PeopleNavigation.SelectedEmail, "avery@example.com", StringComparison.OrdinalIgnoreCase))
+                return;
+            // First post-selection GetRelationships is ExpandPeoplePath; second is CompletePersonBrowsing's archived check.
+            if (++selectedGetRelationshipsCalls < 2) return;
+            racedSearch = true;
+            Assert.True(inner.EditPersonArchived("avery@example.com", false));
+            spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.Workspace);
+        };
+        Assert.True(app.NavigateSearchResult(searchMatch));
+        spy.OnAfterGetRelationships = null;
+        Assert.True(racedSearch);
+        Assert.True(spy.ArchivedPeopleReads > 0);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
+    private class ArchivedPeopleSpyProxy : DispatchProxy
+    {
+        private IApplicationWorkflow inner = null!;
+        private EventHandler? workspaceChanged;
+        private int archivedPeopleReads;
+        public int ArchivedPeopleReads => Volatile.Read(ref archivedPeopleReads);
+        public Action? OnArchivedPeopleRead { get; set; }
+        public Action? OnAfterArchivedPeopleRead { get; set; }
+        public Action<string, PersonRelationships?>? OnAfterGetRelationships { get; set; }
+
+        public static (IApplicationWorkflow Proxy, ArchivedPeopleSpyProxy Spy) Create(IApplicationWorkflow inner)
+        {
+            var proxy = DispatchProxy.Create<IApplicationWorkflow, ArchivedPeopleSpyProxy>();
+            var spy = (ArchivedPeopleSpyProxy)(object)proxy;
+            spy.inner = inner;
+            inner.WorkspaceChanged += spy.ForwardInnerWorkspaceChanged;
+            return (proxy, spy);
+        }
+
+        public void ResetCount() => Interlocked.Exchange(ref archivedPeopleReads, 0);
+
+        public void RaiseWorkspaceChanged(EventArgs args) => workspaceChanged?.Invoke(this, args);
+
+        private void ForwardInnerWorkspaceChanged(object? sender, EventArgs args) => workspaceChanged?.Invoke(sender, args);
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod is null) return null;
+            if (targetMethod.Name == "add_WorkspaceChanged")
+            {
+                workspaceChanged += (EventHandler)args![0]!;
+                return null;
+            }
+            if (targetMethod.Name == "remove_WorkspaceChanged")
+            {
+                workspaceChanged -= (EventHandler)args![0]!;
+                return null;
+            }
+            if (targetMethod.Name == $"get_{nameof(IApplicationWorkflow.ArchivedPeople)}")
+            {
+                Interlocked.Increment(ref archivedPeopleReads);
+                OnArchivedPeopleRead?.Invoke();
+                var archived = targetMethod.Invoke(inner, args);
+                OnAfterArchivedPeopleRead?.Invoke();
+                return archived;
+            }
+            if (targetMethod.Name == nameof(IDisposable.Dispose))
+                inner.WorkspaceChanged -= ForwardInnerWorkspaceChanged;
+            var result = targetMethod.Invoke(inner, args);
+            if (targetMethod.Name == nameof(IApplicationWorkflow.GetRelationships) && args is [string email])
+                OnAfterGetRelationships?.Invoke(email, result as PersonRelationships);
+            return result;
+        }
     }
 }

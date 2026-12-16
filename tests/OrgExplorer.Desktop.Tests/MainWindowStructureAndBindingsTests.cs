@@ -33,7 +33,11 @@ public sealed class MainWindowStructureAndBindingsTests(WpfStaFixture sta)
             Assert.Null(window.FindName("ProfileDivider"));
             Assert.Null(window.FindName("ProfileDetails"));
             Assert.Null(window.FindName("ClosePeopleButton"));
-            foreach (var removed in new[] { "UpdateSummary", "ViewPreferenceStatus", "PanePreferenceStatus", "NoticeRecoveryButton" })
+            foreach (var removed in new[]
+            {
+                "UpdateSummary", "ViewPreferenceStatus", "PanePreferenceStatus", "NoticeRecoveryButton",
+                "ShowArchivedPeople", "ArchivedPeoplePanel", "ArchivedPeopleCount"
+            })
                 Assert.Null(window.FindName(removed));
 
             foreach (var control in new FrameworkElement[] { window.WorkspaceControls, window.WorkspacePath, window.OpenImportButton })
@@ -261,9 +265,17 @@ public sealed class MainWindowStructureAndBindingsTests(WpfStaFixture sta)
             WpfTestHost.Click(window.SavePreferredNameButton);
             await WpfTestHost.WaitUntilAsync(window, () => window.ProfileHeading.Text == "Frank (Dave Egbert)");
 
-            // Archived people list, PersonMore Reactivate-only visibility, and dormant TeamNameEditor hidden.
-            window.ShowArchivedPeople.IsChecked = true;
-            await WpfTestHost.WaitUntilAsync(window, () => window.ArchivedPeopleList.Items.Count == 1);
+            // Archived people bottom disclosure, PersonMore Reactivate-only visibility, and dormant TeamNameEditor hidden.
+            Assert.Equal(Visibility.Visible, window.ArchivedPeopleSection.Visibility);
+            Assert.False(window.ArchivedPeopleDisclosure.IsExpanded);
+            Assert.Equal("Archived people (1)", window.ArchivedPeopleHeader.Text);
+            var disclosurePeer = Assert.IsAssignableFrom<AutomationPeer>(
+                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure));
+            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
+                disclosurePeer.GetPattern(PatternInterface.ExpandCollapse));
+            expandCollapse.Expand();
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.ArchivedPeopleDisclosure.IsExpanded && window.ArchivedPeopleList.Items.Count == 1);
             var archivedPerson = Assert.IsType<PersonProfile>(window.ArchivedPeopleList.Items[0]);
             Assert.Equal("Patty (Pat Lee)", archivedPerson.Heading);
             window.ArchivedPeopleList.SelectedItem = archivedPerson;

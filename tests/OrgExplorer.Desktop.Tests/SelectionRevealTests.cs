@@ -173,7 +173,7 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
         {
             await LayoutAndSettleAsync(window, 1000, 620);
             await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
-            window.ShowArchivedPeople.IsChecked = true;
+            window.ArchivedPeopleDisclosure.IsExpanded = true;
             await LayoutAndSettleAsync(window, 1000, 620);
 
             var scroll = FindScrollViewer(window.PeopleList);
@@ -363,15 +363,15 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
             await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
             await LayoutAndSettleAsync(window, 1100, 900);
 
-            Assert.NotEqual(true, window.ShowArchivedPeople.IsChecked);
-            Assert.Equal(Visibility.Collapsed, window.ArchivedPeoplePanel.Visibility);
+            Assert.False(window.ArchivedPeopleDisclosure.IsExpanded);
+            Assert.Equal(Visibility.Visible, window.ArchivedPeopleSection.Visibility);
 
-            // Search-activate an off-screen archived person (arch15 of 30) while Archived panel was collapsed.
+            // Search-activate an off-screen archived person (arch15 of 30) while Archived disclosure was collapsed.
             await ActivateSearchAsync(window, "arch15@example.com", "arch15@example.com");
             await LayoutAndSettleAsync(window, 1100, 900);
 
-            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
-            Assert.Equal(Visibility.Visible, window.ArchivedPeoplePanel.Visibility);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
+            Assert.Equal(Visibility.Visible, window.ArchivedPeopleSection.Visibility);
             Assert.DoesNotContain(window.PeopleList.Items.OfType<ReportingNode>(),
                 n => n.Person.Email.Equals("arch15@example.com", StringComparison.OrdinalIgnoreCase));
 
@@ -411,7 +411,7 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
             await ActivateSearchAsync(window, "arch00@example.com", "arch00@example.com");
             await LayoutAndSettleAsync(window, 1100, 900);
             Assert.Equal(0, archivedScroll.VerticalOffset);
-            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
 
             await ActivateSearchAsync(window, "arch29@example.com", "arch29@example.com");
             await LayoutAndSettleAsync(window, 1100, 900);
@@ -423,7 +423,7 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
             var arch29Bounds = HeaderBoundsInViewport(arch29Row, archivedViewport);
             Assert.True(arch29Bounds.Top >= 0 && arch29Bounds.Bottom <= viewportHeight + 1,
                 $"Expected arch29 visible at bottom bound, got {arch29Bounds} in {viewportHeight:F1}.");
-            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
         }
         finally
         {
@@ -1018,16 +1018,19 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
             await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
             await LayoutAndSettleAsync(window, 1100, 900);
 
-            window.ShowArchivedPeople.IsChecked = true;
+            window.ArchivedPeopleDisclosure.IsExpanded = true;
             await LayoutAndSettleAsync(window, 1100, 900);
 
             var scroll = FindScrollViewer(window.PeopleList);
             var viewport = ViewportHostOf(window.PeopleList, scroll);
-            // Measure chrome overhead outside PeopleList so we pick a window height where PeopleList viewport
-            // is ~35 DIP (> 28 DIP header height, < 1.5 * 28 = 42 DIP where raw viewport/3 would clip the bottom).
-            var nonTreeHeight = 900.0 - viewport.ActualHeight;
-            var targetWindowHeight = Math.Ceiling(nonTreeHeight + 35.0);
-            await LayoutAndSettleAsync(window, 1100, targetWindowHeight);
+            // Converge to a window height where PeopleList viewport is ~35 DIP (> 28 DIP header height,
+            // < 1.5 * 28 = 42 DIP where raw viewport/3 would clip the bottom), accounting for ArchivedPeopleList's responsive height cap.
+            var targetWindowHeight = 900.0;
+            for (var attempt = 0; attempt < 6 && (viewport.ActualHeight < 30 || viewport.ActualHeight > 40); attempt++)
+            {
+                targetWindowHeight = Math.Ceiling(targetWindowHeight - (viewport.ActualHeight - 35.0));
+                await LayoutAndSettleAsync(window, 1100, targetWindowHeight);
+            }
 
             var shortViewportHeight = viewport.ActualHeight;
             Assert.True(shortViewportHeight >= 30 && shortViewportHeight <= 40,
@@ -1190,7 +1193,7 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
             await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
             await LayoutAndSettleAsync(window, 1100, 900);
 
-            window.ShowArchivedPeople.IsChecked = true;
+            window.ArchivedPeopleDisclosure.IsExpanded = true;
             await LayoutAndSettleAsync(window, 1100, 900);
 
             var archivedScroll = FindScrollViewer(window.ArchivedPeopleList);
@@ -1312,7 +1315,7 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
                 $"Expected wheel input to cancel history reveal and keep offset {userWheelOffset:F1}, got {scroll.VerticalOffset:F1}.");
 
             // Trigger a subsequent UpdatePeopleNavigation/ShowStatus cycle: the cancelled reveal must NOT remain pending and re-run.
-            window.ShowArchivedPeople.IsChecked = true;
+            window.ArchivedPeopleDisclosure.IsExpanded = true;
             await LayoutAndSettleAsync(window, 1100, 720);
             WpfTestHost.Click(window.FavoriteButton);
             await WpfTestHost.WaitUntilAsync(window, () => window.FavoritesList.Items.Count == 1);

@@ -402,9 +402,26 @@ branches and allow deliberate collapse after selection. A rejected destination
 must not expand. Collapsed and expanded chevrons keep the same hit-target
 position and hierarchy depth.
 
+*December 15, 2026 Archived-people disclosure amendment (approved design;
+awaiting implementation):* remove the `Show archived people` checkbox from
+above the reporting tree (keeping `Imported reporting population` as a single
+line) and dock a collapsible `Archived people (N)` disclosure beneath a subtle
+top separator at the bottom of the People browsing pane. Hide the disclosure
+completely when zero Archived people exist, and keep its expanded/collapsed
+state session-only, collapsed by default, and reset to collapsed whenever the
+count drops to zero. Remove the separate `"Archived profiles: N — retained, not
+current org"` line, carrying `"Retained profiles, not part of the current
+reporting org"` in the header tooltip and accessible help text, and match the
+quiet navigation-row list styling used by Favorites. Keep the expanded list
+bounded and scrollable (~220 logical units max on tall windows) with a
+responsive cap on short windows so the reporting tree remains usable down to
+700×500. See [Archived people disclosure](ui-design.md#archived-people-disclosure)
+for full navigation, reveal, and compact-overlay rules.
+
 Keep live search across existing profile/note information and current,
-archived, and historical distinctions. Search temporarily replaces Favorites
-and the reporting tree; manual clearing restores the prior browsing position.
+archived, and historical distinctions. Search temporarily replaces Favorites,
+the reporting tree, and the archived-people disclosure; manual clearing
+restores the prior browsing position and disclosure state.
 Accepted activation clears search and instead reveals the chosen browsing row.
 Results show one Person per email identity, with name, email, attributed sources
 and a relevant excerpt. Explicit activation opens their ordinary profile through

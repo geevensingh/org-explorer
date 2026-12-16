@@ -41,8 +41,10 @@ public sealed partial class WorkspaceViewModel
             {
                 try
                 {
-                    return workflow.ConfigureSynchronizationFolder(folder, joinExistingWorkspace,
+                    var configured = workflow.ConfigureSynchronizationFolder(folder, joinExistingWorkspace,
                         expectedWorkspacePath, expectedWorkspaceId);
+                    if (configured) NormalizeArchivedPeopleVisibility();
+                    return configured;
                 }
                 finally
                 {
@@ -142,7 +144,11 @@ public sealed partial class WorkspaceViewModel
                         {
                             var synchronized = workflow.SyncNow();
                             var previousSelection = PeopleNavigation.SelectedEmail;
-                            if (synchronized) EnsurePeopleSelection();
+                            if (synchronized)
+                            {
+                                NormalizeArchivedPeopleVisibility();
+                                EnsurePeopleSelection();
+                            }
                             if (!string.Equals(previousSelection, PeopleNavigation.SelectedEmail, StringComparison.OrdinalIgnoreCase))
                                 selectionChanged = true;
                             return synchronized;

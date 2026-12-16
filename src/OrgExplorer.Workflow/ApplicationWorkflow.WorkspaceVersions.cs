@@ -216,7 +216,12 @@ public sealed partial class WorkspaceViewModel
     public bool ChooseWorkspaceVersion(string reviewId, Guid revision)
     {
         using var unresolvedAdoption = !CanSafelyClose ? workflow.DeferSnapshotAdoption() : null;
-        return Observe(() => workflow.ChooseWorkspaceVersion(reviewId, revision));
+        return Observe(() =>
+        {
+            var chosen = workflow.ChooseWorkspaceVersion(reviewId, revision);
+            if (chosen) NormalizeArchivedPeopleVisibility();
+            return chosen;
+        });
     }
     public bool DeleteRetainedWorkspaceVersion(string reviewId, Guid revision)
     {

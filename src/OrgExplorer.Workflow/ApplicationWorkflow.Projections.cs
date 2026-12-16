@@ -6,6 +6,7 @@ public sealed partial class ApplicationWorkflow
     private bool queryOnly;
     private object? populationSource;
     private IReadOnlyList<PersonProfile>? orderedPeople;
+    private IReadOnlyList<PersonProfile> archivedPeople = [];
     private IReadOnlyList<ReportingNode>? reportingRoots;
     private Dictionary<string, IReadOnlyList<PersonProfile>>? reportsByManager;
     private Dictionary<string, ReportingSummary>? reportingSummaries;
@@ -28,11 +29,16 @@ public sealed partial class ApplicationWorkflow
             var samePopulation = previous is not null && previous.people.Count == people.Count &&
                 (ReferenceEquals(previous.populationSource, people) || people.Values.All(person =>
                     previous.people.TryGetValue(person.Email, out var prior) && prior == person));
+            var archived = samePopulation
+                ? previous!.archivedPeople
+                : Array.AsReadOnly(people.Values.Where(person => person.Archived).OrderBy(person => person.Heading).ToArray());
+            Volatile.Write(ref archivedPeople, archived);
             queryView = new ApplicationWorkflow(true, null, timeProvider)
             {
                 queryOnly = true, workspaceCurrent = workspaceCurrent,
                 populationSource = people,
                 orderedPeople = samePopulation ? previous!.orderedPeople : null,
+                archivedPeople = archived,
                 reportingRoots = samePopulation ? previous!.reportingRoots : null,
                 reportsByManager = samePopulation ? previous!.reportsByManager : null,
                 reportingSummaries = samePopulation ? previous!.reportingSummaries : null,

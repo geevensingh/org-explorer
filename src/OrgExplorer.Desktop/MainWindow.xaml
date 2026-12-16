@@ -316,8 +316,11 @@
         <Setter.Value>
           <ControlTemplate TargetType="Expander">
             <StackPanel>
-              <ToggleButton Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
+              <ToggleButton x:Name="HeaderToggle"
+                            Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
                             IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                            AutomationProperties.HelpText="{Binding Path=(AutomationProperties.HelpText), RelativeSource={RelativeSource TemplatedParent}}"
+                            ToolTip="{Binding Path=(AutomationProperties.HelpText), RelativeSource={RelativeSource TemplatedParent}}"
                             HorizontalContentAlignment="Stretch">
                 <ToggleButton.Template>
                   <ControlTemplate TargetType="ToggleButton">
@@ -356,6 +359,9 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsExpanded" Value="True">
                 <Setter TargetName="DisclosureBody" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="AutomationProperties.HelpText" Value="">
+                <Setter TargetName="HeaderToggle" Property="ToolTip" Value="{x:Null}"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -905,10 +911,11 @@
             </ListBox.ItemTemplate>
           </ListBox>
         </DockPanel>
-        <DockPanel x:Name="BrowsingPanel" Grid.Row="0">
-        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+        <DockPanel x:Name="BrowsingPanel" Grid.Row="0" SizeChanged="ResizeArchivedPeopleCap" KeyboardNavigation.TabNavigation="Local">
+        <StackPanel x:Name="FavoritesSection" DockPanel.Dock="Top" Margin="0,0,0,12" SizeChanged="ResizeArchivedPeopleCap">
           <TextBlock x:Name="FavoriteCount" AutomationProperties.AutomationId="FavoriteCount" Text="Favorites: 0" FontWeight="SemiBold" Margin="0,0,0,4"/>
           <ListBox x:Name="FavoritesList" AutomationProperties.AutomationId="Favorites" AutomationProperties.Name="Favorites" MaxHeight="180"
+                   KeyboardNavigation.TabIndex="0"
                    SelectionChanged="SelectFavoritePerson" PreviewMouseLeftButtonDown="ReactivateFavoriteWithMouse"
                    PreviewKeyDown="ActivateFavoriteWithKeyboard" Background="Transparent" BorderThickness="0"
                    AllowDrop="True" PreviewDragOver="ShowFavoriteDrop" PreviewDragLeave="LeaveFavoriteDrop"
@@ -954,23 +961,45 @@
             </ListBox.ItemTemplate>
           </ListBox>
         </StackPanel>
-        <TextBlock DockPanel.Dock="Top" Text="Imported reporting population" FontWeight="SemiBold" Margin="0,0,0,8"/>
-        <CheckBox x:Name="ShowArchivedPeople" DockPanel.Dock="Top" Content="Show archived people"
-                  AutomationProperties.AutomationId="ShowArchivedPeople" Margin="0,0,0,8"
-                  Checked="ChangeArchivedFilter" Unchecked="ChangeArchivedFilter"/>
-        <StackPanel x:Name="ArchivedPeoplePanel" DockPanel.Dock="Bottom" Visibility="Collapsed" Margin="0,12,0,0">
-          <TextBlock x:Name="ArchivedPeopleCount" Text="Archived profiles — retained, not current org" TextWrapping="Wrap"/>
-          <ListBox x:Name="ArchivedPeopleList" AutomationProperties.AutomationId="ArchivedPeople"
-                   DisplayMemberPath="Heading" SelectionChanged="SelectArchivedPerson" MaxHeight="220" Margin="0,8,0,0">
-            <ListBox.ItemContainerStyle>
-              <Style TargetType="ListBoxItem">
-                <Setter Property="AutomationProperties.AutomationId" Value="{Binding Email}"/>
-                <Setter Property="AutomationProperties.Name" Value="{Binding Heading}"/>
-              </Style>
-            </ListBox.ItemContainerStyle>
-          </ListBox>
-        </StackPanel>
+        <TextBlock x:Name="ReportingPopulationHeading" DockPanel.Dock="Top" Text="Imported reporting population" FontWeight="SemiBold" Margin="0,0,0,8" SizeChanged="ResizeArchivedPeopleCap"/>
+        <Border x:Name="ArchivedPeopleSection" DockPanel.Dock="Bottom" Visibility="Collapsed"
+                KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="2"
+                BorderBrush="{StaticResource SeparatorBrush}" BorderThickness="0,1,0,0"
+                Margin="0,8,0,0" Padding="0,4,0,0">
+          <Expander x:Name="ArchivedPeopleDisclosure"
+                    AutomationProperties.AutomationId="ArchivedPeopleDisclosure"
+                    AutomationProperties.Name="Archived people (0)"
+                    AutomationProperties.HelpText="Retained profiles, not part of the current reporting org"
+                    Style="{StaticResource ReadingDisclosure}" Margin="0"
+                    Expanded="ChangeArchivedDisclosure" Collapsed="ChangeArchivedDisclosure">
+            <Expander.Header>
+              <TextBlock x:Name="ArchivedPeopleHeader" Text="Archived people (0)"
+                         Foreground="{StaticResource MutedBrush}" FontWeight="SemiBold"
+                         TextTrimming="CharacterEllipsis" SizeChanged="ResizeArchivedPeopleCap"/>
+            </Expander.Header>
+            <ListBox x:Name="ArchivedPeopleList" AutomationProperties.AutomationId="ArchivedPeople"
+                     AutomationProperties.Name="Archived people"
+                     SelectionChanged="SelectArchivedPerson"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     Background="Transparent" BorderThickness="0"
+                     MaxHeight="220" Margin="0,4,0,0">
+              <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem" BasedOn="{StaticResource NavigationRow}">
+                  <Setter Property="AutomationProperties.AutomationId" Value="{Binding Email}"/>
+                  <Setter Property="AutomationProperties.Name" Value="{Binding Heading}"/>
+                  <Setter Property="ToolTip" Value="{Binding Heading}"/>
+                </Style>
+              </ListBox.ItemContainerStyle>
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding Heading}" MaxHeight="20" TextTrimming="CharacterEllipsis"/>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Expander>
+        </Border>
         <local:ReportingTreeView x:Name="PeopleList" AutomationProperties.AutomationId="People" AutomationProperties.Name="Imported reporting population"
+                  KeyboardNavigation.TabIndex="1"
                   Background="Transparent" BorderThickness="0"
                   VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                   ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"

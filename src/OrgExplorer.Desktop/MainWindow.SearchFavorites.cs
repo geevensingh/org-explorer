@@ -398,7 +398,6 @@ public partial class MainWindow
         }
         ClearSearchContext();
         SearchQuery.Clear();
-        ShowArchivedPeople.IsChecked = workflow.PeopleNavigation.ArchivedPeopleVisible;
         expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
         CancelPendingPeopleReveal();
         UpdatePeopleNavigation();

@@ -542,7 +542,7 @@ public sealed class SelectionRevealDirectTreeTests(WpfStaFixture sta)
         {
             await LayoutAndSettleAsync(window, 1000, 620);
             await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
-            window.ShowArchivedPeople.IsChecked = true;
+            window.ArchivedPeopleDisclosure.IsExpanded = true;
             await LayoutAndSettleAsync(window, 1000, 620);
 
             var scroll = FindScrollViewer(window.PeopleList);
@@ -1152,7 +1152,7 @@ public sealed class SelectionRevealDirectTreeTests(WpfStaFixture sta)
             var model = WpfTestHost.ModelOf(window);
             WpfTestHost.Click(window.OpenPeopleButton);
             await LayoutAndSettleAsync(window, 700, 500);
-            window.ShowArchivedPeople.IsChecked = true;
+            window.ArchivedPeopleDisclosure.IsExpanded = true;
             await LayoutAndSettleAsync(window, 700, 500);
 
             var archivedScroll = FindScrollViewer(window.ArchivedPeopleList);
@@ -1197,7 +1197,8 @@ public sealed class SelectionRevealDirectTreeTests(WpfStaFixture sta)
             Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
 
             await LayoutAndSettleAsync(window, 1100, 900);
-            Assert.Equal(Visibility.Visible, window.ArchivedPeoplePanel.Visibility);
+            Assert.Equal(Visibility.Visible, window.ArchivedPeopleSection.Visibility);
+            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
             var arch22Row = Assert.IsType<ListBoxItem>(window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(arch22));
             Assert.True(arch22Row.IsSelected);
             var arch22Bounds = HeaderBoundsInViewport(arch22Row, archivedViewport);

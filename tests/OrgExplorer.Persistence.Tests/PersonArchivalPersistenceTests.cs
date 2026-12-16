@@ -288,6 +288,150 @@ public sealed class PersonArchivalPersistenceTests : IDisposable
         Assert.Equal(capture.Id, Assert.Single(receiver.GetHistoricalTeamContexts("avery@example.com")).Id);
     }
 
+    [Fact]
+    public void Archived_people_visibility_resets_on_refresh_external_sync_and_workspace_switch_including_all_archived()
+    {
+        var workspaceA = Path.Combine(root, "workspace-a");
+        var peerWorkspace = Path.Combine(root, "peer-a");
+        var syncFolder = Path.Combine(root, "sync");
+        var allArchivedWorkspace = Path.Combine(root, "all-archived");
+        var settingsPath = Path.Combine(root, "workspace-settings.json");
+        Directory.CreateDirectory(syncFolder);
+
+        var settings = new WorkspaceSettings(settingsPath);
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), settings);
+        Assert.True(settings.OpenWorkspace(app, workspaceA));
+        Apply(app, Batch("""
+            {"email":"alex@example.com","displayName":"Alex","managerEmail":null},
+            {"email":"avery@example.com","displayName":"Avery","managerEmail":"alex@example.com"}
+            """, 1));
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // External writer reactivates the last archived person; RefreshWorkspace normalizes to false.
+        using (var external = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(external.OpenWorkspace(workspaceA));
+            Assert.True(external.EditPersonArchived("avery@example.com", false));
+        }
+        Assert.True(app.RefreshWorkspace());
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Re-archive stays collapsed, then expand and clear via external synchronization adoption.
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.ConfigureSynchronizationFolder(syncFolder));
+        Assert.True(app.SyncNow());
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        using (var peer = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(peer.OpenWorkspace(peerWorkspace));
+            Assert.True(peer.ConfigureSynchronizationFolder(syncFolder, joinExistingWorkspace: true));
+            Assert.True(peer.SyncNow());
+            Assert.True(peer.EditPersonArchived("avery@example.com", false));
+            Assert.True(peer.SyncNow());
+        }
+        Assert.True(app.SyncNow());
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Seed an all-archived Workspace, expand disclosure in A, and switch to B: must start collapsed.
+        using (var seed = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(seed.OpenWorkspace(allArchivedWorkspace));
+            Apply(seed, Batch("""
+                {"email":"former-one@example.com","displayName":"Former One","managerEmail":null,"archived":true},
+                {"email":"former-two@example.com","displayName":"Former Two","managerEmail":null,"archived":true}
+                """, 2));
+        }
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        Assert.True(settings.OpenWorkspace(app, allArchivedWorkspace));
+        Assert.Empty(app.ReportingRoots);
+        Assert.Equal(2, app.ArchivedPeople.Count);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Expanding in all-archived Workspace and switching back does not persist the disclosure state.
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.DoesNotContain("ArchivedPeopleVisible", File.ReadAllText(settingsPath), StringComparison.OrdinalIgnoreCase);
+        Assert.True(settings.OpenWorkspace(app, workspaceA));
+        Assert.Single(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
+    [Fact]
+    public void Local_save_population_reloads_normalize_archived_people_visibility_before_rearchive()
+    {
+        using var app = new WorkspaceViewModel(Seed());
+        Assert.True(app.EditPersonArchived("avery@example.com", true), app.Status);
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 1. Successful Preferred-name draft save reloads another writer's reactivation of the last archived person.
+        var morganBasis = app.GetRelationships("morgan@example.com")!.Person;
+        app.RetainPersonTextDraft(morganBasis, PersonTextField.PreferredName, "Mo");
+        using (var external = Open())
+            Assert.True(external.EditPersonArchived("avery@example.com", false), external.Status);
+
+        var savedMorgan = app.SavePersonTextDraft(morganBasis, PersonTextField.PreferredName, "Mo");
+        Assert.NotNull(savedMorgan);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true), app.Status);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 2. Rejected Preferred-name draft save (conflict) still reloaded the external reactivation first.
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        var conflictBasis = app.GetRelationships("morgan@example.com")!.Person;
+        app.RetainPersonTextDraft(conflictBasis, PersonTextField.PreferredName, "Local Mo");
+        using (var external = Open())
+        {
+            Assert.True(external.EditPersonText("morgan@example.com", PersonTextField.PreferredName, "External Mo"), external.Status);
+            Assert.True(external.EditPersonArchived("avery@example.com", false), external.Status);
+        }
+
+        Assert.Null(app.SavePersonTextDraft(conflictBasis, PersonTextField.PreferredName, "Local Mo"));
+        app.DiscardPersonTextDraft(conflictBasis, PersonTextField.PreferredName);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true), app.Status);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 3. Favorite edit reloading another writer's reactivation also normalizes before rearchive.
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        using (var external = Open())
+            Assert.True(external.EditPersonArchived("avery@example.com", false), external.Status);
+
+        Assert.True(app.EditFavorite("morgan@example.com", true), app.Status);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true), app.Status);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 4. Profile save reloading another writer's reactivation also normalizes before rearchive.
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.BeginProfileEdit("casey@example.com"), app.Status);
+        Assert.True(app.StageProfileText(PersonTextField.Department, "Leadership"), app.Status);
+        using (var external = Open())
+            Assert.True(external.EditPersonArchived("avery@example.com", false), external.Status);
+
+        Assert.True(app.SaveProfileEdit(), app.Status);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true), app.Status);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
     public void Dispose()
     {
         foreach (var workflow in workflows) workflow.Dispose();
