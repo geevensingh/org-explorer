@@ -200,8 +200,8 @@ public sealed partial class ApplicationWorkflow
                         throw new IOException("Current local writing or recovery still requires protection. Nothing was deleted.");
                     RetireInventoriedSnapshot(Path.Combine(workspace!, "snapshot-conflicts", $"{revision:D}.oesnapshot"),
                         selected.ContentHash);
+                    synchronization = Synchronization with { Error = null, ErrorGeneration = 0 };
                 }
-                synchronization = Synchronization with { Error = null, ErrorGeneration = 0 };
                 Status = "The selected retained recovery copy was explicitly deleted. Routine current/previous snapshots and provider copies are unchanged.";
                 return true;
             }

@@ -410,10 +410,13 @@ public sealed class NoteControlsAndMarkdownTests(WpfStaFixture sta)
                 var editPeer = UIElementAutomationPeer.CreatePeerForElement(window.PersonNotes.MarkdownEditor)!;
                 var valueProvider = Assert.IsAssignableFrom<IValueProvider>(editPeer.GetPattern(PatternInterface.Value));
                 Assert.Equal("Exact recovery reading", valueProvider.Value);
-                Assert.False(editPeer.IsEnabled());
+                Assert.True(editPeer.IsEnabled());
+                Assert.True(valueProvider.IsReadOnly);
+                Assert.True(window.PersonNotes.MarkdownEditor.IsReadOnly);
             }
             WpfTestHost.Click(window.NoticeRetryButton);
-            await WpfTestHost.WaitUntilAsync(window, () => model.CanEditLocalWorkspace && window.Department.IsEnabled);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.CanEditLocalWorkspace && window.Department.IsEnabled && !window.PersonNotes.MarkdownEditor.IsReadOnly);
             WpfTestHost.Click(window.CancelProfileButton);
         }
         finally

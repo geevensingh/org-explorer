@@ -15,11 +15,11 @@ public sealed partial class ApplicationWorkflow
         $"Local SQLite Workspace (format {version}). Person profiles, photos, Team names, notes, history and reviewed Imports are available. " +
         "Explicit complete-snapshot synchronization is available in Settings. Provider delivery remains independent.";
 
-    private SqliteConnection OpenLocalConnection(bool create = false, bool validateOnly = false)
+    private SqliteConnection OpenLocalConnection(bool create = false, bool validateOnly = false, string? workspacePath = null)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = Path.Combine(workspace!, SqliteDatabase),
+            DataSource = Path.Combine(workspacePath ?? workspace!, SqliteDatabase),
             Mode = create ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
             Pooling = false,
             DefaultTimeout = 1
@@ -621,7 +621,8 @@ public sealed partial class ApplicationWorkflow
             AcceptLocalRevision(next);
             teamContextRevisions = nextContexts;
             historicalTeamContexts = nextHistorical;
-            failedSaves.Remove(operation);
+            failedSaves.TryRemove(operation, out _);
+            ClearLocalSavingRecoveredIfClean();
             return true;
         }
 
