@@ -25,13 +25,17 @@ internal static class WindowsImageDecoder
             decoder.GetFrame(0, out frame);
             frame.GetSize(out var width, out var height);
             if (width == 0 || height == 0) throw new ArgumentException("Image has no pixels.");
-            // Decode every row; reading a header alone misses corrupt/truncated pixel data.
+            // Decode every pixel in bounded strips; reading a header alone misses corrupt/truncated pixel data.
             var stride = checked(width * 16);
-            var row = new byte[checked((int)stride)];
-            for (uint y = 0; y < height; y++)
+            const uint maxStripBytes = 256 * 1024;
+            var stripRows = Math.Max(1u, Math.Min(height, maxStripBytes / stride));
+            var buffer = new byte[checked((int)(stride * stripRows))];
+            for (uint y = 0; y < height;)
             {
-                var rectangle = new Rectangle { X = 0, Y = checked((int)y), Width = checked((int)width), Height = 1 };
-                frame.CopyPixels(ref rectangle, stride, stride, row);
+                var rows = Math.Min(stripRows, height - y);
+                var rectangle = new Rectangle { X = 0, Y = checked((int)y), Width = checked((int)width), Height = checked((int)rows) };
+                frame.CopyPixels(ref rectangle, stride, checked(stride * rows), buffer);
+                y += rows;
             }
             return (checked((int)width), checked((int)height));
         }

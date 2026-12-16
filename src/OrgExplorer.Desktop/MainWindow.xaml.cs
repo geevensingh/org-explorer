@@ -25,6 +25,8 @@ public partial class MainWindow : Window
     private readonly HashSet<string> expandedPeople = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TreeViewItem, object> treeRestorers = new();
 
+    static MainWindow() => App.RequireAltForAccessKeys();
+
     public MainWindow() : this(ApplicationWorkflow.CreateFileBacked(new BrowserProfileLinkOpener())) { }
 
     internal MainWindow(IApplicationWorkflow application) : this(application, ChooseWorkspaceFolder) { }

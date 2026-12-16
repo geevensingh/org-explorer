@@ -296,6 +296,11 @@ public sealed partial class WorkspaceViewModel
                     }
                     if (accepted is null)
                     {
+                        // This draft now holds an error and will not be picked up again until edited or retried;
+                        // complete any newer concurrent keystroke requests so they cannot strand and trip a false 3 s stall.
+                        foreach (var remaining in draft.Requests)
+                            localSaveRequests.Complete(remaining.Request);
+                        draft.Requests.Clear();
                         draft.Error = viewSaveFault?.Message ?? workflow.Status;
                         draft.UnknownOutcome |= workflow.LocalSave.HasUnresolvedOutcome;
                     }
@@ -447,4 +452,15 @@ public sealed partial class WorkspaceViewModel
 
     public bool HasUnsavedNoteDraft(NoteScope scope, Guid noteId) =>
         GetRetainedNoteDraft(scope, noteId) is not null || workflow.HasUnsavedNoteDraft(scope, noteId);
+
+    public LocalSaveErrorSnapshot CaptureLocalSaveErrors()
+    {
+        var snapshot = workflow.CaptureLocalSaveErrors();
+        return LocalSave.EditsPaused
+            ? snapshot with { Summary = LocalSave.Message + (snapshot.Summary is { } error ? "\n" + error : "") }
+            : snapshot;
+    }
+
+    public bool IsSoleBlankTitleNoteError(NoteScope scope, Guid noteId, string errorLine) =>
+        CaptureLocalSaveErrors().IsSoleBlankTitleNoteError(scope, noteId, errorLine);
 }

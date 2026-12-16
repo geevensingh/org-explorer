@@ -134,7 +134,7 @@ public sealed partial class ApplicationWorkflow
             Fail("Choose a supported textual Person field to cancel.");
             return;
         }
-        failedSaves.Remove($"profile:{basis.Email.ToLowerInvariant()}:{field}");
+        failedSaves.TryRemove($"profile:{basis.Email.ToLowerInvariant()}:{field}", out _);
         lock (profileDraftGate) retainedPersonTextDrafts.Remove((basis.Email.ToLowerInvariant(), field));
         Status = "Person text entry cancelled. Independent writing and storage errors are retained.";
     }

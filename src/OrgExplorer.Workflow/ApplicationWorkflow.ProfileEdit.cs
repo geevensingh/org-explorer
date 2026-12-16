@@ -146,7 +146,7 @@ public sealed partial class ApplicationWorkflow
             foreach (var key in failedSaves.Keys.Where(key =>
                 key.StartsWith($"profile:{email.ToLowerInvariant()}:", StringComparison.Ordinal) ||
                 key == $"photo:{email.ToLowerInvariant()}").ToArray())
-                failedSaves.Remove(key);
+                failedSaves.TryRemove(key, out _);
             Status = "Unsaved Person quick changes discarded. Note drafts are retained.";
         }
     }
@@ -168,7 +168,7 @@ public sealed partial class ApplicationWorkflow
     {
         localProfileEdits.Remove(owner);
         if (string.Equals(profileEdit?.Basis.Email, owner, StringComparison.OrdinalIgnoreCase)) profileEdit = null;
-        failedSaves.Remove($"profile-session:{owner.ToLowerInvariant()}");
+        failedSaves.TryRemove($"profile-session:{owner.ToLowerInvariant()}", out _);
         Status = "Profile draft discarded. Independently saved personal context is retained.";
     }
 

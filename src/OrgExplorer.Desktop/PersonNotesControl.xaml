@@ -1,6 +1,22 @@
 <UserControl x:Class="OrgExplorer.Desktop.PersonNotesControl"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <Style x:Key="NoteEditorTextBox" TargetType="TextBox">
+      <Setter Property="Padding" Value="6,4"/>
+      <Setter Property="BorderBrush" Value="#DCE5EF"/>
+      <Setter Property="IsReadOnlyCaretVisible" Value="True"/>
+      <Style.Triggers>
+        <Trigger Property="IsKeyboardFocused" Value="True">
+          <Setter Property="BorderBrush" Value="#0969DA"/>
+        </Trigger>
+        <Trigger Property="IsReadOnly" Value="True">
+          <Setter Property="Background" Value="#F6F8FA"/>
+          <Setter Property="Foreground" Value="#576B82"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+  </UserControl.Resources>
   <Border Style="{DynamicResource ReadingSection}">
   <StackPanel>
     <DockPanel LastChildFill="True">
@@ -54,10 +70,12 @@
       <TabItem x:Name="EditTab" Header="Edit" AutomationProperties.AutomationId="PersonNoteEditTab" Style="{DynamicResource NoteModeTab}">
         <StackPanel>
           <TextBlock Text="Title (autosaved)" Margin="0,0,0,4"/>
-          <TextBox x:Name="NoteTitle" AutomationProperties.AutomationId="PersonNoteTitle"
+          <TextBox x:Name="NoteTitle" Style="{StaticResource NoteEditorTextBox}"
+                   AutomationProperties.AutomationId="PersonNoteTitle"
                    AutomationProperties.Name="Person note title" IsEnabled="False" TextChanged="EditNote"/>
           <TextBlock Text="Markdown (autosaved)" Margin="0,8,0,4"/>
-          <TextBox x:Name="MarkdownEditor" AutomationProperties.AutomationId="PersonNoteMarkdown"
+          <TextBox x:Name="MarkdownEditor" Style="{StaticResource NoteEditorTextBox}"
+                   AutomationProperties.AutomationId="PersonNoteMarkdown"
                    AutomationProperties.Name="Person note Markdown"
                    IsEnabled="False" AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas"
                    TextWrapping="Wrap" Height="200" VerticalScrollBarVisibility="Auto" TextChanged="EditNote"/>
