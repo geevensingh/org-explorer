@@ -300,8 +300,7 @@ public partial class MainWindow : Window
         FavoriteStatus.Text = "Select a Person.";
         expandedPeople.Clear();
         reportingRows.Clear();
-        pendingPeopleRevealEmail = null;
-        ClearAutoReveal();
+        ClearPendingPeopleReveal();
         ShowTreeExpansion();
         peopleBrowseRequest++;
         workflow.ShowArchivedPeople(ShowArchivedPeople.IsChecked == true);
@@ -454,8 +453,7 @@ public partial class MainWindow : Window
         var changedPerson = !string.Equals(selectedEmail, person.Email, StringComparison.OrdinalIgnoreCase);
         if (changedPerson)
         {
-            pendingPeopleRevealEmail = null;
-            ClearAutoReveal();
+            ClearPendingPeopleReveal();
             peopleBrowseRequest++;
             HistoryAccess.IsExpanded = false;
             PersonScroll.ScrollToTop();
@@ -492,9 +490,10 @@ public partial class MainWindow : Window
         {
             if (OpenPerson(preparedContext.Person, navigation: false))
             {
-                pendingPeopleRevealEmail = prepared;
                 // Opening owns focus even when the restored row is realized later.
-                pendingPeopleRevealFocus = !openingViewPending;
+                SchedulePeopleReveal(prepared, openingViewPending
+                    ? PeopleRevealFocus.Preserve
+                    : PeopleRevealFocus.FocusRevealedRow);
                 presentContext = true;
             }
         }

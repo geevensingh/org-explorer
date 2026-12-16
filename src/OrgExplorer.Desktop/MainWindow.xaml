@@ -973,7 +973,6 @@
                   Background="Transparent" BorderThickness="0"
                   VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                   ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                  SizeChanged="ResizePeopleList"
                   ItemContainerStyle="{StaticResource ReportingItem}" SelectedItemChanged="SelectPerson">
           <TreeView.ItemsPanel><ItemsPanelTemplate><local:ReportingTreePanel/></ItemsPanelTemplate></TreeView.ItemsPanel>
         </local:ReportingTreeView>

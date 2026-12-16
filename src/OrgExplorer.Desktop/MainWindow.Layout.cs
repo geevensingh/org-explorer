@@ -18,47 +18,9 @@ public partial class MainWindow
     private bool arrangingPanes;
     private bool draggingPane;
     private double paneResizeStartWidth;
-    private string? pendingPeopleRevealEmail;
-    private bool pendingPeopleRevealFocus;
-    private string? autoRevealedPeopleEmail;
-    private double? autoRevealedBrowseOffset;
-    private int peopleBrowseRequest;
-
-    private void ClearAutoReveal()
-    {
-        autoRevealedPeopleEmail = null;
-        autoRevealedBrowseOffset = null;
-    }
 
     private void ResizeWorkspace(object sender, SizeChangedEventArgs e) => ArrangeWorkspace();
     private void ResizePersonBody(object sender, SizeChangedEventArgs e) => ArrangePersonBody();
-
-    private void ResizePeopleList(object sender, SizeChangedEventArgs e)
-    {
-        if (!e.HeightChanged || e.NewSize.Height <= 0 || e.NewSize.Height >= e.PreviousSize.Height) return;
-        if (!wideWorkspace || !workflow.PeopleNavigation.IsBrowsing || workflow.IsImportOpen ||
-            ExplorerPanel.Visibility != Visibility.Visible || PeoplePanel.Visibility != Visibility.Visible ||
-            pendingPeopleRevealEmail is not null)
-            return;
-        var email = autoRevealedPeopleEmail;
-        if (email is null || !string.Equals(email, selectedEmail, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(email, workflow.PeopleNavigation.SelectedEmail, StringComparison.OrdinalIgnoreCase) ||
-            !workflow.IsWorkspaceCurrent)
-            return;
-        if (autoRevealedBrowseOffset is { } expectedOffset)
-        {
-            var currentOffset = FindScrollViewer(PeopleList)?.VerticalOffset ?? 0;
-            if (Math.Abs(currentOffset - expectedOffset) >= 1)
-            {
-                ClearAutoReveal();
-                return;
-            }
-        }
-        if (IsSelectedPeopleRowVisible(email)) return;
-        pendingPeopleRevealEmail = email;
-        pendingPeopleRevealFocus = false;
-        RevealSelectedPerson();
-    }
 
     private void ArrangeWorkspace()
     {
@@ -265,7 +227,6 @@ public partial class MainWindow
 
     private void RestorePeopleBrowsing()
     {
-        ClearAutoReveal();
         var request = ++peopleBrowseRequest;
         // The logical snapshot includes accepted search paths and recursive expansion resets.
         expandedPeople.Clear();
@@ -278,137 +239,6 @@ public partial class MainWindow
                 scroll.ScrollToVerticalOffset(workflow.PeopleNavigation.BrowseOffset);
             }
         }, DispatcherPriority.Loaded);
-    }
-
-    private void RevealSelectedPerson()
-    {
-        if (!workflow.PeopleNavigation.IsBrowsing || ExplorerPanel.Visibility != Visibility.Visible ||
-            PeoplePanel.Visibility != Visibility.Visible || workflow.IsImportOpen) return;
-        var email = pendingPeopleRevealEmail;
-        if (email is null) return;
-        var focusRow = pendingPeopleRevealFocus;
-        var request = ++peopleBrowseRequest;
-        Dispatcher.BeginInvoke(() =>
-        {
-            if (!IsPeopleRevealCurrent(request, email)) return;
-            FrameworkElement? row;
-            if (workflow.GetRelationships(email)?.Person is { Archived: true } person)
-            {
-                ShowArchivedPeople.IsChecked = true;
-                RefreshArchivedPeople();
-                var item = ArchivedPeopleList.Items.Cast<PersonProfile>().Single(p =>
-                    p.Email.Equals(person.Email, StringComparison.OrdinalIgnoreCase));
-                ArchivedPeopleList.ScrollIntoView(item);
-                ArchivedPeopleList.UpdateLayout();
-                row = ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(item) as ListBoxItem;
-            }
-            else
-            {
-                expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
-                row = FindReportingRow(email, realize: true);
-            }
-            if (row is null)
-            {
-                ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
-                    OperationalNoticeCategory.NavigationOrTarget);
-                return;
-            }
-            // Expanded realization can publish its scroll extent after the current layout callback.
-            Dispatcher.BeginInvoke(() =>
-            {
-                if (!IsPeopleRevealCurrent(request, email)) return;
-                if (row is TreeViewItem)
-                {
-                    // Layout can recycle the first container before this queued scroll.
-                    row = FindReportingRow(email, realize: false);
-                    if (row is null || !row.IsDescendantOf(PeopleList))
-                    {
-                        ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
-                            OperationalNoticeCategory.NavigationOrTarget);
-                        return;
-                    }
-                }
-                // Preserve leading-edge reveal without including the expanded subtree or trailing blank width.
-                var target = new Rect(0, 0, 1, Math.Min(28, row.ActualHeight));
-                row.BringIntoView(target);
-                ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
-                if (wideWorkspace && focusRow)
-                {
-                    FocusManager.SetFocusedElement(this, row);
-                    if (IsVisible) row.Focus();
-                }
-                autoRevealedPeopleEmail = email;
-                autoRevealedBrowseOffset = null;
-                pendingPeopleRevealEmail = null;
-                // Capture browsing only after the one queued scroll request has applied.
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (!IsPeopleRevealCurrent(request, email)) return;
-                    RememberPeopleBrowsing();
-                    autoRevealedBrowseOffset = FindScrollViewer(PeopleList)?.VerticalOffset ?? 0;
-                }, DispatcherPriority.ContextIdle);
-            }, DispatcherPriority.ContextIdle);
-        }, DispatcherPriority.Loaded);
-    }
-
-    private bool IsSelectedPeopleRowVisible(string email)
-    {
-        if (workflow.GetRelationships(email)?.Person is { Archived: true }) return true;
-        var row = FindReportingRow(email, realize: false);
-        if (row is null || !row.IsDescendantOf(PeopleList) || row.ActualHeight <= 0) return false;
-        var scroll = FindScrollViewer(PeopleList);
-        var viewportHost = scroll?.Template?.FindName("PART_ScrollContentPresenter", scroll) is FrameworkElement presenter &&
-            presenter.ActualHeight > 0 && row.IsDescendantOf(presenter)
-            ? presenter : (FrameworkElement)PeopleList;
-        var bounds = row.TransformToAncestor(viewportHost).TransformBounds(new Rect(0, 0, 1, Math.Min(28, row.ActualHeight)));
-        return bounds.Top >= 0 && bounds.Bottom <= viewportHost.ActualHeight;
-    }
-
-    private bool IsPeopleRevealCurrent(int request, string email) =>
-        request == peopleBrowseRequest && email == selectedEmail && email == workflow.PeopleNavigation.SelectedEmail &&
-        workflow.IsWorkspaceCurrent && workflow.PeopleNavigation.IsBrowsing && !workflow.IsImportOpen &&
-        ExplorerPanel.Visibility == Visibility.Visible && PeoplePanel.Visibility == Visibility.Visible;
-
-    private TreeViewItem? FindReportingRow(string email, bool realize)
-    {
-        var path = new Stack<string>();
-        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (var context = workflow.GetRelationships(email); context is not null && visited.Add(context.Person.Email);
-            context = context.Manager is { } manager ? workflow.GetRelationships(manager.Email) : null)
-            path.Push(context.Person.Email);
-        ItemsControl parent = PeopleList;
-        TreeViewItem? row = null;
-        while (path.TryPop(out var person))
-        {
-            var index = parent.Items.Cast<ReportingNode>().ToList().FindIndex(n =>
-                n.Person.Email.Equals(person, StringComparison.OrdinalIgnoreCase));
-            if (index < 0) return null;
-            if (realize)
-            {
-                parent.ApplyTemplate();
-                parent.UpdateLayout();
-                if (parent.ItemContainerGenerator.ContainerFromIndex(index) is not TreeViewItem)
-                {
-                    FindItemsHost(parent, parent)?.BringIndexIntoViewPublic(index);
-                    parent.UpdateLayout();
-                }
-            }
-            if (parent.ItemContainerGenerator.ContainerFromIndex(index) is not TreeViewItem container) return null;
-            if (realize)
-            {
-                var wasLoading = loading;
-                loading = true;
-                try
-                {
-                    container.IsExpanded = expandedPeople.Contains(person);
-                    container.IsSelected = path.Count == 0;
-                }
-                finally { loading = wasLoading; }
-            }
-            row = container;
-            parent = container;
-        }
-        return row;
     }
 
     private static VirtualizingPanel? FindItemsHost(DependencyObject root, ItemsControl owner)

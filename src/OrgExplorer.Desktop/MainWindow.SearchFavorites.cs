@@ -376,16 +376,18 @@ public partial class MainWindow
     {
         if (!CanUsePersonHistory || !(forward ? workflow.CanNavigateForward : workflow.CanNavigateBack)) return false;
         if (!TryLeaveLocalEdits(browsing: true)) return false;
+        var focusGuard = CaptureHistoryFocusGuard();
         if (!(forward ? workflow.NavigateForward() : workflow.NavigateBack()))
         {
             ShowNavigationBlocked(workflow.Status);
             return false;
         }
         var email = workflow.PeopleNavigation.SelectedEmail!;
-        return PresentAcceptedPersonNavigation(email);
+        return PresentAcceptedPersonNavigation(email, PeopleRevealFocus.Preserve, historyFocusGuard: focusGuard);
     }
 
-    private bool PresentAcceptedPersonNavigation(string email)
+    private bool PresentAcceptedPersonNavigation(string email, PeopleRevealFocus revealFocus,
+        HistoryFocusGuard? historyFocusGuard = null)
     {
         if (!NavigateTo(email, searchNavigation: true)) return false;
         PersonNotes.RefreshExternalWorkspace();
@@ -394,13 +396,20 @@ public partial class MainWindow
         SearchQuery.Clear();
         ShowArchivedPeople.IsChecked = workflow.PeopleNavigation.ArchivedPeopleVisible;
         expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
-        pendingPeopleRevealEmail = email;
-        pendingPeopleRevealFocus = true;
-        peopleBrowseRequest++;
+        SchedulePeopleReveal(email, revealFocus, historyFocusGuard);
         UpdatePeopleNavigation();
-        if (wideWorkspace) RevealSelectedPerson();
-        else FocusPeopleEntry();
         ShowStatus();
+        if (revealFocus == PeopleRevealFocus.FocusRevealedRow)
+        {
+            if (wideWorkspace) RevealSelectedPerson();
+            else FocusPeopleEntry();
+        }
+        else
+        {
+            if (EnsureHistoryFocusFallback(historyFocusGuard))
+                pendingHistoryFocusGuard = null;
+            if (wideWorkspace) RevealSelectedPerson();
+        }
         return true;
     }
 
@@ -440,7 +449,7 @@ public partial class MainWindow
                 ShowNavigationBlocked(workflow.Status);
                 return;
             }
-            PresentAcceptedPersonNavigation(result.Person.Email);
+            PresentAcceptedPersonNavigation(result.Person.Email, PeopleRevealFocus.FocusRevealedRow);
         }
         finally { activatingSearch = false; }
     }

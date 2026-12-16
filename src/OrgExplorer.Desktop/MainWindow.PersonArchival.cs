@@ -32,7 +32,8 @@ public partial class MainWindow
         var wasLoading = loading;
         loading = true;
         var archived = workflow.ArchivedPeople;
-        ArchivedPeopleList.ItemsSource = archived;
+        if (!archived.SequenceEqual(ArchivedPeopleList.Items.Cast<PersonProfile>()))
+            ArchivedPeopleList.ItemsSource = archived;
         ArchivedPeopleList.SelectedItem = archived.FirstOrDefault(p =>
             string.Equals(p.Email, selectedEmail, StringComparison.OrdinalIgnoreCase));
         ArchivedPeopleCount.Text = $"Archived profiles: {archived.Count} — retained, not current org";

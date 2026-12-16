@@ -1,0 +1,860 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using OrgExplorer.Workflow;
+using Xunit;
+
+namespace OrgExplorer.Desktop.Tests;
+
+[Collection("WpfSta")]
+public sealed class SelectionRevealTests(WpfStaFixture sta)
+{
+    private static async Task LayoutAndSettleAsync(MainWindow window, double width = 1100, double height = 900)
+    {
+        WpfTestHost.Layout(window, width, height);
+        await WpfTestHost.SettleAsync();
+        WpfTestHost.Layout(window, width, height);
+        await WpfTestHost.SettleAsync();
+    }
+
+    private static ScrollViewer FindScrollViewer(DependencyObject control) =>
+        WpfTestHost.VisualDescendants(control).OfType<ScrollViewer>().First();
+
+    private static FrameworkElement ViewportHostOf(FrameworkElement control, ScrollViewer scroll) =>
+        scroll.Template?.FindName("PART_ScrollContentPresenter", scroll) is FrameworkElement presenter &&
+        presenter.ActualHeight > 0
+            ? presenter
+            : control;
+
+    private static TreeViewItem FindRealizedTreeRow(MainWindow window, string email) =>
+        WpfTestHost.VisualDescendants(window.PeopleList).OfType<TreeViewItem>()
+            .Single(item => item.DataContext is ReportingNode node &&
+                node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+
+    private static Rect HeaderBoundsInViewport(FrameworkElement row, FrameworkElement viewportHost)
+    {
+        var header = row is TreeViewItem item
+            ? (item.Template?.FindName("Row", item) as FrameworkElement
+                ?? item.Template?.FindName("PART_Header", item) as FrameworkElement
+                ?? row)
+            : row;
+        var height = ReferenceEquals(header, row) && row is TreeViewItem
+            ? Math.Min(28, row.ActualHeight)
+            : header.ActualHeight;
+        return header.TransformToAncestor(viewportHost)
+            .TransformBounds(new Rect(0, 0, Math.Max(1, header.ActualWidth), height));
+    }
+
+    private static async Task ActivateSearchAsync(MainWindow window, string query, string expectedEmail)
+    {
+        window.SearchQuery.Text = query;
+        await WpfTestHost.WaitUntilAsync(window, () =>
+            window.SearchResults.Items.Cast<PersonSearchResult>().Any(r =>
+                r.Person.Email.Equals(expectedEmail, StringComparison.OrdinalIgnoreCase)));
+        window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>()
+            .Single(r => r.Person.Email.Equals(expectedEmail, StringComparison.OrdinalIgnoreCase));
+        WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
+        await WpfTestHost.WaitUntilAsync(window, () =>
+            window.Email.Text.Equals(expectedEmail, StringComparison.OrdinalIgnoreCase) &&
+            window.SearchQuery.Text == "");
+    }
+
+    private static string BuildTallReportingWorkspaceJson(int rootCount = 50, int expandedManagerIndex = 25, int directReportCount = 12)
+    {
+        var people = new JsonArray();
+        for (var i = 0; i < rootCount; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"root{i:00}@example.com",
+                ["displayName"] = $"Root {i:00}",
+                ["managerEmail"] = null
+            });
+        }
+        var managerEmail = $"root{expandedManagerIndex:00}@example.com";
+        for (var r = 0; r < directReportCount; r++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"report{r:00}@example.com",
+                ["displayName"] = $"Report {r:00}",
+                ["managerEmail"] = managerEmail
+            });
+        }
+        return JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98000000-0000-4000-8000-000000000001",
+            observedAt = "2026-11-01T17:00:00Z",
+            people
+        });
+    }
+
+    [Fact]
+    public Task Search_reveal_frames_offscreen_and_margin_headers_in_upper_third_and_keeps_comfort_band_stationary() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-upper-third");
+        var folder = Path.Combine(host.Root, "workspace");
+        WpfTestHost.SeedWorkspace(folder, BuildTallReportingWorkspaceJson());
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var scroll = FindScrollViewer(window.PeopleList);
+            var viewport = ViewportHostOf(window.PeopleList, scroll);
+            var viewportHeight = viewport.ActualHeight;
+            Assert.True(viewportHeight >= 400, $"Expected tall viewport for upper-third test, got {viewportHeight}.");
+            Assert.True(scroll.ScrollableHeight > 0);
+
+            // Start at top so root25 (a manager with 12 direct reports) is completely off-screen.
+            scroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            await ActivateSearchAsync(window, "root25@example.com", "root25@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var managerRow = FindRealizedTreeRow(window, "root25@example.com");
+            Assert.True(managerRow.IsExpanded);
+            Assert.True(managerRow.IsSelected);
+            Assert.Same(managerRow, FocusManager.GetFocusedElement(window));
+            Assert.Equal(0, scroll.HorizontalOffset);
+            Assert.Equal(0, scroll.ScrollableWidth);
+
+            var managerHeader = HeaderBoundsInViewport(managerRow, viewport);
+            var expectedUpperThird = viewportHeight / 3.0;
+            Assert.True(managerHeader.Height <= 34, $"Expected header-only height, got {managerHeader.Height}.");
+            Assert.True(
+                Math.Abs(managerHeader.Top - expectedUpperThird) <= 30,
+                $"Expected off-screen manager header near upper third ({expectedUpperThird:F1} DIP), got Top={managerHeader.Top:F1}, Bottom={managerHeader.Bottom:F1}, Viewport={viewportHeight:F1}, ScrollViewport={scroll.ViewportHeight:F1}, Extent={scroll.ExtentHeight:F1}, Offset={scroll.VerticalOffset:F1}.");
+
+            // A row already completely inside the comfort band [56, viewportHeight - 56] stays stationary.
+            var offsetBeforeComfortReveal = scroll.VerticalOffset;
+            var comfortableReport = FindRealizedTreeRow(window, "report02@example.com");
+            var comfortableHeaderBefore = HeaderBoundsInViewport(comfortableReport, viewport);
+            Assert.True(comfortableHeaderBefore.Top >= 56 && comfortableHeaderBefore.Bottom <= viewportHeight - 56,
+                $"Precondition: report02 should start in comfort band, got {comfortableHeaderBefore} in viewport {viewportHeight}.");
+
+            await ActivateSearchAsync(window, "report02@example.com", "report02@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal(offsetBeforeComfortReveal, scroll.VerticalOffset);
+            Assert.Equal(0, scroll.HorizontalOffset);
+
+            // Find a realized row currently sitting inside the top comfort margin (0 <= Top < 56) and activate it.
+            var topMarginRow = WpfTestHost.VisualDescendants(window.PeopleList).OfType<TreeViewItem>()
+                .Select(item => (Item: item, Email: (item.DataContext as ReportingNode)?.Person.Email, Bounds: HeaderBoundsInViewport(item, viewport)))
+                .First(entry => entry.Email is not null && entry.Bounds.Top >= 0 && entry.Bounds.Top < 56);
+            await ActivateSearchAsync(window, topMarginRow.Email!, topMarginRow.Email!);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var topMarginAfter = HeaderBoundsInViewport(FindRealizedTreeRow(window, topMarginRow.Email!), viewport);
+            Assert.True(
+                Math.Abs(topMarginAfter.Top - expectedUpperThird) <= 30,
+                $"Expected top-margin row '{topMarginRow.Email}' to re-frame in upper third ({expectedUpperThird:F1}), got Top={topMarginAfter.Top:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+
+            // Find a realized row currently sitting inside the bottom comfort margin (Bottom > viewportHeight - 56 && Bottom <= viewportHeight) and activate it.
+            var bottomMarginRow = WpfTestHost.VisualDescendants(window.PeopleList).OfType<TreeViewItem>()
+                .Select(item => (Item: item, Email: (item.DataContext as ReportingNode)?.Person.Email, Bounds: HeaderBoundsInViewport(item, viewport)))
+                .First(entry => entry.Email is not null && entry.Bounds.Bottom > viewportHeight - 56 && entry.Bounds.Bottom <= viewportHeight + 1);
+            await ActivateSearchAsync(window, bottomMarginRow.Email!, bottomMarginRow.Email!);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var bottomMarginAfter = HeaderBoundsInViewport(FindRealizedTreeRow(window, bottomMarginRow.Email!), viewport);
+            Assert.True(
+                Math.Abs(bottomMarginAfter.Top - expectedUpperThird) <= 30,
+                $"Expected bottom-margin row '{bottomMarginRow.Email}' to re-frame in upper third ({expectedUpperThird:F1}), got Top={bottomMarginAfter.Top:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Short_viewport_caps_comfort_margin_at_twenty_percent_and_clamps_top_bottom_and_clipped_headers() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-short-clamp");
+        var folder = Path.Combine(host.Root, "workspace");
+        var people = new JsonArray();
+        for (var i = 0; i < 40; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"root{i:00}@example.com",
+                ["displayName"] = $"Root {i:00}",
+                ["managerEmail"] = null,
+                ["isFavorite"] = i < 4
+            });
+        }
+        for (var a = 0; a < 4; a++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"arch{a:00}@example.com",
+                ["displayName"] = $"Archived {a:00}",
+                ["managerEmail"] = null,
+                ["archived"] = true
+            });
+        }
+        WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98000000-0000-4000-8000-000000000002",
+            observedAt = "2026-11-01T17:00:00Z",
+            people
+        }));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1000, 620);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            window.ShowArchivedPeople.IsChecked = true;
+            await LayoutAndSettleAsync(window, 1000, 620);
+
+            var scroll = FindScrollViewer(window.PeopleList);
+            var viewport = ViewportHostOf(window.PeopleList, scroll);
+            var viewportHeight = viewport.ActualHeight;
+            Assert.True(viewportHeight > 80 && viewportHeight < 250,
+                $"Expected short reporting-tree viewport (<250 DIP) with Favorites and Archived open, got {viewportHeight:F1}.");
+            var cappedMargin = viewportHeight * 0.20;
+            Assert.True(cappedMargin < 50, $"Expected 20% capped margin well below 56 DIP, got {cappedMargin:F1}.");
+
+            // Position root20 so its header Top sits strictly between cappedMargin (20%) and 56 DIP.
+            // First reveal root20 so it's realized, then scroll precisely so root20 sits at cappedMargin + 6 DIP.
+            await ActivateSearchAsync(window, "root20@example.com", "root20@example.com");
+            await LayoutAndSettleAsync(window, 1000, 620);
+            var root20Header = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root20@example.com"), viewport);
+            var desiredInsideCappedBand = cappedMargin + 6;
+            Assert.True(desiredInsideCappedBand < 54 && desiredInsideCappedBand + root20Header.Height <= viewportHeight - cappedMargin,
+                $"Precondition failed: desiredTop={desiredInsideCappedBand:F1}, h={root20Header.Height:F1}, vp={viewportHeight:F1}.");
+            scroll.ScrollToVerticalOffset(Math.Clamp(scroll.VerticalOffset + (root20Header.Top - desiredInsideCappedBand), 0, scroll.ScrollableHeight));
+            await LayoutAndSettleAsync(window, 1000, 620);
+
+            var beforeShortBandOffset = scroll.VerticalOffset;
+            var root20Before = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root20@example.com"), viewport);
+            Assert.True(root20Before.Top >= cappedMargin && root20Before.Top < 56 && root20Before.Bottom <= viewportHeight - cappedMargin,
+                $"Precondition: root20 must sit inside 20%-capped comfort band but inside uncapped 56-DIP zone; got {root20Before}, margin={cappedMargin:F1}.");
+
+            // Re-activating root20 via Search must leave scroll stationary because it is inside the 20%-capped comfort band.
+            await ActivateSearchAsync(window, "root20@example.com", "root20@example.com");
+            await LayoutAndSettleAsync(window, 1000, 620);
+            Assert.Equal(beforeShortBandOffset, scroll.VerticalOffset);
+
+            // Now position root20 partially clipped at the top edge (Top = -12) and activate -> must scroll to upper third.
+            scroll.ScrollToVerticalOffset(Math.Clamp(scroll.VerticalOffset + (root20Before.Top - (-12)), 0, scroll.ScrollableHeight));
+            await LayoutAndSettleAsync(window, 1000, 620);
+            var clippedBefore = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root20@example.com"), viewport);
+            Assert.True(clippedBefore.Top < 0 && clippedBefore.Bottom > 0, $"Precondition: expected top-clipped row, got {clippedBefore}.");
+
+            await ActivateSearchAsync(window, "root20@example.com", "root20@example.com");
+            await LayoutAndSettleAsync(window, 1000, 620);
+            var clippedAfter = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root20@example.com"), viewport);
+            Assert.True(Math.Abs(clippedAfter.Top - viewportHeight / 3.0) <= 2,
+                $"Expected clipped header framed at upper third ({viewportHeight / 3.0:F1}), got Top={clippedAfter.Top:F1}.");
+
+            // Top boundary clamp: root00 clamps cleanly to 0 without negative offset.
+            await ActivateSearchAsync(window, "root00@example.com", "root00@example.com");
+            await LayoutAndSettleAsync(window, 1000, 620);
+            Assert.Equal(0, scroll.VerticalOffset);
+            Assert.Equal(0, scroll.HorizontalOffset);
+            var firstHeader = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root00@example.com"), viewport);
+            Assert.True(firstHeader.Top >= -0.5 && firstHeader.Top <= 2, $"Expected root00 at top edge, got {firstHeader}.");
+
+            // Bottom boundary clamp: root39 clamps cleanly to ScrollableHeight without overscroll.
+            await ActivateSearchAsync(window, "root39@example.com", "root39@example.com");
+            await LayoutAndSettleAsync(window, 1000, 620);
+            Assert.True(Math.Abs(scroll.VerticalOffset - scroll.ScrollableHeight) <= 1,
+                $"Expected root39 clamped to ScrollableHeight ({scroll.ScrollableHeight:F1}), got {scroll.VerticalOffset:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+            var lastHeader = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root39@example.com"), viewport);
+            Assert.True(lastHeader.Top >= 0 && lastHeader.Bottom <= viewportHeight + 1,
+                $"Expected root39 visible at bottom bound, got {lastHeader} in {viewportHeight:F1}.");
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Deep_virtualized_tree_reveal_handles_nested_realization_and_superseding_search_without_stale_offset() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-deep-race");
+        var folder = Path.Combine(host.Root, "workspace");
+        var people = new JsonArray();
+        for (var i = 0; i < 30; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"branch{i:00}@example.com",
+                ["displayName"] = $"Branch {i:00}",
+                ["managerEmail"] = null
+            });
+        }
+        // Build a 4-level deep collapsed chain under branch18 with siblings at each level.
+        for (var l1 = 0; l1 < 8; l1++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"l1-{l1:00}@example.com",
+                ["displayName"] = $"Level1 {l1:00}",
+                ["managerEmail"] = "branch18@example.com"
+            });
+        }
+        for (var l2 = 0; l2 < 8; l2++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"l2-{l2:00}@example.com",
+                ["displayName"] = $"Level2 {l2:00}",
+                ["managerEmail"] = "l1-05@example.com"
+            });
+        }
+        for (var l3 = 0; l3 < 8; l3++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"l3-{l3:00}@example.com",
+                ["displayName"] = $"Level3 {l3:00}",
+                ["managerEmail"] = "l2-05@example.com"
+            });
+        }
+        WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98000000-0000-4000-8000-000000000003",
+            observedAt = "2026-11-01T17:00:00Z",
+            people
+        }));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var model = WpfTestHost.ModelOf(window);
+            var scroll = FindScrollViewer(window.PeopleList);
+            var viewport = ViewportHostOf(window.PeopleList, scroll);
+            var viewportHeight = viewport.ActualHeight;
+
+            // Rapidly activate branch02 then immediately supersede with deep leaf l3-04 before branch02's reveal settles.
+            await ActivateSearchAsync(window, "branch02@example.com", "branch02@example.com");
+            await ActivateSearchAsync(window, "l3-04@example.com", "l3-04@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var leafRow = FindRealizedTreeRow(window, "l3-04@example.com");
+            Assert.True(leafRow.IsSelected);
+            Assert.Same(leafRow, FocusManager.GetFocusedElement(window));
+            var leafHeader = HeaderBoundsInViewport(leafRow, viewport);
+            Assert.True(Math.Abs(leafHeader.Top - viewportHeight / 3.0) <= 30,
+                $"Expected deep virtualized leaf header in upper third ({viewportHeight / 3.0:F1}), got Top={leafHeader.Top:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+            Assert.Equal(0, scroll.ScrollableWidth);
+            Assert.True(Math.Abs(model.PeopleNavigation.BrowseOffset - scroll.VerticalOffset) < 1,
+                $"Expected settled BrowseOffset ({model.PeopleNavigation.BrowseOffset:F1}) to match scroll ({scroll.VerticalOffset:F1}).");
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Archived_people_reveal_frames_upper_third_keeps_comfort_band_stationary_and_clamps_bounds() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-archived");
+        var folder = Path.Combine(host.Root, "workspace");
+        var people = new JsonArray
+        {
+            new JsonObject { ["email"] = "active00@example.com", ["displayName"] = "Active 00", ["managerEmail"] = null },
+            new JsonObject { ["email"] = "active01@example.com", ["displayName"] = "Active 01", ["managerEmail"] = null }
+        };
+        for (var i = 0; i < 30; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"arch{i:00}@example.com",
+                ["displayName"] = $"Archived {i:00}",
+                ["managerEmail"] = null,
+                ["archived"] = true
+            });
+        }
+        WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98000000-0000-4000-8000-000000000004",
+            observedAt = "2026-11-01T17:00:00Z",
+            people
+        }));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            Assert.NotEqual(true, window.ShowArchivedPeople.IsChecked);
+            Assert.Equal(Visibility.Collapsed, window.ArchivedPeoplePanel.Visibility);
+
+            // Search-activate an off-screen archived person (arch15 of 30) while Archived panel was collapsed.
+            await ActivateSearchAsync(window, "arch15@example.com", "arch15@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
+            Assert.Equal(Visibility.Visible, window.ArchivedPeoplePanel.Visibility);
+            Assert.DoesNotContain(window.PeopleList.Items.OfType<ReportingNode>(),
+                n => n.Person.Email.Equals("arch15@example.com", StringComparison.OrdinalIgnoreCase));
+
+            var archivedScroll = FindScrollViewer(window.ArchivedPeopleList);
+            var archivedViewport = ViewportHostOf(window.ArchivedPeopleList, archivedScroll);
+            var viewportHeight = archivedViewport.ActualHeight;
+            Assert.True(viewportHeight > 120 && archivedScroll.ScrollableHeight > 0,
+                $"Expected scrollable ArchivedPeopleList, got viewport={viewportHeight:F1}, scrollable={archivedScroll.ScrollableHeight:F1}.");
+
+            var arch15Item = window.ArchivedPeopleList.Items.Cast<PersonProfile>()
+                .Single(p => p.Email == "arch15@example.com");
+            var arch15Row = Assert.IsType<ListBoxItem>(window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(arch15Item));
+            Assert.True(arch15Row.IsSelected);
+            Assert.Same(arch15Row, FocusManager.GetFocusedElement(window));
+
+            var arch15Bounds = HeaderBoundsInViewport(arch15Row, archivedViewport);
+            var expectedUpperThird = viewportHeight / 3.0;
+            Assert.True(Math.Abs(arch15Bounds.Top - expectedUpperThird) <= arch15Bounds.Height + 2,
+                $"Expected arch15 in upper third ({expectedUpperThird:F1}), got Top={arch15Bounds.Top:F1}, Height={arch15Bounds.Height:F1}, Viewport={viewportHeight:F1}, Offset={archivedScroll.VerticalOffset:F1}.");
+            Assert.Equal(0, archivedScroll.HorizontalOffset);
+
+            // An archived person already completely inside the comfort band stays stationary.
+            var margin = Math.Min(56.0, viewportHeight * 0.20);
+            var offsetBeforeComfort = archivedScroll.VerticalOffset;
+            var arch16Item = window.ArchivedPeopleList.Items.Cast<PersonProfile>()
+                .Single(p => p.Email == "arch16@example.com");
+            var arch16Row = Assert.IsType<ListBoxItem>(window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(arch16Item));
+            var arch16Before = HeaderBoundsInViewport(arch16Row, archivedViewport);
+            Assert.True(arch16Before.Top >= margin && arch16Before.Bottom <= viewportHeight - margin,
+                $"Precondition: arch16 should start in comfort band [{margin:F1}, {viewportHeight - margin:F1}], got {arch16Before}.");
+
+            await ActivateSearchAsync(window, "arch16@example.com", "arch16@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal(offsetBeforeComfort, archivedScroll.VerticalOffset);
+
+            // Top clamp (arch00 -> 0) and bottom clamp (arch29 -> ScrollableHeight).
+            await ActivateSearchAsync(window, "arch00@example.com", "arch00@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal(0, archivedScroll.VerticalOffset);
+            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
+
+            await ActivateSearchAsync(window, "arch29@example.com", "arch29@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.True(Math.Abs(archivedScroll.VerticalOffset - archivedScroll.ScrollableHeight) <= 1,
+                $"Expected arch29 clamped to ScrollableHeight ({archivedScroll.ScrollableHeight:F1}), got {archivedScroll.VerticalOffset:F1}.");
+            var arch29Item = window.ArchivedPeopleList.Items.Cast<PersonProfile>()
+                .Single(p => p.Email == "arch29@example.com");
+            var arch29Row = Assert.IsType<ListBoxItem>(window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(arch29Item));
+            var arch29Bounds = HeaderBoundsInViewport(arch29Row, archivedViewport);
+            Assert.True(arch29Bounds.Top >= 0 && arch29Bounds.Bottom <= viewportHeight + 1,
+                $"Expected arch29 visible at bottom bound, got {arch29Bounds} in {viewportHeight:F1}.");
+            Assert.Equal(true, window.ShowArchivedPeople.IsChecked);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Startup_remembered_view_hierarchy_fallback_import_autoselection_and_compact_search_preserve_focus_and_frame_upper_third() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-startup-import");
+        var rememberedFolder = Path.Combine(host.Root, "remembered");
+        var fallbackFolder = Path.Combine(host.Root, "fallback");
+        var importFolder = Path.Combine(host.Root, "empty-import");
+        var batchFile = Path.Combine(host.Root, "batch.json");
+        var tallJson = BuildTallReportingWorkspaceJson(rootCount: 50, expandedManagerIndex: 25, directReportCount: 12);
+        File.WriteAllText(batchFile, tallJson);
+
+        WpfTestHost.SeedWorkspace(rememberedFolder, tallJson, seed =>
+        {
+            var prefs = new WorkspaceSettings(Path.Combine(host.SettingsDirectory, "workspace-settings.json"));
+            Assert.True(prefs.OpenWorkspace(seed, rememberedFolder));
+            Assert.True(prefs.SetLastView(rememberedFolder, new RememberedView("root25@example.com", null, null, null)));
+        });
+        WpfTestHost.SeedWorkspace(fallbackFolder, tallJson);
+        using (var empty = ApplicationWorkflow.CreateFileBacked())
+            Assert.True(empty.OpenWorkspace(importFolder));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            // 1. Startup remembered view: frames root25 in upper third without stealing EndOpeningView focus from SearchQuery.
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, rememberedFolder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            Assert.Equal("root25@example.com", window.Email.Text);
+            Assert.Same(window.SearchQuery, FocusManager.GetFocusedElement(window));
+            var scroll = FindScrollViewer(window.PeopleList);
+            var viewport = ViewportHostOf(window.PeopleList, scroll);
+            var rememberedHeader = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root25@example.com"), viewport);
+            Assert.True(Math.Abs(rememberedHeader.Top - viewport.ActualHeight / 3.0) <= 30,
+                $"Expected remembered view root25 in upper third ({viewport.ActualHeight / 3.0:F1}), got Top={rememberedHeader.Top:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+
+            // 2. Hierarchy fallback (root25 is the sole manager with >= 2 direct reports): frames root25 in upper third.
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, fallbackFolder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            Assert.Equal("root25@example.com", window.Email.Text);
+            Assert.Same(window.SearchQuery, FocusManager.GetFocusedElement(window));
+            var fallbackHeader = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root25@example.com"), viewport);
+            Assert.True(Math.Abs(fallbackHeader.Top - viewport.ActualHeight / 3.0) <= 30,
+                $"Expected hierarchy fallback root25 in upper third ({viewport.ActualHeight / 3.0:F1}), got Top={fallbackHeader.Top:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+
+            // 3. Accepted Import auto-selection on an initially empty Workspace: deferred while Import open, then upper-third on Back to people.
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, importFolder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("", window.Email.Text);
+
+            WpfTestHost.Click(window.OpenSettingsButton);
+            WpfTestHost.Click(window.OpenImportButton);
+            window.ImportPath.Text = batchFile;
+            WpfTestHost.Click(window.PreviewButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ApplyButton.IsEnabled);
+            WpfTestHost.Click(window.ApplyButton);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.Email.Text == "root25@example.com" && window.PreviewButton.IsEnabled);
+
+            // Return from Import to People browsing via BackToPeople button.
+            var backToPeople = WpfTestHost.LogicalDescendants(window.ImportPanel).OfType<Button>()
+                .Single(b => System.Windows.Automation.AutomationProperties.GetAutomationId(b) == "BackToPeople");
+            WpfTestHost.Click(backToPeople);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var importHeader = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root25@example.com"), viewport);
+            Assert.True(Math.Abs(importHeader.Top - viewport.ActualHeight / 3.0) <= 30,
+                $"Expected Import auto-selected root25 in upper third ({viewport.ActualHeight / 3.0:F1}), got Top={importHeader.Top:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+
+            // 4. Compact Search activation dismisses overlay to OpenPeopleButton and defers upper-third reveal until People opens.
+            await LayoutAndSettleAsync(window, 700, 500);
+            Assert.Equal(Visibility.Visible, window.OpenPeopleButton.Visibility);
+            await ActivateSearchAsync(window, "root12@example.com", "root12@example.com");
+            await LayoutAndSettleAsync(window, 700, 500);
+
+            Assert.Equal(Visibility.Collapsed, window.PeoplePanel.Visibility);
+            Assert.Same(window.OpenPeopleButton, FocusManager.GetFocusedElement(window));
+
+            // Widen to wide mode -> deferred reveal frames root12 in upper third.
+            await LayoutAndSettleAsync(window, 1100, 900);
+            var compactDeferredHeader = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root12@example.com"), viewport);
+            Assert.True(Math.Abs(compactDeferredHeader.Top - viewport.ActualHeight / 3.0) <= 30,
+                $"Expected deferred compact reveal of root12 in upper third ({viewport.ActualHeight / 3.0:F1}), got Top={compactDeferredHeader.Top:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task History_back_and_forward_preserve_wide_focus_fallback_when_hidden_or_disabled_and_frame_upper_third() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-history-focus");
+        var folder = Path.Combine(host.Root, "workspace");
+        var people = new JsonArray();
+        for (var i = 0; i < 50; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"root{i:00}@example.com",
+                ["displayName"] = $"Root {i:00}",
+                ["managerEmail"] = null
+            });
+        }
+        for (var r = 0; r < 6; r++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"report{r:00}@example.com",
+                ["displayName"] = $"Report {r:00}",
+                ["managerEmail"] = "root25@example.com"
+            });
+        }
+        for (var a = 0; a < 25; a++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"arch{a:00}@example.com",
+                ["displayName"] = $"Archived {a:00}",
+                ["managerEmail"] = null,
+                ["archived"] = true
+            });
+        }
+        WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98000000-0000-4000-8000-000000000005",
+            observedAt = "2026-11-01T17:00:00Z",
+            people
+        }), seed =>
+        {
+            Assert.NotNull(seed.CreatePersonNote("root10@example.com", "Note 10", "Reading body 10"));
+            Assert.NotNull(seed.CreatePersonNote("root30@example.com", "Note 30", "Reading body 30"));
+        });
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            // History visits: [0]=root25 -> [1]=root10 -> [2]=root30 -> [3]=arch15
+            Assert.Equal("root25@example.com", window.Email.Text);
+            await ActivateSearchAsync(window, "root10@example.com", "root10@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await ActivateSearchAsync(window, "root30@example.com", "root30@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await ActivateSearchAsync(window, "arch15@example.com", "arch15@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var scroll = FindScrollViewer(window.PeopleList);
+            var viewport = ViewportHostOf(window.PeopleList, scroll);
+
+            // Scroll PeopleList away to the top so root30 is off-screen before Back.
+            scroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            // 1. Toolbar Back button preserves focus on PersonBackButton when it remains enabled (arch15 -> root30).
+            FocusManager.SetFocusedElement(window, window.PersonBackButton);
+            WpfTestHost.Click(window.PersonBackButton);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root30@example.com", window.Email.Text);
+            Assert.True(window.PersonBackButton.IsEnabled);
+            Assert.Same(window.PersonBackButton, FocusManager.GetFocusedElement(window));
+            var root30Header = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root30@example.com"), viewport);
+            Assert.True(Math.Abs(root30Header.Top - viewport.ActualHeight / 3.0) <= 30,
+                $"Expected Back to root30 in upper third ({viewport.ActualHeight / 3.0:F1}), got Top={root30Header.Top:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+
+            // 2. Alt+Left / Alt+Right preserves focus in Person workspace (ProfileHeading) while framing revisited row.
+            FocusManager.SetFocusedElement(window, window.ProfileHeading);
+            MainWindow.NavigatePersonBackCommand.Execute(null, window.ProfileHeading);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root10@example.com", window.Email.Text);
+            Assert.Same(window.ProfileHeading, FocusManager.GetFocusedElement(window));
+            var root10Header = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root10@example.com"), viewport);
+            Assert.True(Math.Abs(root10Header.Top - viewport.ActualHeight / 3.0) <= 30,
+                $"Expected Alt+Left to root10 in upper third ({viewport.ActualHeight / 3.0:F1}), got Top={root10Header.Top:F1}.");
+
+            MainWindow.NavigatePersonForwardCommand.Execute(null, window.ProfileHeading);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root30@example.com", window.Email.Text);
+            Assert.Same(window.ProfileHeading, FocusManager.GetFocusedElement(window));
+
+            // 3. Mouse XButton1 / XButton2 preserves focus on PersonNotes.NoteReading.
+            FocusManager.SetFocusedElement(window, window.PersonNotes.NoteReading);
+            WpfTestHost.RaiseHistoryMouse(window.PersonNotes.NoteReading, forward: false);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root10@example.com", window.Email.Text);
+            Assert.Same(window.PersonNotes.NoteReading, FocusManager.GetFocusedElement(window));
+
+            // 4. Disabled endpoint fallback on Back: root10 -> root25 disables PersonBackButton -> falls back cleanly to Email.
+            FocusManager.SetFocusedElement(window, window.PersonBackButton);
+            WpfTestHost.Click(window.PersonBackButton);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root25@example.com", window.Email.Text);
+            Assert.False(window.PersonBackButton.IsEnabled);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+
+            // 5. Disabled endpoint fallback on Forward: advance to root30, then Forward to arch15 disables PersonForwardButton -> falls back to Email.
+            MainWindow.NavigatePersonForwardCommand.Execute(null, window.Email);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            MainWindow.NavigatePersonForwardCommand.Execute(null, window.Email);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root30@example.com", window.Email.Text);
+
+            FocusManager.SetFocusedElement(window, window.PersonForwardButton);
+            WpfTestHost.Click(window.PersonForwardButton);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("arch15@example.com", window.Email.Text);
+            Assert.False(window.PersonForwardButton.IsEnabled);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+            var archivedScroll = FindScrollViewer(window.ArchivedPeopleList);
+            var archivedViewport = ViewportHostOf(window.ArchivedPeopleList, archivedScroll);
+            var arch15Item = window.ArchivedPeopleList.Items.Cast<PersonProfile>().Single(p => p.Email == "arch15@example.com");
+            var arch15Row = Assert.IsType<ListBoxItem>(window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(arch15Item));
+            var arch15Bounds = HeaderBoundsInViewport(arch15Row, archivedViewport);
+            Assert.True(Math.Abs(arch15Bounds.Top - archivedViewport.ActualHeight / 3.0) <= arch15Bounds.Height + 2,
+                $"Expected Forward to archived arch15 in upper third ({archivedViewport.ActualHeight / 3.0:F1}), got Top={arch15Bounds.Top:F1}.");
+
+            // 6. Hidden control fallback: focus inside SearchResults, then Back clears search (collapsing SearchPanel) -> falls back to Email.
+            window.SearchQuery.Text = "root10@example.com";
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.SearchResults.Items.Cast<PersonSearchResult>().Any(r => r.Person.Email == "root10@example.com"));
+            await LayoutAndSettleAsync(window, 1100, 900);
+            var searchItem = Assert.IsType<ListBoxItem>(window.SearchResults.ItemContainerGenerator.ContainerFromIndex(0));
+            FocusManager.SetFocusedElement(window, searchItem);
+
+            MainWindow.NavigatePersonBackCommand.Execute(null, searchItem);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root30@example.com", window.Email.Text);
+            Assert.Equal("", window.SearchQuery.Text);
+            Assert.Equal(Visibility.Collapsed, window.SearchPanel.Visibility);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+
+            // 7. Hidden control fallback: focus on ClearSearchButton, then Back clears search (hiding ClearSearchButton) -> falls back to Email.
+            window.SearchQuery.Text = "root25@example.com";
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal(Visibility.Visible, window.ClearSearchButton.Visibility);
+            FocusManager.SetFocusedElement(window, window.ClearSearchButton);
+
+            MainWindow.NavigatePersonBackCommand.Execute(null, window.ClearSearchButton);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root10@example.com", window.Email.Text);
+            Assert.Equal(Visibility.Hidden, window.ClearSearchButton.Visibility);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+
+            // 8. Visible toolbar SearchQuery stays focused when Forward clears search.
+            window.SearchQuery.Text = "root25@example.com";
+            await LayoutAndSettleAsync(window, 1100, 900);
+            FocusManager.SetFocusedElement(window, window.SearchQuery);
+
+            MainWindow.NavigatePersonForwardCommand.Execute(null, window.SearchQuery);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root30@example.com", window.Email.Text);
+            Assert.Equal("", window.SearchQuery.Text);
+            Assert.Same(window.SearchQuery, FocusManager.GetFocusedElement(window));
+
+            // 9. Focused Manager button on a report (report00 -> Manager=root25) becomes disabled when Back goes to a root (root30) -> falls back to Email.
+            await ActivateSearchAsync(window, "report00@example.com", "report00@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.True(window.Manager.IsEnabled);
+            FocusManager.SetFocusedElement(window, window.Manager);
+
+            MainWindow.NavigatePersonBackCommand.Execute(null, window.Manager);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root30@example.com", window.Email.Text);
+            Assert.False(window.Manager.IsEnabled);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+
+            // 10. Focused reporting-tree row that gets recycled/detached when Back scrolls far away falls back cleanly to revealed row.
+            await ActivateSearchAsync(window, "root00@example.com", "root00@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+            var root00Row = FindRealizedTreeRow(window, "root00@example.com");
+            Assert.Same(root00Row, FocusManager.GetFocusedElement(window));
+
+            MainWindow.NavigatePersonBackCommand.Execute(null, root00Row);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root30@example.com", window.Email.Text);
+            var focusedAfterScroll = FocusManager.GetFocusedElement(window);
+            Assert.NotNull(focusedAfterScroll);
+            var root30RowAfterRecycle = FindRealizedTreeRow(window, "root30@example.com");
+            Assert.True(
+                ReferenceEquals(focusedAfterScroll, root30RowAfterRecycle) ||
+                ReferenceEquals(focusedAfterScroll, window.Email) ||
+                (ReferenceEquals(focusedAfterScroll, root00Row) &&
+                 root00Row.IsDescendantOf(window.PeopleList) &&
+                 root00Row.DataContext is ReportingNode stillRoot00 &&
+                 stillRoot00.Person.Email == "root00@example.com"),
+                $"Unexpected focus after virtualized Back scroll: {focusedAfterScroll}.");
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Vertical_reporting_tree_height_shrinks_from_window_favorites_and_infobar_never_jump_scroll_offset() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-no-shrink-jump");
+        var folder = Path.Combine(host.Root, "workspace");
+        var json = BuildTallReportingWorkspaceJson(rootCount: 40, expandedManagerIndex: 25, directReportCount: 4);
+        WpfTestHost.SeedWorkspace(folder, json, seed =>
+        {
+            var prefs = new WorkspaceSettings(Path.Combine(host.SettingsDirectory, "workspace-settings.json"));
+            Assert.True(prefs.OpenWorkspace(seed, folder));
+            // Restore the very last root so its header sits near the bottom border where shrink pushes it below viewport.
+            Assert.True(prefs.SetLastView(folder, new RememberedView("root39@example.com", null, null, null)));
+        });
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            Assert.Equal("root39@example.com", window.Email.Text);
+            var scroll = FindScrollViewer(window.PeopleList);
+            Assert.True(scroll.VerticalOffset > 0);
+
+            // 1. Shortening the window height shrinks PeopleList vertically -> zero scroll jump.
+            var heightBeforeWindowShrink = window.PeopleList.ActualHeight;
+            var offsetBeforeWindowShrink = scroll.VerticalOffset;
+            await LayoutAndSettleAsync(window, 1100, 720);
+            Assert.True(window.PeopleList.ActualHeight < heightBeforeWindowShrink - 100,
+                $"Precondition: expected PeopleList to shrink on window shorten ({heightBeforeWindowShrink:F1} -> {window.PeopleList.ActualHeight:F1}).");
+            Assert.Equal(offsetBeforeWindowShrink, scroll.VerticalOffset);
+            Assert.Equal(0, scroll.HorizontalOffset);
+
+            // Re-reveal root39 at 1100x720 so it is again right at the bottom edge before Favorites growth.
+            await ActivateSearchAsync(window, "root39@example.com", "root39@example.com");
+            await LayoutAndSettleAsync(window, 1100, 720);
+
+            // 2. Adding a Favorite grows FavoritesList and shrinks PeopleList vertically -> zero scroll jump.
+            var heightBeforeFavorite = window.PeopleList.ActualHeight;
+            var offsetBeforeFavorite = scroll.VerticalOffset;
+            WpfTestHost.Click(window.FavoriteButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.FavoritesList.Items.Count == 1);
+            await LayoutAndSettleAsync(window, 1100, 720);
+            Assert.True(window.PeopleList.ActualHeight < heightBeforeFavorite - 10,
+                $"Precondition: expected PeopleList to shrink when Favorites grows ({heightBeforeFavorite:F1} -> {window.PeopleList.ActualHeight:F1}).");
+            Assert.Equal(offsetBeforeFavorite, scroll.VerticalOffset);
+            Assert.Equal(0, scroll.HorizontalOffset);
+
+            // Re-reveal root39 so it is again right at the bottom edge before showing OperationalNotice infobar.
+            await ActivateSearchAsync(window, "root39@example.com", "root39@example.com");
+            await LayoutAndSettleAsync(window, 1100, 720);
+
+            // 3. Showing an OperationalNotice infobar shrinks PeopleList vertically -> zero scroll jump.
+            var heightBeforeNotice = window.PeopleList.ActualHeight;
+            var offsetBeforeNotice = scroll.VerticalOffset;
+            Assert.True(MainWindow.ExpandSubtreeCommand.CanExecute("root25@example.com", window.PeopleList));
+            MainWindow.ExpandSubtreeCommand.Execute("root25@example.com", window.PeopleList);
+            await WpfTestHost.WaitUntilAsync(window, () => window.OperationalNotice.Visibility == Visibility.Visible);
+            await LayoutAndSettleAsync(window, 1100, 720);
+            Assert.True(window.PeopleList.ActualHeight < heightBeforeNotice - 10,
+                $"Precondition: expected PeopleList to shrink when OperationalNotice appears ({heightBeforeNotice:F1} -> {window.PeopleList.ActualHeight:F1}).");
+            Assert.Equal(offsetBeforeNotice, scroll.VerticalOffset);
+            Assert.Equal(0, scroll.HorizontalOffset);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+}

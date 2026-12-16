@@ -35,8 +35,12 @@ internal static partial class Program
              {"email":"avery@example.com","displayName":"Avery Directory","preferredName":"Ave Preferred","alias":"avhandle",
               "officeNumber":"007B","jobTitle":"Scientist","managerEmail":"morgan@example.com"},
              {"email":"alex@example.com","displayName":"Alex Example","managerEmail":null,"isFavorite":true},
-             {{string.Join(",", Enumerable.Range(1, 6).Select(i =>
-                 $$"""{"email":"browse{{i:00}}@example.com","displayName":"Z Browse {{i:00}}","managerEmail":null}"""))}}]}
+             {{string.Join(",", Enumerable.Range(1, 14).Select(i =>
+                 $$"""{"email":"roster{{i:00}}@example.com","displayName":"M Roster {{i:00}}","managerEmail":null}"""))}}
+             ,{{string.Join(",", Enumerable.Range(1, 6).Select(i =>
+                 $$"""{"email":"browse{{i:00}}@example.com","displayName":"Z Browse {{i:00}}","managerEmail":null}"""))}}
+             ,{{string.Join(",", Enumerable.Range(1, 14).Select(i =>
+                 $$"""{"email":"tail{{i:00}}@example.com","displayName":"Z Tail {{i:00}}","managerEmail":null}"""))}}]}
             """;
         using (var seed = ApplicationWorkflow.CreateFileBacked())
         {
@@ -125,6 +129,7 @@ internal static partial class Program
             AssertQueryHighlight(window, "browse02@example.com");
             PressCopyKey(0x0D);
             AssertAcceptedSearchBrowsing(window, "browse02@example.com");
+            AssertComfortableTreeReveal(window, "browse02@example.com", requireFocus: true);
 
             TypeSearchQuery(window, "avery");
             Await(() => Find(window, "SearchCount").Current.Name == "People found: 1 — local profiles and notes");
@@ -136,7 +141,7 @@ internal static partial class Program
             ClickSearchPerson(window, "avery@example.com");
             AssertAcceptedSearchBrowsing(window, "avery@example.com");
 
-            // 4. Physical Ctrl+F/Ctrl+K + XBUTTON1/2 + Alt+Left/Right Person navigation history
+            // 4. Physical Ctrl+F/Ctrl+K + XBUTTON1/2 + Alt+Left/Right Person navigation history (with focus preservation & upper-third reveal)
             AssertPersonHistoryChrome(window);
             AssertSearchShortcut(window, () => Find(window, "ProfileHeading"), 0x46, "avery");
             AssertSearchShortcut(window, () => Find(window, "ProfileHeading"), 0x4B, "morgan");
@@ -146,6 +151,26 @@ internal static partial class Program
             KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "avery@example.com");
             KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
             KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "avery@example.com");
+            FocusControl(() => Find(window, "PersonBack"));
+            Click(window, "PersonBack");
+            Await(() => CurrentPersonEmail(window) == "browse02@example.com");
+            AssertComfortableTreeReveal(window, "browse02@example.com", requireFocus: false);
+            if (!Find(window, "PersonBack").Current.HasKeyboardFocus)
+                throw new InvalidOperationException("Back navigation stole keyboard focus from PersonBack while still enabled.");
+            KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "avery@example.com");
+            Await(() =>
+            {
+                try
+                {
+                    var row = Find(window, "People").FindFirst(TreeScope.Descendants, new AndCondition(
+                        new PropertyCondition(AutomationElement.AutomationIdProperty, "avery@example.com"),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+                    return row is not null && !row.Current.IsOffscreen;
+                }
+                catch (ElementNotAvailableException) { return false; }
+            });
+            if (!Find(window, "ProfileHeading").Current.HasKeyboardFocus)
+                throw new InvalidOperationException("Forward navigation stole keyboard focus from ProfileHeading.");
 
             // 5. Favorites mouse handle drag-and-drop (cancel + reorder)
             Click(window, "ToggleFavorite");
@@ -592,6 +617,36 @@ internal static partial class Program
         (!controls.IsVisible("TeamNoteEditTab") ||
             ((SelectionItemPattern)controls[retainedScope == NoteScope.Team ? "TeamNoteEditTab" : "TeamNoteReadTab"]
                 .GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected);
+
+    private static void AssertComfortableTreeReveal(AutomationElement window, string email, bool requireFocus)
+    {
+        Await(() =>
+        {
+            try
+            {
+                var tree = Find(window, "People");
+                var viewport = tree.Current.BoundingRectangle;
+                if (viewport.IsEmpty || viewport.Height <= 0) return false;
+                var treeScroll = (ScrollPattern)tree.GetCurrentPattern(ScrollPattern.Pattern);
+                if (treeScroll.Current.HorizontallyScrollable) return false;
+                var row = tree.FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, email),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+                if (row is null || row.Current.IsOffscreen) return false;
+                if (!((SelectionItemPattern)row.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected)
+                    return false;
+                if (requireFocus && !row.Current.HasKeyboardFocus) return false;
+                var header = row.FindFirst(TreeScope.Children,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+                if (header is null || header.Current.IsOffscreen) return false;
+                var bounds = header.Current.BoundingRectangle;
+                if (bounds.IsEmpty || bounds.Top < viewport.Top || bounds.Bottom > viewport.Bottom) return false;
+                var relativeTop = (bounds.Top - viewport.Top) / viewport.Height;
+                return relativeTop >= 0.20 && relativeTop <= 0.48;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        });
+    }
 
     private static void AssertAcceptedSearchBrowsing(AutomationElement window, string email)
     {

@@ -1,0 +1,400 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using OrgExplorer.Workflow;
+
+namespace OrgExplorer.Desktop;
+
+public partial class MainWindow
+{
+    private const double SelectionRevealComfortMarginDip = 56.0;
+    private const double SelectionRevealComfortMarginViewportFraction = 0.20;
+    private const double SelectionRevealTargetViewportFraction = 1.0 / 3.0;
+    private const double SelectionRevealToleranceDip = 0.01;
+
+    private enum PeopleRevealFocus
+    {
+        Preserve,
+        FocusRevealedRow
+    }
+
+    private sealed record HistoryFocusGuard(
+        System.Windows.IInputElement Element,
+        string? TreeEmail,
+        string? ArchivedEmail);
+
+    private string? pendingPeopleRevealEmail;
+    private PeopleRevealFocus pendingPeopleRevealFocus;
+    private HistoryFocusGuard? pendingHistoryFocusGuard;
+    private int? queuedPeopleRevealRequest;
+    private int peopleBrowseRequest;
+
+    private bool CanRevealPeopleNow =>
+        !openingViewPending &&
+        ExplorerChrome.Visibility == Visibility.Visible &&
+        ExplorerPanel.Visibility == Visibility.Visible &&
+        PeoplePanel.Visibility == Visibility.Visible &&
+        workflow.PeopleNavigation.IsBrowsing &&
+        !workflow.IsImportOpen;
+
+    private void ClearPendingPeopleReveal()
+    {
+        pendingPeopleRevealEmail = null;
+        pendingHistoryFocusGuard = null;
+        queuedPeopleRevealRequest = null;
+    }
+
+    private void SchedulePeopleReveal(string email, PeopleRevealFocus focusMode,
+        HistoryFocusGuard? historyFocusGuard = null)
+    {
+        pendingPeopleRevealEmail = email;
+        pendingPeopleRevealFocus = focusMode;
+        pendingHistoryFocusGuard = historyFocusGuard;
+        queuedPeopleRevealRequest = null;
+        peopleBrowseRequest++;
+    }
+
+    private System.Windows.IInputElement? CaptureCurrentFocus() =>
+        System.Windows.Input.Keyboard.FocusedElement ?? System.Windows.Input.FocusManager.GetFocusedElement(this);
+
+    private HistoryFocusGuard? CaptureHistoryFocusGuard()
+    {
+        var current = CaptureCurrentFocus();
+        if (current is null || ReferenceEquals(current, this)) return null;
+        var treeEmail = current is DependencyObject dep &&
+            ReportingItemFrom(dep) is { DataContext: ReportingNode node } item &&
+            item.IsDescendantOf(PeopleList)
+            ? node.Person.Email
+            : null;
+        var archivedEmail = current is ListBoxItem { DataContext: PersonProfile archived } archivedItem &&
+            archivedItem.IsDescendantOf(ArchivedPeopleList)
+            ? archived.Email
+            : null;
+        return new HistoryFocusGuard(current, treeEmail, archivedEmail);
+    }
+
+    private bool IsDescendantOfWindow(DependencyObject element)
+    {
+        for (var current = element; current is not null; current = GetParentObject(current))
+            if (ReferenceEquals(current, this)) return true;
+        return false;
+    }
+
+    private bool IsFocusTargetAvailable(HistoryFocusGuard guard)
+    {
+        var element = guard.Element;
+        if (ReferenceEquals(element, this) || element is not DependencyObject dependency || !IsDescendantOfWindow(dependency))
+            return false;
+        if (element is UIElement ui && (!ui.Focusable || !ui.IsEnabled)) return false;
+        if (element is ContentElement content && (!content.Focusable || !content.IsEnabled)) return false;
+        if (guard.TreeEmail is not null &&
+            (ReportingItemFrom(dependency) is not { DataContext: ReportingNode node } item ||
+             !item.IsDescendantOf(PeopleList) ||
+             !node.Person.Email.Equals(guard.TreeEmail, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        if (guard.ArchivedEmail is not null &&
+            (dependency is not ListBoxItem { DataContext: PersonProfile archived } archivedItem ||
+             !archivedItem.IsDescendantOf(ArchivedPeopleList) ||
+             !archived.Email.Equals(guard.ArchivedEmail, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        for (var current = dependency; current is not null && !ReferenceEquals(current, this);
+             current = GetParentObject(current))
+        {
+            if (current is UIElement ancestor && (ancestor.Visibility != Visibility.Visible || !ancestor.IsEnabled))
+                return false;
+        }
+        if (IsVisible && element is UIElement visibleElement && !visibleElement.IsVisible)
+            return false;
+        return true;
+    }
+
+    private bool EnsureHistoryFocusFallback(HistoryFocusGuard? guard, FrameworkElement? revealedRow = null)
+    {
+        if (guard is null) return false;
+        var current = CaptureCurrentFocus();
+        if (current is not null && !ReferenceEquals(current, this) && !ReferenceEquals(current, guard.Element))
+            return false;
+        if (IsFocusTargetAvailable(guard))
+        {
+            if (IsVisible && System.Windows.Input.Keyboard.FocusedElement is null)
+                guard.Element.Focus();
+            return false;
+        }
+        FrameworkElement fallback = (guard.TreeEmail is not null || guard.ArchivedEmail is not null) &&
+            revealedRow is { Focusable: true, IsEnabled: true }
+            ? revealedRow
+            : Email;
+        System.Windows.Input.FocusManager.SetFocusedElement(this, fallback);
+        if (IsVisible) fallback.Focus();
+        return true;
+    }
+
+    private static double ComputeSelectionRevealComfortMargin(double viewportHeight) =>
+        viewportHeight <= 0
+            ? 0
+            : Math.Min(SelectionRevealComfortMarginDip, viewportHeight * SelectionRevealComfortMarginViewportFraction);
+
+    private static bool TryGetSelectionRevealHeaderBounds(
+        FrameworkElement row, ItemsControl hostControl, ScrollViewer scroll,
+        out FrameworkElement viewportHost, out Rect headerBounds)
+    {
+        viewportHost = scroll.Template?.FindName("PART_ScrollContentPresenter", scroll) is FrameworkElement presenter &&
+            presenter.ActualHeight > 0 && row.IsDescendantOf(presenter)
+            ? presenter
+            : hostControl;
+        headerBounds = Rect.Empty;
+        if (viewportHost.ActualHeight <= 0 || !row.IsDescendantOf(viewportHost)) return false;
+
+        FrameworkElement headerElement = row is TreeViewItem item
+            ? (item.Template?.FindName("Row", item) as FrameworkElement
+                ?? item.Template?.FindName("PART_Header", item) as FrameworkElement
+                ?? item)
+            : row;
+        var headerHeight = ReferenceEquals(headerElement, row) && row is TreeViewItem
+            ? Math.Min(28, row.ActualHeight)
+            : headerElement.ActualHeight;
+        if (headerHeight <= 0) return false;
+
+        headerBounds = headerElement.TransformToAncestor(viewportHost)
+            .TransformBounds(new Rect(0, 0, Math.Max(1, headerElement.ActualWidth), headerHeight));
+        return !headerBounds.IsEmpty;
+    }
+
+    private static bool IsHeaderInComfortBand(Rect headerBounds, double viewportHeight)
+    {
+        var margin = ComputeSelectionRevealComfortMargin(viewportHeight);
+        return headerBounds.Top >= margin - SelectionRevealToleranceDip &&
+               headerBounds.Bottom <= viewportHeight - margin + SelectionRevealToleranceDip;
+    }
+
+    private static void FrameRevealedRowVertically(
+        FrameworkElement row, ItemsControl hostControl, bool requiredRealizationScroll,
+        Func<FrameworkElement?> reResolveRow)
+    {
+        var scroll = FindScrollViewer(hostControl);
+        if (scroll is null) return;
+        hostControl.UpdateLayout();
+        row = reResolveRow() ?? row;
+        if (!TryGetSelectionRevealHeaderBounds(row, hostControl, scroll, out var viewportHost, out var headerBounds))
+            return;
+
+        var viewportHeight = viewportHost.ActualHeight;
+        if (!requiredRealizationScroll && IsHeaderInComfortBand(headerBounds, viewportHeight))
+            return;
+
+        var targetTop = viewportHeight * SelectionRevealTargetViewportFraction;
+        var isItemBased = scroll.CanContentScroll && scroll.ViewportHeight > 0 &&
+            Math.Abs(scroll.ViewportHeight - viewportHeight) > 1.0;
+
+        if (isItemBased)
+        {
+            if (scroll.ScrollableHeight <= 0) return;
+            var unitHeight = headerBounds.Height > 0
+                ? headerBounds.Height
+                : viewportHeight / scroll.ViewportHeight;
+            if (unitHeight <= 0) return;
+            var itemIndex = hostControl.ItemContainerGenerator.IndexFromContainer(row);
+            var targetOffset = itemIndex >= 0
+                ? Math.Clamp(itemIndex - Math.Round(targetTop / unitHeight), 0, scroll.ScrollableHeight)
+                : Math.Clamp(Math.Round(scroll.VerticalOffset + (headerBounds.Top - targetTop) / unitHeight), 0, scroll.ScrollableHeight);
+            if (Math.Abs(targetOffset - scroll.VerticalOffset) <= SelectionRevealToleranceDip) return;
+            scroll.ScrollToVerticalOffset(targetOffset);
+            hostControl.UpdateLayout();
+            return;
+        }
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            if (scroll.ScrollableHeight <= 0) break;
+            var deltaDip = headerBounds.Top - targetTop;
+            if (Math.Abs(deltaDip) <= 0.5) break;
+
+            var targetOffset = Math.Clamp(scroll.VerticalOffset + deltaDip, 0, scroll.ScrollableHeight);
+            if (Math.Abs(targetOffset - scroll.VerticalOffset) <= SelectionRevealToleranceDip) break;
+            scroll.ScrollToVerticalOffset(targetOffset);
+            hostControl.UpdateLayout();
+
+            var updated = reResolveRow();
+            if (updated is null ||
+                !TryGetSelectionRevealHeaderBounds(updated, hostControl, scroll, out viewportHost, out headerBounds))
+                break;
+
+            viewportHeight = viewportHost.ActualHeight;
+            targetTop = viewportHeight * SelectionRevealTargetViewportFraction;
+        }
+    }
+
+    private void RevealSelectedPerson()
+    {
+        if (!CanRevealPeopleNow) return;
+        var email = pendingPeopleRevealEmail;
+        if (email is null) return;
+        if (queuedPeopleRevealRequest == peopleBrowseRequest) return;
+
+        var focusMode = pendingPeopleRevealFocus;
+        var historyFocusGuard = pendingHistoryFocusGuard;
+        var request = ++peopleBrowseRequest;
+        queuedPeopleRevealRequest = request;
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!IsPeopleRevealCurrent(request, email))
+            {
+                if (queuedPeopleRevealRequest == request) queuedPeopleRevealRequest = null;
+                return;
+            }
+
+            var isArchived = workflow.GetRelationships(email)?.Person is { Archived: true };
+            FrameworkElement? row;
+            PersonProfile? archivedItem = null;
+            var scrolledToRealize = false;
+
+            if (isArchived)
+            {
+                if (ShowArchivedPeople.IsChecked != true) ShowArchivedPeople.IsChecked = true;
+                if (!workflow.PeopleNavigation.ArchivedPeopleVisible) workflow.ShowArchivedPeople(true);
+                RefreshArchivedPeople();
+                ArchivedPeoplePanel.UpdateLayout();
+                ArchivedPeopleList.ApplyTemplate();
+                ArchivedPeopleList.UpdateLayout();
+                archivedItem = ArchivedPeopleList.Items.Cast<PersonProfile>().FirstOrDefault(p =>
+                    p.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+                row = archivedItem is null ? null : ResolveArchivedRow(archivedItem, realize: true, out scrolledToRealize);
+            }
+            else
+            {
+                expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
+                row = FindReportingRow(email, realize: true, out scrolledToRealize);
+            }
+
+            if (row is null)
+            {
+                if (queuedPeopleRevealRequest == request) queuedPeopleRevealRequest = null;
+                ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
+                    OperationalNoticeCategory.NavigationOrTarget);
+                return;
+            }
+
+            // Expanded realization can publish its scroll extent after the current layout callback.
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (queuedPeopleRevealRequest == request) queuedPeopleRevealRequest = null;
+                if (!IsPeopleRevealCurrent(request, email)) return;
+
+                ItemsControl hostControl = isArchived ? ArchivedPeopleList : PeopleList;
+                FrameworkElement? ReResolve() => isArchived
+                    ? (archivedItem is null ? null : ResolveArchivedRow(archivedItem, realize: false, out _))
+                    : FindReportingRow(email, realize: false, out _);
+
+                row = ReResolve();
+                if (row is null || !row.IsDescendantOf(hostControl))
+                {
+                    // Single guarded recovery if layout recycled the container out before ContextIdle.
+                    var recoveredScroll = false;
+                    row = isArchived
+                        ? (archivedItem is null ? null : ResolveArchivedRow(archivedItem, realize: true, out recoveredScroll))
+                        : FindReportingRow(email, realize: true, out recoveredScroll);
+                    scrolledToRealize |= recoveredScroll;
+                    if (row is null || !row.IsDescendantOf(hostControl))
+                    {
+                        ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
+                            OperationalNoticeCategory.NavigationOrTarget);
+                        return;
+                    }
+                }
+
+                FrameRevealedRowVertically(row, hostControl, scrolledToRealize, ReResolve);
+                row = ReResolve() ?? row;
+
+                ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
+                if (wideWorkspace && focusMode == PeopleRevealFocus.FocusRevealedRow)
+                {
+                    System.Windows.Input.FocusManager.SetFocusedElement(this, row);
+                    if (IsVisible) row.Focus();
+                }
+                else if (focusMode == PeopleRevealFocus.Preserve)
+                {
+                    EnsureHistoryFocusFallback(historyFocusGuard, revealedRow: row);
+                }
+
+                pendingPeopleRevealEmail = null;
+                pendingHistoryFocusGuard = null;
+
+                // Capture browsing only after the settled reveal scroll has applied.
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (!IsPeopleRevealCurrent(request, email)) return;
+                    RememberPeopleBrowsing();
+                }, DispatcherPriority.ContextIdle);
+            }, DispatcherPriority.ContextIdle);
+        }, DispatcherPriority.Loaded);
+    }
+
+    private ListBoxItem? ResolveArchivedRow(PersonProfile item, bool realize, out bool scrolledToRealize)
+    {
+        scrolledToRealize = false;
+        if (ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem existing)
+            return existing;
+        if (!realize) return null;
+        ArchivedPeopleList.ApplyTemplate();
+        ArchivedPeopleList.UpdateLayout();
+        if (ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem generated)
+            return generated;
+        ArchivedPeopleList.ScrollIntoView(item);
+        ArchivedPeopleList.UpdateLayout();
+        scrolledToRealize = true;
+        return ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(item) as ListBoxItem;
+    }
+
+    private bool IsPeopleRevealCurrent(int request, string email) =>
+        request == peopleBrowseRequest &&
+        string.Equals(email, selectedEmail, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(email, workflow.PeopleNavigation.SelectedEmail, StringComparison.OrdinalIgnoreCase) &&
+        workflow.IsWorkspaceCurrent &&
+        CanRevealPeopleNow;
+
+    private TreeViewItem? FindReportingRow(string email, bool realize, out bool scrolledToRealize)
+    {
+        scrolledToRealize = false;
+        var path = new Stack<string>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var context = workflow.GetRelationships(email); context is not null && visited.Add(context.Person.Email);
+            context = context.Manager is { } manager ? workflow.GetRelationships(manager.Email) : null)
+            path.Push(context.Person.Email);
+
+        ItemsControl parent = PeopleList;
+        TreeViewItem? row = null;
+        while (path.TryPop(out var person))
+        {
+            var index = parent.Items.Cast<ReportingNode>().ToList().FindIndex(n =>
+                n.Person.Email.Equals(person, StringComparison.OrdinalIgnoreCase));
+            if (index < 0) return null;
+            if (realize)
+            {
+                parent.ApplyTemplate();
+                parent.UpdateLayout();
+                if (parent.ItemContainerGenerator.ContainerFromIndex(index) is not TreeViewItem)
+                {
+                    FindItemsHost(parent, parent)?.BringIndexIntoViewPublic(index);
+                    parent.UpdateLayout();
+                    scrolledToRealize = true;
+                }
+            }
+            if (parent.ItemContainerGenerator.ContainerFromIndex(index) is not TreeViewItem container) return null;
+            if (realize)
+            {
+                var wasLoading = loading;
+                loading = true;
+                try
+                {
+                    container.IsExpanded = expandedPeople.Contains(person);
+                    container.IsSelected = path.Count == 0;
+                }
+                finally { loading = wasLoading; }
+            }
+            row = container;
+            parent = container;
+        }
+        return row;
+    }
+}
