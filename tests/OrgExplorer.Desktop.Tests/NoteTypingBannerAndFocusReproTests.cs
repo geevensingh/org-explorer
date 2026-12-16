@@ -99,6 +99,7 @@ public sealed class NoteTypingBannerAndFocusReproTests(WpfStaFixture sta)
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ManualResetEventSlim Release = null!;
 
+        public bool HoldAfterReturn { get; set; }
         public void Arm() { lock (gate) armed = true; }
         public void DisarmAndRelease() { lock (gate) armed = false; Release.Set(); }
 
@@ -116,18 +117,26 @@ public sealed class NoteTypingBannerAndFocusReproTests(WpfStaFixture sta)
                     }
                 }
             }
-            if (hold)
+            if (hold && !HoldAfterReturn)
             {
                 Entered.TrySetResult();
                 if (!Release.Wait(TimeSpan.FromSeconds(15)))
                     throw new TimeoutException("HeldSaveNoteDraftProxy was not released.");
             }
-            try { return method.Invoke(Inner, arguments); }
+            object? result;
+            try { result = method.Invoke(Inner, arguments); }
             catch (TargetInvocationException error) when (error.InnerException is { } inner)
             {
                 ExceptionDispatchInfo.Capture(inner).Throw();
                 throw;
             }
+            if (hold && HoldAfterReturn)
+            {
+                Entered.TrySetResult();
+                if (!Release.Wait(TimeSpan.FromSeconds(15)))
+                    throw new TimeoutException("HeldSaveNoteDraftProxy return was not released.");
+            }
+            return result;
         }
     }
 
@@ -566,6 +575,96 @@ public sealed class NoteTypingBannerAndFocusReproTests(WpfStaFixture sta)
         }
         finally
         {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Blank_title_stays_quiet_during_failed_save_return_gap_and_continued_typing_before_recommit() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("repro-blank-gaps");
+        var now = new DateTimeOffset(2026, 12, 15, 18, 0, 0, TimeSpan.Zero);
+        host.WorkflowClock.SetUtcNow(now);
+        host.NoteAutosaveClock.SetUtcNow(now);
+        var (workspace, _) = SeedNoteWorkspace(host.Root, host.WorkflowClock);
+
+        using var release = new ManualResetEventSlim(false);
+        var proxy = DispatchProxy.Create<IApplicationWorkflow, HeldSaveNoteDraftProxy>();
+        var held = (HeldSaveNoteDraftProxy)(object)proxy;
+        held.Inner = ApplicationWorkflow.CreateFileBacked(timeProvider: host.WorkflowClock);
+        held.Release = release;
+        held.HoldAfterReturn = true;
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(
+            application: proxy,
+            chooseFolder: _ => choices.Dequeue(),
+            workflowClock: host.WorkflowClock,
+            noteAutosaveClock: host.NoteAutosaveClock);
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, workspace);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+            window.PersonNotes.Views.SelectedItem = window.PersonNotes.EditTab;
+            WpfTestHost.Layout(window, 1100, 900);
+            var noteId = model.PersonNotesView.SelectedNote!.Id;
+
+            var root = (FrameworkElement)window.Content;
+            var topBefore = WpfTestHost.BoundsIn(root, window.PersonNotes.MarkdownEditor).Top;
+            FocusManager.SetFocusedElement(window, window.PersonNotes.NoteTitle);
+
+            // Gap 1: SaveFailed has already populated LocalSaveError, but SaveNoteDraft has not yet returned to the worker
+            // so LocalNoteDraft.Error is still null. A UI refresh during this gap must keep OperationalNotice collapsed.
+            held.Arm();
+            try
+            {
+                window.PersonNotes.NoteTitle.Text = "";
+                host.NoteAutosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+                await held.Entered.Task.WaitAsync(WpfTestHost.DefaultTimeout);
+
+                Assert.Contains("must be nonblank", model.LocalSaveError ?? "", StringComparison.OrdinalIgnoreCase);
+                Assert.Null(model.GetRetainedNoteDraft(NoteScope.Person, noteId)?.Error);
+
+                window.ShowViewPreferenceStatus();
+                await WpfTestHost.SettleAsync(DispatcherPriority.ApplicationIdle);
+                WpfTestHost.Layout(window, 1100, 900);
+
+                Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+                Assert.True(Math.Abs(WpfTestHost.BoundsIn(root, window.PersonNotes.MarkdownEditor).Top - topBefore) <= 1);
+            }
+            finally
+            {
+                held.DisarmAndRelease();
+            }
+
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.GetRetainedNoteDraft(NoteScope.Person, noteId) is { IsSaving: false, Error: not null } &&
+                window.PersonNotes.NoteStatus.Visibility == Visibility.Visible);
+            Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+
+            // Gap 2: Continued typing after inline validation clears LocalNoteDraft.Error to null while
+            // workflow.LocalSaveError still holds the blank-title failure until the next 250 ms commit.
+            window.PersonNotes.NoteTitle.Text = "N";
+            await WpfTestHost.SettleAsync(DispatcherPriority.ApplicationIdle);
+            WpfTestHost.Layout(window, 1100, 900);
+
+            Assert.Contains("must be nonblank", model.LocalSaveError ?? "", StringComparison.OrdinalIgnoreCase);
+            Assert.Null(model.GetRetainedNoteDraft(NoteScope.Person, noteId)?.Error);
+            Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+            Assert.True(Math.Abs(WpfTestHost.BoundsIn(root, window.PersonNotes.MarkdownEditor).Top - topBefore) <= 1);
+
+            window.PersonNotes.NoteTitle.Text = "New title";
+            host.NoteAutosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+            await WpfTestHost.WaitUntilAsync(window, () => model.CanSafelyClose);
+            Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.PersonNotes.NoteStatus.Visibility);
+        }
+        finally
+        {
+            held.DisarmAndRelease();
+            var model = WpfTestHost.ModelOf(window);
+            if (model.HasFailedLocalNoteDrafts) model.DiscardUnsavedChanges();
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });

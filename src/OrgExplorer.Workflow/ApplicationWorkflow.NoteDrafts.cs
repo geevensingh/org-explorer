@@ -43,6 +43,7 @@ public partial interface IApplicationWorkflow
     void RetainNoteDraft(NoteDraft draft);
     bool HasUnsavedNoteDraft(NoteScope scope, Guid noteId);
     NoteDraft? SaveNoteDraft(NoteDraft draft, string title, string markdown);
+    bool IsSoleBlankTitleNoteError(NoteScope scope, Guid noteId, string errorLine);
 }
 
 public sealed partial class ApplicationWorkflow
@@ -56,6 +57,22 @@ public sealed partial class ApplicationWorkflow
         lock (profileDraftGate) unsavedNoteBases.TryAdd((draft.Scope, draft.Id), draft);
     }
     public bool HasUnsavedNoteDraft(NoteScope scope, Guid noteId) => unsavedNoteBases.ContainsKey((scope, noteId));
+
+    public bool IsSoleBlankTitleNoteError(NoteScope scope, Guid noteId, string errorLine)
+    {
+        if (string.IsNullOrEmpty(errorLine) ||
+            !errorLine.Contains("must be nonblank", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var targetKey = NoteSaveKey(scope, noteId);
+        var matchedTarget = false;
+        foreach (var entry in failedSaves)
+        {
+            if (!string.Equals(entry.Value, errorLine, StringComparison.Ordinal)) continue;
+            if (string.Equals(entry.Key, targetKey, StringComparison.Ordinal)) matchedTarget = true;
+            else return false;
+        }
+        return matchedTarget;
+    }
 
     public NoteDraft? BeginNoteDraft(NoteScope scope, string ownerEmail, Guid? noteId = null)
     {
