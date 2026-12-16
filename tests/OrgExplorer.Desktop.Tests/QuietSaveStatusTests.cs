@@ -577,7 +577,7 @@ public sealed class QuietSaveStatusTests(WpfStaFixture sta)
     });
 
     [Fact]
-    public Task Startup_reveal_survives_vertical_viewport_shrink_without_overriding_manual_scroll() => sta.RunAsync(async () =>
+    public Task Startup_reveal_does_not_jump_on_vertical_viewport_shrink_or_override_manual_scroll() => sta.RunAsync(async () =>
     {
         using var host = new WpfTestHost("reveal-shrink");
         var workspace = Path.Combine(host.Root, "workspace");
@@ -618,9 +618,6 @@ public sealed class QuietSaveStatusTests(WpfStaFixture sta)
             await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "avery@example.com");
             await LayoutAndSettleAsync(1028, 749);
 
-            // Shrink vertically (matching maximize onto 1024x720 work area).
-            await LayoutAndSettleAsync(1024, 689);
-
             var row = WpfTestHost.VisualDescendants(window.PeopleList).OfType<TreeViewItem>()
                 .Single(item => item.DataContext is ReportingNode node && node.Person.Email == "avery@example.com");
             var headerPeer = (UIElementAutomationPeer)(UIElementAutomationPeer.CreatePeerForElement(row).GetChildren() ?? [])
@@ -630,12 +627,18 @@ public sealed class QuietSaveStatusTests(WpfStaFixture sta)
             var headerBounds = WpfTestHost.BoundsIn(content, header);
             Assert.False(headerBounds.IsEmpty);
             Assert.True(headerBounds.Top >= viewport.Top && headerBounds.Bottom <= viewport.Bottom,
-                $"Selected People row fell outside viewport after shrink: viewport={viewport}, header={headerBounds}.");
+                $"Selected People row fell outside viewport after startup reveal: viewport={viewport}, header={headerBounds}.");
 
             var treeScroll = WpfTestHost.VisualDescendants(window.PeopleList).OfType<ScrollViewer>().First();
-            Assert.True(Math.Abs(model.PeopleNavigation.BrowseOffset - treeScroll.VerticalOffset) < 1);
+            var startupOffset = treeScroll.VerticalOffset;
+            Assert.True(Math.Abs(model.PeopleNavigation.BrowseOffset - startupOffset) < 1);
 
-            // Manual user scroll away must not be overridden by a later shrink.
+            // Vertical viewport shrink (matching maximize onto 1024x720 work area) must not auto-scroll or jump the tree.
+            await LayoutAndSettleAsync(1024, 689);
+            Assert.Equal(startupOffset, treeScroll.VerticalOffset);
+            Assert.True(Math.Abs(model.PeopleNavigation.BrowseOffset - startupOffset) < 1);
+
+            // Manual user scroll away must also remain untouched by a later shrink.
             treeScroll.ScrollToVerticalOffset(0);
             treeScroll.UpdateLayout();
             await WpfTestHost.SettleAsync();

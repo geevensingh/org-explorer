@@ -1495,9 +1495,19 @@ public sealed class SearchFavoriteTests(ITestOutputHelper output)
 
         Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
         Assert.Null(app.PeopleNavigation.SelectedResult);
-        Assert.Equal(ongoing.Id, app.PersonNotesView.SelectedNote!.Id);
-        Assert.False(app.PersonNotesView.IsEditing);
-        Assert.False(app.PersonNotesView.OtherNotesOpen);
+        if (string.Equals(startingPerson, "avery@example.com", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Equal(secondary.Id, app.PersonNotesView.SelectedNote!.Id);
+            Assert.True(app.PersonNotesView.IsEditing);
+            Assert.True(app.OpenOngoingNote(NoteScope.Person));
+            Assert.Equal(ongoing.Id, app.PersonNotesView.SelectedNote!.Id);
+        }
+        else
+        {
+            Assert.Equal(ongoing.Id, app.PersonNotesView.SelectedNote!.Id);
+            Assert.False(app.PersonNotesView.IsEditing);
+            Assert.False(app.PersonNotesView.OtherNotesOpen);
+        }
         app.ShowOtherNotes(NoteScope.Person, true);
         Assert.True(app.OpenOwnedNote(NoteScope.Person, secondary.Id));
         Assert.Equal("Orchid private writing", app.PersonNotesView.SelectedNote!.Markdown);
