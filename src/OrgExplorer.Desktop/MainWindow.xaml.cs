@@ -88,6 +88,7 @@ public partial class MainWindow : Window
         PeopleList.DataContext = workflow;
         InitializeTreeExpansion();
         InitializeTreeSizing();
+        InitializeDirectTreeInteraction();
         PreviewKeyDown += HandleWindowPreviewKeyDown;
         InitializeUpdates(loadUpdateTrust, createReleaseFeed, createUpdateTransport, createUpdateRestart);
         SettingsGuidance.Text = workflow.Compatibility.Guidance;
