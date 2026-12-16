@@ -37,12 +37,35 @@ public sealed class NoteDraft
     internal bool IsNew { get; }
 }
 
+public sealed record LocalSaveErrorSnapshot(string? Summary, IReadOnlyList<KeyValuePair<string, string>> Entries)
+{
+    public static LocalSaveErrorSnapshot Empty { get; } = new(null, []);
+
+    public bool IsSoleBlankTitleNoteError(NoteScope scope, Guid noteId, string errorLine)
+    {
+        if (string.IsNullOrEmpty(errorLine) ||
+            !errorLine.Contains("must be nonblank", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var targetKey = scope == NoteScope.Person ? $"note:{noteId}" : $"team-note:{noteId}";
+        var matchedTarget = false;
+        foreach (var entry in Entries)
+        {
+            if (!string.Equals(entry.Value, errorLine, StringComparison.Ordinal)) continue;
+            if (string.Equals(entry.Key, targetKey, StringComparison.Ordinal)) matchedTarget = true;
+            else return false;
+        }
+        return matchedTarget;
+    }
+}
+
 public partial interface IApplicationWorkflow
 {
     NoteDraft? BeginNoteDraft(NoteScope scope, string ownerEmail, Guid? noteId = null);
     void RetainNoteDraft(NoteDraft draft);
     bool HasUnsavedNoteDraft(NoteScope scope, Guid noteId);
     NoteDraft? SaveNoteDraft(NoteDraft draft, string title, string markdown);
+    LocalSaveErrorSnapshot CaptureLocalSaveErrors();
+    bool IsSoleBlankTitleNoteError(NoteScope scope, Guid noteId, string errorLine);
 }
 
 public sealed partial class ApplicationWorkflow
@@ -56,6 +79,9 @@ public sealed partial class ApplicationWorkflow
         lock (profileDraftGate) unsavedNoteBases.TryAdd((draft.Scope, draft.Id), draft);
     }
     public bool HasUnsavedNoteDraft(NoteScope scope, Guid noteId) => unsavedNoteBases.ContainsKey((scope, noteId));
+
+    public bool IsSoleBlankTitleNoteError(NoteScope scope, Guid noteId, string errorLine) =>
+        CaptureLocalSaveErrors().IsSoleBlankTitleNoteError(scope, noteId, errorLine);
 
     public NoteDraft? BeginNoteDraft(NoteScope scope, string ownerEmail, Guid? noteId = null)
     {
@@ -171,7 +197,16 @@ public sealed partial class ApplicationWorkflow
 
     private void AcceptNoteSave(NoteScope scope, Guid id)
     {
-        failedSaves.Remove(NoteSaveKey(scope, id));
+        failedSaves.TryRemove(NoteSaveKey(scope, id), out _);
         unsavedNoteBases.TryRemove((scope, id), out _);
+        ClearLocalSavingRecoveredIfClean();
+    }
+
+    private void ClearLocalSavingRecoveredIfClean()
+    {
+        if (localSavingRecovered && localSaveFault is null && localWalFault is null &&
+            unsavedNoteBases.IsEmpty && !HasUnsavedProfiles && !HasRetainedPersonTextDrafts &&
+            failedSaves.IsEmpty)
+            localSavingRecovered = false;
     }
 }

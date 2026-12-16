@@ -595,11 +595,23 @@ During healthy background note autosaving, keep note-local status (`NoteStatus`)
 and `Retry local save` / `Discard unsaved draft` controls collapsed inside both
 Person and Team note editors so typing causes zero layout shift or button churn.
 Show those controls only when that note actually has a failed, stalled (>3 s),
-or unrecovered retained draft. On a note-save stall or failure, the top infobar
-displays a concise single-line Workspace summary (with full technical text
-behind collapsed `Details`) while the affected note editor shows its concise
-failure state and per-note `Retry` / `Discard` controls rather than repeating
-identical multi-line errors in both places.
+or unrecovered retained draft. On a genuine edit-pausing local-save stall or
+storage failure, the top infobar displays a concise single-line Workspace
+summary (with full technical text behind collapsed `Details`) while the affected
+note editor shows its concise failure state and per-note `Retry` / `Discard`
+controls rather than repeating identical multi-line errors in both places.
+
+While keyboard focus stays inside an active note editor (`NoteTitle` or
+`MarkdownEditor`) and the top infobar is collapsed, keep that note's blank-title
+validation inline (`NoteStatus` + toolbar `WorkspaceSaveStatus` warning icon)
+and defer non-blocking background notices (non-diverged synchronization errors
+and background update errors/progress) until focus leaves the note editor so
+typing is never shifted by transient banners. Fixed-footprint toolbar status
+icons still update immediately, genuine edit-pausing blockers still surface
+immediately, paused note editors switch to `IsReadOnly = true` (preserving
+focus, caret, and scroll rather than disabling the control), and WPF window
+access keys require `Alt` (`IsAltKeyRequiredInAccessKeyDefaultScope = true`) so
+bare letters never trigger toolbar actions.
 
 Keep stalled/failed saves, stale/unavailable data, unsafe close/restart,
 unavailable restoration targets, import failures, review-needed Team context,

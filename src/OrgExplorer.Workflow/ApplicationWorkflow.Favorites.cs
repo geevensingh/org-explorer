@@ -166,7 +166,7 @@ public sealed partial class ApplicationWorkflow
                     return Fail("Favorite move rejected: both identities must be current Favorites. Nothing saved.");
                 if (string.Equals(email, beforeEmail, StringComparison.OrdinalIgnoreCase))
                 {
-                    failedSaves.Remove("favorites-order");
+                    failedSaves.TryRemove("favorites-order", out _);
                     Status = "Favorite arrangement unchanged; nothing saved.";
                     return true;
                 }
@@ -176,7 +176,7 @@ public sealed partial class ApplicationWorkflow
                 next.Insert(index, moving.Email);
                 if (favoriteOrder.SequenceEqual(next, StringComparer.OrdinalIgnoreCase))
                 {
-                    failedSaves.Remove("favorites-order");
+                    failedSaves.TryRemove("favorites-order", out _);
                     Status = "Favorite arrangement unchanged; nothing saved.";
                     return true;
                 }
@@ -197,7 +197,7 @@ public sealed partial class ApplicationWorkflow
             if (!workspaceCurrent) return Fail("Workspace unavailable; retained information is STALE. No changes saved.");
             if (person.IsFavorite == isFavorite)
             {
-                failedSaves.Remove($"profile:{person.Email.ToLowerInvariant()}:isFavorite");
+                failedSaves.TryRemove($"profile:{person.Email.ToLowerInvariant()}:isFavorite", out _);
                 Status = "Favorite membership unchanged; no new arrangement or Profile change saved.";
                 return true;
             }

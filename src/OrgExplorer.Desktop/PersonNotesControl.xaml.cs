@@ -96,7 +96,11 @@ public partial class PersonNotesControl : UserControl
         NoteHeading.Text = title;
         Views.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
         Views.SelectedItem = editing ? EditTab : ReadTab;
-        NoteTitle.IsEnabled = MarkdownEditor.IsEnabled = noteBase is not null && note is { Archived: false };
+        var hasEditableNote = noteBase is not null && note is { Archived: false };
+        var canEditNow = hasEditableNote && workflow?.CanEditLocalWorkspace == true &&
+            workflow.Compatibility.SupportsNoteEdits;
+        NoteTitle.IsEnabled = MarkdownEditor.IsEnabled = hasEditableNote;
+        NoteTitle.IsReadOnly = MarkdownEditor.IsReadOnly = !canEditNow;
         ArchiveButton.IsEnabled = note is not null;
         ArchiveButton.Content = note?.Archived == true ? "Restore note" : "Archive note";
         ArchiveButton.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
@@ -133,7 +137,7 @@ public partial class PersonNotesControl : UserControl
 
     private void EditNote(object sender, TextChangedEventArgs e)
     {
-        if (loading || workflow is null || selected is not { } id) return;
+        if (loading || workflow is null || selected is not { } id || sender is TextBox { IsReadOnly: true }) return;
         workflow.UpdateNoteDraft(NoteScope.Person, id, NoteTitle.Text, MarkdownEditor.Text);
         displayedNote = displayedNote is { } current
             ? current with { Title = NoteTitle.Text, Markdown = MarkdownEditor.Text }
@@ -215,8 +219,11 @@ public partial class PersonNotesControl : UserControl
         var showRecovery = OwnedNotePresentation.NoteRequiresAttention(workflow, HasRetainedDraft, retained);
         RetryButton.Visibility = DiscardButton.Visibility = showRecovery ? Visibility.Visible : Visibility.Collapsed;
         RetryButton.IsEnabled = DiscardButton.IsEnabled = showRecovery && retained is { IsSaving: false };
-        NoteTitle.IsEnabled = MarkdownEditor.IsEnabled = view.IsEditing && workflow.CanEditLocalWorkspace &&
-            workflow.Compatibility.SupportsNoteEdits && view.SelectedNote is { Archived: false };
+        var hasEditableNote = view.IsEditing && view.SelectedNote is { Archived: false };
+        var canEditNow = hasEditableNote && workflow.CanEditLocalWorkspace &&
+            workflow.Compatibility.SupportsNoteEdits;
+        NoteTitle.IsEnabled = MarkdownEditor.IsEnabled = hasEditableNote;
+        NoteTitle.IsReadOnly = MarkdownEditor.IsReadOnly = !canEditNow;
         ArchiveButton.IsEnabled = selected is not null && workflow.CanEditLocalWorkspace && workflow.Compatibility.SupportsNoteEdits;
         ShowStatus();
     }

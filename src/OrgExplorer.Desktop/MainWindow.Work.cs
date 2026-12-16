@@ -49,9 +49,9 @@ public partial class MainWindow
         UpdateWorkspaceSaveStatus();
         OpenWorkspaceButton.IsEnabled = PreviewButton.IsEnabled = ImportPath.IsEnabled = false;
         CreateLocalSqliteWorkspaceButton.IsEnabled = false;
-        AttributeEditors.IsEnabled = ManagerEditor.IsEnabled = PersonNotes.IsEnabled = TeamNotes.IsEnabled = false;
-        UpdateProfileMode();
+        AttributeEditors.IsEnabled = ManagerEditor.IsEnabled = false;
         PersonNotes.IsEnabled = TeamNotes.IsEnabled = workAllowsBrowsing;
+        UpdateProfileMode();
         FavoriteButton.IsEnabled = PersonMoreMenu.IsEnabled = false;
         Photo.CanEdit = false;
         ApplyButton.IsEnabled = false;

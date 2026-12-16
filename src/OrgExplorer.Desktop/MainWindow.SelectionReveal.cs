@@ -460,6 +460,7 @@ public partial class MainWindow
             if (row is null)
             {
                 if (queuedPeopleRevealRequest == request) queuedPeopleRevealRequest = null;
+                if (ReferenceEquals(pendingPeopleReveal, reveal)) pendingPeopleReveal = null;
                 ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
                     OperationalNoticeCategory.NavigationOrTarget);
                 return;
@@ -495,6 +496,7 @@ public partial class MainWindow
                     scrolledToRealize |= recoveredScroll;
                     if (row is null || !row.IsDescendantOf(hostControl))
                     {
+                        if (ReferenceEquals(pendingPeopleReveal, reveal)) pendingPeopleReveal = null;
                         ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
                             OperationalNoticeCategory.NavigationOrTarget);
                         return;
