@@ -783,10 +783,199 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
         }
     });
 
+    [Fact]
+    public Task Keyboard_tab_order_visits_favorites_then_reporting_tree_then_archived_disclosure() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("archived-disclosure-tab-order");
+        var folder = Path.Combine(host.Root, "workspace");
+        WpfTestHost.SeedWorkspace(folder, """
+            {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000296",
+             "observedAt":"2026-12-15T12:00:00Z","people":[
+             {"email":"alex@example.com","displayName":"Alex Lead","managerEmail":null},
+             {"email":"blair@example.com","displayName":"Blair Report","managerEmail":"alex@example.com"},
+             {"email":"dana@example.com","displayName":"Dana Former","managerEmail":null,"archived":true},
+             {"email":"evan@example.com","displayName":"Evan Former","managerEmail":null,"archived":true}]}
+            """);
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            var model = WpfTestHost.ModelOf(window);
+            Assert.True(model.EditFavorite("blair@example.com", true));
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.FavoritesList.Items.Count == 1 &&
+                window.ArchivedPeopleSection.Visibility == Visibility.Visible);
+            WpfTestHost.Layout(window, 1100, 900);
+
+            Assert.Equal(KeyboardNavigationMode.Local, KeyboardNavigation.GetTabNavigation(window.BrowsingPanel));
+            Assert.Equal(KeyboardNavigationMode.Local, KeyboardNavigation.GetTabNavigation(window.ArchivedPeopleSection));
+            Assert.True(KeyboardNavigation.GetTabIndex(window.FavoritesList) < KeyboardNavigation.GetTabIndex(window.PeopleList));
+            Assert.True(KeyboardNavigation.GetTabIndex(window.PeopleList) < KeyboardNavigation.GetTabIndex(window.ArchivedPeopleSection));
+
+            var headerToggle = Assert.IsType<ToggleButton>(
+                window.ArchivedPeopleDisclosure.Template.FindName("HeaderToggle", window.ArchivedPeopleDisclosure));
+            var favoriteRow = Assert.IsType<ListBoxItem>(
+                window.FavoritesList.ItemContainerGenerator.ContainerFromIndex(0));
+
+            static bool IsInside(DependencyObject? element, DependencyObject ancestor)
+            {
+                for (var current = element; current is not null; current = VisualTreeHelper.GetParent(current))
+                    if (ReferenceEquals(current, ancestor)) return true;
+                return false;
+            }
+
+            using var presentation = new HeadlessPresentationSource((Visual)window.Content);
+            WpfTestHost.AssertInvisible(window);
+
+            var knType = typeof(KeyboardNavigation);
+            var knCurrent = knType.GetProperty("Current", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+            var navPropField = knType.GetField("_navigationProperty", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var getGroupParent = knType.GetMethod("GetGroupParent", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, [typeof(DependencyObject)], null)!;
+            var getNextTab = knType.GetMethod("GetNextTab", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var getPrevTab = knType.GetMethod("GetPrevTab", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+            DependencyObject StepFocus(DependencyObject start, FocusNavigationDirection direction)
+            {
+                var previousNavProp = navPropField.GetValue(knCurrent);
+                try
+                {
+                    navPropField.SetValue(knCurrent, KeyboardNavigation.TabNavigationProperty);
+                    var groupParent = (DependencyObject)getGroupParent.Invoke(knCurrent, [start])!;
+                    var next = direction == FocusNavigationDirection.Next
+                        ? (DependencyObject?)getNextTab.Invoke(knCurrent, [start, groupParent, false])
+                        : (DependencyObject?)getPrevTab.Invoke(knCurrent, [start, groupParent, false]);
+                    Assert.NotNull(next);
+                    Assert.NotSame(start, next);
+                    return next;
+                }
+                finally
+                {
+                    navPropField.SetValue(knCurrent, previousNavProp);
+                }
+            }
+
+            // Collapsed disclosure: Tab walks SearchQuery -> Favorites -> reporting tree -> Archived people header toggle -> out of BrowsingPanel.
+            var firstInBrowsing = StepFocus(window.SearchQuery, FocusNavigationDirection.Next);
+            Assert.True(IsInside(firstInBrowsing, window.FavoritesList),
+                $"Expected Tab from SearchQuery to enter FavoritesList first, got {firstInBrowsing}.");
+
+            var afterFavorites = StepFocus(favoriteRow, FocusNavigationDirection.Next);
+            Assert.True(IsInside(afterFavorites, window.PeopleList),
+                $"Expected Tab from FavoritesList to enter PeopleList, got {afterFavorites}.");
+            Assert.False(IsInside(afterFavorites, window.ArchivedPeopleSection));
+
+            var currentFocus = afterFavorites;
+            for (var step = 0; step < 10 && IsInside(currentFocus, window.PeopleList); step++)
+                currentFocus = StepFocus(currentFocus, FocusNavigationDirection.Next);
+            Assert.Same(headerToggle, currentFocus);
+
+            var afterCollapsedDisclosure = StepFocus(headerToggle, FocusNavigationDirection.Next);
+            Assert.False(IsInside(afterCollapsedDisclosure, window.BrowsingPanel),
+                $"Expected Tab from collapsed Archived disclosure header to leave BrowsingPanel, got {afterCollapsedDisclosure}.");
+
+            // Tab from an active TreeViewItem inside the reporting tree also moves directly to Archived people header.
+            var rootTreeItem = Assert.IsAssignableFrom<TreeViewItem>(
+                window.PeopleList.ItemContainerGenerator.ContainerFromIndex(0));
+            Assert.Same(headerToggle, StepFocus(rootTreeItem, FocusNavigationDirection.Next));
+
+            // Reverse Tab from Archived people header returns into the reporting tree, then Favorites.
+            var previousFromHeader = StepFocus(headerToggle, FocusNavigationDirection.Previous);
+            Assert.True(IsInside(previousFromHeader, window.PeopleList),
+                $"Expected Shift+Tab from Archived disclosure header to return to PeopleList, got {previousFromHeader}.");
+            var previousFromTree = StepFocus(window.PeopleList, FocusNavigationDirection.Previous);
+            Assert.True(IsInside(previousFromTree, window.FavoritesList),
+                $"Expected Shift+Tab from PeopleList to return to FavoritesList, got {previousFromTree}.");
+
+            // Expanded disclosure: Tab walks Favorites -> reporting tree -> Archived header -> Archived list items -> out of BrowsingPanel.
+            GetExpandCollapsePattern(window.ArchivedPeopleDisclosure).Expand();
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.ArchivedPeopleDisclosure.IsExpanded &&
+                window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem);
+            WpfTestHost.Layout(window, 1100, 900);
+
+            var expandedAfterFavorites = StepFocus(favoriteRow, FocusNavigationDirection.Next);
+            Assert.True(IsInside(expandedAfterFavorites, window.PeopleList),
+                $"Expected Tab from FavoritesList with expanded disclosure to enter PeopleList, got {expandedAfterFavorites}.");
+
+            currentFocus = expandedAfterFavorites;
+            for (var step = 0; step < 10 && IsInside(currentFocus, window.PeopleList); step++)
+                currentFocus = StepFocus(currentFocus, FocusNavigationDirection.Next);
+            Assert.Same(headerToggle, currentFocus);
+
+            var archivedRowFocus = StepFocus(headerToggle, FocusNavigationDirection.Next);
+            Assert.True(IsInside(archivedRowFocus, window.ArchivedPeopleList),
+                $"Expected Tab from expanded Archived disclosure header to enter ArchivedPeopleList, got {archivedRowFocus}.");
+
+            var afterExpandedDisclosure = StepFocus(archivedRowFocus, FocusNavigationDirection.Next);
+            Assert.False(IsInside(afterExpandedDisclosure, window.BrowsingPanel),
+                $"Expected Tab from ArchivedPeopleList to leave BrowsingPanel, got {afterExpandedDisclosure}.");
+
+            // Reverse Tab walks Archived list -> Archived header -> reporting tree.
+            Assert.Same(headerToggle, StepFocus(archivedRowFocus, FocusNavigationDirection.Previous));
+            var backToTree = StepFocus(headerToggle, FocusNavigationDirection.Previous);
+            Assert.True(IsInside(backToTree, window.PeopleList),
+                $"Expected Shift+Tab from expanded Archived disclosure header to return to PeopleList, got {backToTree}.");
+
+            // With no Favorites, Tab from SearchQuery enters PeopleList before Archived people.
+            Assert.True(model.EditFavorite("blair@example.com", false));
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.FavoritesList.Items.Count == 0);
+            WpfTestHost.Layout(window, 1100, 900);
+
+            var withoutFavorites = StepFocus(window.SearchQuery, FocusNavigationDirection.Next);
+            Assert.True(IsInside(withoutFavorites, window.PeopleList),
+                $"Expected Tab from SearchQuery without Favorites to enter PeopleList before ArchivedPeopleSection, got {withoutFavorites}.");
+            Assert.Same(headerToggle, StepFocus(withoutFavorites, FocusNavigationDirection.Next));
+            WpfTestHost.AssertInvisible(window);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
     private static IExpandCollapseProvider GetExpandCollapsePattern(Expander disclosure) =>
         Assert.IsAssignableFrom<IExpandCollapseProvider>(
             Assert.IsAssignableFrom<AutomationPeer>(UIElementAutomationPeer.CreatePeerForElement(disclosure))
                 .GetPattern(PatternInterface.ExpandCollapse));
+
+    private sealed class HeadlessPresentationSource : PresentationSource, IDisposable
+    {
+        private Visual? rootVisual;
+        private bool disposed;
+
+        public HeadlessPresentationSource(Visual root)
+        {
+            AddSource();
+            RootVisual = root;
+        }
+
+        public override Visual RootVisual
+        {
+            get => rootVisual!;
+            set
+            {
+                var previous = rootVisual;
+                rootVisual = value;
+                RootChanged(previous, value);
+            }
+        }
+
+        public override bool IsDisposed => disposed;
+
+        protected override CompositionTarget GetCompositionTargetCore() => null!;
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            if (rootVisual is not null)
+                RootVisual = null!;
+            RemoveSource();
+        }
+    }
 
     private sealed record BrowsingGeometry(
         double BrowsingHeight,

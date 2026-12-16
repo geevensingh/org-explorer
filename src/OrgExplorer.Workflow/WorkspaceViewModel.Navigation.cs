@@ -115,12 +115,13 @@ public sealed partial class WorkspaceViewModel
     {
         ResetPeopleSearch();
         ExpandPeoplePath(email);
-        PeopleNavigation = PeopleNavigation with
+        var selectedArchived = workflow.GetRelationships(email)?.Person.Archived == true;
+        UpdatePeopleNavigation(current => current with
         {
             Query = "", HighlightedResult = null,
-            ArchivedPeopleVisible = workflow.GetRelationships(email)?.Person.Archived == true ||
-                (PeopleNavigation.ArchivedPeopleVisible && workflow.ArchivedPeople.Count > 0)
-        };
+            ArchivedPeopleVisible = selectedArchived ||
+                (current.ArchivedPeopleVisible && workflow.ArchivedPeople.Count > 0)
+        });
         RememberCurrentView();
     }
 
@@ -179,7 +180,7 @@ public sealed partial class WorkspaceViewModel
             if (!NavigatePeopleCore(email, destination, recoverRememberedNote: recoverRememberedNote)) return false;
             RecordPersonVisit();
             ExpandPeoplePath(email);
-            PeopleNavigation = PeopleNavigation with { OverlayOpen = overlay };
+            UpdatePeopleNavigation(current => current with { OverlayOpen = overlay });
             return true;
         }
         finally { changingDestination = false; }
@@ -187,15 +188,21 @@ public sealed partial class WorkspaceViewModel
 
     private void ExpandPeoplePath(string email)
     {
-        var expanded = PeopleNavigation.ExpandedPeople.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var toAdd = new List<string>();
         var context = workflow.GetRelationships(email);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         while (context is not null && visited.Add(context.Person.Email))
         {
-            if (context.ImportedReports.Count > 0) expanded.Add(context.Person.Email);
+            if (context.ImportedReports.Count > 0) toAdd.Add(context.Person.Email);
             context = context.Manager is { } manager ? workflow.GetRelationships(manager.Email) : null;
         }
-        PeopleNavigation = PeopleNavigation with { ExpandedPeople = expanded.ToArray() };
+        UpdatePeopleNavigation(current =>
+        {
+            var expanded = current.ExpandedPeople.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var changed = false;
+            foreach (var item in toAdd) changed |= expanded.Add(item);
+            return changed ? current with { ExpandedPeople = expanded.ToArray() } : current;
+        });
     }
 
     private void RememberCurrentView(NoteScope? scope = null, SearchResult? result = null)
@@ -226,7 +233,7 @@ public sealed partial class WorkspaceViewModel
                 ? new RememberedView(email, scope == NoteScope.Team ? SearchSource.OwnedTeamNote : SearchSource.PersonNote,
                     note.Id, note.OwnerEmail)
                 : new RememberedView(email);
-        PeopleNavigation = PeopleNavigation with { LastValidView = view };
+        UpdatePeopleNavigation(current => current with { LastValidView = view });
         if (settings is null)
             ViewPreferenceFeedback = null;
         else if (settings.SetLastView(path, view))
@@ -249,7 +256,7 @@ public sealed partial class WorkspaceViewModel
         if (settings?.GetLastView(Compatibility.WorkspacePath!) is not { } view) return;
         if (RestoreRememberedPerson(view) &&
             PeopleNavigation.SelectedResult is { Source: SearchSource.InheritedTeamNote or SearchSource.HistoricalTeamNote } result)
-            PeopleNavigation = PeopleNavigation with { Query = result.NoteTitle! };
+            UpdatePeopleNavigation(current => current with { Query = result.NoteTitle! });
     }
 
     private bool RestoreRememberedPerson(RememberedView view)
@@ -276,12 +283,15 @@ public sealed partial class WorkspaceViewModel
             return false;
         }
         if (!noteUnavailable)
-            PeopleNavigation = PeopleNavigation with
+        {
+            var selectedResult = destination?.Source is SearchSource.InheritedTeamNote or SearchSource.HistoricalTeamNote
+                ? destination : null;
+            UpdatePeopleNavigation(current => current with
             {
-                SelectedResult = destination?.Source is SearchSource.InheritedTeamNote or SearchSource.HistoricalTeamNote
-                    ? destination : null,
+                SelectedResult = selectedResult,
                 LastValidView = view
-            };
+            });
+        }
         return true;
     }
 
@@ -345,7 +355,21 @@ public sealed partial class WorkspaceViewModel
         return true;
     });
 
-    public PeopleNavigationView PeopleNavigation { get; private set; } = new("", false, null, null, [], 0);
+    private PeopleNavigationView peopleNavigation = new("", false, null, null, [], 0);
+    public PeopleNavigationView PeopleNavigation => Volatile.Read(ref peopleNavigation);
+
+    private void UpdatePeopleNavigation(Func<PeopleNavigationView, PeopleNavigationView> update)
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref peopleNavigation);
+            var updated = update(current);
+            if (ReferenceEquals(updated, current)) return;
+            if (ReferenceEquals(Interlocked.CompareExchange(ref peopleNavigation, updated, current), current))
+                return;
+        }
+    }
+
     private IReadOnlyList<PersonSearchResult> peopleSearchResults = [];
     private long peopleSearchRequest;
 
@@ -361,7 +385,7 @@ public sealed partial class WorkspaceViewModel
         var request = Interlocked.Increment(ref peopleSearchRequest);
         if (query == PeopleNavigation.Query) return request;
         peopleSearchResults = [];
-        PeopleNavigation = PeopleNavigation with { Query = query, HighlightedResult = null };
+        UpdatePeopleNavigation(current => current with { Query = query, HighlightedResult = null });
         Notify();
         return request;
     }
@@ -370,12 +394,11 @@ public sealed partial class WorkspaceViewModel
     {
         if (request != Volatile.Read(ref peopleSearchRequest)) return false;
         peopleSearchResults = results;
-        var highlighted = PeopleNavigation.HighlightedResult?.Person.Email;
-        PeopleNavigation = PeopleNavigation with
+        UpdatePeopleNavigation(current => current with
         {
             HighlightedResult = results.FirstOrDefault(r =>
-                r.Person.Email.Equals(highlighted, StringComparison.OrdinalIgnoreCase)) ?? results.FirstOrDefault()
-        };
+                r.Person.Email.Equals(current.HighlightedResult?.Person.Email, StringComparison.OrdinalIgnoreCase)) ?? results.FirstOrDefault()
+        });
         Notify();
         return true;
     }
@@ -390,45 +413,48 @@ public sealed partial class WorkspaceViewModel
     {
         if (direction is not (-1 or 1)) throw new ArgumentOutOfRangeException(nameof(direction));
         var results = peopleSearchResults;
-        var index = -1;
-        for (var candidate = 0; candidate < results.Count; candidate++)
-            if (results[candidate].Person.Email.Equals(PeopleNavigation.HighlightedResult?.Person.Email,
-                StringComparison.OrdinalIgnoreCase))
-            {
-                index = candidate;
-                break;
-            }
-        PeopleNavigation = PeopleNavigation with
+        UpdatePeopleNavigation(current =>
         {
-            HighlightedResult = results.Count == 0 ? null : results[Math.Clamp(index + direction, 0, results.Count - 1)]
-        };
+            var index = -1;
+            for (var candidate = 0; candidate < results.Count; candidate++)
+                if (results[candidate].Person.Email.Equals(current.HighlightedResult?.Person.Email,
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    index = candidate;
+                    break;
+                }
+            return current with
+            {
+                HighlightedResult = results.Count == 0 ? null : results[Math.Clamp(index + direction, 0, results.Count - 1)]
+            };
+        });
         Notify();
     }
 
     public void HighlightSearchResult(PersonSearchResult? result)
     {
-        PeopleNavigation = PeopleNavigation with { HighlightedResult = result };
+        UpdatePeopleNavigation(current => current with { HighlightedResult = result });
         Notify();
     }
 
     public void ShowPeopleOverlay(bool open)
     {
-        PeopleNavigation = PeopleNavigation with { OverlayOpen = open };
+        UpdatePeopleNavigation(current => current with { OverlayOpen = open });
         Notify();
     }
 
     public void ShowArchivedPeople(bool show)
     {
-        PeopleNavigation = PeopleNavigation with
+        UpdatePeopleNavigation(current => current with
         {
             ArchivedPeopleVisible = show && workflow.ArchivedPeople.Count > 0
-        };
+        });
         Notify();
     }
 
     public void CloseSearchContext()
     {
-        PeopleNavigation = PeopleNavigation with { SelectedResult = null };
+        UpdatePeopleNavigation(current => current with { SelectedResult = null });
         Notify();
     }
 
@@ -440,13 +466,14 @@ public sealed partial class WorkspaceViewModel
         if (!double.IsFinite(horizontalOffset) || horizontalOffset < 0)
             throw new ArgumentOutOfRangeException(nameof(horizontalOffset));
         if (!double.IsFinite(extentWidth) || extentWidth < 0) throw new ArgumentOutOfRangeException(nameof(extentWidth));
-        PeopleNavigation = PeopleNavigation with
+        var distinctExpanded = expandedPeople.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        UpdatePeopleNavigation(current => current with
         {
-            ExpandedPeople = expandedPeople.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            ExpandedPeople = distinctExpanded,
             BrowseOffset = offset,
             BrowseHorizontalOffset = horizontalOffset,
             BrowseExtentWidth = extentWidth
-        };
+        });
         Notify();
     }
 
@@ -541,10 +568,10 @@ public sealed partial class WorkspaceViewModel
             PropertyChanged?.Invoke(this, new(nameof(PeopleTreeActionFeedback)));
             return false;
         }
-        PeopleNavigation = PeopleNavigation with
+        UpdatePeopleNavigation(current => current with
         {
-            ExpandedPeople = PeopleNavigation.ExpandedPeople.Where(person => !scope.Contains(person)).ToArray()
-        };
+            ExpandedPeople = current.ExpandedPeople.Where(person => !scope.Contains(person)).ToArray()
+        });
         PeopleTreeActionFeedback = null;
         // Presentation changes must not enter the mutation/navigation observation path or clear retained errors.
         PropertyChanged?.Invoke(this, new(nameof(PeopleNavigation)));
@@ -598,7 +625,10 @@ public sealed partial class WorkspaceViewModel
             if (generation != reportingChangeGeneration) return [];
             pendingTreeExpansion = pending;
             if (branches != progress.ExpandedBranches)
-                PeopleNavigation = PeopleNavigation with { ExpandedPeople = expanded.ToArray() };
+            {
+                var expandedArray = expanded.ToArray();
+                UpdatePeopleNavigation(current => current with { ExpandedPeople = expandedArray });
+            }
             PeopleTreeExpansion = progress with
             {
                 VisitedPeople = visited, ExpandedBranches = branches,
@@ -708,8 +738,9 @@ public sealed partial class WorkspaceViewModel
         var accepted = NavigatePeopleCore(email, null);
         if (accepted)
         {
-            if (workflow.GetRelationships(email)?.Person.Archived == true && !PeopleNavigation.ArchivedPeopleVisible)
-                PeopleNavigation = PeopleNavigation with { ArchivedPeopleVisible = true };
+            if (workflow.GetRelationships(email)?.Person.Archived == true)
+                UpdatePeopleNavigation(current => current.ArchivedPeopleVisible
+                    ? current : current with { ArchivedPeopleVisible = true });
             RememberCurrentView();
         }
         return accepted;
@@ -807,7 +838,7 @@ public sealed partial class WorkspaceViewModel
                 !OpenOwnedNote(NoteScope.Team, teamNote)) return false;
             if (generation != destinationGeneration) return false;
             workflow.SelectProfilePerson(person.Email);
-            PeopleNavigation = PeopleNavigation with { SelectedEmail = person.Email, SelectedResult = result, OverlayOpen = false };
+            UpdatePeopleNavigation(current => current with { SelectedEmail = person.Email, SelectedResult = result, OverlayOpen = false });
             return accepted = true;
         }
         finally

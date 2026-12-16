@@ -1,3 +1,4 @@
+using System.Reflection;
 using OrgExplorer.Workflow;
 using Xunit;
 
@@ -479,5 +480,131 @@ public sealed class PersonArchivalTests
         Assert.True(app.NavigateBack());
         Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
         Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
+    [Fact]
+    public void Archived_people_projection_is_cached_and_search_and_note_notifications_do_not_query_archived_people()
+    {
+        using var inner = ApplicationWorkflow.CreateInMemory();
+        var (proxy, spy) = ArchivedPeopleSpyProxy.Create(inner);
+        using var app = new WorkspaceViewModel(proxy);
+        Assert.True(app.OpenWorkspace("fictitious-archival-cache"));
+        Apply(app, Batch("""
+            {"email":"alex@example.com","displayName":"Alex","managerEmail":null},
+            {"email":"avery@example.com","displayName":"Avery","managerEmail":"alex@example.com"}
+            """, 1));
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+
+        var cached = inner.ArchivedPeople;
+        Assert.Same(cached, inner.ArchivedPeople);
+        var note = app.CreatePersonNote("alex@example.com", "Check-in", "Initial text")!;
+        Assert.Same(cached, inner.ArchivedPeople);
+        Assert.True(app.EditPersonNote(note.Id, "Check-in", "Updated text"));
+        Assert.Same(cached, inner.ArchivedPeople);
+
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        spy.ResetCount();
+        var searchRequest = app.BeginPeopleSearch("a");
+        Assert.True(app.PublishPeopleSearchResults(searchRequest, inner.SearchPeople("a")));
+        app.MoveSearchHighlight(1);
+        app.HighlightSearchResult(app.PeopleNavigation.HighlightedResult);
+        app.ShowPeopleOverlay(true);
+        app.ShowPeopleOverlay(false);
+        Assert.True(app.EditPersonNote(note.Id, "Check-in", "Typed while disclosure expanded"));
+        spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.SynchronizationStatus);
+        Assert.Equal(0, spy.ArchivedPeopleReads);
+
+        Assert.True(inner.EditPersonArchived("avery@example.com", false));
+        Assert.NotSame(cached, inner.ArchivedPeople);
+        Assert.Empty(inner.ArchivedPeople);
+
+        spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.Workspace);
+        Assert.Equal(1, spy.ArchivedPeopleReads);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
+    [Fact]
+    public void Concurrent_archival_reset_preserves_navigation_updates_atomically()
+    {
+        using var inner = ApplicationWorkflow.CreateInMemory();
+        var (proxy, spy) = ArchivedPeopleSpyProxy.Create(inner);
+        using var app = new WorkspaceViewModel(proxy);
+        Assert.True(app.OpenWorkspace("fictitious-archival-concurrent-reset"));
+        Apply(app, Batch("""
+            {"email":"alex@example.com","displayName":"Alex","managerEmail":null},
+            {"email":"morgan@example.com","displayName":"Morgan","managerEmail":"alex@example.com"},
+            {"email":"avery@example.com","displayName":"Avery","managerEmail":"alex@example.com"}
+            """, 1));
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Simulate background adoption reactivating the last Archived person, then a concurrent UI navigation
+        // updating SelectedEmail and OverlayOpen while archival normalization is in flight.
+        Assert.True(inner.EditPersonArchived("avery@example.com", false));
+        var interleaved = false;
+        spy.OnArchivedPeopleRead = () =>
+        {
+            if (interleaved) return;
+            interleaved = true;
+            Assert.True(app.NavigatePerson("morgan@example.com"));
+            app.ShowPeopleOverlay(true);
+        };
+
+        spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.Workspace);
+        Assert.True(interleaved);
+        Assert.Equal("morgan@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.PeopleNavigation.OverlayOpen);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
+    private class ArchivedPeopleSpyProxy : DispatchProxy
+    {
+        private IApplicationWorkflow inner = null!;
+        private EventHandler? workspaceChanged;
+        private int archivedPeopleReads;
+        public int ArchivedPeopleReads => Volatile.Read(ref archivedPeopleReads);
+        public Action? OnArchivedPeopleRead { get; set; }
+
+        public static (IApplicationWorkflow Proxy, ArchivedPeopleSpyProxy Spy) Create(IApplicationWorkflow inner)
+        {
+            var proxy = DispatchProxy.Create<IApplicationWorkflow, ArchivedPeopleSpyProxy>();
+            var spy = (ArchivedPeopleSpyProxy)(object)proxy;
+            spy.inner = inner;
+            inner.WorkspaceChanged += spy.ForwardInnerWorkspaceChanged;
+            return (proxy, spy);
+        }
+
+        public void ResetCount() => Interlocked.Exchange(ref archivedPeopleReads, 0);
+
+        public void RaiseWorkspaceChanged(EventArgs args) => workspaceChanged?.Invoke(this, args);
+
+        private void ForwardInnerWorkspaceChanged(object? sender, EventArgs args) => workspaceChanged?.Invoke(sender, args);
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod is null) return null;
+            if (targetMethod.Name == "add_WorkspaceChanged")
+            {
+                workspaceChanged += (EventHandler)args![0]!;
+                return null;
+            }
+            if (targetMethod.Name == "remove_WorkspaceChanged")
+            {
+                workspaceChanged -= (EventHandler)args![0]!;
+                return null;
+            }
+            if (targetMethod.Name == $"get_{nameof(IApplicationWorkflow.ArchivedPeople)}")
+            {
+                Interlocked.Increment(ref archivedPeopleReads);
+                OnArchivedPeopleRead?.Invoke();
+            }
+            if (targetMethod.Name == nameof(IDisposable.Dispose))
+                inner.WorkspaceChanged -= ForwardInnerWorkspaceChanged;
+            return targetMethod.Invoke(inner, args);
+        }
     }
 }

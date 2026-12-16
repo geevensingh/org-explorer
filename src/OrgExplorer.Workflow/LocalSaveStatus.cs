@@ -246,6 +246,7 @@ public sealed partial class WorkspaceViewModel
             return Observe(() =>
             {
                 if (!workflow.ReconcileLocalSaves()) return false;
+                NormalizeArchivedPeopleVisibility();
                 lock (noteDraftGate)
                 {
                     if (epoch != noteAutosaveEpoch || !ReferenceEquals(fault, viewSaveFault))
