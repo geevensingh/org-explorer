@@ -432,13 +432,19 @@ public sealed class PersonArchivalTests
         Assert.Single(app.ArchivedPeople);
         Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
 
-        // Ordinary navigation to an archived person leaves collapsed state unchanged.
+        // Active-person navigation leaves collapsed state unchanged; indirect navigation to an archived person auto-expands.
         Assert.True(app.NavigatePerson("alex@example.com"));
-        Assert.True(app.NavigatePerson("avery@example.com"));
         Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
-
-        app.ShowArchivedPeople(true);
+        Assert.True(app.NavigatePerson("avery@example.com"));
         Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Collapsing and re-navigating to the already-selected archived person auto-expands again.
+        app.ShowArchivedPeople(false);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Active-person navigation preserves expanded state as well.
         Assert.True(app.NavigatePerson("alex@example.com"));
         Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
 

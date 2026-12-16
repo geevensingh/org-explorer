@@ -35,8 +35,17 @@ internal static partial class Program
              {"email":"avery@example.com","displayName":"Avery Directory","preferredName":"Ave Preferred","alias":"avhandle",
               "officeNumber":"007B","jobTitle":"Scientist","managerEmail":"morgan@example.com"},
              {"email":"alex@example.com","displayName":"Alex Example","managerEmail":null,"isFavorite":true},
-             {{string.Join(",", Enumerable.Range(1, 6).Select(i =>
-                 $$"""{"email":"browse{{i:00}}@example.com","displayName":"Z Browse {{i:00}}","managerEmail":null}"""))}}]}
+             {{string.Join(",", Enumerable.Range(1, 14).Select(i =>
+                 $$"""{"email":"roster{{i:00}}@example.com","displayName":"M Roster {{i:00}}","managerEmail":null}"""))}}
+             ,{{string.Join(",", Enumerable.Range(1, 6).Select(i =>
+                 $$"""{"email":"browse{{i:00}}@example.com","displayName":"Z Browse {{i:00}}","managerEmail":null}"""))}}
+             ,{{string.Join(",", Enumerable.Range(1, 14).Select(i =>
+                 $$"""{"email":"tail{{i:00}}@example.com","displayName":"Z Tail {{i:00}}","managerEmail":null}"""))}}
+             ,{"email":"tail02-rep01@example.com","displayName":"Z Tail 02 Report 01","managerEmail":"tail02@example.com"}
+             ,{{string.Join(",", Enumerable.Range(1, 10).Select(i =>
+                 $$"""{"email":"arch{{i:00}}@example.com","displayName":"A Arch {{i:00}}","managerEmail":null,"archived":true}"""))}}
+             ,{{string.Join(",", Enumerable.Range(11, 10).Select(i =>
+                 $$"""{"email":"arch{{i:00}}@example.com","displayName":"Z Arch {{i:00}}","managerEmail":null,"archived":true}"""))}}]}
             """;
         using (var seed = ApplicationWorkflow.CreateFileBacked())
         {
@@ -125,6 +134,7 @@ internal static partial class Program
             AssertQueryHighlight(window, "browse02@example.com");
             PressCopyKey(0x0D);
             AssertAcceptedSearchBrowsing(window, "browse02@example.com");
+            AssertComfortableTreeReveal(window, "browse02@example.com", requireFocus: true);
 
             TypeSearchQuery(window, "avery");
             Await(() => Find(window, "SearchCount").Current.Name == "People found: 1 — local profiles and notes");
@@ -136,7 +146,7 @@ internal static partial class Program
             ClickSearchPerson(window, "avery@example.com");
             AssertAcceptedSearchBrowsing(window, "avery@example.com");
 
-            // 4. Physical Ctrl+F/Ctrl+K + XBUTTON1/2 + Alt+Left/Right Person navigation history
+            // 4. Physical Ctrl+F/Ctrl+K + XBUTTON1/2 + Alt+Left/Right Person navigation history (with focus preservation & upper-third reveal)
             AssertPersonHistoryChrome(window);
             AssertSearchShortcut(window, () => Find(window, "ProfileHeading"), 0x46, "avery");
             AssertSearchShortcut(window, () => Find(window, "ProfileHeading"), 0x4B, "morgan");
@@ -146,8 +156,28 @@ internal static partial class Program
             KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "avery@example.com");
             KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "morgan@example.com");
             KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: false, "avery@example.com");
+            FocusControl(() => Find(window, "PersonBack"));
+            Click(window, "PersonBack");
+            Await(() => CurrentPersonEmail(window) == "browse02@example.com");
+            AssertComfortableTreeReveal(window, "browse02@example.com", requireFocus: false);
+            if (!Find(window, "PersonBack").Current.HasKeyboardFocus)
+                throw new InvalidOperationException("Back navigation stole keyboard focus from PersonBack while still enabled.");
+            KeyboardPersonHistory(window, () => Find(window, "ProfileHeading"), forward: true, "avery@example.com");
+            Await(() =>
+            {
+                try
+                {
+                    var row = Find(window, "People").FindFirst(TreeScope.Descendants, new AndCondition(
+                        new PropertyCondition(AutomationElement.AutomationIdProperty, "avery@example.com"),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+                    return row is not null && !row.Current.IsOffscreen;
+                }
+                catch (ElementNotAvailableException) { return false; }
+            });
+            if (!Find(window, "ProfileHeading").Current.HasKeyboardFocus)
+                throw new InvalidOperationException("Forward navigation stole keyboard focus from ProfileHeading.");
 
-            // 5. Favorites mouse handle drag-and-drop (cancel + reorder)
+            // 5. Favorites mouse handle drag-and-drop (cancel + reorder) + offscreen Favorite comfortable reveal & re-selection
             Click(window, "ToggleFavorite");
             Await(() => Find(window, "ToggleFavorite").Current.Name == "Unmark favorite");
             AssertFavoriteOrder(window, "alex@example.com", "avery@example.com");
@@ -159,6 +189,31 @@ internal static partial class Program
             AssertFavoriteOrder(window, "avery@example.com", "alex@example.com");
             if (CurrentPersonEmail(window) != "avery@example.com")
                 throw new InvalidOperationException("Favorite handle drag navigated away.");
+
+            Click(window, "PersonBack");
+            Await(() => CurrentPersonEmail(window) == "browse02@example.com");
+            Click(window, "ToggleFavorite");
+            Await(() => Find(window, "ToggleFavorite").Current.Name == "Unmark favorite");
+            AssertFavoriteOrder(window, "avery@example.com", "alex@example.com", "browse02@example.com");
+            ClickFavoritePerson(window, "alex@example.com");
+            Await(() => CurrentPersonEmail(window) == "alex@example.com");
+            AwaitTreeRowOffscreen(window, "browse02@example.com");
+            ClickFavoritePerson(window, "browse02@example.com");
+            Await(() => CurrentPersonEmail(window) == "browse02@example.com");
+            AssertComfortableTreeReveal(window, "browse02@example.com", requireFocus: false);
+            Await(() => FavoriteRowElement(window, "browse02@example.com").Current.HasKeyboardFocus);
+            var peopleScroll = (ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern);
+            if (peopleScroll.Current.VerticallyScrollable) peopleScroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
+            AwaitTreeRowOffscreen(window, "browse02@example.com");
+            ClickFavoritePerson(window, "browse02@example.com");
+            AssertComfortableTreeReveal(window, "browse02@example.com", requireFocus: false);
+            Await(() => FavoriteRowElement(window, "browse02@example.com").Current.HasKeyboardFocus);
+            Click(window, "ToggleFavorite");
+            Await(() => Find(window, "ToggleFavorite").Current.Name == "Mark favorite");
+            AssertFavoriteOrder(window, "avery@example.com", "alex@example.com");
+            AssertStationaryDirectTreeLeftClick(window, "roster02@example.com", "tail02@example.com");
+            ClickFavoritePerson(window, "avery@example.com");
+            Await(() => CurrentPersonEmail(window) == "avery@example.com");
 
             // 6. Live peer snapshot refresh + same-path green photo cache-busting + invalid snapshot warning/recovery
             PublishSmokeWorkspace(window, workspace, peer.Transport);
@@ -179,6 +234,14 @@ internal static partial class Program
                 ReadingText(window).Contains("External context"));
             var scroll = (ScrollPattern)Find(window, "ProfileScroll").GetCurrentPattern(ScrollPattern.Pattern);
             if (scroll.Current.VerticallyScrollable) scroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
+            var windowBounds = window.Current.BoundingRectangle;
+            if (!windowBounds.IsEmpty && windowBounds.Width >= 160 && windowBounds.Height >= 24)
+            {
+                // Move pointer off Favorites/photo so no retained hover tooltip obscures pixel probes.
+                MoveAbsolutePointer(new Point(
+                    Math.Clamp(windowBounds.Left + windowBounds.Width / 2, 4, GetSystemMetrics(0) - 5),
+                    Math.Clamp(windowBounds.Top + 12, 4, GetSystemMetrics(1) - 5)));
+            }
             Await(() =>
             {
                 var bounds = Find(window, "PersonPhoto").Current.BoundingRectangle;
@@ -231,7 +294,19 @@ internal static partial class Program
             Await(() => WorkspacePath(window) == Path.GetFullPath(workspace) && Activity(window) == "Ready");
             EnsurePeopleBrowsing(window);
             AssertFavoriteOrder(window, "avery@example.com", "alex@example.com");
-            ExpandSection(window, "ArchivedPeopleDisclosure");
+            if (((ExpandCollapsePattern)Find(window, "ArchivedPeopleDisclosure").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState != ExpandCollapseState.Collapsed)
+                throw new InvalidOperationException("ArchivedPeopleDisclosure should start collapsed on relaunch before Archived Favorite reveal.");
+            ClickFavoritePerson(window, "avery@example.com");
+            Await(() => CurrentPersonEmail(window) == "avery@example.com");
+            AssertComfortableArchivedReveal(window, "avery@example.com", requireFocus: false);
+            Await(() => FavoriteRowElement(window, "avery@example.com").Current.HasKeyboardFocus);
+            AssertAbsentFromCurrentTree(window, "avery@example.com");
+            if (!HasArchivedIdentity(window) || !ReadingText(window).Contains("External context"))
+                throw new InvalidOperationException("Reopened archived Person lost archived status or synced note.");
+            ClickFavoritePerson(window, "alex@example.com");
+            Await(() => CurrentPersonEmail(window) == "alex@example.com");
+            if (((ExpandCollapsePattern)Find(window, "ArchivedPeopleDisclosure").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState != ExpandCollapseState.Expanded)
+                throw new InvalidOperationException("ArchivedPeopleDisclosure did not remain expanded after Archived Favorite reveal.");
             SelectArchivedPerson(window, "avery@example.com");
             if (!HasArchivedIdentity(window) || !ReadingText(window).Contains("External context"))
                 throw new InvalidOperationException("Reopened archived Person lost archived status or synced note.");
@@ -592,6 +667,217 @@ internal static partial class Program
         (!controls.IsVisible("TeamNoteEditTab") ||
             ((SelectionItemPattern)controls[retainedScope == NoteScope.Team ? "TeamNoteEditTab" : "TeamNoteReadTab"]
                 .GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected);
+
+    private static void AssertComfortableTreeReveal(AutomationElement window, string email, bool requireFocus)
+    {
+        Await(() =>
+        {
+            try
+            {
+                var tree = Find(window, "People");
+                var viewport = tree.Current.BoundingRectangle;
+                if (viewport.IsEmpty || viewport.Height <= 0) return false;
+                var treeScroll = (ScrollPattern)tree.GetCurrentPattern(ScrollPattern.Pattern);
+                if (treeScroll.Current.HorizontallyScrollable) return false;
+                var row = tree.FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, email),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+                if (row is null || row.Current.IsOffscreen) return false;
+                if (!((SelectionItemPattern)row.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected)
+                    return false;
+                if (requireFocus && !row.Current.HasKeyboardFocus) return false;
+                var header = row.FindFirst(TreeScope.Children,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+                if (header is null || header.Current.IsOffscreen) return false;
+                var bounds = header.Current.BoundingRectangle;
+                if (bounds.IsEmpty || bounds.Top < viewport.Top || bounds.Bottom > viewport.Bottom) return false;
+                var relativeTop = (bounds.Top - viewport.Top) / viewport.Height;
+                return relativeTop >= 0.20 && relativeTop <= 0.48;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        });
+    }
+
+    private static void AssertComfortableArchivedReveal(AutomationElement window, string email, bool requireFocus)
+    {
+        Await(() =>
+        {
+            try
+            {
+                var disclosure = (ExpandCollapsePattern)Find(window, "ArchivedPeopleDisclosure").GetCurrentPattern(ExpandCollapsePattern.Pattern);
+                if (disclosure.Current.ExpandCollapseState != ExpandCollapseState.Expanded) return false;
+                var list = Find(window, "ArchivedPeople");
+                if (list.Current.IsOffscreen) return false;
+                var viewport = list.Current.BoundingRectangle;
+                if (viewport.IsEmpty || viewport.Height <= 0) return false;
+                var row = list.FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, email),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)));
+                if (row is null || row.Current.IsOffscreen) return false;
+                if (!((SelectionItemPattern)row.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected)
+                    return false;
+                if (requireFocus && !row.Current.HasKeyboardFocus) return false;
+                var bounds = row.Current.BoundingRectangle;
+                if (bounds.IsEmpty || bounds.Top < viewport.Top || bounds.Bottom > viewport.Bottom) return false;
+                var relativeTop = (bounds.Top - viewport.Top) / viewport.Height;
+                return relativeTop >= 0.15 && relativeTop <= 0.55;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        });
+    }
+
+    private static void AwaitTreeRowOffscreen(AutomationElement window, string email)
+    {
+        Await(() =>
+        {
+            try
+            {
+                var row = Find(window, "People").FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, email),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+                return row is null || row.Current.IsOffscreen;
+            }
+            catch (ElementNotAvailableException) { return true; }
+        });
+    }
+
+    private static void ClickFavoritePerson(AutomationElement window, string email)
+    {
+        AwaitLocalWorkIdle(window);
+        EnsurePeopleBrowsing(window);
+        Point target = default;
+        Await(() =>
+        {
+            try
+            {
+                var row = FavoriteRowElement(window, email);
+                if (row.Current.IsOffscreen) return false;
+                var rowBounds = row.Current.BoundingRectangle;
+                if (rowBounds.IsEmpty || rowBounds.Width < 40 || rowBounds.Height < 10) return false;
+                var handle = row.FindFirst(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, "FavoriteDragHandle"));
+                var leftEdge = handle is not null && !handle.Current.BoundingRectangle.IsEmpty
+                    ? Math.Max(rowBounds.Left, handle.Current.BoundingRectangle.Right + 6)
+                    : rowBounds.Left + rowBounds.Width * 0.4;
+                if (leftEdge >= rowBounds.Right - 4) return false;
+                target = new Point((leftEdge + rowBounds.Right) / 2, rowBounds.Top + rowBounds.Height / 2);
+                return true;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        });
+        MoveAbsolutePointer(target);
+        mouse_event(2, 0, 0, 0, 0);
+        mouse_event(4, 0, 0, 0, 0);
+    }
+
+    private static void AssertStationaryDirectTreeLeftClick(AutomationElement window, string leafEmail, string collapsedManagerEmail)
+    {
+        AwaitLocalWorkIdle(window);
+        EnsurePeopleBrowsing(window);
+        var tree = Find(window, "People");
+        var treeScroll = (ScrollPattern)tree.GetCurrentPattern(ScrollPattern.Pattern);
+        if (!treeScroll.Current.VerticallyScrollable)
+            throw new InvalidOperationException("Expected People tree to be vertically scrollable before native left-click check.");
+
+        AutomationElement? FindRow(string email) => tree.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.AutomationIdProperty, email),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+
+        bool TryVisibleHeader(string email, out AutomationElement row, out Rect headerBounds, out Rect viewport)
+        {
+            row = null!;
+            headerBounds = Rect.Empty;
+            viewport = tree.Current.BoundingRectangle;
+            try
+            {
+                if (viewport.IsEmpty || viewport.Height <= 0) return false;
+                var candidate = FindRow(email);
+                if (candidate is null || candidate.Current.IsOffscreen) return false;
+                var header = candidate.FindFirst(TreeScope.Children,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+                if (header is null || header.Current.IsOffscreen) return false;
+                var bounds = header.Current.BoundingRectangle;
+                if (bounds.IsEmpty || bounds.Height <= 0 || bounds.Width <= 4) return false;
+                if (bounds.Top < viewport.Top || bounds.Bottom > viewport.Bottom) return false;
+                row = candidate;
+                headerBounds = bounds;
+                return true;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        }
+
+        // 1. Native physical left-click on a fully visible non-Manager row keeps its header stationary.
+        treeScroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
+        Rect leafBefore = Rect.Empty;
+        Await(() => TryVisibleHeader(leafEmail, out _, out leafBefore, out _));
+        MoveAbsolutePointer(new Point(leafBefore.Left + Math.Min(24, leafBefore.Width / 2), leafBefore.Top + leafBefore.Height / 2));
+        mouse_event(2, 0, 0, 0, 0);
+        mouse_event(4, 0, 0, 0, 0);
+        Await(() =>
+        {
+            try
+            {
+                return CurrentPersonEmail(window) == leafEmail &&
+                    FindRow(leafEmail) is { } selected &&
+                    ((SelectionItemPattern)selected.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected &&
+                    selected.Current.HasKeyboardFocus;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        });
+        Thread.Sleep(150);
+        if (!TryVisibleHeader(leafEmail, out _, out var leafAfter, out _) ||
+            Math.Abs(leafAfter.Top - leafBefore.Top) > 2.0 ||
+            treeScroll.Current.HorizontallyScrollable)
+            throw new InvalidOperationException(
+                $"Direct native left-click on visible row {leafEmail} moved its header (before Top={leafBefore.Top:F1}, after Top={leafAfter.Top:F1}).");
+
+        // 2. Position a collapsed Manager at the bottom edge of the tree viewport and physically left-click its header:
+        //    its Direct report expands below the bottom edge while the clicked Manager header stays stationary.
+        var positioned = false;
+        Rect managerBefore = Rect.Empty;
+        AutomationElement? managerRow = null;
+        for (double percent = 0; percent <= 100 && !positioned; percent += 2)
+        {
+            treeScroll.SetScrollPercent(ScrollPattern.NoScroll, percent);
+            Thread.Sleep(30);
+            if (TryVisibleHeader(collapsedManagerEmail, out var candidate, out var bounds, out var viewport) &&
+                bounds.Bottom <= viewport.Bottom - 2 &&
+                viewport.Bottom - bounds.Bottom <= Math.Max(bounds.Height * 2.0, 64))
+            {
+                managerRow = candidate;
+                managerBefore = bounds;
+                positioned = true;
+            }
+        }
+        if (!positioned || managerRow is null)
+            throw new InvalidOperationException($"Could not position collapsed Manager {collapsedManagerEmail} near the bottom edge of People.");
+
+        var expandPattern = (ExpandCollapsePattern)managerRow.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+        if (expandPattern.Current.ExpandCollapseState != ExpandCollapseState.Collapsed)
+            throw new InvalidOperationException($"Expected {collapsedManagerEmail} to be collapsed before native left-click.");
+
+        MoveAbsolutePointer(new Point(managerBefore.Left + Math.Min(24, managerBefore.Width / 2), managerBefore.Top + managerBefore.Height / 2));
+        mouse_event(2, 0, 0, 0, 0);
+        mouse_event(4, 0, 0, 0, 0);
+        Await(() =>
+        {
+            try
+            {
+                return CurrentPersonEmail(window) == collapsedManagerEmail &&
+                    FindRow(collapsedManagerEmail) is { } expanded &&
+                    ((SelectionItemPattern)expanded.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected &&
+                    expanded.Current.HasKeyboardFocus &&
+                    ((ExpandCollapsePattern)expanded.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState == ExpandCollapseState.Expanded;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        });
+        Thread.Sleep(150);
+        if (!TryVisibleHeader(collapsedManagerEmail, out _, out var managerAfter, out _) ||
+            Math.Abs(managerAfter.Top - managerBefore.Top) > 2.0 ||
+            treeScroll.Current.HorizontallyScrollable)
+            throw new InvalidOperationException(
+                $"Direct native left-click on bottom-edge collapsed Manager {collapsedManagerEmail} moved its header after expansion (before Top={managerBefore.Top:F1}, after Top={managerAfter.Top:F1}).");
+    }
 
     private static void AssertAcceptedSearchBrowsing(AutomationElement window, string email)
     {
