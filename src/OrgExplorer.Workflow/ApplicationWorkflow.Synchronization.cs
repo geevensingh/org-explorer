@@ -415,6 +415,7 @@ public sealed partial class ApplicationWorkflow
                             if (revision != expectedRevision || joiningWorkspace != joining)
                                 throw new SnapshotAdoptionDeferred("A new local commit arrived during retention. Incoming data was not installed.");
                             AdoptSnapshot(candidate, newest);
+                            identity = Synchronization.WorkspaceId;
                         }
                     }
                 }
