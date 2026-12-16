@@ -46,6 +46,7 @@ public partial class MainWindow
             AutomationProperties.SetName(ArchivedPeopleDisclosure, header);
             ArchivedPeopleSection.Visibility = hasArchived ? Visibility.Visible : Visibility.Collapsed;
             ArchivedPeopleDisclosure.IsExpanded = hasArchived && workflow.PeopleNavigation.ArchivedPeopleVisible;
+            UpdateArchivedPeopleMaxHeight();
         }
         finally { loading = wasLoading; }
     }

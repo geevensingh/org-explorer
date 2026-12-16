@@ -521,4 +521,364 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });
+
+    [Fact]
+    public Task Archived_people_list_dynamically_caps_height_across_window_sizes_reclaims_space_and_restores_ceiling() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("archived-disclosure-responsive-cap");
+        var folder = Path.Combine(host.Root, "workspace");
+        SeedLargeWorkspace(folder, activeReports: 16, archivedPeople: 16);
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.Layout(window, 1920, 1080);
+
+            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
+                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure)!.GetPattern(PatternInterface.ExpandCollapse));
+            expandCollapse.Expand();
+            await WpfTestHost.WaitUntilAsync(window, () => window.ArchivedPeopleDisclosure.IsExpanded);
+
+            var tallWide = await MeasureBrowsingGeometryAsync(window, model, 1920, 1080);
+            AssertBrowsingGeometry(window, tallWide, expectCeiling: true, minPeopleHeight: 400, minArchivedHeight: 200);
+
+            var tallStandard = await MeasureBrowsingGeometryAsync(window, model, 1024, 768);
+            AssertBrowsingGeometry(window, tallStandard, expectCeiling: true, minPeopleHeight: 300, minArchivedHeight: 200);
+
+            var medium = await MeasureBrowsingGeometryAsync(window, model, 900, 600);
+            AssertBrowsingGeometry(window, medium, expectCeiling: false, minPeopleHeight: 200, minArchivedHeight: 80);
+
+            var shortWindow = await MeasureBrowsingGeometryAsync(window, model, 700, 500);
+            AssertBrowsingGeometry(window, shortWindow, expectCeiling: false, minPeopleHeight: 150, minArchivedHeight: 60);
+
+            var shortClient = await MeasureBrowsingGeometryAsync(window, model, 684, 461);
+            AssertBrowsingGeometry(window, shortClient, expectCeiling: false, minPeopleHeight: 130, minArchivedHeight: 60);
+
+            Assert.True(shortClient.ArchivedMaxHeight < shortWindow.ArchivedMaxHeight,
+                $"Expected tighter cap at 684x461 ({shortClient.ArchivedMaxHeight}) than 700x500 ({shortWindow.ArchivedMaxHeight}).");
+            Assert.True(shortWindow.ArchivedMaxHeight < medium.ArchivedMaxHeight,
+                $"Expected tighter cap at 700x500 ({shortWindow.ArchivedMaxHeight}) than 900x600 ({medium.ArchivedMaxHeight}).");
+            Assert.True(medium.ArchivedMaxHeight < tallStandard.ArchivedMaxHeight,
+                $"Expected tighter cap at 900x600 ({medium.ArchivedMaxHeight}) than 1024x768 ({tallStandard.ArchivedMaxHeight}).");
+
+            // Collapsing on a short window immediately reclaims the archived list height for PeopleList.
+            expandCollapse.Collapse();
+            await WpfTestHost.WaitUntilAsync(window, () => !window.ArchivedPeopleDisclosure.IsExpanded);
+            WpfTestHost.Layout(window, 684, 461);
+            var collapsedPeopleHeight = window.PeopleList.ActualHeight;
+            Assert.True(collapsedPeopleHeight >= shortClient.PeopleHeight + shortClient.ArchivedHeight - 2,
+                $"Expected PeopleList ({collapsedPeopleHeight}) to reclaim collapsed archived list height ({shortClient.ArchivedHeight}) from {shortClient.PeopleHeight}.");
+
+            // Re-expanding and resizing back to a tall window restores the full 220 DIP ceiling without stale constraints.
+            expandCollapse.Expand();
+            await WpfTestHost.WaitUntilAsync(window, () => window.ArchivedPeopleDisclosure.IsExpanded);
+            var restoredTall = await MeasureBrowsingGeometryAsync(window, model, 1920, 1080);
+            AssertBrowsingGeometry(window, restoredTall, expectCeiling: true, minPeopleHeight: 400, minArchivedHeight: 200);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Archived_people_height_cap_recomputes_for_populated_favorites_and_scrolls_within_short_bounds() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("archived-disclosure-favorites-cap");
+        var folder = Path.Combine(host.Root, "workspace");
+        SeedLargeWorkspace(folder, activeReports: 16, archivedPeople: 16);
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.Layout(window, 1100, 900);
+
+            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
+                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure)!.GetPattern(PatternInterface.ExpandCollapse));
+            expandCollapse.Expand();
+            await WpfTestHost.WaitUntilAsync(window, () => window.ArchivedPeopleDisclosure.IsExpanded);
+
+            var emptyShort = await MeasureBrowsingGeometryAsync(window, model, 684, 461);
+            AssertBrowsingGeometry(window, emptyShort, expectCeiling: false, minPeopleHeight: 130, minArchivedHeight: 60);
+
+            // Adding 3 Favorites shrinks the cap dynamically without any window resize.
+            for (var i = 1; i <= 3; i++) Assert.True(model.EditFavorite($"active{i:D2}@example.com", true));
+            await WpfTestHost.WaitUntilAsync(window, () => window.FavoriteCount.Text == "Favorites: 3");
+            var threeFavoritesShort = await MeasureBrowsingGeometryAsync(window, model, 684, 461);
+            AssertBrowsingGeometry(window, threeFavoritesShort, expectCeiling: false, minPeopleHeight: 90, minArchivedHeight: 40);
+            Assert.True(threeFavoritesShort.ArchivedMaxHeight < emptyShort.ArchivedMaxHeight,
+                $"Expected cap to shrink with 3 Favorites ({threeFavoritesShort.ArchivedMaxHeight} vs {emptyShort.ArchivedMaxHeight}).");
+
+            // Maxing out Favorites (8 items hitting the 180 DIP FavoritesList cap) shrinks further while keeping PeopleList usable.
+            for (var i = 4; i <= 8; i++) Assert.True(model.EditFavorite($"active{i:D2}@example.com", true));
+            await WpfTestHost.WaitUntilAsync(window, () => window.FavoriteCount.Text == "Favorites: 8");
+            var maxedFavoritesShort = await MeasureBrowsingGeometryAsync(window, model, 684, 461);
+            Assert.True(window.FavoritesList.ActualHeight >= 175,
+                $"Expected FavoritesList to hit its 180 DIP cap, got {window.FavoritesList.ActualHeight}.");
+            AssertBrowsingGeometry(window, maxedFavoritesShort, expectCeiling: false, minPeopleHeight: 45, minArchivedHeight: 28);
+            Assert.True(maxedFavoritesShort.ArchivedMaxHeight < threeFavoritesShort.ArchivedMaxHeight,
+                $"Expected cap to shrink further with maxed Favorites ({maxedFavoritesShort.ArchivedMaxHeight} vs {threeFavoritesShort.ArchivedMaxHeight}).");
+
+            // Scrolling inside the tightly capped ArchivedPeopleList brings the last archived item into view within bounds.
+            var lastArchived = Assert.Single(window.ArchivedPeopleList.Items.Cast<PersonProfile>(),
+                p => p.Email == "archived16@example.com");
+            var archivedScroll = Assert.IsType<ScrollViewer>(
+                WpfTestHost.VisualDescendants(window.ArchivedPeopleList).OfType<ScrollViewer>().First());
+            archivedScroll.ScrollToVerticalOffset(archivedScroll.ScrollableHeight);
+            WpfTestHost.Layout(window, 684, 461);
+            Assert.True(archivedScroll.VerticalOffset > 0);
+            var lastContainer = Assert.IsType<ListBoxItem>(
+                window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(lastArchived));
+            var lastBounds = WpfTestHost.BoundsIn(window.ArchivedPeopleList, lastContainer);
+            Assert.True(lastBounds.Top >= -0.5 && lastBounds.Bottom <= window.ArchivedPeopleList.ActualHeight + 0.5,
+                $"Expected scrolled last archived row ({lastBounds}) within ArchivedPeopleList height ({window.ArchivedPeopleList.ActualHeight}).");
+
+            // Verify maxed Favorites across 700x500, 900x600, 1024x768, and 1920x1080.
+            var maxed700 = await MeasureBrowsingGeometryAsync(window, model, 700, 500);
+            AssertBrowsingGeometry(window, maxed700, expectCeiling: false, minPeopleHeight: 70, minArchivedHeight: 28);
+
+            var maxed900 = await MeasureBrowsingGeometryAsync(window, model, 900, 600);
+            AssertBrowsingGeometry(window, maxed900, expectCeiling: false, minPeopleHeight: 120, minArchivedHeight: 80);
+
+            var maxed1024 = await MeasureBrowsingGeometryAsync(window, model, 1024, 768);
+            AssertBrowsingGeometry(window, maxed1024, expectCeiling: false, minPeopleHeight: 200, minArchivedHeight: 130);
+
+            var maxed1920 = await MeasureBrowsingGeometryAsync(window, model, 1920, 1080);
+            AssertBrowsingGeometry(window, maxed1920, expectCeiling: true, minPeopleHeight: 400, minArchivedHeight: 200);
+
+            // Clearing Favorites on 684x461 dynamically expands the cap back to the empty-Favorites short cap.
+            _ = await MeasureBrowsingGeometryAsync(window, model, 684, 461);
+            for (var i = 1; i <= 8; i++) Assert.True(model.EditFavorite($"active{i:D2}@example.com", false));
+            await WpfTestHost.WaitUntilAsync(window, () => window.FavoriteCount.Text == "Favorites: 0");
+            var clearedShort = await MeasureBrowsingGeometryAsync(window, model, 684, 461);
+            AssertBrowsingGeometry(window, clearedShort, expectCeiling: false, minPeopleHeight: 130, minArchivedHeight: 60);
+            Assert.InRange(clearedShort.ArchivedMaxHeight, emptyShort.ArchivedMaxHeight - 1, emptyShort.ArchivedMaxHeight + 1);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Archived_people_height_cap_accounts_for_tree_expansion_panel_search_reveal_and_converges_without_oscillation() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("archived-disclosure-expansion-and-reveal");
+        var folder = Path.Combine(host.Root, "workspace");
+        SeedLargeWorkspace(folder, activeReports: 16, archivedPeople: 16);
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.Layout(window, 1100, 900);
+
+            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
+                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure)!.GetPattern(PatternInterface.ExpandCollapse));
+            expandCollapse.Expand();
+            await WpfTestHost.WaitUntilAsync(window, () => window.ArchivedPeopleDisclosure.IsExpanded);
+
+            var baseline700 = await MeasureBrowsingGeometryAsync(window, model, 700, 500);
+            AssertBrowsingGeometry(window, baseline700, expectCeiling: false, minPeopleHeight: 150, minArchivedHeight: 60);
+
+            // Active bottom TreeExpansionPanel reduces BrowsingPanel height and tightens the archived cap with zero overlap.
+            window.TreeExpansionStatus.Text = "Expanding subtree: 12 imported People checked; 3 branches expanded.";
+            window.CancelTreeExpansionButton.Visibility = Visibility.Visible;
+            window.TreeExpansionPanel.Visibility = Visibility.Visible;
+            var withProgress700 = await MeasureBrowsingGeometryAsync(window, model, 700, 500);
+            Assert.True(withProgress700.BrowsingHeight < baseline700.BrowsingHeight);
+            Assert.True(withProgress700.ArchivedMaxHeight < baseline700.ArchivedMaxHeight,
+                $"Expected cap to tighten when TreeExpansionPanel is visible ({withProgress700.ArchivedMaxHeight} vs {baseline700.ArchivedMaxHeight}).");
+            AssertBrowsingGeometry(window, withProgress700, expectCeiling: false, minPeopleHeight: 120, minArchivedHeight: 50);
+
+            var archivedInPane = WpfTestHost.BoundsIn(window.PeoplePanel, window.ArchivedPeopleSection);
+            var progressInPane = WpfTestHost.BoundsIn(window.PeoplePanel, window.TreeExpansionPanel);
+            Assert.True(archivedInPane.Bottom <= progressInPane.Top + 0.5,
+                $"ArchivedPeopleSection ({archivedInPane.Bottom}) overlaps TreeExpansionPanel ({progressInPane.Top}).");
+
+            // Hiding TreeExpansionPanel immediately restores the baseline short-window cap.
+            window.TreeExpansionPanel.Visibility = Visibility.Collapsed;
+            var restored700 = await MeasureBrowsingGeometryAsync(window, model, 700, 500);
+            Assert.InRange(restored700.ArchivedMaxHeight, baseline700.ArchivedMaxHeight - 1, baseline700.ArchivedMaxHeight + 1);
+
+            // Adding Favorites while BrowsingPanel is hidden in Search and then revealing an archived person on a short window
+            // updates the cap cleanly and reveals the archived row inside the capped viewport.
+            expandCollapse.Collapse();
+            await WpfTestHost.WaitUntilAsync(window, () => !window.ArchivedPeopleDisclosure.IsExpanded);
+            window.SearchQuery.Text = "Archived Member 16";
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.SearchPanel.Visibility == Visibility.Visible &&
+                window.BrowsingPanel.Visibility == Visibility.Collapsed &&
+                window.SearchResults.Items.Count == 1);
+
+            for (var i = 1; i <= 5; i++) Assert.True(model.EditFavorite($"active{i:D2}@example.com", true));
+            await WpfTestHost.WaitUntilAsync(window, () => window.FavoriteCount.Text == "Favorites: 5");
+
+            WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Enter);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.Email.Text == "archived16@example.com" &&
+                window.BrowsingPanel.Visibility == Visibility.Visible &&
+                !model.PeopleNavigation.OverlayOpen);
+
+            var revealed700 = await MeasureBrowsingGeometryAsync(window, model, 700, 500);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.ArchivedPeopleDisclosure.IsExpanded &&
+                window.ArchivedPeopleList.SelectedItem is PersonProfile selected &&
+                selected.Email == "archived16@example.com");
+            await WpfTestHost.SettleAsync();
+            revealed700 = await MeasureBrowsingGeometryAsync(window, model, 700, 500);
+
+            AssertBrowsingGeometry(window, revealed700, expectCeiling: false, minPeopleHeight: 80, minArchivedHeight: 40);
+            Assert.True(revealed700.ArchivedMaxHeight < baseline700.ArchivedMaxHeight,
+                $"Expected cap to reflect Favorites added during Search ({revealed700.ArchivedMaxHeight} vs {baseline700.ArchivedMaxHeight}).");
+
+            var revealedItem = Assert.IsType<PersonProfile>(window.ArchivedPeopleList.SelectedItem);
+            var revealedContainer = Assert.IsType<ListBoxItem>(
+                window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(revealedItem));
+            var revealedBounds = WpfTestHost.BoundsIn(window.ArchivedPeopleList, revealedContainer);
+            Assert.True(revealedBounds.Top >= -0.5 && revealedBounds.Bottom <= window.ArchivedPeopleList.ActualHeight + 0.5,
+                $"Expected revealed archived row ({revealedBounds}) within capped ArchivedPeopleList ({window.ArchivedPeopleList.ActualHeight}).");
+
+            // Repeated layout passes converge identically with zero feedback-loop oscillation.
+            for (var pass = 0; pass < 3; pass++)
+            {
+                WpfTestHost.Layout(window, 700, 500);
+                Assert.Equal(revealed700.ArchivedMaxHeight, window.ArchivedPeopleList.MaxHeight);
+                Assert.Equal(revealed700.ArchivedHeight, window.ArchivedPeopleList.ActualHeight);
+                Assert.Equal(revealed700.PeopleHeight, window.PeopleList.ActualHeight);
+            }
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    private sealed record BrowsingGeometry(
+        double BrowsingHeight,
+        double PeopleHeight,
+        double ArchivedMaxHeight,
+        double ArchivedHeight,
+        Rect PeopleBounds,
+        Rect ArchivedSectionBounds,
+        Rect ArchivedListBounds);
+
+    private static void SeedLargeWorkspace(string folder, int activeReports, int archivedPeople)
+    {
+        var people = new JsonArray
+        {
+            new JsonObject
+            {
+                ["email"] = "lead@example.com",
+                ["displayName"] = "Lead Manager",
+                ["managerEmail"] = null
+            }
+        };
+        for (var i = 1; i <= activeReports; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"active{i:D2}@example.com",
+                ["displayName"] = $"Active Member {i:D2}",
+                ["managerEmail"] = "lead@example.com"
+            });
+        }
+        for (var i = 1; i <= archivedPeople; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"archived{i:D2}@example.com",
+                ["displayName"] = $"Archived Member {i:D2}",
+                ["managerEmail"] = null,
+                ["archived"] = true
+            });
+        }
+        var payload = new JsonObject
+        {
+            ["schemaVersion"] = 1,
+            ["batchId"] = "39000000-0000-4000-8000-000000000295",
+            ["observedAt"] = "2026-12-15T12:00:00Z",
+            ["people"] = people
+        };
+        WpfTestHost.SeedWorkspace(folder, payload.ToJsonString());
+    }
+
+    private static async Task<BrowsingGeometry> MeasureBrowsingGeometryAsync(
+        MainWindow window, WorkspaceViewModel model, double width, double height)
+    {
+        WpfTestHost.Layout(window, width, height);
+        if (window.OpenPeopleButton.Visibility == Visibility.Visible && !model.PeopleNavigation.OverlayOpen)
+        {
+            WpfTestHost.Click(window.OpenPeopleButton);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.PeopleNavigation.OverlayOpen && window.PeoplePanel.Visibility == Visibility.Visible);
+            WpfTestHost.Layout(window, width, height);
+        }
+        return new BrowsingGeometry(
+            window.BrowsingPanel.ActualHeight,
+            window.PeopleList.ActualHeight,
+            window.ArchivedPeopleList.MaxHeight,
+            window.ArchivedPeopleList.ActualHeight,
+            WpfTestHost.BoundsIn(window.BrowsingPanel, window.PeopleList),
+            WpfTestHost.BoundsIn(window.BrowsingPanel, window.ArchivedPeopleSection),
+            WpfTestHost.BoundsIn(window.BrowsingPanel, window.ArchivedPeopleList));
+    }
+
+    private static void AssertBrowsingGeometry(
+        MainWindow window,
+        BrowsingGeometry geometry,
+        bool expectCeiling,
+        double minPeopleHeight,
+        double minArchivedHeight)
+    {
+        Assert.True(geometry.BrowsingHeight > 0);
+        Assert.InRange(geometry.ArchivedMaxHeight, 0, 220);
+        if (expectCeiling)
+        {
+            Assert.Equal(220, geometry.ArchivedMaxHeight);
+            Assert.InRange(geometry.ArchivedHeight, minArchivedHeight, 220.5);
+        }
+        else
+        {
+            Assert.True(geometry.ArchivedMaxHeight < 220,
+                $"Expected dynamic cap below 220 DIP, got {geometry.ArchivedMaxHeight}.");
+            Assert.True(geometry.ArchivedHeight <= geometry.ArchivedMaxHeight + 0.5,
+                $"Expected ArchivedPeopleList ActualHeight ({geometry.ArchivedHeight}) <= MaxHeight ({geometry.ArchivedMaxHeight}).");
+            Assert.True(geometry.ArchivedHeight >= minArchivedHeight,
+                $"Expected ArchivedPeopleList ActualHeight ({geometry.ArchivedHeight}) >= {minArchivedHeight}.");
+        }
+
+        Assert.True(geometry.PeopleHeight >= minPeopleHeight,
+            $"Expected PeopleList ActualHeight ({geometry.PeopleHeight}) >= {minPeopleHeight} (archived cap={geometry.ArchivedMaxHeight}, browsing={geometry.BrowsingHeight}).");
+        Assert.True(geometry.PeopleHeight > geometry.ArchivedHeight,
+            $"Expected PeopleList ({geometry.PeopleHeight}) taller than ArchivedPeopleList ({geometry.ArchivedHeight}).");
+
+        // Non-overlap and exact containment within BrowsingPanel.
+        Assert.True(geometry.PeopleBounds.Top >= -0.5);
+        Assert.True(geometry.ArchivedSectionBounds.Top >= geometry.PeopleBounds.Bottom - 0.5,
+            $"ArchivedPeopleSection ({geometry.ArchivedSectionBounds.Top}) overlaps PeopleList ({geometry.PeopleBounds.Bottom}).");
+        Assert.True(geometry.ArchivedListBounds.Bottom <= geometry.ArchivedSectionBounds.Bottom + 0.5,
+            $"ArchivedPeopleList ({geometry.ArchivedListBounds.Bottom}) overflows ArchivedPeopleSection ({geometry.ArchivedSectionBounds.Bottom}).");
+        Assert.True(geometry.ArchivedSectionBounds.Bottom <= geometry.BrowsingHeight + 0.5,
+            $"ArchivedPeopleSection ({geometry.ArchivedSectionBounds.Bottom}) overflows BrowsingPanel ({geometry.BrowsingHeight}).");
+
+        // Both PeopleList and ArchivedPeopleList scroll cleanly within their bounds.
+        var archivedScroll = Assert.IsType<ScrollViewer>(
+            WpfTestHost.VisualDescendants(window.ArchivedPeopleList).OfType<ScrollViewer>().First());
+        Assert.True(archivedScroll.ViewportHeight > 0);
+        Assert.True(archivedScroll.ScrollableHeight > 0,
+            $"Expected ArchivedPeopleList to scroll within cap ({geometry.ArchivedMaxHeight}), got ScrollableHeight={archivedScroll.ScrollableHeight}.");
+
+        var peopleScroll = Assert.IsType<ScrollViewer>(
+            WpfTestHost.VisualDescendants(window.PeopleList).OfType<ScrollViewer>().First());
+        Assert.True(peopleScroll.ViewportHeight > 0);
+    }
 }
