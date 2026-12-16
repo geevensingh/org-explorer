@@ -460,6 +460,82 @@ and from a permanent activity log.
   Do not persist or sync it, or reset it for changes to the current Person's data
   or archival status.
 
+### Reporting-tree and archived-people selection reveal
+
+Approved December 15, 2026; awaiting implementation. Keep this amendment
+unmerged until delivered with its matching behavior.
+
+Whenever a Person is selected through any indirect path—Favorites, the Manager
+link, the Direct reports list, an inherited Team-note owner link, Search
+activation, Person navigation history (`Back`/`Forward`), or automatic
+selections (startup remembered view, hierarchy fallback, and accepted Import or
+external-refresh auto-selection)—expand their Reporting chain (and own row when
+they have current Direct reports) and reveal their row in the reporting tree or
+Archived people list.
+
+- **Re-selecting the current Person**: clicking an already-selected Favorite
+  (outside its drag handle), invoking it with `Enter`/`Space`, or re-activating
+  the already-open Person from Search or profile links re-expands their path if
+  collapsed and runs the same comfortable reveal without adding a duplicate
+  visit to Person navigation history or resetting note views or unsaved drafts.
+- **Vertical framing and comfort zone**: keep the reporting tree free of
+  horizontal scrolling and measure visibility and placement against the selected
+  row's header rather than its entire expanded Reporting subtree. Define a top
+  and bottom comfort margin of roughly two rows (~56 DIP, capped at 20% of the
+  viewport height on short viewports). On an indirect reveal or structural move,
+  leave the scroll offset unchanged when the selected header is already
+  completely inside that comfort band; when it is off-screen, partially clipped,
+  or inside either edge margin, scroll so the header lands in the **upper
+  third** (~33% from the top of the viewport, clamped to top and bottom scroll
+  bounds). This keeps ancestor context visible above while favoring newly
+  expanded Direct reports below.
+- **Direct reporting-tree interaction**: directly clicking a fully visible
+  reporting-tree row keeps that row stationary under the pointer rather than
+  jumping it away—even when clicking a collapsed Manager near the bottom edge
+  expands Direct reports below the viewport; scroll minimally only if the
+  clicked row's header itself is partially clipped. During keyboard navigation
+  (`Up`/`Down`) inside the reporting tree, maintain a ~2-row lookahead buffer
+  (scrolloff) using the same ~2-row / 20%-capped margin, advancing smoothly one
+  row at a time instead of jumping to the upper third.
+- **Archived people**: selecting an Archived person through any path—including
+  Favorites and the Manager link, consistent with Search and
+  `Back`/`Forward`—enables `Show archived people`, reveals the Archived people
+  list, selects their row, and applies the same comfortable-reveal framing
+  (stationary inside the comfort band; upper third, clamped to bounds,
+  otherwise). Never unarchive the Person or insert them into the current
+  reporting tree, and leave `Show archived people` checked afterward.
+- **Keyboard focus**: Search activation retains its documented focus behavior
+  (wide mode focuses the revealed tree or archived-list row; compact mode
+  dismisses the People overlay and focuses the toolbar `People` button).
+  Favorites, Manager and Direct-report links, and inherited Team-note owner
+  navigation reveal visually without stealing keyboard focus in wide mode
+  (compact-overlay Favorites selection still dismisses the overlay and returns
+  focus to the Person workspace). Person navigation history (`Back`/`Forward`)
+  preserves current keyboard focus in wide mode rather than moving focus to the
+  reporting tree, falling back cleanly only when the previously focused control
+  becomes hidden (for example, collapsed search results) or disabled (for
+  example, reaching a history endpoint on `Back`/`Forward`). Opening views still
+  own focus while visible.
+- **Compact deferral and active search**: in compact layout, all selection and
+  structural-move paths record a deferred reveal while the temporary `People`
+  overlay is closed (or closes on selection), so the next `People` opening or
+  transition to wide mode reveals the selected Person comfortably instead of
+  restoring an older scroll offset. Navigating via Manager, Direct reports, or
+  an inherited Team-note owner link while a search query is open keeps search
+  open and defers the tree reveal until ordinary People browsing resumes.
+- **Structural moves**: when the already-selected Person's reporting-tree
+  position changes because they are reactivated from Archived or their Manager
+  changes (via Edit profile, an accepted Import, or an accepted synchronized
+  Workspace external refresh), expand their new Reporting chain and comfortably
+  reveal their row (deferred while Search, Import, or Settings is active).
+- **Non-triggers**: never auto-scroll or re-expand for deliberate tree collapses
+  (`Collapse subtree`, `Collapse other branches`, or manual chevron collapse),
+  rejected or blocked navigation, non-activating search highlighting, Favorites
+  handle drag-and-drop, manual search clearing without a pending navigation, or
+  vertical reporting-tree height shrinks (such as shortening the window, adding
+  Favorites, or showing an operational notice infobar; remove shrink-triggered
+  re-reveal so layout height changes do not jitter or jump the tree).
+
 ## Ongoing notes and secondary notes
 
 The interview exposed a difference between the existing multiple-note UI and

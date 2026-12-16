@@ -174,6 +174,12 @@ public sealed class TeamNoteTests
         app.ChangePeopleQuery("Orchid");
         Assert.True(app.NavigateSearchResult(Assert.Single(app.SearchPeople("Orchid"),
             r => r.Person.Email == "manager@example.com")));
+        Assert.Equal(secondary.Id, app.TeamNotesView.SelectedNote!.Id);
+        Assert.True(app.TeamNotesView.IsEditing);
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        app.ChangePeopleQuery("Orchid");
+        Assert.True(app.NavigateSearchResult(Assert.Single(app.SearchPeople("Orchid"),
+            r => r.Person.Email == "manager@example.com")));
         Assert.Equal(ongoing.Id, app.TeamNotesView.SelectedNote!.Id);
         Assert.False(app.TeamNotesView.IsEditing);
         Assert.False(app.TeamNotesView.OtherNotesOpen);
