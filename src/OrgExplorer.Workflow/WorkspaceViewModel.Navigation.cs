@@ -706,7 +706,12 @@ public sealed partial class WorkspaceViewModel
     public bool NavigatePerson(string email) => ObserveDestination(() =>
     {
         var accepted = NavigatePeopleCore(email, null);
-        if (accepted) RememberCurrentView();
+        if (accepted)
+        {
+            if (workflow.GetRelationships(email)?.Person.Archived == true && !PeopleNavigation.ArchivedPeopleVisible)
+                PeopleNavigation = PeopleNavigation with { ArchivedPeopleVisible = true };
+            RememberCurrentView();
+        }
         return accepted;
     });
 
@@ -767,7 +772,8 @@ public sealed partial class WorkspaceViewModel
             navigationError = "That Person is unavailable. No replacement was opened.";
             return false;
         }
-        if ((requireNavigation || result is not null || !email.Equals(PeopleNavigation.SelectedEmail, StringComparison.OrdinalIgnoreCase)) &&
+        var samePerson = email.Equals(PeopleNavigation.SelectedEmail, StringComparison.OrdinalIgnoreCase);
+        if ((requireNavigation || result is not null || !samePerson) &&
             !workflow.CanNavigatePeople)
         {
             navigationError = "Navigation blocked: local writing is pending or was NOT saved. Save, retry or discard the draft before leaving. " +
@@ -786,7 +792,7 @@ public sealed partial class WorkspaceViewModel
             }
             else if (!OpenOwnedNotes(NoteScope.Person, person.Email) || generation != destinationGeneration ||
                 !OpenOwnedNotes(NoteScope.Team, person.Email) || generation != destinationGeneration) return false;
-            if (requireNavigation)
+            if (requireNavigation && !samePerson)
             {
                 foreach (var scope in Enum.GetValues<NoteScope>())
                 {

@@ -12,17 +12,25 @@ public partial class MainWindow
         });
         TeamNotes.OwnerRequested += noteId =>
         {
+            if (PeopleSearchWorkBlocked)
+            {
+                TryLeaveLocalEdits();
+                return;
+            }
             if (!TryLeaveLocalEdits(browsing: true)) return;
             if (!workflow.NavigateInheritedTeamNote(noteId))
             {
                 ShowNavigationBlocked(workflow.Status);
                 return;
             }
-            if (NavigateTo(workflow.PeopleNavigation.SelectedEmail!, searchNavigation: true))
+            var ownerEmail = workflow.PeopleNavigation.SelectedEmail!;
+            if (NavigateTo(ownerEmail, searchNavigation: true))
             {
                 ClearSearchContext();
                 TeamNotes.OpenNote(noteId);
                 TeamNotes.BringIntoView();
+                SyncArchivedPeopleVisibility();
+                SchedulePeopleReveal(ownerEmail, PeopleRevealFocus.Preserve);
                 ShowStatus();
             }
         };

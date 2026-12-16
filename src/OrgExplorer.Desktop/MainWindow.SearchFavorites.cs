@@ -277,7 +277,7 @@ public partial class MainWindow
         UpdatePeopleNavigation();
         if (!wasBrowsing && workflow.PeopleNavigation.IsBrowsing)
         {
-            if (pendingPeopleRevealEmail is not null) RevealSelectedPerson();
+            if (pendingPeopleReveal is not null) RevealSelectedPerson();
             else RestorePeopleBrowsing();
         }
         if (workflow.PeopleNavigation.IsBrowsing)
@@ -376,31 +376,38 @@ public partial class MainWindow
     {
         if (!CanUsePersonHistory || !(forward ? workflow.CanNavigateForward : workflow.CanNavigateBack)) return false;
         if (!TryLeaveLocalEdits(browsing: true)) return false;
+        var focusGuard = CaptureHistoryFocusGuard();
         if (!(forward ? workflow.NavigateForward() : workflow.NavigateBack()))
         {
             ShowNavigationBlocked(workflow.Status);
             return false;
         }
         var email = workflow.PeopleNavigation.SelectedEmail!;
-        return PresentAcceptedPersonNavigation(email);
+        return PresentAcceptedPersonNavigation(email, PeopleRevealFocus.Preserve, historyFocusGuard: focusGuard);
     }
 
-    private bool PresentAcceptedPersonNavigation(string email)
+    private bool PresentAcceptedPersonNavigation(string email, PeopleRevealFocus revealFocus,
+        HistoryFocusGuard? historyFocusGuard = null)
     {
+        var samePerson = string.Equals(selectedEmail, email, StringComparison.OrdinalIgnoreCase);
         if (!NavigateTo(email, searchNavigation: true)) return false;
-        PersonNotes.RefreshExternalWorkspace();
-        TeamNotes.RefreshExternalWorkspace();
+        if (!samePerson)
+        {
+            PersonNotes.RefreshExternalWorkspace();
+            TeamNotes.RefreshExternalWorkspace();
+        }
         ClearSearchContext();
         SearchQuery.Clear();
         RefreshArchivedPeople();
         expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
-        pendingPeopleRevealEmail = email;
-        pendingPeopleRevealFocus = true;
-        peopleBrowseRequest++;
+        CancelPendingPeopleReveal();
         UpdatePeopleNavigation();
-        if (wideWorkspace) RevealSelectedPerson();
-        else FocusPeopleEntry();
         ShowStatus();
+        if (revealFocus == PeopleRevealFocus.Preserve && EnsureHistoryFocusFallback(historyFocusGuard))
+            historyFocusGuard = null;
+        SchedulePeopleReveal(email, revealFocus, historyFocusGuard);
+        if (wideWorkspace) RevealSelectedPerson();
+        else if (revealFocus == PeopleRevealFocus.FocusRevealedRow) FocusPeopleEntry();
         return true;
     }
 
@@ -440,7 +447,7 @@ public partial class MainWindow
                 ShowNavigationBlocked(workflow.Status);
                 return;
             }
-            PresentAcceptedPersonNavigation(result.Person.Email);
+            PresentAcceptedPersonNavigation(result.Person.Email, PeopleRevealFocus.FocusRevealedRow);
         }
         finally { activatingSearch = false; }
     }
@@ -579,17 +586,69 @@ public partial class MainWindow
         if (!retained) System.Windows.Automation.AutomationProperties.SetHelpText(HistoricalTeamReading, "");
     }
 
+    private static bool IsFavoriteDragHandle(DependencyObject? source)
+    {
+        for (var current = source; current is not null; current = GetParentObject(current))
+        {
+            if (current is Thumb) return true;
+            if (current is ListBoxItem or ListBox) return false;
+        }
+        return false;
+    }
+
     private void SelectFavoritePerson(object sender, SelectionChangedEventArgs e)
     {
         if (refreshingQueries || FavoritesList.SelectedItem is not FavoriteRow row) return;
+        ActivateFavorite(row);
+    }
+
+    private void ReactivateFavoriteWithMouse(object sender, MouseButtonEventArgs e)
+    {
+        if (refreshingQueries || e.OriginalSource is not DependencyObject source ||
+            IsFavoriteDragHandle(source) ||
+            ItemsControl.ContainerFromElement(FavoritesList, source) is not ListBoxItem { DataContext: FavoriteRow row })
+            return;
+        // SelectionChanged handles selecting a different Favorite; only handle re-clicking the already-selected Favorite here.
+        if (!Equals(FavoritesList.SelectedItem, row)) return;
         var overlay = workflow.PeopleNavigation.OverlayOpen;
-        RememberPeopleBrowsing();
-        if (TryLeaveLocalEdits(browsing: true) && NavigateTo(row.Person.Email))
+        if (ActivateFavorite(row) && overlay) e.Handled = true;
+    }
+
+    private void ActivateFavoriteWithKeyboard(object sender, KeyEventArgs e)
+    {
+        if (refreshingQueries || Keyboard.Modifiers != ModifierKeys.None ||
+            e.Key is not (Key.Enter or Key.Space) || e.IsRepeat) return;
+        var row = e.OriginalSource is DependencyObject source &&
+            ItemsControl.ContainerFromElement(FavoritesList, source) is ListBoxItem { DataContext: FavoriteRow itemRow }
+            ? itemRow
+            : FavoritesList.SelectedItem as FavoriteRow;
+        if (row is null) return;
+        e.Handled = true;
+        ActivateFavorite(row);
+    }
+
+    private bool ActivateFavorite(FavoriteRow row)
+    {
+        var overlay = workflow.PeopleNavigation.OverlayOpen;
+        var accepted = NavigateIndirectPerson(row.Person.Email);
+        if (accepted)
         {
             ClearSearchContext();
             if (overlay) FocusPersonAfterOverlay();
         }
+        else
+        {
+            var wasRefreshing = refreshingQueries;
+            refreshingQueries = true;
+            try
+            {
+                FavoritesList.SelectedItem = FavoritesList.Items.Cast<FavoriteRow>().FirstOrDefault(r =>
+                    string.Equals(r.Person.Email, selectedEmail, StringComparison.OrdinalIgnoreCase));
+            }
+            finally { refreshingQueries = wasRefreshing; }
+        }
         RefreshSearchAndFavorites();
+        return accepted;
     }
 
     private void ShowFavorite(PersonProfile person)

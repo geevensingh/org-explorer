@@ -88,6 +88,8 @@ public partial class MainWindow : Window
         PeopleList.DataContext = workflow;
         InitializeTreeExpansion();
         InitializeTreeSizing();
+        InitializeSelectionRevealScrollTracking();
+        InitializeDirectTreeInteraction();
         PreviewKeyDown += HandleWindowPreviewKeyDown;
         InitializeUpdates(loadUpdateTrust, createReleaseFeed, createUpdateTransport, createUpdateRestart);
         SettingsGuidance.Text = workflow.Compatibility.Guidance;
@@ -295,15 +297,14 @@ public partial class MainWindow : Window
         ClearImportPreview();
         failedProfileEdits.Clear();
         selectedEmail = null;
+        ResetSelectedPersonStructuralPosition();
         ClearSearchContext(clearSelection: false);
         FavoriteButton.IsEnabled = false;
         FavoriteStatus.Text = "Select a Person.";
         expandedPeople.Clear();
         reportingRows.Clear();
-        pendingPeopleRevealEmail = null;
-        ClearAutoReveal();
+        CancelPendingPeopleReveal();
         ShowTreeExpansion();
-        peopleBrowseRequest++;
         loading = true;
         SearchQuery.Text = destination.Query;
         loading = false;
@@ -401,7 +402,7 @@ public partial class MainWindow : Window
     }
     private void SelectPerson(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (loading || changingTreePresentation || e.NewValue is not ReportingNode node) return;
+        if (loading || changingTreePresentation || PeopleList.IsCollapsingItem || e.NewValue is not ReportingNode node) return;
         // Realizing the tree can echo a Person already accepted by search.
         if (string.Equals(selectedEmail, node.Person.Email, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(workflow.PeopleNavigation.SelectedEmail, node.Person.Email, StringComparison.OrdinalIgnoreCase))
@@ -412,6 +413,7 @@ public partial class MainWindow : Window
         else
         {
             RefreshArchivedPeople();
+            if (!wideWorkspace) SchedulePeopleReveal(node.Person.Email, PeopleRevealFocus.Preserve);
             if (overlay) FocusPersonAfterOverlay();
         }
     }
@@ -439,35 +441,37 @@ public partial class MainWindow : Window
         }
         finally { loading = false; }
     }
-    private bool OpenPerson(PersonProfile person, bool navigation = true)
+    private bool OpenPerson(PersonProfile person, bool navigation = true, double? preservedScrollOffset = null)
     {
         if ((workPending || !string.Equals(selectedEmail, person.Email, StringComparison.OrdinalIgnoreCase)) &&
             !TryLeaveLocalEdits(browsing: true))
             return false;
         if (navigation && !workflow.NavigatePerson(person.Email))
         {
-            pendingPeopleRevealEmail = null;
-            peopleBrowseRequest++;
+            CancelPendingPeopleReveal();
             ShowNavigationBlocked(workflow.Status);
             return false;
         }
-        if (navigation) CancelOutstandingTreeExpansion();
-        var changedPerson = !string.Equals(selectedEmail, person.Email, StringComparison.OrdinalIgnoreCase);
+        var currentPerson = workflow.GetRelationships(person.Email)?.Person ?? person;
+        var changedPerson = !string.Equals(selectedEmail, currentPerson.Email, StringComparison.OrdinalIgnoreCase);
+        var structuralMove = UpdateSelectedPersonStructuralPosition(currentPerson, changedPerson);
+        if (navigation || structuralMove) CancelOutstandingTreeExpansion();
         if (changedPerson)
         {
-            pendingPeopleRevealEmail = null;
-            ClearAutoReveal();
-            peopleBrowseRequest++;
+            CancelPendingPeopleReveal();
             HistoryAccess.IsExpanded = false;
             PersonScroll.ScrollToTop();
         }
-        selectedEmail = person.Email;
+        selectedEmail = currentPerson.Email;
         if (navigation) ClearSearchContext();
-        LoadPersonEditors(person);
-        ShowPerson(person);
-        PersonNotes.OpenPerson(person.Email);
-        TeamNotes.OpenPerson(person.Email);
-        if (navigation || changedPerson) ExpandPersonPath(person.Email);
+        LoadPersonEditors(currentPerson);
+        ShowPerson(currentPerson);
+        PersonNotes.OpenPerson(currentPerson.Email);
+        TeamNotes.OpenPerson(currentPerson.Email);
+        if (navigation || changedPerson || structuralMove) ExpandPersonPath(currentPerson.Email);
+        if (structuralMove)
+            SchedulePeopleReveal(currentPerson.Email, PeopleRevealFocus.Preserve,
+                preservedScrollOffset: preservedScrollOffset);
         UpdateStartView();
         RefreshSearchAndFavorites();
         RefreshArchivedPeople();
@@ -482,6 +486,7 @@ public partial class MainWindow : Window
     private bool RefreshPeople()
     {
         var presentContext = false;
+        var offsetBeforeRefresh = CanRevealPeopleNow ? FindScrollViewer(PeopleList)?.VerticalOffset : null;
         loading = true;
         var roots = workflow.ReportingRoots;
         var reportingChanged = !ReferenceEquals(PeopleList.ItemsSource, roots);
@@ -494,17 +499,21 @@ public partial class MainWindow : Window
         {
             if (OpenPerson(preparedContext.Person, navigation: false))
             {
-                pendingPeopleRevealEmail = prepared;
                 // Opening owns focus even when the restored row is realized later.
-                pendingPeopleRevealFocus = !openingViewPending;
+                SchedulePeopleReveal(prepared, openingViewPending
+                    ? PeopleRevealFocus.Preserve
+                    : PeopleRevealFocus.FocusRevealedRow);
                 presentContext = true;
             }
         }
         else if (selectedEmail is not null && workflow.GetRelationships(selectedEmail) is { } context)
-            OpenPerson(context.Person, navigation: false);
+            OpenPerson(context.Person, navigation: false,
+                preservedScrollOffset: reportingChanged ? offsetBeforeRefresh : null);
         else if (selectedEmail is not null && workflow.CanSafelyClose && !HasPreferredNameDraft)
         {
             selectedEmail = null;
+            ResetSelectedPersonStructuralPosition();
+            CancelPendingPeopleReveal();
             ClearSearchContext();
             FavoriteButton.IsEnabled = false;
             FavoriteStatus.Text = "Person unavailable.";
@@ -525,7 +534,9 @@ public partial class MainWindow : Window
             ShowProfileTimeline(null);
         }
         UpdatePreferredNameActions();
-        if (pendingPeopleRevealEmail is not null) RevealSelectedPerson();
+        if (pendingPeopleReveal is not null) RevealSelectedPerson();
+        else if (reportingChanged && offsetBeforeRefresh is { } preservedOffset)
+            PreserveReportingScrollOffset(preservedOffset);
         if (reportingChanged) QueueTreeSizing();
         return presentContext;
     }
@@ -587,16 +598,28 @@ public partial class MainWindow : Window
     }
     private void NavigateManager(object sender, RoutedEventArgs e)
     {
-        if (Manager.Tag is string email) NavigateTo(email);
+        if (Manager.Tag is string email) NavigateIndirectPerson(email);
     }
     private void NavigateReport(object sender, SelectionChangedEventArgs e)
     {
-        if (!loading && ReportsList.SelectedItem is PersonProfile report) NavigateTo(report.Email);
+        if (loading || ReportsList.SelectedItem is not PersonProfile report) return;
+        if (!NavigateIndirectPerson(report.Email))
+        {
+            var wasLoading = loading;
+            loading = true;
+            ReportsList.SelectedItem = null;
+            loading = wasLoading;
+        }
     }
     private bool NavigateTo(string email, bool searchNavigation = false)
     {
         var context = workflow.GetRelationships(email);
-        if (context is null) return false;
+        if (context is null)
+        {
+            if (!searchNavigation && !workflow.NavigatePerson(email))
+                ShowNavigationBlocked(workflow.Status);
+            return false;
+        }
         var samePerson = string.Equals(selectedEmail, context.Person.Email, StringComparison.OrdinalIgnoreCase);
         if (!OpenPerson(context.Person, navigation: !searchNavigation))
         {
@@ -690,6 +713,7 @@ public partial class MainWindow : Window
         {
             CancelOutstandingTreeExpansion();
             expandedPeople.Add(node.Person.Email);
+            RestoreRealizedTreeState(item);
             RememberPeopleBrowsing();
             QueueTreeSizing();
         }
@@ -702,6 +726,14 @@ public partial class MainWindow : Window
         {
             CancelOutstandingTreeExpansion();
             expandedPeople.Remove(node.Person.Email);
+            CancelPendingPeopleReveal();
+            var wasLoading = loading;
+            loading = true;
+            try
+            {
+                item.IsSelected = string.Equals(node.Person.Email, selectedEmail, StringComparison.OrdinalIgnoreCase);
+            }
+            finally { loading = wasLoading; }
             RememberPeopleBrowsing();
             QueueTreeSizing();
         }

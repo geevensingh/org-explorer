@@ -63,7 +63,11 @@ public partial class MainWindow
         }
         RefreshArchivedPeople();
         RestorePersonSelection();
-        if (overlay) FocusPersonAfterOverlay();
+        if (!wideWorkspace)
+        {
+            SchedulePeopleReveal(person.Email, PeopleRevealFocus.Preserve);
+            if (overlay) FocusPersonAfterOverlay();
+        }
     }
 
     private void ShowPersonArchival(PersonProfile person)
@@ -120,8 +124,12 @@ public partial class MainWindow
         InvalidateRelationshipPreview();
     }
 
+    internal Func<PersonProfile, bool, bool>? ConfirmPersonArchivalForTest { get; set; }
+
     private bool ConfirmPersonArchival(PersonProfile person, bool archived)
     {
+        if (ConfirmPersonArchivalForTest is { } confirmForTest)
+            return confirmForTest(person, archived);
         var action = archived ? "Archive" : "Reactivate";
         var dialog = new Window
         {

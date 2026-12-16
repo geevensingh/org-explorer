@@ -432,12 +432,11 @@ public sealed class PersonArchivalTests
         Assert.Single(app.ArchivedPeople);
         Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
 
-        // Ordinary navigation to an archived person leaves collapsed state unchanged.
+        // Ordinary navigation to an active person leaves collapsed state unchanged;
+        // navigating to an archived person reveals the disclosure and leaves it open afterward.
         Assert.True(app.NavigatePerson("alex@example.com"));
-        Assert.True(app.NavigatePerson("avery@example.com"));
         Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
-
-        app.ShowArchivedPeople(true);
+        Assert.True(app.NavigatePerson("avery@example.com"));
         Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
         Assert.True(app.NavigatePerson("alex@example.com"));
         Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);

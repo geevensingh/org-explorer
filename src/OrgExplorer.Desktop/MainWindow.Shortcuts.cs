@@ -32,7 +32,7 @@ public partial class MainWindow
             source as DependencyObject;
     }
 
-    private static DependencyObject? GetParentObject(DependencyObject current) =>
+    internal static DependencyObject? GetParentObject(DependencyObject current) =>
         current is Visual or Visual3D
             ? VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current)
             : LogicalTreeHelper.GetParent(current);

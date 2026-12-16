@@ -264,26 +264,29 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             expandCollapse.Collapse();
             await WpfTestHost.WaitUntilAsync(window, () => !window.ArchivedPeopleDisclosure.IsExpanded);
 
+            FocusManager.SetFocusedElement(window, window.PersonBackButton);
             WpfTestHost.Click(window.PersonBackButton);
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.Email.Text == "zara@example.com" &&
                 window.ArchivedPeopleDisclosure.IsExpanded &&
-                FocusManager.GetFocusedElement(window) is ListBoxItem backItem &&
-                AutomationProperties.GetAutomationId(backItem) == "zara@example.com");
+                window.ArchivedPeopleList.SelectedItem is PersonProfile backSelected &&
+                backSelected.Email == "zara@example.com");
             Assert.True(model.GetRelationships("zara@example.com")!.Person.Archived);
-            Assert.Equal("zara@example.com", Assert.IsType<PersonProfile>(window.ArchivedPeopleList.SelectedItem).Email);
+            Assert.Same(window.PersonBackButton, FocusManager.GetFocusedElement(window));
 
             WpfTestHost.Click(window.PersonBackButton);
             await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "alex@example.com");
             expandCollapse.Collapse();
             await WpfTestHost.WaitUntilAsync(window, () => !window.ArchivedPeopleDisclosure.IsExpanded);
 
+            FocusManager.SetFocusedElement(window, window.PersonForwardButton);
             WpfTestHost.Click(window.PersonForwardButton);
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.Email.Text == "zara@example.com" &&
                 window.ArchivedPeopleDisclosure.IsExpanded &&
-                FocusManager.GetFocusedElement(window) is ListBoxItem forwardItem &&
-                AutomationProperties.GetAutomationId(forwardItem) == "zara@example.com");
+                window.ArchivedPeopleList.SelectedItem is PersonProfile forwardSelected &&
+                forwardSelected.Email == "zara@example.com");
+            Assert.Same(window.PersonForwardButton, FocusManager.GetFocusedElement(window));
 
             // Compact layout Search activation dismisses overlay, focuses People button, and keeps disclosure expanded on reopen.
             WpfTestHost.SelectTreePerson(window, "alex@example.com");
@@ -326,9 +329,9 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
     });
 
     [Fact]
-    public Task Manual_archival_favorites_manager_links_and_search_clear_preserve_disclosure_state() => sta.RunAsync(async () =>
+    public Task Manual_archival_and_search_clear_preserve_disclosure_state_while_favorites_and_manager_links_auto_expand() => sta.RunAsync(async () =>
     {
-        using var host = new WpfTestHost("archived-disclosure-non-auto-expand");
+        using var host = new WpfTestHost("archived-disclosure-interaction-states");
         var folder = Path.Combine(host.Root, "workspace");
         WpfTestHost.SeedWorkspace(folder, """
             {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000297",
@@ -361,18 +364,8 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
                 Assert.IsAssignableFrom<ISelectionItemProvider>(match!.GetPattern(PatternInterface.SelectionItem)).Select();
             }
 
-            // Collapsed state: Favorites click on an archived Favorite opens profile without expanding disclosure.
-            SelectFavorite(window, "former@example.com");
-            await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "former@example.com");
-            Assert.False(window.ArchivedPeopleDisclosure.IsExpanded);
-            Assert.False(model.PeopleNavigation.ArchivedPeopleVisible);
-
-            // Collapsed state: Manager-link click to archived manager opens profile without expanding disclosure.
-            Assert.True(window.Manager.IsEnabled);
-            WpfTestHost.Click(window.Manager);
-            await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "boss@example.com");
-            Assert.False(window.ArchivedPeopleDisclosure.IsExpanded);
-            Assert.False(model.PeopleNavigation.ArchivedPeopleVisible);
+            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
+                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure)!.GetPattern(PatternInterface.ExpandCollapse));
 
             // Collapsed state: manual archival of currently viewed active Person keeps disclosure collapsed.
             WpfTestHost.SelectTreePerson(window, "casey@example.com");
@@ -394,27 +387,34 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             Assert.False(window.ArchivedPeopleDisclosure.IsExpanded);
             Assert.False(model.PeopleNavigation.ArchivedPeopleVisible);
 
-            // Open disclosure: Favorites click, Manager-link click, and manual archival stay open and sync selection.
-            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
-                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure)!.GetPattern(PatternInterface.ExpandCollapse));
-            expandCollapse.Expand();
-            await WpfTestHost.WaitUntilAsync(window, () => window.ArchivedPeopleDisclosure.IsExpanded);
-
+            // Collapsed state: Favorites click on an archived Favorite auto-expands disclosure and selects their row.
             SelectFavorite(window, "former@example.com");
-            await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "former@example.com");
-            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
-            Assert.Equal("former@example.com", Assert.IsType<PersonProfile>(window.ArchivedPeopleList.SelectedItem).Email);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.Email.Text == "former@example.com" &&
+                window.ArchivedPeopleDisclosure.IsExpanded &&
+                window.ArchivedPeopleList.SelectedItem is PersonProfile selected &&
+                selected.Email == "former@example.com");
+            Assert.True(model.PeopleNavigation.ArchivedPeopleVisible);
 
+            // Collapse again, then Manager-link click to archived manager auto-expands disclosure and selects their row.
+            expandCollapse.Collapse();
+            await WpfTestHost.WaitUntilAsync(window, () => !window.ArchivedPeopleDisclosure.IsExpanded);
+            Assert.True(window.Manager.IsEnabled);
             WpfTestHost.Click(window.Manager);
-            await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "boss@example.com");
-            Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
-            Assert.Equal("boss@example.com", Assert.IsType<PersonProfile>(window.ArchivedPeopleList.SelectedItem).Email);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.Email.Text == "boss@example.com" &&
+                window.ArchivedPeopleDisclosure.IsExpanded &&
+                window.ArchivedPeopleList.SelectedItem is PersonProfile selected &&
+                selected.Email == "boss@example.com");
+            Assert.True(model.PeopleNavigation.ArchivedPeopleVisible);
 
+            // Active Person click leaves already-expanded disclosure open and clears archived list selection.
             SelectFavorite(window, "alex@example.com");
             await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "alex@example.com");
             Assert.True(window.ArchivedPeopleDisclosure.IsExpanded);
             Assert.Null(window.ArchivedPeopleList.SelectedItem);
 
+            // Open disclosure: manual archival stays open and syncs selection.
             WpfTestHost.SelectTreePerson(window, "blair@example.com");
             await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "blair@example.com");
             Assert.True(model.EditPersonArchived("blair@example.com", true));
