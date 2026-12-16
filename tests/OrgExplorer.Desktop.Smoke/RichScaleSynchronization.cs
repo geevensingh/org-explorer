@@ -180,16 +180,16 @@ internal static partial class Program
                 BeginProfileEditing(window);
                 Set(window, "OfficeNumber", "0009U");
                 profileHold.Set();
-                Click(window, "SaveProfile");
+                ClickScale(window, "SaveProfile");
                 if (!profileEntered.WaitOne(TimeSpan.FromSeconds(180)))
                     throw new TimeoutException("The real full-population profile did not reach its actual SQLite Commit.");
                 profileAdmittedAt = Stopwatch.GetTimestamp();
                 RequireProfileHeld();
-                Click(window, "OpenSettings");
+                ClickScale(window, "OpenSettings");
                 AwaitScale(() => !Find(window, "SettingsTitle").Current.IsOffscreen &&
                     !Find(window, "WorkspacePath").Current.IsOffscreen);
-                Click(window, "OpenSettings");
-                Click(window, "NavigateManager");
+                ClickScale(window, "OpenSettings");
+                ClickScale(window, "NavigateManager");
                 AwaitScale(() => CurrentPersonEmail(window) == ScaleFixture.Email(11));
                 RequireProfileHeld();
                 using (var original = ApplicationWorkflow.CreateFileBacked())
@@ -212,7 +212,7 @@ internal static partial class Program
                 exportedRevision = saved.Synchronization.LocalRevision!.Value;
             });
             SelectRichNoteReport(window);
-            SetSettingsVisible(window, true);
+            SetSettingsVisible(window, true, AwaitScale);
             hold.Set();
             advance.Set();
             if (!entered.WaitOne(TimeSpan.FromSeconds(180)))
@@ -228,7 +228,7 @@ internal static partial class Program
                 if (content.RootElement.GetProperty("revision").GetGuid() != exportedRevision)
                     throw new InvalidOperationException("The held rich export did not contain the actual prior local revision.");
             CaptureVisualEvidence(window, "sqlite-rich-background-export-pending");
-            SetSettingsVisible(window, false);
+            SetSettingsVisible(window, false, AwaitScale);
             RunLocalNoteAutosaveJourney(window, fixture.Workspace, fixture, executable, "background-export", RequireHeld);
             SelectRichNoteReport(window);
             RunRichProfileLatency(window, fixture, executable, "background-export", RequireHeld);
@@ -249,14 +249,14 @@ internal static partial class Program
             releasedAt = Stopwatch.GetTimestamp();
             release.Set();
             AwaitScale(() => ended.WaitOne(0));
-            SetSettingsVisible(window, true);
+            SetSettingsVisible(window, true, AwaitScale);
             AwaitScale(() => Find(window, "SyncNow").Current.IsEnabled);
             using (var reading = ApplicationWorkflow.CreateFileBacked())
                 if (!reading.OpenWorkspace(fixture.Workspace, WorkspaceOpenMode.ExistingOnly) ||
                     reading.Synchronization.PublishedRevision != exportedRevision ||
                     reading.Synchronization.LocalRevision != latestRevision || !reading.Synchronization.HasUnpublishedChanges)
                     throw new InvalidOperationException("An older rich export falsely acknowledged later native writing.");
-            Click(window, "SyncNow");
+            ClickScale(window, "SyncNow");
             AwaitScale(() => Find(window, "SyncNow").Current.IsEnabled &&
                 Find(window, "SynchronizationStatus").Current.Name.Contains("Locally saved and published."));
             using (var reading = ApplicationWorkflow.CreateFileBacked())
@@ -265,7 +265,7 @@ internal static partial class Program
                     reading.Synchronization.PublishedRevision != latestRevision)
                     throw new InvalidOperationException("Sync now did not publish the exact later rich local revision.");
             CaptureVisualEvidence(window, "sqlite-rich-background-export-latest-published");
-            SetSettingsVisible(window, false);
+            SetSettingsVisible(window, false, AwaitScale);
             Close(process);
         }, failure =>
         {
@@ -478,14 +478,14 @@ internal static partial class Program
         using var waiting = HarnessRuntime.Measure(HarnessRuntime.Work.NativeWait);
         var elapsed = Stopwatch.StartNew();
         var polls = 0;
-        while (elapsed.Elapsed < TimeSpan.FromSeconds(20))
+        while (elapsed.Elapsed < TimeSpan.FromSeconds(60))
         {
             polls++;
             using (HarnessRuntime.Measure(HarnessRuntime.Work.Observation))
                 if (condition()) return polls;
             Thread.Sleep(1);
         }
-        throw new TimeoutException("The actual usable note/Person condition did not become true within the existing 20-second observation budget.");
+        throw new TimeoutException("The actual usable note/Person condition did not become true within the bounded 60-second observation budget.");
     }
 
     private static bool ObserveFinalRichNote(string workspace, FinalNoteExpectation expected, NoteEditorFrame frame,
@@ -550,8 +550,8 @@ internal static partial class Program
         var noteAcknowledgments = new List<object>();
         var identities = new HashSet<Guid>();
         var saved = new Dictionary<NoteScope, (Guid, string, string)>();
-        Click(window, "NavigateManager");
-        Await(() => CurrentPersonEmail(window) == ownerEmail);
+        ClickScale(window, "NavigateManager");
+        AwaitScale(() => CurrentPersonEmail(window) == ownerEmail);
         var email = Find(window, "Email");
         var profileHeading = Find(window, "ProfileHeading");
         var personCache = new CacheRequest { TreeScope = TreeScope.Element };
@@ -580,7 +580,7 @@ internal static partial class Program
                 var previous = ReadNoteEditor(surface, editorCache, family).Identity;
                 var create = ControlReadiness.AwaitPattern(() => Find(window, "New" + family + "Note"),
                     control => control.Current.IsEnabled,
-                    control => (InvokePattern)control.GetCurrentPattern(InvokePattern.Pattern), Await);
+                    control => (InvokePattern)control.GetCurrentPattern(InvokePattern.Pattern), AwaitScale);
                 var interaction = Stopwatch.StartNew();
                 create.Invoke();
                 var nativeMs = interaction.Elapsed.TotalMilliseconds;
@@ -676,11 +676,11 @@ internal static partial class Program
                         var scroll = (ScrollPattern)Find(window, "ProfileScroll").GetCurrentPattern(ScrollPattern.Pattern);
                         if (scroll.Current.VerticallyScrollable)
                             scroll.SetScrollPercent(ScrollPattern.NoScroll, 100);
-                        Await(() => !Find(surface, "TeamNoteTitle").Current.IsOffscreen &&
+                        AwaitScale(() => !Find(surface, "TeamNoteTitle").Current.IsOffscreen &&
                             !Find(surface, "TeamNoteMarkdown").Current.IsOffscreen);
                         CaptureVisualEvidence(window, "sqlite-nonblocking-note-editing-rich-" + phase);
                     }
-                    Await(() =>
+                    AwaitScale(() =>
                     {
                         var frame = ReadNoteEditor(surface, editorCache, family);
                         return ObserveFinalRichNote(local,
@@ -705,8 +705,8 @@ internal static partial class Program
                     saved[scope] = (id, titleText, text);
                 });
             }
-        Click(window, "UseAsOngoingTeamNote");
-        Await(() => Find(window, "TeamNoteKind").Current.Name.Contains("Ongoing Team note"));
+        ClickScale(window, "UseAsOngoingTeamNote");
+        AwaitScale(() => Find(window, "TeamNoteKind").Current.Name.Contains("Ongoing Team note"));
         AssertNoteView(window, "Team", editing: false);
         using (var reading = ApplicationWorkflow.CreateFileBacked())
         {

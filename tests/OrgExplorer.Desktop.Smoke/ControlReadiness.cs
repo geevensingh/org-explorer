@@ -1,9 +1,43 @@
 using System.IO;
+using System.Runtime.ExceptionServices;
 
 namespace OrgExplorer.Desktop.Smoke;
 
 internal static class ControlReadiness
 {
+    internal readonly record struct UiWaitDeadlines(TimeSpan Await, TimeSpan CloseExit);
+
+    internal static readonly UiWaitDeadlines OrdinaryUiDeadlines = new(TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(30));
+    internal static readonly UiWaitDeadlines ScaleUiDeadlines = new(TimeSpan.FromSeconds(180), TimeSpan.FromSeconds(60));
+    internal static readonly TimeSpan ScaleTreeUiAwaitDeadline = TimeSpan.FromSeconds(360);
+
+    internal static UiWaitDeadlines UiDeadlinesForScenario(string scenarioName, IReadOnlyCollection<string> scaleScenarios) =>
+        scaleScenarios.Contains(scenarioName) ? ScaleUiDeadlines : OrdinaryUiDeadlines;
+
+    internal static void AwaitCondition(
+        Func<bool> condition,
+        TimeSpan timeout,
+        Func<Exception, bool> isTransientError,
+        TimeProvider timeProvider,
+        Action<TimeSpan> delay,
+        Func<int, TimeSpan> backoff,
+        string timeoutMessage)
+    {
+        var started = timeProvider.GetTimestamp();
+        var poll = 0;
+        while (timeProvider.GetElapsedTime(started) < timeout)
+        {
+            try
+            {
+                if (condition()) return;
+            }
+            catch (Exception error) when (isTransientError(error)) { }
+            poll++;
+            delay(backoff(poll));
+        }
+        throw new TimeoutException(timeoutMessage);
+    }
+
     internal static bool IsApplicationWindow(Func<string, bool> containsControl, bool allowOpening = false) =>
         containsControl("OpenSettings") || allowOpening && containsControl("WorkspaceOpening");
 
@@ -374,6 +408,7 @@ internal static class ControlReadiness
         Func<Exception, bool> isDisabledRaceError,
         Action<Func<bool>> awaitState) where TPattern : class
     {
+        ExceptionDispatchInfo? terminalFailure = null;
         awaitState(() =>
         {
             var control = find();
@@ -389,6 +424,12 @@ internal static class ControlReadiness
             {
                 return false;
             }
+            catch (Exception error)
+            {
+                terminalFailure = ExceptionDispatchInfo.Capture(error);
+                return true;
+            }
         });
+        terminalFailure?.Throw();
     }
 }

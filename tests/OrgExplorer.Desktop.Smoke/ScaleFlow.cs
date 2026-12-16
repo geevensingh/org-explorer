@@ -19,10 +19,10 @@ internal static partial class Program
         {
             process = Launch(executable);
             var window = Window(process);
-            SetSettingsVisible(window, true);
+            SetSettingsVisible(window, true, AwaitScale);
             ScaleFixture.Measure("UI-load", () =>
             {
-                PickWorkspaceFolder(window, fixture.Workspace);
+                PickWorkspaceFolder(window, fixture.Workspace, awaitState: AwaitScale);
                 // Opening workspace details must respond while actual filesystem work is outstanding,
                 // while Explorer and Settings chrome remain excluded until the Workspace is ready.
                 ExpandCollapsePattern? openingDetails = null;
@@ -77,7 +77,7 @@ internal static partial class Program
                         details.Expand();
                     },
                     fixture.Workspace,
-                    Await);
+                    AwaitScale);
                 AwaitScale(() =>
                 {
                     if (Activity(window) != "Ready") return false;
@@ -354,7 +354,7 @@ internal static partial class Program
         var stable = Stopwatch.StartNew();
         AwaitScaleTree(() => stable.ElapsedMilliseconds >= 200);
         if (Progress(CaptureExpansion()) != partial) throw new InvalidOperationException("Expansion continued after native cancellation.");
-        Click(window, "ClearSearch");
+        ClickScale(window, "ClearSearch");
         AwaitScaleTree(() =>
         {
             frame = CaptureExpansion();
@@ -513,10 +513,10 @@ internal static partial class Program
         {
             process = Launch(executable);
             var window = Window(process);
-            SetSettingsVisible(window, true);
+            SetSettingsVisible(window, true, AwaitScale);
             ScaleFixture.Measure("UI-mutation-open", () =>
             {
-                PickWorkspaceFolder(window, fixture.Workspace);
+                PickWorkspaceFolder(window, fixture.Workspace, awaitState: AwaitScale);
                 AwaitRestoredWorkspace(window, fixture.Workspace, "person00000@example.com", AwaitScale);
             });
             Set(window, "SearchQuery", "handle01000");
@@ -529,7 +529,7 @@ internal static partial class Program
             ScaleFixture.Measure("UI-publish-before-held-export", () =>
                 PrepareSmokeNormalClose(fixture.Workspace, () =>
                     PublishSmokeWorkspaceForClose(fixture.Workspace, fixture.SynchronizationFolder, () =>
-                        PublishSmokeWorkspace(window, fixture.Workspace, fixture.SynchronizationFolder))));
+                        PublishSmokeWorkspace(window, fixture.Workspace, fixture.SynchronizationFolder, AwaitScale))));
             ScaleFixture.Measure("UI-close-before-held-export", () => Close(process));
             process = null;
             ScaleFixture.Measure("UI-background-export-independence", () => RunRichBackgroundExport(executable, fixture));
@@ -571,7 +571,7 @@ internal static partial class Program
             ScaleFixture.Measure("UI-ordinary-profile-latency", () => RunRichProfileLatency(window, fixture, executable));
             ScaleFixture.Measure("UI-favorite-mutation", () =>
             {
-                Click(window, "ToggleFavorite");
+                ClickScale(window, "ToggleFavorite");
                 AwaitScale(() => Find(window, "ToggleFavorite").Current.Name == "Mark favorite");
             });
             var import = Path.Combine(fixture.Root, "refresh.json");
@@ -595,14 +595,14 @@ internal static partial class Program
             {
                 ScaleFixture.Measure("UI-import-preview", () =>
                 {
-                    Click(window, "PreviewImport");
+                    ClickScale(window, "PreviewImport");
                     AwaitScale(() => Find(window, "ApplyImport").Current.IsEnabled);
                     if (!Find(window, "Preview").Current.Name.Contains("person09999@example.com"))
                         throw new InvalidOperationException("The 10,000-record review lost its final Person.");
                 });
                 ScaleFixture.Measure("UI-import-apply", () =>
                 {
-                    Click(window, "ApplyImport");
+                    ClickScale(window, "ApplyImport");
                     ControlObservation? applicationControls = null;
                     ControlReadiness.AwaitAppliedImport(
                         () =>
@@ -629,7 +629,7 @@ internal static partial class Program
             });
             ScaleFixture.Measure("UI-external-delivery", () =>
             {
-                SetSettingsVisible(window, true);
+                SetSettingsVisible(window, true, AwaitScale);
                 ClickScale(window, "SyncNow");
                 AwaitScale(() => Find(window, "SyncNow").Current.IsEnabled &&
                     Find(window, "SynchronizationStatus").Current.Name.Contains("Locally saved and published."));
@@ -651,7 +651,7 @@ internal static partial class Program
                 ClickScale(window, "SyncNow");
                 AwaitScale(() => Find(window, "SyncNow").Current.IsEnabled &&
                     Find(window, "SynchronizationStatus").Current.Name.Contains("Locally saved and published."));
-                SetSettingsVisible(window, false);
+                SetSettingsVisible(window, false, AwaitScale);
                 Set(window, "SearchQuery", "Delivered tulip 1000.");
                 AwaitScale(() => Find(window, "SearchCount").Current.Name.Contains("People found: 1 "));
                 SelectScaleResult(window);
@@ -703,17 +703,7 @@ internal static partial class Program
     }
 
     private static void ClickScale(AutomationElement window, string id, ControlType? controlType = null) =>
-        ControlReadiness.AwaitAndInvokeEnabled(
-            () => Find(window, id, controlType),
-            control => control.Current.IsEnabled,
-            control => (InvokePattern)control.GetCurrentPattern(InvokePattern.Pattern),
-            pattern =>
-            {
-                using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
-                pattern.Invoke();
-            },
-            error => error is ElementNotEnabledException or ElementNotAvailableException,
-            AwaitScale);
+        Click(window, id, controlType, AwaitScale);
 
     private static void SelectScaleResult(AutomationElement window)
     {
@@ -747,23 +737,21 @@ internal static partial class Program
         });
     }
 
-    private static void AwaitScale(Func<bool> condition) => AwaitScale(condition, 180);
+    private static void AwaitScale(Func<bool> condition) =>
+        AwaitScale(condition, (int)ControlReadiness.ScaleUiDeadlines.Await.TotalSeconds);
 
-    private static void AwaitScaleTree(Func<bool> condition) => AwaitScale(condition, 360);
+    private static void AwaitScaleTree(Func<bool> condition) =>
+        AwaitScale(condition, (int)ControlReadiness.ScaleTreeUiAwaitDeadline.TotalSeconds);
 
-    private static void AwaitScale(Func<bool> condition, int seconds)
-    {
-        var deadline = Stopwatch.StartNew();
-        while (deadline.Elapsed < TimeSpan.FromSeconds(seconds))
-        {
-            try { if (condition()) return; }
-            catch (ElementNotAvailableException) { }
-            catch (System.Runtime.InteropServices.COMException) { }
-            catch (InvalidOperationException error) when (error.Message.StartsWith("Missing actual UI control:", StringComparison.Ordinal)) { }
-            Thread.Sleep(50);
-        }
-        throw new TimeoutException($"Actual scale UI did not reach the expected state within the bounded {seconds}-second test deadline.");
-    }
+    private static void AwaitScale(Func<bool> condition, int seconds) =>
+        ControlReadiness.AwaitCondition(
+            condition,
+            TimeSpan.FromSeconds(seconds),
+            IsTransientUiAutomationError,
+            TimeProvider.System,
+            delay => Thread.Sleep(delay),
+            _ => TimeSpan.FromMilliseconds(50),
+            $"Actual scale UI did not reach the expected state within the bounded {seconds}-second test deadline.");
 
     private sealed record ReviewedManagerChange(string Email, string OldManager, string NewManager,
         Guid BatchId, DateTimeOffset ObservedAt);

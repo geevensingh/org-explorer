@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.Time.Testing;
 using OrgExplorer.Desktop.Smoke;
 using Xunit;
 
@@ -1200,6 +1202,171 @@ public sealed class ControlReadinessTests
 
         Assert.Same(refusal, observed);
         Assert.Equal(1, invokeAttempts);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Enabled_invoke_exits_composed_transient_await_immediately_when_process_terminates_during_invoke()
+    {
+        var clock = new FakeTimeProvider();
+        var processExited = false;
+        var invokeAttempts = 0;
+        var exitException = new TransientCandidateException("Process terminated during ExitAnyway invoke.");
+
+        var observed = Assert.Throws<TransientCandidateException>(() => ControlReadiness.AwaitAndInvokeEnabled(
+            () => new Control(Enabled: true, Pattern: new object()),
+            control => control.Enabled,
+            control => control.Pattern,
+            _ =>
+            {
+                invokeAttempts++;
+                if (invokeAttempts == 1)
+                    throw new TransientCandidateException("Live-process transient UIA refresh.");
+                processExited = true;
+                throw exitException;
+            },
+            error => error is TransientCandidateException && !processExited,
+            condition => ControlReadiness.AwaitCondition(
+                condition,
+                ControlReadiness.OrdinaryUiDeadlines.Await,
+                error => error is TransientCandidateException,
+                clock,
+                delay => clock.Advance(delay),
+                _ => TimeSpan.FromMilliseconds(50),
+                "Should not spin to timeout after process exit.")));
+
+        Assert.Same(exitException, observed);
+        Assert.Equal(2, invokeAttempts);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Scale_ui_flows_and_smoke_program_have_no_20_second_or_unparameterized_wait_cliffs()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var violations = new List<string>();
+        foreach (var relativePath in new[]
+        {
+            Path.Combine("tests", "OrgExplorer.Desktop.Smoke", "ScaleFlow.cs"),
+            Path.Combine("tests", "OrgExplorer.Desktop.Smoke", "RichScaleSynchronization.cs")
+        })
+        {
+            var lines = File.ReadAllLines(Path.Combine(repoRoot, relativePath));
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                if (Regex.IsMatch(line, @"\bAwait\("))
+                    violations.Add($"{relativePath}:{i + 1}: direct PR-tier Await: {line.Trim()}");
+                if (Regex.IsMatch(line, @"\bClick\(") && !line.Contains("AwaitScale", StringComparison.Ordinal))
+                    violations.Add($"{relativePath}:{i + 1}: direct PR-tier Click without AwaitScale: {line.Trim()}");
+                if (Regex.IsMatch(line, @",\s*Await\s*\)"))
+                    violations.Add($"{relativePath}:{i + 1}: passes PR-tier Await delegate: {line.Trim()}");
+                if (Regex.IsMatch(line, @"\b(PublishSmokeWorkspace|SetSettingsVisible|PickWorkspaceFolder)\(") &&
+                    !line.Contains("AwaitScale", StringComparison.Ordinal))
+                    violations.Add($"{relativePath}:{i + 1}: shared UIA helper without explicit AwaitScale: {line.Trim()}");
+                if (line.Contains("FromSeconds(20)", StringComparison.Ordinal) ||
+                    line.Contains("AddSeconds(20)", StringComparison.Ordinal))
+                    violations.Add($"{relativePath}:{i + 1}: 20-second cliff: {line.Trim()}");
+            }
+        }
+
+        var programLines = File.ReadAllLines(Path.Combine(repoRoot, "tests", "OrgExplorer.Desktop.Smoke", "Program.cs"));
+        for (var i = 0; i < programLines.Length; i++)
+        {
+            var line = programLines[i];
+            if (line.Contains("FromSeconds(20)", StringComparison.Ordinal) ||
+                line.Contains("AddSeconds(20)", StringComparison.Ordinal) ||
+                line.Contains("WaitForExit(10000)", StringComparison.Ordinal))
+                violations.Add($"Program.cs:{i + 1}: short wait/exit cliff: {line.Trim()}");
+        }
+        var programText = string.Join('\n', programLines);
+        Assert.True(violations.Count == 0,
+            "Found short wait cliffs or unparameterized scale UIA helper calls:\n" + string.Join('\n', violations));
+        Assert.Contains("UiDeadlinesForScenario", programText);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void Ui_deadlines_assign_180s_scale_budget_to_all_scale_scenarios_and_60s_to_ordinary_smoke()
+    {
+        var selection = new DesktopScenarioSelection(AppContext.BaseDirectory);
+        Assert.NotEmpty(selection.Scale);
+        foreach (var scaleScenario in selection.Scale)
+        {
+            var deadlines = ControlReadiness.UiDeadlinesForScenario(scaleScenario, selection.Scale);
+            Assert.Equal(TimeSpan.FromSeconds(180), deadlines.Await);
+            Assert.Equal(TimeSpan.FromSeconds(60), deadlines.CloseExit);
+        }
+
+        Assert.NotEmpty(selection.Smoke);
+        foreach (var prScenario in selection.Smoke)
+        {
+            var deadlines = ControlReadiness.UiDeadlinesForScenario(prScenario, selection.Scale);
+            Assert.Equal(TimeSpan.FromSeconds(60), deadlines.Await);
+            Assert.Equal(TimeSpan.FromSeconds(30), deadlines.CloseExit);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
+    public void AwaitCondition_survives_24_second_scale_publish_and_transient_errors_while_expiring_genuine_hangs()
+    {
+        var clock = new FakeTimeProvider();
+        var start = clock.GetTimestamp();
+        var polls = 0;
+
+        // Reproduces run 49736404657's 24.4s healthy 10K snapshot publish: passes cleanly under ScaleUiDeadlines (180s).
+        ControlReadiness.AwaitCondition(
+            () =>
+            {
+                polls++;
+                if (polls == 2) throw new TransientCandidateException("Transient UIA COM refresh.");
+                return clock.GetElapsedTime(start) >= TimeSpan.FromMilliseconds(24_400);
+            },
+            ControlReadiness.ScaleUiDeadlines.Await,
+            error => error is TransientCandidateException,
+            clock,
+            delay => clock.Advance(delay),
+            _ => TimeSpan.FromMilliseconds(50),
+            "Scale wait timed out.");
+        Assert.True(polls > 400);
+        Assert.True(clock.GetElapsedTime(start) >= TimeSpan.FromMilliseconds(24_400));
+
+        // Same 24.4s publish fails under the retired 20s cliff, proving the test is red-capable for the exact bug.
+        var shortClock = new FakeTimeProvider();
+        var shortStart = shortClock.GetTimestamp();
+        Assert.Throws<TimeoutException>(() => ControlReadiness.AwaitCondition(
+            () => shortClock.GetElapsedTime(shortStart) >= TimeSpan.FromMilliseconds(24_400),
+            TimeSpan.FromSeconds(20),
+            _ => false,
+            shortClock,
+            delay => shortClock.Advance(delay),
+            _ => TimeSpan.FromMilliseconds(50),
+            "Retired 20s cliff expired."));
+
+        // Genuine hang past the configured deadline still fails closed with the exact message.
+        var hangClock = new FakeTimeProvider();
+        var error = Assert.Throws<TimeoutException>(() => ControlReadiness.AwaitCondition(
+            () => false,
+            ControlReadiness.OrdinaryUiDeadlines.Await,
+            _ => false,
+            hangClock,
+            delay => hangClock.Advance(delay),
+            poll => TimeSpan.FromMilliseconds(poll <= 10 ? 20 : poll <= 30 ? 50 : 100),
+            "Actual UI condition did not become true within 60 seconds."));
+        Assert.Equal("Actual UI condition did not become true within 60 seconds.", error.Message);
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var current = new DirectoryInfo(AppContext.BaseDirectory);
+        while (current is not null)
+        {
+            if (File.Exists(Path.Combine(current.FullName, "OrgExplorer.slnx")))
+                return current.FullName;
+            current = current.Parent;
+        }
+        throw new DirectoryNotFoundException("Could not locate OrgExplorer.slnx above " + AppContext.BaseDirectory);
     }
 
     private sealed class TransientCandidateException(string message) : Exception(message);

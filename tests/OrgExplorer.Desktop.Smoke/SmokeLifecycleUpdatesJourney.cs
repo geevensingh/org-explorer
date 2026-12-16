@@ -119,7 +119,7 @@ internal static partial class Program
                         Await(() => ExitDecisionVisible(window) && Find(window, "ExitAnyway").Current.IsEnabled);
                         try { Click(window, "ExitAnyway"); }
                         catch (ElementNotAvailableException) when (process.HasExited) { }
-                        if (!process.WaitForExit(10000) || process.ExitCode != 0)
+                        if (!process.WaitForExit((int)currentUiDeadlines.CloseExit.TotalMilliseconds) || process.ExitCode != 0)
                             throw new TimeoutException("Confirmed Exit anyway did not cleanly terminate the real EXE.");
                     }
 
