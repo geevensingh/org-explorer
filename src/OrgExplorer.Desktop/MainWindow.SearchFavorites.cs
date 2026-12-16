@@ -588,17 +588,69 @@ public partial class MainWindow
         if (!retained) System.Windows.Automation.AutomationProperties.SetHelpText(HistoricalTeamReading, "");
     }
 
+    private static bool IsFavoriteDragHandle(DependencyObject? source)
+    {
+        for (var current = source; current is not null; current = GetParentObject(current))
+        {
+            if (current is Thumb) return true;
+            if (current is ListBoxItem or ListBox) return false;
+        }
+        return false;
+    }
+
     private void SelectFavoritePerson(object sender, SelectionChangedEventArgs e)
     {
         if (refreshingQueries || FavoritesList.SelectedItem is not FavoriteRow row) return;
+        ActivateFavorite(row);
+    }
+
+    private void ReactivateFavoriteWithMouse(object sender, MouseButtonEventArgs e)
+    {
+        if (refreshingQueries || e.OriginalSource is not DependencyObject source ||
+            IsFavoriteDragHandle(source) ||
+            ItemsControl.ContainerFromElement(FavoritesList, source) is not ListBoxItem { DataContext: FavoriteRow row })
+            return;
+        // SelectionChanged handles selecting a different Favorite; only handle re-clicking the already-selected Favorite here.
+        if (!Equals(FavoritesList.SelectedItem, row)) return;
         var overlay = workflow.PeopleNavigation.OverlayOpen;
-        RememberPeopleBrowsing();
-        if (TryLeaveLocalEdits(browsing: true) && NavigateTo(row.Person.Email))
+        if (ActivateFavorite(row) && overlay) e.Handled = true;
+    }
+
+    private void ActivateFavoriteWithKeyboard(object sender, KeyEventArgs e)
+    {
+        if (refreshingQueries || Keyboard.Modifiers != ModifierKeys.None ||
+            e.Key is not (Key.Enter or Key.Space) || e.IsRepeat) return;
+        var row = e.OriginalSource is DependencyObject source &&
+            ItemsControl.ContainerFromElement(FavoritesList, source) is ListBoxItem { DataContext: FavoriteRow itemRow }
+            ? itemRow
+            : FavoritesList.SelectedItem as FavoriteRow;
+        if (row is null) return;
+        e.Handled = true;
+        ActivateFavorite(row);
+    }
+
+    private bool ActivateFavorite(FavoriteRow row)
+    {
+        var overlay = workflow.PeopleNavigation.OverlayOpen;
+        var accepted = NavigateIndirectPerson(row.Person.Email);
+        if (accepted)
         {
             ClearSearchContext();
             if (overlay) FocusPersonAfterOverlay();
         }
+        else
+        {
+            var wasRefreshing = refreshingQueries;
+            refreshingQueries = true;
+            try
+            {
+                FavoritesList.SelectedItem = FavoritesList.Items.Cast<FavoriteRow>().FirstOrDefault(r =>
+                    string.Equals(r.Person.Email, selectedEmail, StringComparison.OrdinalIgnoreCase));
+            }
+            finally { refreshingQueries = wasRefreshing; }
+        }
         RefreshSearchAndFavorites();
+        return accepted;
     }
 
     private void ShowFavorite(PersonProfile person)
