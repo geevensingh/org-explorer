@@ -641,7 +641,7 @@ internal static partial class Program
                 pattern.Invoke();
             },
             error => error is ElementNotEnabledException ||
-                (error is ElementNotAvailableException && pid is int activePid && !ProcessHasExited(activePid)),
+                (error is ElementNotAvailableException or COMException && pid is int activePid && !ProcessHasExited(activePid)),
             awaitState ?? Await);
     }
 
