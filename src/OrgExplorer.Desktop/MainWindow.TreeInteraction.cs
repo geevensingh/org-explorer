@@ -26,6 +26,7 @@ public partial class MainWindow
         var email = node.Person.Email;
         if (!string.Equals(selectedEmail, email, StringComparison.OrdinalIgnoreCase)) return;
 
+        CancelPendingPeopleReveal();
         using (PeopleList.SuppressBringIntoView())
         {
             EnsureTreeHeaderVisibleMinimally(item, email);
@@ -83,6 +84,8 @@ public partial class MainWindow
         }
         if (!CanRevealPeopleNow) return;
 
+        CancelPendingPeopleReveal();
+        NotePeopleListUserScroll();
         using (PeopleList.SuppressBringIntoView())
         {
             PeopleList.UpdateLayout();

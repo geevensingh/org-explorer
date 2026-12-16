@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Threading;
 using OrgExplorer.Workflow;
 
@@ -38,6 +40,56 @@ public partial class MainWindow
     private SelectedPersonStructuralPosition? selectedStructuralPosition;
     private int? queuedPeopleRevealRequest;
     private int peopleBrowseRequest;
+    private int peopleScrollInteractionGeneration;
+
+    private void InitializeSelectionRevealScrollTracking()
+    {
+        PeopleList.PreviewMouseWheel += (_, _) => NotePeopleListUserScroll();
+        PeopleList.PreviewMouseDown += (_, e) =>
+        {
+            if (IsInScrollBar(e.OriginalSource as DependencyObject))
+                NotePeopleListUserScroll();
+        };
+        PeopleList.AddHandler(ScrollBar.ScrollEvent,
+            new ScrollEventHandler((_, _) => NotePeopleListUserScroll()), handledEventsToo: true);
+        PeopleList.AddHandler(Thumb.DragStartedEvent,
+            new DragStartedEventHandler((_, e) =>
+            {
+                if (IsInScrollBar(e.OriginalSource as DependencyObject))
+                    NotePeopleListUserScroll();
+            }), handledEventsToo: true);
+        PeopleList.AddHandler(Thumb.DragDeltaEvent,
+            new DragDeltaEventHandler((_, e) =>
+            {
+                if (IsInScrollBar(e.OriginalSource as DependencyObject))
+                    NotePeopleListUserScroll();
+            }), handledEventsToo: true);
+        PeopleList.AddHandler(CommandManager.PreviewExecutedEvent,
+            new ExecutedRoutedEventHandler((_, e) =>
+            {
+                if (IsVerticalScrollBarCommand(e.Command))
+                    NotePeopleListUserScroll();
+            }), handledEventsToo: true);
+    }
+
+    private void NotePeopleListUserScroll() => peopleScrollInteractionGeneration++;
+
+    private static bool IsInScrollBar(DependencyObject? source)
+    {
+        for (var current = source; current is not null; current = GetParentObject(current))
+            if (current is ScrollBar) return true;
+        return false;
+    }
+
+    private static bool IsVerticalScrollBarCommand(ICommand command) =>
+        ReferenceEquals(command, ScrollBar.LineUpCommand) ||
+        ReferenceEquals(command, ScrollBar.LineDownCommand) ||
+        ReferenceEquals(command, ScrollBar.PageUpCommand) ||
+        ReferenceEquals(command, ScrollBar.PageDownCommand) ||
+        ReferenceEquals(command, ScrollBar.ScrollToTopCommand) ||
+        ReferenceEquals(command, ScrollBar.ScrollToBottomCommand) ||
+        ReferenceEquals(command, ScrollBar.ScrollToVerticalOffsetCommand) ||
+        ReferenceEquals(command, ScrollBar.DeferScrollToVerticalOffsetCommand);
 
     private void ResetSelectedPersonStructuralPosition() =>
         selectedStructuralPosition = null;
@@ -113,16 +165,17 @@ public partial class MainWindow
     private void PreserveReportingScrollOffset(double offset)
     {
         var request = peopleBrowseRequest;
+        var scrollGeneration = peopleScrollInteractionGeneration;
         Dispatcher.BeginInvoke(() =>
         {
-            if (request != peopleBrowseRequest || pendingPeopleReveal is not null ||
-                !workflow.IsWorkspaceCurrent || !CanRevealPeopleNow)
+            if (request != peopleBrowseRequest || scrollGeneration != peopleScrollInteractionGeneration ||
+                pendingPeopleReveal is not null || !workflow.IsWorkspaceCurrent || !CanRevealPeopleNow)
                 return;
             RestoreReportingScrollOffsetNow(offset);
             Dispatcher.BeginInvoke(() =>
             {
-                if (request != peopleBrowseRequest || pendingPeopleReveal is not null ||
-                    !workflow.IsWorkspaceCurrent || !CanRevealPeopleNow)
+                if (request != peopleBrowseRequest || scrollGeneration != peopleScrollInteractionGeneration ||
+                    pendingPeopleReveal is not null || !workflow.IsWorkspaceCurrent || !CanRevealPeopleNow)
                     return;
                 RestoreReportingScrollOffsetNow(offset);
             }, DispatcherPriority.ContextIdle);
@@ -285,6 +338,14 @@ public partial class MainWindow
         return scrolled;
     }
 
+    private static double ComputeSelectionRevealTargetTop(double viewportHeight, double headerHeight) =>
+        viewportHeight <= 0
+            ? 0
+            : Math.Clamp(
+                viewportHeight * SelectionRevealTargetViewportFraction,
+                0,
+                Math.Max(0, viewportHeight - Math.Max(0, headerHeight)));
+
     private static bool FrameRevealedRowVertically(
         FrameworkElement row, ItemsControl hostControl, bool requiredRealizationScroll,
         Func<bool, FrameworkElement?> resolveRow)
@@ -300,7 +361,7 @@ public partial class MainWindow
         if (!requiredRealizationScroll && IsHeaderInComfortBand(headerBounds, viewportHeight))
             return false;
 
-        var targetTop = viewportHeight * SelectionRevealTargetViewportFraction;
+        var targetTop = ComputeSelectionRevealTargetTop(viewportHeight, headerBounds.Height);
         var isItemBased = scroll.CanContentScroll && scroll.ViewportHeight > 0 &&
             Math.Abs(scroll.ViewportHeight - viewportHeight) > 1.0;
 
@@ -311,9 +372,11 @@ public partial class MainWindow
                 ? headerBounds.Height
                 : viewportHeight / scroll.ViewportHeight;
             if (unitHeight <= 0) return false;
+            var maxRowsAbove = Math.Max(0, Math.Floor((viewportHeight - unitHeight + SelectionRevealToleranceDip) / unitHeight));
+            var rowsAbove = Math.Min(Math.Round(targetTop / unitHeight), maxRowsAbove);
             var itemIndex = hostControl.ItemContainerGenerator.IndexFromContainer(row);
             var targetOffset = itemIndex >= 0
-                ? Math.Clamp(itemIndex - Math.Round(targetTop / unitHeight), 0, scroll.ScrollableHeight)
+                ? Math.Clamp(itemIndex - rowsAbove, 0, scroll.ScrollableHeight)
                 : Math.Clamp(Math.Round(scroll.VerticalOffset + (headerBounds.Top - targetTop) / unitHeight), 0, scroll.ScrollableHeight);
             if (Math.Abs(targetOffset - scroll.VerticalOffset) <= SelectionRevealToleranceDip) return false;
             scroll.ScrollToVerticalOffset(targetOffset);
@@ -328,7 +391,7 @@ public partial class MainWindow
             resolveRow,
             static (bounds, height) =>
             {
-                var delta = bounds.Top - height * SelectionRevealTargetViewportFraction;
+                var delta = bounds.Top - ComputeSelectionRevealTargetTop(height, bounds.Height);
                 return Math.Abs(delta) <= 0.5 ? 0 : delta;
             },
             maxPasses: 6,
@@ -345,13 +408,16 @@ public partial class MainWindow
         var historyFocusGuard = reveal.HistoryFocusGuard;
         var preservedOffset = reveal.PreservedScrollOffset;
         var request = ++peopleBrowseRequest;
+        var scrollGeneration = peopleScrollInteractionGeneration;
         queuedPeopleRevealRequest = request;
 
         Dispatcher.BeginInvoke(() =>
         {
-            if (!IsPeopleRevealCurrent(request, email))
+            if (scrollGeneration != peopleScrollInteractionGeneration || !IsPeopleRevealCurrent(request, email))
             {
                 if (queuedPeopleRevealRequest == request) queuedPeopleRevealRequest = null;
+                if (scrollGeneration != peopleScrollInteractionGeneration && ReferenceEquals(pendingPeopleReveal, reveal))
+                    pendingPeopleReveal = null;
                 return;
             }
 
@@ -391,7 +457,12 @@ public partial class MainWindow
             Dispatcher.BeginInvoke(() =>
             {
                 if (queuedPeopleRevealRequest == request) queuedPeopleRevealRequest = null;
-                if (!IsPeopleRevealCurrent(request, email)) return;
+                if (scrollGeneration != peopleScrollInteractionGeneration || !IsPeopleRevealCurrent(request, email))
+                {
+                    if (scrollGeneration != peopleScrollInteractionGeneration && ReferenceEquals(pendingPeopleReveal, reveal))
+                        pendingPeopleReveal = null;
+                    return;
+                }
 
                 if (!isArchived && !scrolledToRealize && preservedOffset is { } settledOffset)
                     RestoreReportingScrollOffsetNow(settledOffset);
@@ -439,7 +510,8 @@ public partial class MainWindow
                 // sibling subtrees above the target shifted extent or recycled the container, then capture browsing.
                 Dispatcher.BeginInvoke(() =>
                 {
-                    if (!IsPeopleRevealCurrent(request, email)) return;
+                    if (scrollGeneration != peopleScrollInteractionGeneration || !IsPeopleRevealCurrent(request, email))
+                        return;
                     if (!isArchived && needsUpperThird)
                     {
                         var settledRow = Resolve(false);

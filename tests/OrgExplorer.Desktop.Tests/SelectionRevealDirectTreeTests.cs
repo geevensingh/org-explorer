@@ -1209,4 +1209,94 @@ public sealed class SelectionRevealDirectTreeTests(WpfStaFixture sta)
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });
+
+    [Fact]
+    public Task Direct_click_on_already_selected_visible_header_cancels_queued_indirect_reveal() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("direct-click-cancels-queued-reveal");
+        var folder = Path.Combine(host.Root, "workspace");
+        var people = new JsonArray();
+        for (var i = 0; i < 50; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"root{i:00}@example.com",
+                ["displayName"] = $"Root {i:00}",
+                ["managerEmail"] = null,
+                ["isFavorite"] = i == 25
+            });
+        }
+        WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98200000-0000-4000-8000-000000000010",
+            observedAt = "2026-11-01T17:00:00Z",
+            people
+        }));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 720);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 720);
+
+            var scroll = FindScrollViewer(window.PeopleList);
+            var viewport = ViewportHostOf(window.PeopleList, scroll);
+
+            // Select Favorite root25 first so it is the already-selected Person.
+            await ActivateSearchAsync(window, "root25@example.com", "root25@example.com");
+            await LayoutAndSettleAsync(window, 1100, 720);
+            Assert.Equal("root25@example.com", window.Email.Text);
+
+            // Manually scroll so root25 is fully visible inside the bottom edge comfort margin (where an indirect
+            // reveal would jump it upward to the upper third).
+            var root25Row = FindRealizedTreeRow(window, "root25@example.com");
+            var headerNow = HeaderBoundsInViewport(root25Row, viewport);
+            var desiredTop = viewport.ActualHeight - headerNow.Height - 4.0;
+            scroll.ScrollToVerticalOffset(Math.Clamp(scroll.VerticalOffset + (headerNow.Top - desiredTop), 0, scroll.ScrollableHeight));
+            await LayoutAndSettleAsync(window, 1100, 720);
+
+            root25Row = FindRealizedTreeRow(window, "root25@example.com");
+            var headerBefore = HeaderBoundsInViewport(root25Row, viewport);
+            var margin = Math.Min(56.0, viewport.ActualHeight * 0.20);
+            Assert.True(headerBefore.Top >= 0 && headerBefore.Bottom <= viewport.ActualHeight + 0.5 &&
+                        headerBefore.Bottom > viewport.ActualHeight - margin,
+                $"Precondition: expected root25 fully visible in bottom comfort margin, got {headerBefore} in {viewport.ActualHeight:F1}.");
+            var offsetBeforeClick = scroll.VerticalOffset;
+
+            // Queue an indirect re-reveal by clicking the already-selected Favorite row (outside drag handle),
+            // then immediately click root25's reporting-tree header BEFORE ContextIdle runs.
+            var favContainer = Assert.IsType<ListBoxItem>(window.FavoritesList.ItemContainerGenerator.ContainerFromIndex(0));
+            window.FavoritesList.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent,
+                Source = favContainer
+            });
+            ClickTreeRow(window, root25Row);
+
+            // Drain all queued Loaded and ContextIdle callbacks: the older indirect reveal must stay cancelled.
+            await LayoutAndSettleAsync(window, 1100, 720);
+            Assert.Equal("root25@example.com", window.Email.Text);
+            Assert.True(Math.Abs(scroll.VerticalOffset - offsetBeforeClick) <= 0.5,
+                $"Expected direct click on already-selected visible header to cancel queued indirect reveal and stay at {offsetBeforeClick:F1}, got {scroll.VerticalOffset:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+
+            // Positive control: the exact same Favorite click without a superseding direct tree click frames root25 in the upper third.
+            window.FavoritesList.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent,
+                Source = favContainer
+            });
+            await LayoutAndSettleAsync(window, 1100, 720);
+            var framedHeader = HeaderBoundsInViewport(FindRealizedTreeRow(window, "root25@example.com"), viewport);
+            Assert.True(Math.Abs(framedHeader.Top - viewport.ActualHeight / 3.0) <= 30,
+                $"Positive control failed: expected Favorite re-click without direct tree click to frame root25 near upper third ({viewport.ActualHeight / 3.0:F1}), got Top={framedHeader.Top:F1}.");
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
 }

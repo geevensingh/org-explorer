@@ -230,13 +230,15 @@ public partial class MainWindow
     private void RestorePeopleBrowsing()
     {
         var request = ++peopleBrowseRequest;
+        var scrollGeneration = peopleScrollInteractionGeneration;
         // The logical snapshot includes accepted search paths and recursive expansion resets.
         expandedPeople.Clear();
         expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
         RestoreRealizedTreeState(PeopleList);
         Dispatcher.BeginInvoke(() =>
         {
-            if (request == peopleBrowseRequest && workflow.PeopleNavigation.IsBrowsing && FindScrollViewer(PeopleList) is { } scroll)
+            if (request == peopleBrowseRequest && scrollGeneration == peopleScrollInteractionGeneration &&
+                workflow.PeopleNavigation.IsBrowsing && FindScrollViewer(PeopleList) is { } scroll)
             {
                 scroll.ScrollToVerticalOffset(workflow.PeopleNavigation.BrowseOffset);
             }

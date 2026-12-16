@@ -3,8 +3,10 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using OrgExplorer.Workflow;
 using Xunit;
 using static OrgExplorer.Desktop.Tests.SelectionRevealTestSupport;
@@ -964,6 +966,183 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
                 $"Expected root030 recovered and framed in upper third ({expectedUpperThird:F1}) after sibling recycling, got Top={header.Top:F1}, Viewport={viewport.ActualHeight:F1}, Offset={scroll.VerticalOffset:F1}.");
             Assert.Equal(0, scroll.HorizontalOffset);
             Assert.Equal(0, scroll.ScrollableWidth);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Upper_third_reveal_clamps_target_top_on_very_short_viewport_so_fitting_header_is_not_clipped() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-very-short-viewport-clamp");
+        var folder = Path.Combine(host.Root, "workspace");
+        var people = new JsonArray();
+        for (var i = 0; i < 40; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"root{i:00}@example.com",
+                ["displayName"] = $"Root {i:00}",
+                ["managerEmail"] = null,
+                ["isFavorite"] = i < 10
+            });
+        }
+        for (var i = 0; i < 10; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"arch{i:00}@example.com",
+                ["displayName"] = $"Archived {i:00}",
+                ["managerEmail"] = null
+            });
+        }
+        WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98000000-0000-4000-8000-000000000111",
+            observedAt = "2026-11-01T17:00:00Z",
+            people
+        }), seed =>
+        {
+            for (var i = 0; i < 10; i++)
+                Assert.True(seed.EditPersonArchived($"arch{i:00}@example.com", true));
+        });
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            window.ShowArchivedPeople.IsChecked = true;
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var scroll = FindScrollViewer(window.PeopleList);
+            var viewport = ViewportHostOf(window.PeopleList, scroll);
+            // Measure chrome overhead outside PeopleList so we pick a window height where PeopleList viewport
+            // is ~35 DIP (> 28 DIP header height, < 1.5 * 28 = 42 DIP where raw viewport/3 would clip the bottom).
+            var nonTreeHeight = 900.0 - viewport.ActualHeight;
+            var targetWindowHeight = Math.Ceiling(nonTreeHeight + 35.0);
+            await LayoutAndSettleAsync(window, 1100, targetWindowHeight);
+
+            var shortViewportHeight = viewport.ActualHeight;
+            Assert.True(shortViewportHeight >= 30 && shortViewportHeight <= 40,
+                $"Precondition: expected very short tree viewport in [30, 40] DIP, got {shortViewportHeight:F1}.");
+
+            await ActivateSearchAsync(window, "root25@example.com", "root25@example.com");
+            await LayoutAndSettleAsync(window, 1100, targetWindowHeight);
+
+            var row = FindRealizedTreeRow(window, "root25@example.com");
+            var header = HeaderBoundsInViewport(row, viewport);
+            Assert.True(header.Height <= shortViewportHeight + 0.5,
+                $"Precondition: header height {header.Height:F1} should fit in viewport {shortViewportHeight:F1}.");
+            Assert.True(header.Top >= -0.5 && header.Bottom <= shortViewportHeight + 0.5,
+                $"Expected fitting header clamped inside very short viewport [0, {shortViewportHeight:F1}], got Top={header.Top:F1}, Bottom={header.Bottom:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task User_wheel_or_scrollbar_input_cancels_queued_scroll_restoration_and_final_reveal_settlement() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-user-scroll-cancels-queued");
+        var folder = Path.Combine(host.Root, "workspace");
+        WpfTestHost.SeedWorkspace(folder, BuildTallReportingWorkspaceJson(rootCount: 60, expandedManagerIndex: 25, directReportCount: 6));
+
+        var importPath = Path.Combine(host.Root, "unrelated-import.json");
+        File.WriteAllText(importPath, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98000000-0000-4000-8000-000000000112",
+            observedAt = "2026-11-02T17:00:00Z",
+            people = new[]
+            {
+                new { email = "root59-extra@example.com", displayName = "Root 59 Extra", managerEmail = (string?)null }
+            }
+        }));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 720);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 720);
+
+            var model = WpfTestHost.ModelOf(window);
+            var scroll = FindScrollViewer(window.PeopleList);
+            Assert.True(scroll.ScrollableHeight > 600);
+
+            // 1. PreserveReportingScrollOffset: user wheel input between Loaded restoration and ContextIdle
+            //    must cancel the ContextIdle restoration instead of snapping back.
+            var offsetBeforeImport = 420.0;
+            scroll.ScrollToVerticalOffset(offsetBeforeImport);
+            await LayoutAndSettleAsync(window, 1100, 720);
+
+            var preview = model.PreviewImportFile(importPath);
+            Assert.True(preview.CanApply, model.Status);
+            Assert.True(model.ApplyImport(preview.Id), model.Status);
+
+            // Wait for the Loaded restoration pass (which queues ContextIdle), then simulate user wheel scroll before ContextIdle runs.
+            await Dispatcher.Yield(DispatcherPriority.Loaded);
+            var userWheelOffset = 140.0;
+            window.PeopleList.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120)
+            {
+                RoutedEvent = UIElement.PreviewMouseWheelEvent,
+                Source = window.PeopleList
+            });
+            scroll.ScrollToVerticalOffset(userWheelOffset);
+            window.PeopleList.UpdateLayout();
+
+            await WpfTestHost.SettleAsync();
+            Assert.True(Math.Abs(scroll.VerticalOffset - userWheelOffset) <= 1.0,
+                $"Expected queued PreserveReportingScrollOffset ContextIdle callback to respect user wheel offset {userWheelOffset:F1}, got {scroll.VerticalOffset:F1}.");
+
+            // 2. RevealSelectedPerson final ContextIdle settlement: user scrollbar input after pass-1 ContextIdle
+            //    must cancel the final ContextIdle re-framing instead of forcing the row back to upper third.
+            scroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 1100, 720);
+
+            window.SearchQuery.Text = "root35@example.com";
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.SearchResults.Items.Cast<PersonSearchResult>().Any(r => r.Person.Email == "root35@example.com"));
+            window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>()
+                .Single(r => r.Person.Email == "root35@example.com");
+            WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
+
+            // Wait for Loaded pass (queues pass-1 ContextIdle), then enqueue user scrollbar interaction right behind pass-1
+            // so FIFO ContextIdle runs: [pass-1 ContextIdle -> user scrollbar input -> final ContextIdle settlement].
+            await Dispatcher.Yield(DispatcherPriority.Loaded);
+            var userScrollbarOffset = 60.0;
+            var interceptedAfterPass1 = false;
+            var pass1Offset = 0.0;
+            _ = window.Dispatcher.BeginInvoke(() =>
+            {
+                pass1Offset = scroll.VerticalOffset;
+                interceptedAfterPass1 = true;
+                window.PeopleList.RaiseEvent(new ScrollEventArgs(ScrollEventType.ThumbPosition, userScrollbarOffset)
+                {
+                    RoutedEvent = ScrollBar.ScrollEvent,
+                    Source = window.PeopleList
+                });
+                scroll.ScrollToVerticalOffset(userScrollbarOffset);
+                window.PeopleList.UpdateLayout();
+            }, DispatcherPriority.ContextIdle);
+
+            await WpfTestHost.SettleAsync();
+            Assert.True(interceptedAfterPass1);
+            Assert.True(pass1Offset > 300,
+                $"Precondition: expected pass-1 ContextIdle to have framed root35 near upper third, got {pass1Offset:F1}.");
+            Assert.True(Math.Abs(scroll.VerticalOffset - userScrollbarOffset) <= 1.0,
+                $"Expected final ContextIdle reveal settlement to skip after user scrollbar input ({userScrollbarOffset:F1}), got {scroll.VerticalOffset:F1}.");
         }
         finally
         {
