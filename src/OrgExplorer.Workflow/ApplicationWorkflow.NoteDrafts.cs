@@ -197,7 +197,7 @@ public sealed partial class ApplicationWorkflow
 
     private void AcceptNoteSave(NoteScope scope, Guid id)
     {
-        failedSaves.Remove(NoteSaveKey(scope, id));
+        failedSaves.TryRemove(NoteSaveKey(scope, id), out _);
         unsavedNoteBases.TryRemove((scope, id), out _);
         ClearLocalSavingRecoveredIfClean();
     }
@@ -206,7 +206,7 @@ public sealed partial class ApplicationWorkflow
     {
         if (localSavingRecovered && localSaveFault is null && localWalFault is null &&
             unsavedNoteBases.IsEmpty && !HasUnsavedProfiles && !HasRetainedPersonTextDrafts &&
-            failedSaves.Count == 0)
+            failedSaves.IsEmpty)
             localSavingRecovered = false;
     }
 }

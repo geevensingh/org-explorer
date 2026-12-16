@@ -731,7 +731,7 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
             favoriteOrder = nextFavorites;
             teamContextRevisions = nextTeamContexts;
             historicalTeamContexts = nextHistoricalContexts;
-            failedSaves.Remove(operation);
+            failedSaves.TryRemove(operation, out _);
             return true;
         }
         throw new InvalidOperationException("No local Workspace authority is open.");

@@ -18,7 +18,7 @@ public sealed partial class ApplicationWorkflow
     private bool workspaceCurrent;
     private LocalSaveErrorSnapshot failedSaveSnapshot = LocalSaveErrorSnapshot.Empty;
     private bool failedImportSnapshot;
-    private readonly IDictionary<string, string> failedSaves = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> failedSaves = new();
     public bool IsWorkspaceCurrent => Volatile.Read(ref workspaceCurrent);
     public bool CanSafelyClose => !LocalSave.EditsPaused && LocalSave.OutstandingRequests == 0 &&
         Volatile.Read(ref failedSaveSnapshot).Summary is null && unsavedNoteBases.IsEmpty &&
@@ -44,7 +44,7 @@ public sealed partial class ApplicationWorkflow
         {
             pending = null;
             importPath = importHash = null;
-            failedSaves.Remove("import");
+            failedSaves.TryRemove("import", out _);
             Status = "Import discarded. Independent note, profile and quick-action drafts are retained.";
         }
     }
@@ -60,9 +60,9 @@ public sealed partial class ApplicationWorkflow
                     Fail("Note discard waits for the original local outcome. Saving and recovery state are unchanged.");
                     return;
                 }
-                failedSaves.Remove($"note:{localId}");
+                failedSaves.TryRemove($"note:{localId}", out _);
                 unsavedNoteBases.TryRemove((NoteScope.Person, localId), out _);
-                failedSaves.Remove($"team-note:{localId}");
+                failedSaves.TryRemove($"team-note:{localId}", out _);
                 unsavedNoteBases.TryRemove((NoteScope.Team, localId), out _);
                 Status = "Unsaved local note draft deliberately discarded. Independent writing and recovery state are retained.";
                 return;
@@ -72,15 +72,14 @@ public sealed partial class ApplicationWorkflow
         {
             if (noteId is { } id)
             {
-                failedSaves.Remove($"note:{id}");
+                failedSaves.TryRemove($"note:{id}", out _);
                 unsavedNoteBases.TryRemove((NoteScope.Person, id), out _);
-                failedSaves.Remove($"team-note:{id}");
+                failedSaves.TryRemove($"team-note:{id}", out _);
                 unsavedNoteBases.TryRemove((NoteScope.Team, id), out _);
             }
             else
             {
-                foreach (var key in failedSaves.Keys.ToArray())
-                    failedSaves.Remove(key);
+                failedSaves.Clear();
                 unsavedNoteBases.Clear();
             }
             Status = "Unsaved local changes deliberately discarded.";

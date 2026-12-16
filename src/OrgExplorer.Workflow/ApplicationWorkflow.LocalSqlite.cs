@@ -621,7 +621,7 @@ public sealed partial class ApplicationWorkflow
             AcceptLocalRevision(next);
             teamContextRevisions = nextContexts;
             historicalTeamContexts = nextHistorical;
-            failedSaves.Remove(operation);
+            failedSaves.TryRemove(operation, out _);
             ClearLocalSavingRecoveredIfClean();
             return true;
         }
