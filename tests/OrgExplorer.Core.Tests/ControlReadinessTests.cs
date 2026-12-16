@@ -1206,6 +1206,41 @@ public sealed class ControlReadinessTests
 
     [Fact]
     [Trait("Category", "Runner")]
+    public void Enabled_invoke_exits_composed_transient_await_immediately_when_process_terminates_during_invoke()
+    {
+        var clock = new FakeTimeProvider();
+        var processExited = false;
+        var invokeAttempts = 0;
+        var exitException = new TransientCandidateException("Process terminated during ExitAnyway invoke.");
+
+        var observed = Assert.Throws<TransientCandidateException>(() => ControlReadiness.AwaitAndInvokeEnabled(
+            () => new Control(Enabled: true, Pattern: new object()),
+            control => control.Enabled,
+            control => control.Pattern,
+            _ =>
+            {
+                invokeAttempts++;
+                if (invokeAttempts == 1)
+                    throw new TransientCandidateException("Live-process transient UIA refresh.");
+                processExited = true;
+                throw exitException;
+            },
+            error => error is TransientCandidateException && !processExited,
+            condition => ControlReadiness.AwaitCondition(
+                condition,
+                ControlReadiness.OrdinaryUiDeadlines.Await,
+                error => error is TransientCandidateException,
+                clock,
+                delay => clock.Advance(delay),
+                _ => TimeSpan.FromMilliseconds(50),
+                "Should not spin to timeout after process exit.")));
+
+        Assert.Same(exitException, observed);
+        Assert.Equal(2, invokeAttempts);
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
     public void Scale_ui_flows_and_smoke_program_have_no_20_second_or_unparameterized_wait_cliffs()
     {
         var repoRoot = FindRepositoryRoot();

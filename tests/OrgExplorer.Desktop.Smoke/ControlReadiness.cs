@@ -1,4 +1,5 @@
 using System.IO;
+using System.Runtime.ExceptionServices;
 
 namespace OrgExplorer.Desktop.Smoke;
 
@@ -407,6 +408,7 @@ internal static class ControlReadiness
         Func<Exception, bool> isDisabledRaceError,
         Action<Func<bool>> awaitState) where TPattern : class
     {
+        ExceptionDispatchInfo? terminalFailure = null;
         awaitState(() =>
         {
             var control = find();
@@ -422,6 +424,12 @@ internal static class ControlReadiness
             {
                 return false;
             }
+            catch (Exception error)
+            {
+                terminalFailure = ExceptionDispatchInfo.Capture(error);
+                return true;
+            }
         });
+        terminalFailure?.Throw();
     }
 }
