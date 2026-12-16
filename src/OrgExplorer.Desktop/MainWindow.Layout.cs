@@ -294,13 +294,12 @@ public partial class MainWindow
             FrameworkElement? row;
             if (workflow.GetRelationships(email)?.Person is { Archived: true } person)
             {
-                ShowArchivedPeople.IsChecked = true;
+                workflow.ShowArchivedPeople(true);
                 RefreshArchivedPeople();
-                var item = ArchivedPeopleList.Items.Cast<PersonProfile>().Single(p =>
+                BrowsingPanel.UpdateLayout();
+                var item = ArchivedPeopleList.Items.Cast<PersonProfile>().FirstOrDefault(p =>
                     p.Email.Equals(person.Email, StringComparison.OrdinalIgnoreCase));
-                ArchivedPeopleList.ScrollIntoView(item);
-                ArchivedPeopleList.UpdateLayout();
-                row = ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(item) as ListBoxItem;
+                row = item is null ? null : RevealArchivedRow(item);
             }
             else
             {
@@ -328,9 +327,24 @@ public partial class MainWindow
                         return;
                     }
                 }
-                // Preserve leading-edge reveal without including the expanded subtree or trailing blank width.
-                var target = new Rect(0, 0, 1, Math.Min(28, row.ActualHeight));
-                row.BringIntoView(target);
+                else if (row is ListBoxItem)
+                {
+                    var item = ArchivedPeopleList.Items.Cast<PersonProfile>().FirstOrDefault(p =>
+                        p.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+                    row = item is null ? null : RevealArchivedRow(item);
+                    if (row is null || !row.IsDescendantOf(ArchivedPeopleList))
+                    {
+                        ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
+                            OperationalNoticeCategory.NavigationOrTarget);
+                        return;
+                    }
+                }
+                if (row is TreeViewItem)
+                {
+                    // Preserve leading-edge reveal without including the expanded subtree or trailing blank width.
+                    var target = new Rect(0, 0, 1, Math.Min(28, row.ActualHeight));
+                    row.BringIntoView(target);
+                }
                 ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
                 if (wideWorkspace && focusRow)
                 {
@@ -349,6 +363,24 @@ public partial class MainWindow
                 }, DispatcherPriority.ContextIdle);
             }, DispatcherPriority.ContextIdle);
         }, DispatcherPriority.Loaded);
+    }
+
+    private ListBoxItem? RevealArchivedRow(PersonProfile item)
+    {
+        ArchivedPeopleList.ScrollIntoView(item);
+        ArchivedPeopleList.UpdateLayout();
+        if (FindScrollViewer(ArchivedPeopleList) is { } scroll && scroll.ScrollableHeight > 0 && scroll.CanContentScroll)
+        {
+            var index = ArchivedPeopleList.Items.IndexOf(item);
+            var visibleCount = Math.Max(1, Math.Floor(scroll.ViewportHeight));
+            if (index >= 0 && (index < scroll.VerticalOffset || index >= scroll.VerticalOffset + visibleCount))
+            {
+                var targetOffset = index < scroll.VerticalOffset ? index : index - visibleCount + 1;
+                scroll.ScrollToVerticalOffset(Math.Clamp(targetOffset, 0, scroll.ScrollableHeight));
+                ArchivedPeopleList.UpdateLayout();
+            }
+        }
+        return ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(item) as ListBoxItem;
     }
 
     private bool IsSelectedPeopleRowVisible(string email)

@@ -392,7 +392,7 @@ public partial class MainWindow
         TeamNotes.RefreshExternalWorkspace();
         ClearSearchContext();
         SearchQuery.Clear();
-        ShowArchivedPeople.IsChecked = workflow.PeopleNavigation.ArchivedPeopleVisible;
+        RefreshArchivedPeople();
         expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
         pendingPeopleRevealEmail = email;
         pendingPeopleRevealFocus = true;

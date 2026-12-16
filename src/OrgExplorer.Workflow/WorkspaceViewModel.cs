@@ -339,9 +339,16 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
         }
     }
 
+    private void NormalizeArchivedPeopleVisibility()
+    {
+        if (PeopleNavigation.ArchivedPeopleVisible && workflow.ArchivedPeople.Count == 0)
+            PeopleNavigation = PeopleNavigation with { ArchivedPeopleVisible = false };
+    }
+
     private void Notify()
     {
         if (noteAutosaveStopped) return;
+        NormalizeArchivedPeopleVisibility();
         SignalStateChanged();
         lock (personTextDraftGate)
         {

@@ -21,9 +21,10 @@ public partial class MainWindow
     }
     private bool HasUnsavedRelationship => unsavedArchived.HasValue || unsavedFavorite.HasValue;
 
-    private void ChangeArchivedFilter(object sender, RoutedEventArgs e)
+    private void ChangeArchivedDisclosure(object sender, RoutedEventArgs e)
     {
-        workflow.ShowArchivedPeople(ShowArchivedPeople.IsChecked == true);
+        if (loading) return;
+        workflow.ShowArchivedPeople(ArchivedPeopleDisclosure.IsExpanded);
         RefreshArchivedPeople();
     }
 
@@ -31,24 +32,38 @@ public partial class MainWindow
     {
         var wasLoading = loading;
         loading = true;
-        var archived = workflow.ArchivedPeople;
-        ArchivedPeopleList.ItemsSource = archived;
-        ArchivedPeopleList.SelectedItem = archived.FirstOrDefault(p =>
-            string.Equals(p.Email, selectedEmail, StringComparison.OrdinalIgnoreCase));
-        ArchivedPeopleCount.Text = $"Archived profiles: {archived.Count} — retained, not current org";
-        ArchivedPeoplePanel.Visibility = ShowArchivedPeople.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        loading = wasLoading;
+        try
+        {
+            var archived = workflow.ArchivedPeople;
+            var hasArchived = archived.Count > 0;
+            var header = $"Archived people ({archived.Count})";
+            if (ArchivedPeopleList.ItemsSource is not IReadOnlyList<PersonProfile> current ||
+                !current.SequenceEqual(archived))
+                ArchivedPeopleList.ItemsSource = archived;
+            ArchivedPeopleList.SelectedItem = archived.FirstOrDefault(p =>
+                string.Equals(p.Email, selectedEmail, StringComparison.OrdinalIgnoreCase));
+            ArchivedPeopleHeader.Text = header;
+            AutomationProperties.SetName(ArchivedPeopleDisclosure, header);
+            ArchivedPeopleSection.Visibility = hasArchived ? Visibility.Visible : Visibility.Collapsed;
+            ArchivedPeopleDisclosure.IsExpanded = hasArchived && workflow.PeopleNavigation.ArchivedPeopleVisible;
+        }
+        finally { loading = wasLoading; }
     }
 
     private void SelectArchivedPerson(object sender, SelectionChangedEventArgs e)
     {
         if (loading || ArchivedPeopleList.SelectedItem is not PersonProfile person) return;
+        var overlay = workflow.PeopleNavigation.OverlayOpen;
+        RememberPeopleBrowsing();
         if (!OpenPerson(person))
         {
             RefreshArchivedPeople();
             RestorePersonSelection();
+            return;
         }
-        else RestorePersonSelection();
+        RefreshArchivedPeople();
+        RestorePersonSelection();
+        if (overlay) FocusPersonAfterOverlay();
     }
 
     private void ShowPersonArchival(PersonProfile person)

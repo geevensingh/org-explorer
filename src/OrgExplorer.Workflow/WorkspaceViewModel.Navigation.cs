@@ -119,7 +119,7 @@ public sealed partial class WorkspaceViewModel
         {
             Query = "", HighlightedResult = null,
             ArchivedPeopleVisible = workflow.GetRelationships(email)?.Person.Archived == true ||
-                PeopleNavigation.ArchivedPeopleVisible
+                (PeopleNavigation.ArchivedPeopleVisible && workflow.ArchivedPeople.Count > 0)
         };
         RememberCurrentView();
     }
@@ -419,7 +419,10 @@ public sealed partial class WorkspaceViewModel
 
     public void ShowArchivedPeople(bool show)
     {
-        PeopleNavigation = PeopleNavigation with { ArchivedPeopleVisible = show };
+        PeopleNavigation = PeopleNavigation with
+        {
+            ArchivedPeopleVisible = show && workflow.ArchivedPeople.Count > 0
+        };
         Notify();
     }
 

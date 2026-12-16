@@ -304,7 +304,6 @@ public partial class MainWindow : Window
         ClearAutoReveal();
         ShowTreeExpansion();
         peopleBrowseRequest++;
-        workflow.ShowArchivedPeople(ShowArchivedPeople.IsChecked == true);
         loading = true;
         SearchQuery.Text = destination.Query;
         loading = false;
@@ -447,6 +446,8 @@ public partial class MainWindow : Window
             return false;
         if (navigation && !workflow.NavigatePerson(person.Email))
         {
+            pendingPeopleRevealEmail = null;
+            peopleBrowseRequest++;
             ShowNavigationBlocked(workflow.Status);
             return false;
         }
@@ -469,6 +470,7 @@ public partial class MainWindow : Window
         if (navigation || changedPerson) ExpandPersonPath(person.Email);
         UpdateStartView();
         RefreshSearchAndFavorites();
+        RefreshArchivedPeople();
         UpdatePeopleNavigation();
         if (navigation)
         {
@@ -508,6 +510,7 @@ public partial class MainWindow : Window
             FavoriteStatus.Text = "Person unavailable.";
             ClearPersonEditors();
             ClearPersonArchival();
+            RefreshArchivedPeople();
             ProfileHeading.Text = "Selected Person unavailable in the current Workspace.";
             ShowPersonCategory(null);
             ShowReportingSummary(null);

@@ -218,7 +218,7 @@ internal static partial class Program
             Await(() => !IsVisible(window, "OperationalNotice") &&
                 Find(window, "WorkspaceSyncStatus").Current.ItemStatus == "Published");
 
-            // 7. PersonMore archival confirmation + ShowArchivedPeople filter + reopen
+            // 7. PersonMore archival confirmation + ArchivedPeopleDisclosure + reopen
             RequestPersonArchival(window, archived: true, confirmed: true);
             Await(() => HasArchivedIdentity(window));
             AssertAbsentFromCurrentTree(window, "avery@example.com");
@@ -231,7 +231,7 @@ internal static partial class Program
             Await(() => WorkspacePath(window) == Path.GetFullPath(workspace) && Activity(window) == "Ready");
             EnsurePeopleBrowsing(window);
             AssertFavoriteOrder(window, "avery@example.com", "alex@example.com");
-            ((TogglePattern)Find(window, "ShowArchivedPeople").GetCurrentPattern(TogglePattern.Pattern)).Toggle();
+            ExpandSection(window, "ArchivedPeopleDisclosure");
             SelectArchivedPerson(window, "avery@example.com");
             if (!HasArchivedIdentity(window) || !ReadingText(window).Contains("External context"))
                 throw new InvalidOperationException("Reopened archived Person lost archived status or synced note.");

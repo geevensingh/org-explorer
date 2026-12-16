@@ -413,4 +413,151 @@ public sealed class PersonArchivalTests
         Assert.False(app.ApplyImport(preview.Id));
         Assert.Null(app.GetRelationships("avery@example.com")!.Person.OfficeCountry);
     }
+
+    [Fact]
+    public void Archived_people_visibility_starts_collapsed_normalizes_at_zero_and_resets_on_reactivation_and_import()
+    {
+        using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateInMemory());
+        Assert.True(app.OpenWorkspace("fictitious-archival-visibility"));
+        Apply(app, Batch("""
+            {"email":"alex@example.com","displayName":"Alex","managerEmail":null},
+            {"email":"avery@example.com","displayName":"Avery","managerEmail":"alex@example.com"}
+            """, 1));
+
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        app.ShowArchivedPeople(true);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.Single(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Ordinary navigation to an archived person leaves collapsed state unchanged.
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Manual reactivation of the last archived person normalizes ArchivedPeopleVisible to false.
+        var notifications = new List<string?>();
+        app.PropertyChanged += (_, e) => notifications.Add(e.PropertyName);
+        Assert.True(app.EditPersonArchived("avery@example.com", false));
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.Contains(nameof(app.PeopleNavigation), notifications);
+
+        // Subsequent 0 -> 1 archival stays collapsed.
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Accepted Import reactivating the last archived person also normalizes to false.
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        Apply(app, Batch("""{"email":"avery@example.com","archived":false}""", 2));
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // Subsequent 0 -> 1 archival stays collapsed; search/history navigation still reveals archived person.
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        app.ChangePeopleQuery("avery");
+        Assert.True(app.NavigateSearchResult(app.PeopleNavigation.HighlightedResult!));
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        app.ShowArchivedPeople(false);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.NavigateBack());
+        Assert.Equal("avery@example.com", app.PeopleNavigation.SelectedEmail);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
+    [Fact]
+    public void Archived_people_visibility_resets_on_refresh_external_sync_and_workspace_switch_including_all_archived()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..",
+            ".test-workspaces", Guid.NewGuid().ToString("N")));
+        var workspaceA = Path.Combine(root, "workspace-a");
+        var peerWorkspace = Path.Combine(root, "peer-a");
+        var syncFolder = Path.Combine(root, "sync");
+        var allArchivedWorkspace = Path.Combine(root, "all-archived");
+        var settingsPath = Path.Combine(root, "workspace-settings.json");
+        Directory.CreateDirectory(syncFolder);
+        try
+        {
+            var settings = new WorkspaceSettings(settingsPath);
+            using var app = new WorkspaceViewModel(ApplicationWorkflow.CreateFileBacked(), settings);
+            Assert.True(settings.OpenWorkspace(app, workspaceA));
+            Apply(app, Batch("""
+                {"email":"alex@example.com","displayName":"Alex","managerEmail":null},
+                {"email":"avery@example.com","displayName":"Avery","managerEmail":"alex@example.com"}
+                """, 1));
+            Assert.True(app.EditPersonArchived("avery@example.com", true));
+            app.ShowArchivedPeople(true);
+            Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+            // External writer reactivates the last archived person; RefreshWorkspace normalizes to false.
+            using (var external = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(external.OpenWorkspace(workspaceA));
+                Assert.True(external.EditPersonArchived("avery@example.com", false));
+            }
+            Assert.True(app.RefreshWorkspace());
+            Assert.Empty(app.ArchivedPeople);
+            Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+            // Re-archive stays collapsed, then expand and clear via external synchronization adoption.
+            Assert.True(app.EditPersonArchived("avery@example.com", true));
+            Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+            Assert.True(app.ConfigureSynchronizationFolder(syncFolder));
+            Assert.True(app.SyncNow());
+            app.ShowArchivedPeople(true);
+            Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+            using (var peer = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(peer.OpenWorkspace(peerWorkspace));
+                Assert.True(peer.ConfigureSynchronizationFolder(syncFolder, joinExistingWorkspace: true));
+                Assert.True(peer.SyncNow());
+                Assert.True(peer.EditPersonArchived("avery@example.com", false));
+                Assert.True(peer.SyncNow());
+            }
+            Assert.True(app.SyncNow());
+            Assert.Empty(app.ArchivedPeople);
+            Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+            // Seed an all-archived Workspace, expand disclosure in A, and switch to B: must start collapsed.
+            using (var seed = ApplicationWorkflow.CreateFileBacked())
+            {
+                Assert.True(seed.OpenWorkspace(allArchivedWorkspace));
+                Apply(seed, Batch("""
+                    {"email":"former-one@example.com","displayName":"Former One","managerEmail":null,"archived":true},
+                    {"email":"former-two@example.com","displayName":"Former Two","managerEmail":null,"archived":true}
+                    """, 2));
+            }
+            Assert.True(app.EditPersonArchived("avery@example.com", true));
+            app.ShowArchivedPeople(true);
+            Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+            Assert.True(settings.OpenWorkspace(app, allArchivedWorkspace));
+            Assert.Empty(app.ReportingRoots);
+            Assert.Equal(2, app.ArchivedPeople.Count);
+            Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+            // Expanding in all-archived Workspace and switching back does not persist the disclosure state.
+            app.ShowArchivedPeople(true);
+            Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+            Assert.DoesNotContain("ArchivedPeopleVisible", File.ReadAllText(settingsPath), StringComparison.OrdinalIgnoreCase);
+            Assert.True(settings.OpenWorkspace(app, workspaceA));
+            Assert.Single(app.ArchivedPeople);
+            Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
 }
