@@ -18,6 +18,7 @@ internal static partial class Program
     private static readonly ConditionalWeakTable<Process, BoundedProcessOutput> LaunchedOutputs = new();
     private static readonly ConditionalWeakTable<Process, object> TimedOutUiDiagnosticProbes = new();
     private static string diagnostics = "";
+    private static ControlReadiness.UiWaitDeadlines currentUiDeadlines = ControlReadiness.OrdinaryUiDeadlines;
 
     [STAThread]
     private static int Main(string[] args)
@@ -63,6 +64,8 @@ internal static partial class Program
             var scenarios = selected.Select(name => new SmokeScenario(name, root =>
             {
                 diagnostics = Path.Combine(results, name + "-ui.log");
+                var previousDeadlines = currentUiDeadlines;
+                currentUiDeadlines = ControlReadiness.UiDeadlinesForScenario(name, selection.Scale);
                 var previousSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
                 Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", Path.Combine(root, "app-settings"));
                 try { actions[name](root); }
@@ -84,6 +87,7 @@ internal static partial class Program
                 {
                     foreach (var process in Applications) { StopApplication(process); process.Dispose(); }
                     Applications.Clear();
+                    currentUiDeadlines = previousDeadlines;
                     Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previousSettings);
                 }
             })).ToArray();
@@ -579,7 +583,7 @@ internal static partial class Program
         {
             var nativeBounds = handle != IntPtr.Zero ? NativeResizeBounds(handle) : "nativeWindowHandle=0";
             throw new TimeoutException(
-                "Application window did not reach maximized state within 20 seconds. " +
+                $"Application window did not reach maximized state within {(int)currentUiDeadlines.Await.TotalSeconds} seconds. " +
                 $"requestedState=Maximized; patternObserved={patternObserved}; maximizeRequested={maximizeRequested}; " +
                 $"actualState={actualState}; interactionState={interactionState}; canMaximize={canMaximize}; isModal={isModal}; " +
                 $"nativeMaximized={nativeMaximized}; windowPx={observedBounds}; {nativeBounds}", error);
@@ -604,12 +608,41 @@ internal static partial class Program
         pattern.SetValue(value);
     }
 
-    internal static void Click(AutomationElement window, string id, ControlType? controlType = null)
+    private static int? TryReadProcessId(AutomationElement element)
     {
-        var pattern = ControlReadiness.AwaitPattern(() => Find(window, id, controlType), control => control.Current.IsEnabled,
-            control => (InvokePattern)control.GetCurrentPattern(InvokePattern.Pattern), Await);
-        using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
-        pattern.Invoke();
+        try { return element.Current.ProcessId; }
+        catch (ElementNotAvailableException) { return null; }
+        catch (COMException) { return null; }
+    }
+
+    private static bool ProcessHasExited(int pid)
+    {
+        if (pid <= 0) return true;
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return process.HasExited;
+        }
+        catch (ArgumentException) { return true; }
+        catch (InvalidOperationException) { return true; }
+    }
+
+    internal static void Click(AutomationElement window, string id, ControlType? controlType = null,
+        Action<Func<bool>>? awaitState = null)
+    {
+        var pid = TryReadProcessId(window);
+        ControlReadiness.AwaitAndInvokeEnabled(
+            () => Find(window, id, controlType),
+            control => control.Current.IsEnabled,
+            control => (InvokePattern)control.GetCurrentPattern(InvokePattern.Pattern),
+            pattern =>
+            {
+                using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.NativeInvoke);
+                pattern.Invoke();
+            },
+            error => error is ElementNotEnabledException ||
+                (error is ElementNotAvailableException or COMException && pid is int activePid && !ProcessHasExited(activePid)),
+            awaitState ?? Await);
     }
 
     private static string Value(AutomationElement window, string id) =>
@@ -640,13 +673,15 @@ internal static partial class Program
         AwaitCompactPeopleOverlayDismissed(window, requireOpenPeopleFocus);
     }
 
-    private static void PickWorkspaceFolder(AutomationElement window, string? folder, string action = "OpenWorkspace")
+    private static void PickWorkspaceFolder(AutomationElement window, string? folder, string action = "OpenWorkspace",
+        Action<Func<bool>>? awaitState = null)
     {
+        var wait = awaitState ?? Await;
         if (folder is not null && !Directory.Exists(folder))
             throw new InvalidOperationException("The scenario must explicitly prepare a selectable folder before opening the native picker: " + folder);
         ControlReadiness.AwaitPattern(() => Find(window, action),
             control => control.Current.IsEnabled && !control.Current.IsOffscreen,
-            control => (InvokePattern)control.GetCurrentPattern(InvokePattern.Pattern), Await).Invoke();
+            control => (InvokePattern)control.GetCurrentPattern(InvokePattern.Pattern), wait).Invoke();
         AutomationElement? FindPicker()
         {
             var condition = new AndCondition(
@@ -657,18 +692,18 @@ internal static partial class Program
                 window.FindFirst(TreeScope.Descendants, condition);
         }
         AutomationElement? picker = null;
-        Await(() => (picker = FindPicker()) is not null && !picker.Current.IsOffscreen);
+        wait(() => (picker = FindPicker()) is not null && !picker.Current.IsOffscreen);
         if (folder is not null)
         {
             AutomationElement FolderEntry() => Find(picker!, "1152", ControlType.Edit);
             var entry = ControlReadiness.AwaitPattern(FolderEntry, control => control.Current.IsEnabled,
-                control => (ValuePattern)control.GetCurrentPattern(ValuePattern.Pattern), Await);
+                control => (ValuePattern)control.GetCurrentPattern(ValuePattern.Pattern), wait);
             entry.SetValue(Path.GetFullPath(folder));
             if (entry.Current.Value != Path.GetFullPath(folder))
                 throw new InvalidOperationException("The native picker did not retain the requested folder entry.");
         }
-        Click(picker!, folder is null ? "2" : "1", ControlType.Button);
-        Await(() => FindPicker() is null);
+        Click(picker!, folder is null ? "2" : "1", ControlType.Button, wait);
+        wait(() => FindPicker() is null);
     }
 
     private static void ShowTechnicalSettings(AutomationElement window)
@@ -680,8 +715,9 @@ internal static partial class Program
         Await(() => expansion.Current.ExpandCollapseState == ExpandCollapseState.Expanded);
     }
 
-    private static void SetSettingsVisible(AutomationElement window, bool visible)
+    private static void SetSettingsVisible(AutomationElement window, bool visible, Action<Func<bool>>? awaitState = null)
     {
+        var wait = awaitState ?? Await;
         bool IsOpen()
         {
             var title = window.FindFirst(TreeScope.Descendants,
@@ -689,8 +725,8 @@ internal static partial class Program
             return title is not null && !title.Current.IsOffscreen;
         }
         if (IsOpen() == visible) return;
-        Click(window, "OpenSettings");
-        Await(() => IsOpen() == visible);
+        Click(window, "OpenSettings", awaitState: wait);
+        wait(() => IsOpen() == visible);
     }
 
     private static void AwaitLocalWorkIdle(AutomationElement window) => Await(() => IsLocalWorkIdle(window));
@@ -813,7 +849,8 @@ internal static partial class Program
     {
         AwaitLocalWorkIdle(FindWindow(process));
         process.CloseMainWindow();
-        if (!process.WaitForExit(10000)) throw new TimeoutException("App did not close normally.");
+        if (!process.WaitForExit((int)currentUiDeadlines.CloseExit.TotalMilliseconds))
+            throw new TimeoutException($"App did not close normally within {(int)currentUiDeadlines.CloseExit.TotalSeconds} seconds.");
     }
 
     private static void CloseLocalOnlyWorkspace(Process process)
@@ -823,33 +860,35 @@ internal static partial class Program
         Await(() => Find(window, "WorkspaceSyncStatus").Current.ItemStatus == "NotConfigured");
         if (!process.CloseMainWindow())
             throw new InvalidOperationException("The owned local-only app did not accept its native close request.");
-        if (!process.WaitForExit(10000))
+        if (!process.WaitForExit((int)currentUiDeadlines.CloseExit.TotalMilliseconds))
             throw new TimeoutException(ExitDecisionVisible(window)
                 ? "Local-only Workspace unexpectedly showed ExitDecision instead of closing cleanly."
-                : "Local-only Workspace did not close normally.");
+                : $"Local-only Workspace did not close normally within {(int)currentUiDeadlines.CloseExit.TotalSeconds} seconds.");
         if (process.ExitCode != 0)
             throw new InvalidOperationException("Local-only normal close failed: " + ReadProcessStandardError(process));
     }
+
+    private static bool IsTransientUiAutomationError(Exception error) =>
+        error is ElementNotAvailableException or COMException ||
+        (error is InvalidOperationException invalid && invalid.Message.StartsWith("Missing actual UI control:", StringComparison.Ordinal));
 
     // Adaptive 20 ms -> 50 ms -> 100 ms polling keeps fast UIA transitions snappy while avoiding busy-spinning.
     internal static void Await(Func<bool> condition)
     {
         using var waiting = HarnessRuntime.Measure(HarnessRuntime.Work.NativeWait);
-        var timer = Stopwatch.StartNew();
-        var poll = 0;
-        while (timer.Elapsed < TimeSpan.FromSeconds(20))
-        {
-            try
+        var timeout = currentUiDeadlines.Await;
+        ControlReadiness.AwaitCondition(
+            () =>
             {
                 using var observation = HarnessRuntime.Measure(HarnessRuntime.Work.Observation);
-                if (condition()) return;
-            }
-            catch (ElementNotAvailableException) { }
-            catch (InvalidOperationException error) when (error.Message.StartsWith("Missing actual UI control:", StringComparison.Ordinal)) { }
-            poll++;
-            Thread.Sleep(poll <= 10 ? 20 : poll <= 30 ? 50 : 100);
-        }
-        throw new TimeoutException("Actual UI condition did not become true within 20 seconds.");
+                return condition();
+            },
+            timeout,
+            IsTransientUiAutomationError,
+            TimeProvider.System,
+            delay => Thread.Sleep(delay),
+            poll => TimeSpan.FromMilliseconds(poll <= 10 ? 20 : poll <= 30 ? 50 : 100),
+            $"Actual UI condition did not become true within {(int)timeout.TotalSeconds} seconds.");
     }
 
     private static void PumpUntil(Func<bool> complete)
@@ -860,14 +899,16 @@ internal static partial class Program
             using var observation = HarnessRuntime.Measure(HarnessRuntime.Work.Observation);
             return complete();
         }
+        var timeout = currentUiDeadlines.Await;
         var frame = new DispatcherFrame();
-        var deadline = DateTime.UtcNow.AddSeconds(20);
+        var deadline = DateTime.UtcNow + timeout;
         var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(10) };
         timer.Tick += (_, _) => { if (Observe() || DateTime.UtcNow >= deadline) frame.Continue = false; };
         timer.Start();
         try { Dispatcher.PushFrame(frame); }
         finally { timer.Stop(); }
-        if (!Observe()) throw new TimeoutException("The dispatcher wait did not complete within 20 seconds.");
+        if (!Observe())
+            throw new TimeoutException($"The dispatcher wait did not complete within {(int)timeout.TotalSeconds} seconds.");
     }
 
     private static IApplicationWorkflow OpenSmokeWorkspace(string folder)
@@ -910,23 +951,25 @@ internal static partial class Program
         Close(process);
     }
 
-    private static void PublishSmokeWorkspace(AutomationElement window, string workspace, string? synchronizationFolder = null)
+    private static void PublishSmokeWorkspace(AutomationElement window, string workspace, string? synchronizationFolder = null,
+        Action<Func<bool>>? awaitState = null)
     {
+        var wait = awaitState ?? Await;
         PublishSmokeWorkspace(workspace, () =>
         {
-            SetSettingsVisible(window, true);
+            SetSettingsVisible(window, true, wait);
             var transport = SmokePublicationFolder(workspace, synchronizationFolder);
             if (Find(window, "SynchronizationFolder").Current.Name != transport)
             {
                 Directory.CreateDirectory(transport);
-                PickWorkspaceFolder(window, transport, "ConfigureSynchronizationFolder");
+                PickWorkspaceFolder(window, transport, "ConfigureSynchronizationFolder", wait);
             }
-            Await(() => Find(window, "SynchronizationFolder").Current.Name == transport);
-            Click(window, "SyncNow");
-            Await(() => Find(window, "SyncNow").Current.IsEnabled &&
+            wait(() => Find(window, "SynchronizationFolder").Current.Name == transport);
+            Click(window, "SyncNow", awaitState: wait);
+            wait(() => Find(window, "SyncNow").Current.IsEnabled &&
                 Find(window, "SynchronizationStatus").Current.Name.Contains("Locally saved and published.", StringComparison.Ordinal));
         });
-        SetSettingsVisible(window, false);
+        SetSettingsVisible(window, false, wait);
     }
 
     private static void PublishSmokeWorkspace(string workspace, Action synchronize)
@@ -1061,7 +1104,7 @@ internal static partial class Program
         catch (TimeoutException error)
         {
             throw new TimeoutException(
-                $"Responsive resize did not reach {width}x{height} DIP within 20s; before={before}; last={observed}; {NativeResizeBounds(handle)}", error);
+                $"Responsive resize did not reach {width}x{height} DIP within {(int)currentUiDeadlines.Await.TotalSeconds}s; before={before}; last={observed}; {NativeResizeBounds(handle)}", error);
         }
     }
 
