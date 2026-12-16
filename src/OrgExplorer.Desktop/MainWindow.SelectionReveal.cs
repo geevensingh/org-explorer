@@ -54,6 +54,27 @@ public partial class MainWindow
         peopleBrowseRequest++;
     }
 
+    private void SyncArchivedPeopleVisibility()
+    {
+        if (workflow.PeopleNavigation.ArchivedPeopleVisible && ShowArchivedPeople.IsChecked != true)
+            ShowArchivedPeople.IsChecked = true;
+    }
+
+    private bool NavigateIndirectPerson(string email)
+    {
+        if (PeopleSearchWorkBlocked)
+        {
+            TryLeaveLocalEdits();
+            return false;
+        }
+        if (!TryLeaveLocalEdits(browsing: true)) return false;
+        if (!NavigateTo(email)) return false;
+        SyncArchivedPeopleVisibility();
+        SchedulePeopleReveal(email, PeopleRevealFocus.Preserve);
+        UpdatePeopleNavigation();
+        return true;
+    }
+
     private System.Windows.IInputElement? CaptureCurrentFocus() =>
         System.Windows.Input.Keyboard.FocusedElement ?? System.Windows.Input.FocusManager.GetFocusedElement(this);
 

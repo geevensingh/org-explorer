@@ -583,16 +583,28 @@ public partial class MainWindow : Window
     }
     private void NavigateManager(object sender, RoutedEventArgs e)
     {
-        if (Manager.Tag is string email) NavigateTo(email);
+        if (Manager.Tag is string email) NavigateIndirectPerson(email);
     }
     private void NavigateReport(object sender, SelectionChangedEventArgs e)
     {
-        if (!loading && ReportsList.SelectedItem is PersonProfile report) NavigateTo(report.Email);
+        if (loading || ReportsList.SelectedItem is not PersonProfile report) return;
+        if (!NavigateIndirectPerson(report.Email))
+        {
+            var wasLoading = loading;
+            loading = true;
+            ReportsList.SelectedItem = null;
+            loading = wasLoading;
+        }
     }
     private bool NavigateTo(string email, bool searchNavigation = false)
     {
         var context = workflow.GetRelationships(email);
-        if (context is null) return false;
+        if (context is null)
+        {
+            if (!searchNavigation && !workflow.NavigatePerson(email))
+                ShowNavigationBlocked(workflow.Status);
+            return false;
+        }
         var samePerson = string.Equals(selectedEmail, context.Person.Email, StringComparison.OrdinalIgnoreCase);
         if (!OpenPerson(context.Person, navigation: !searchNavigation))
         {

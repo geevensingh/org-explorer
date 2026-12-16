@@ -703,7 +703,12 @@ public sealed partial class WorkspaceViewModel
     public bool NavigatePerson(string email) => ObserveDestination(() =>
     {
         var accepted = NavigatePeopleCore(email, null);
-        if (accepted) RememberCurrentView();
+        if (accepted)
+        {
+            if (workflow.GetRelationships(email)?.Person.Archived == true && !PeopleNavigation.ArchivedPeopleVisible)
+                PeopleNavigation = PeopleNavigation with { ArchivedPeopleVisible = true };
+            RememberCurrentView();
+        }
         return accepted;
     });
 

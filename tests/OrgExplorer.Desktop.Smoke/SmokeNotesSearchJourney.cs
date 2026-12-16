@@ -40,7 +40,11 @@ internal static partial class Program
              ,{{string.Join(",", Enumerable.Range(1, 6).Select(i =>
                  $$"""{"email":"browse{{i:00}}@example.com","displayName":"Z Browse {{i:00}}","managerEmail":null}"""))}}
              ,{{string.Join(",", Enumerable.Range(1, 14).Select(i =>
-                 $$"""{"email":"tail{{i:00}}@example.com","displayName":"Z Tail {{i:00}}","managerEmail":null}"""))}}]}
+                 $$"""{"email":"tail{{i:00}}@example.com","displayName":"Z Tail {{i:00}}","managerEmail":null}"""))}}
+             ,{{string.Join(",", Enumerable.Range(1, 10).Select(i =>
+                 $$"""{"email":"arch{{i:00}}@example.com","displayName":"A Arch {{i:00}}","managerEmail":null,"archived":true}"""))}}
+             ,{{string.Join(",", Enumerable.Range(11, 10).Select(i =>
+                 $$"""{"email":"arch{{i:00}}@example.com","displayName":"Z Arch {{i:00}}","managerEmail":null,"archived":true}"""))}}]}
             """;
         using (var seed = ApplicationWorkflow.CreateFileBacked())
         {
@@ -172,7 +176,7 @@ internal static partial class Program
             if (!Find(window, "ProfileHeading").Current.HasKeyboardFocus)
                 throw new InvalidOperationException("Forward navigation stole keyboard focus from ProfileHeading.");
 
-            // 5. Favorites mouse handle drag-and-drop (cancel + reorder)
+            // 5. Favorites mouse handle drag-and-drop (cancel + reorder) + offscreen Favorite comfortable reveal & re-selection
             Click(window, "ToggleFavorite");
             Await(() => Find(window, "ToggleFavorite").Current.Name == "Unmark favorite");
             AssertFavoriteOrder(window, "alex@example.com", "avery@example.com");
@@ -184,6 +188,30 @@ internal static partial class Program
             AssertFavoriteOrder(window, "avery@example.com", "alex@example.com");
             if (CurrentPersonEmail(window) != "avery@example.com")
                 throw new InvalidOperationException("Favorite handle drag navigated away.");
+
+            Click(window, "PersonBack");
+            Await(() => CurrentPersonEmail(window) == "browse02@example.com");
+            Click(window, "ToggleFavorite");
+            Await(() => Find(window, "ToggleFavorite").Current.Name == "Unmark favorite");
+            AssertFavoriteOrder(window, "avery@example.com", "alex@example.com", "browse02@example.com");
+            ClickFavoritePerson(window, "alex@example.com");
+            Await(() => CurrentPersonEmail(window) == "alex@example.com");
+            AwaitTreeRowOffscreen(window, "browse02@example.com");
+            ClickFavoritePerson(window, "browse02@example.com");
+            Await(() => CurrentPersonEmail(window) == "browse02@example.com");
+            AssertComfortableTreeReveal(window, "browse02@example.com", requireFocus: false);
+            Await(() => FavoriteRowElement(window, "browse02@example.com").Current.HasKeyboardFocus);
+            var peopleScroll = (ScrollPattern)Find(window, "People").GetCurrentPattern(ScrollPattern.Pattern);
+            if (peopleScroll.Current.VerticallyScrollable) peopleScroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
+            AwaitTreeRowOffscreen(window, "browse02@example.com");
+            ClickFavoritePerson(window, "browse02@example.com");
+            AssertComfortableTreeReveal(window, "browse02@example.com", requireFocus: false);
+            Await(() => FavoriteRowElement(window, "browse02@example.com").Current.HasKeyboardFocus);
+            Click(window, "ToggleFavorite");
+            Await(() => Find(window, "ToggleFavorite").Current.Name == "Mark favorite");
+            AssertFavoriteOrder(window, "avery@example.com", "alex@example.com");
+            ClickFavoritePerson(window, "avery@example.com");
+            Await(() => CurrentPersonEmail(window) == "avery@example.com");
 
             // 6. Live peer snapshot refresh + same-path green photo cache-busting + invalid snapshot warning/recovery
             PublishSmokeWorkspace(window, workspace, peer.Transport);
@@ -256,7 +284,19 @@ internal static partial class Program
             Await(() => WorkspacePath(window) == Path.GetFullPath(workspace) && Activity(window) == "Ready");
             EnsurePeopleBrowsing(window);
             AssertFavoriteOrder(window, "avery@example.com", "alex@example.com");
-            ((TogglePattern)Find(window, "ShowArchivedPeople").GetCurrentPattern(TogglePattern.Pattern)).Toggle();
+            if (((TogglePattern)Find(window, "ShowArchivedPeople").GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState != ToggleState.Off)
+                throw new InvalidOperationException("ShowArchivedPeople should start unchecked on relaunch before Archived Favorite reveal.");
+            ClickFavoritePerson(window, "avery@example.com");
+            Await(() => CurrentPersonEmail(window) == "avery@example.com");
+            AssertComfortableArchivedReveal(window, "avery@example.com", requireFocus: false);
+            Await(() => FavoriteRowElement(window, "avery@example.com").Current.HasKeyboardFocus);
+            AssertAbsentFromCurrentTree(window, "avery@example.com");
+            if (!HasArchivedIdentity(window) || !ReadingText(window).Contains("External context"))
+                throw new InvalidOperationException("Reopened archived Person lost archived status or synced note.");
+            ClickFavoritePerson(window, "alex@example.com");
+            Await(() => CurrentPersonEmail(window) == "alex@example.com");
+            if (((TogglePattern)Find(window, "ShowArchivedPeople").GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState != ToggleState.On)
+                throw new InvalidOperationException("ShowArchivedPeople did not remain checked after Archived Favorite reveal.");
             SelectArchivedPerson(window, "avery@example.com");
             if (!HasArchivedIdentity(window) || !ReadingText(window).Contains("External context"))
                 throw new InvalidOperationException("Reopened archived Person lost archived status or synced note.");
@@ -646,6 +686,78 @@ internal static partial class Program
             }
             catch (ElementNotAvailableException) { return false; }
         });
+    }
+
+    private static void AssertComfortableArchivedReveal(AutomationElement window, string email, bool requireFocus)
+    {
+        Await(() =>
+        {
+            try
+            {
+                var toggle = (TogglePattern)Find(window, "ShowArchivedPeople").GetCurrentPattern(TogglePattern.Pattern);
+                if (toggle.Current.ToggleState != ToggleState.On) return false;
+                var list = Find(window, "ArchivedPeople");
+                if (list.Current.IsOffscreen) return false;
+                var viewport = list.Current.BoundingRectangle;
+                if (viewport.IsEmpty || viewport.Height <= 0) return false;
+                var row = list.FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, email),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)));
+                if (row is null || row.Current.IsOffscreen) return false;
+                if (!((SelectionItemPattern)row.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected)
+                    return false;
+                if (requireFocus && !row.Current.HasKeyboardFocus) return false;
+                var bounds = row.Current.BoundingRectangle;
+                if (bounds.IsEmpty || bounds.Top < viewport.Top || bounds.Bottom > viewport.Bottom) return false;
+                var relativeTop = (bounds.Top - viewport.Top) / viewport.Height;
+                return relativeTop >= 0.15 && relativeTop <= 0.55;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        });
+    }
+
+    private static void AwaitTreeRowOffscreen(AutomationElement window, string email)
+    {
+        Await(() =>
+        {
+            try
+            {
+                var row = Find(window, "People").FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, email),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+                return row is null || row.Current.IsOffscreen;
+            }
+            catch (ElementNotAvailableException) { return true; }
+        });
+    }
+
+    private static void ClickFavoritePerson(AutomationElement window, string email)
+    {
+        AwaitLocalWorkIdle(window);
+        EnsurePeopleBrowsing(window);
+        Point target = default;
+        Await(() =>
+        {
+            try
+            {
+                var row = FavoriteRowElement(window, email);
+                if (row.Current.IsOffscreen) return false;
+                var rowBounds = row.Current.BoundingRectangle;
+                if (rowBounds.IsEmpty || rowBounds.Width < 40 || rowBounds.Height < 10) return false;
+                var handle = row.FindFirst(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, "FavoriteDragHandle"));
+                var leftEdge = handle is not null && !handle.Current.BoundingRectangle.IsEmpty
+                    ? Math.Max(rowBounds.Left, handle.Current.BoundingRectangle.Right + 6)
+                    : rowBounds.Left + rowBounds.Width * 0.4;
+                if (leftEdge >= rowBounds.Right - 4) return false;
+                target = new Point((leftEdge + rowBounds.Right) / 2, rowBounds.Top + rowBounds.Height / 2);
+                return true;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        });
+        MoveAbsolutePointer(target);
+        mouse_event(2, 0, 0, 0, 0);
+        mouse_event(4, 0, 0, 0, 0);
     }
 
     private static void AssertAcceptedSearchBrowsing(AutomationElement window, string email)
