@@ -138,8 +138,7 @@ public partial class MainWindow
 
     private void SyncArchivedPeopleVisibility()
     {
-        if (workflow.PeopleNavigation.ArchivedPeopleVisible && !ArchivedPeopleDisclosure.IsExpanded)
-            RefreshArchivedPeople();
+        RefreshArchivedPeople();
     }
 
     private bool NavigateIndirectPerson(string email)
@@ -582,6 +581,16 @@ public partial class MainWindow
             return generated;
         ArchivedPeopleList.ScrollIntoView(item);
         ArchivedPeopleList.UpdateLayout();
+        if (ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(item) is not ListBoxItem &&
+            FindScrollViewer(ArchivedPeopleList) is { ScrollableHeight: > 0, CanContentScroll: true } scroll)
+        {
+            var index = ArchivedPeopleList.Items.IndexOf(item);
+            if (index >= 0)
+            {
+                scroll.ScrollToVerticalOffset(Math.Clamp(index, 0, scroll.ScrollableHeight));
+                ArchivedPeopleList.UpdateLayout();
+            }
+        }
         scrolledToRealize = true;
         return ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(item) as ListBoxItem;
     }
