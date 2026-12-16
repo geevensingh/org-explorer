@@ -400,20 +400,14 @@ public partial class MainWindow
         SearchQuery.Clear();
         ShowArchivedPeople.IsChecked = workflow.PeopleNavigation.ArchivedPeopleVisible;
         expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
-        SchedulePeopleReveal(email, revealFocus, historyFocusGuard);
+        CancelPendingPeopleReveal();
         UpdatePeopleNavigation();
         ShowStatus();
-        if (revealFocus == PeopleRevealFocus.FocusRevealedRow)
-        {
-            if (wideWorkspace) RevealSelectedPerson();
-            else FocusPeopleEntry();
-        }
-        else
-        {
-            if (EnsureHistoryFocusFallback(historyFocusGuard) && pendingPeopleReveal is not null)
-                pendingPeopleReveal = pendingPeopleReveal with { HistoryFocusGuard = null };
-            if (wideWorkspace) RevealSelectedPerson();
-        }
+        if (revealFocus == PeopleRevealFocus.Preserve && EnsureHistoryFocusFallback(historyFocusGuard))
+            historyFocusGuard = null;
+        SchedulePeopleReveal(email, revealFocus, historyFocusGuard);
+        if (wideWorkspace) RevealSelectedPerson();
+        else if (revealFocus == PeopleRevealFocus.FocusRevealedRow) FocusPeopleEntry();
         return true;
     }
 

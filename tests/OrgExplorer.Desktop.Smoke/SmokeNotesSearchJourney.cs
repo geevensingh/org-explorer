@@ -41,6 +41,7 @@ internal static partial class Program
                  $$"""{"email":"browse{{i:00}}@example.com","displayName":"Z Browse {{i:00}}","managerEmail":null}"""))}}
              ,{{string.Join(",", Enumerable.Range(1, 14).Select(i =>
                  $$"""{"email":"tail{{i:00}}@example.com","displayName":"Z Tail {{i:00}}","managerEmail":null}"""))}}
+             ,{"email":"tail02-rep01@example.com","displayName":"Z Tail 02 Report 01","managerEmail":"tail02@example.com"}
              ,{{string.Join(",", Enumerable.Range(1, 10).Select(i =>
                  $$"""{"email":"arch{{i:00}}@example.com","displayName":"A Arch {{i:00}}","managerEmail":null,"archived":true}"""))}}
              ,{{string.Join(",", Enumerable.Range(11, 10).Select(i =>
@@ -210,6 +211,7 @@ internal static partial class Program
             Click(window, "ToggleFavorite");
             Await(() => Find(window, "ToggleFavorite").Current.Name == "Mark favorite");
             AssertFavoriteOrder(window, "avery@example.com", "alex@example.com");
+            AssertStationaryDirectTreeLeftClick(window, "roster02@example.com", "tail02@example.com");
             ClickFavoritePerson(window, "avery@example.com");
             Await(() => CurrentPersonEmail(window) == "avery@example.com");
 
@@ -758,6 +760,115 @@ internal static partial class Program
         MoveAbsolutePointer(target);
         mouse_event(2, 0, 0, 0, 0);
         mouse_event(4, 0, 0, 0, 0);
+    }
+
+    private static void AssertStationaryDirectTreeLeftClick(AutomationElement window, string leafEmail, string collapsedManagerEmail)
+    {
+        AwaitLocalWorkIdle(window);
+        EnsurePeopleBrowsing(window);
+        var tree = Find(window, "People");
+        var treeScroll = (ScrollPattern)tree.GetCurrentPattern(ScrollPattern.Pattern);
+        if (!treeScroll.Current.VerticallyScrollable)
+            throw new InvalidOperationException("Expected People tree to be vertically scrollable before native left-click check.");
+
+        AutomationElement? FindRow(string email) => tree.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.AutomationIdProperty, email),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem)));
+
+        bool TryVisibleHeader(string email, out AutomationElement row, out Rect headerBounds, out Rect viewport)
+        {
+            row = null!;
+            headerBounds = Rect.Empty;
+            viewport = tree.Current.BoundingRectangle;
+            try
+            {
+                if (viewport.IsEmpty || viewport.Height <= 0) return false;
+                var candidate = FindRow(email);
+                if (candidate is null || candidate.Current.IsOffscreen) return false;
+                var header = candidate.FindFirst(TreeScope.Children,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+                if (header is null || header.Current.IsOffscreen) return false;
+                var bounds = header.Current.BoundingRectangle;
+                if (bounds.IsEmpty || bounds.Height <= 0 || bounds.Width <= 4) return false;
+                if (bounds.Top < viewport.Top || bounds.Bottom > viewport.Bottom) return false;
+                row = candidate;
+                headerBounds = bounds;
+                return true;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        }
+
+        // 1. Native physical left-click on a fully visible non-Manager row keeps its header stationary.
+        treeScroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
+        Rect leafBefore = Rect.Empty;
+        Await(() => TryVisibleHeader(leafEmail, out _, out leafBefore, out _));
+        MoveAbsolutePointer(new Point(leafBefore.Left + Math.Min(24, leafBefore.Width / 2), leafBefore.Top + leafBefore.Height / 2));
+        mouse_event(2, 0, 0, 0, 0);
+        mouse_event(4, 0, 0, 0, 0);
+        Await(() =>
+        {
+            try
+            {
+                return CurrentPersonEmail(window) == leafEmail &&
+                    FindRow(leafEmail) is { } selected &&
+                    ((SelectionItemPattern)selected.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected &&
+                    selected.Current.HasKeyboardFocus;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        });
+        Thread.Sleep(150);
+        if (!TryVisibleHeader(leafEmail, out _, out var leafAfter, out _) ||
+            Math.Abs(leafAfter.Top - leafBefore.Top) > 2.0 ||
+            treeScroll.Current.HorizontallyScrollable)
+            throw new InvalidOperationException(
+                $"Direct native left-click on visible row {leafEmail} moved its header (before Top={leafBefore.Top:F1}, after Top={leafAfter.Top:F1}).");
+
+        // 2. Position a collapsed Manager at the bottom edge of the tree viewport and physically left-click its header:
+        //    its Direct report expands below the bottom edge while the clicked Manager header stays stationary.
+        var positioned = false;
+        Rect managerBefore = Rect.Empty;
+        AutomationElement? managerRow = null;
+        for (double percent = 0; percent <= 100 && !positioned; percent += 2)
+        {
+            treeScroll.SetScrollPercent(ScrollPattern.NoScroll, percent);
+            Thread.Sleep(30);
+            if (TryVisibleHeader(collapsedManagerEmail, out var candidate, out var bounds, out var viewport) &&
+                bounds.Bottom <= viewport.Bottom - 2 &&
+                viewport.Bottom - bounds.Bottom <= Math.Max(bounds.Height * 2.0, 64))
+            {
+                managerRow = candidate;
+                managerBefore = bounds;
+                positioned = true;
+            }
+        }
+        if (!positioned || managerRow is null)
+            throw new InvalidOperationException($"Could not position collapsed Manager {collapsedManagerEmail} near the bottom edge of People.");
+
+        var expandPattern = (ExpandCollapsePattern)managerRow.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+        if (expandPattern.Current.ExpandCollapseState != ExpandCollapseState.Collapsed)
+            throw new InvalidOperationException($"Expected {collapsedManagerEmail} to be collapsed before native left-click.");
+
+        MoveAbsolutePointer(new Point(managerBefore.Left + Math.Min(24, managerBefore.Width / 2), managerBefore.Top + managerBefore.Height / 2));
+        mouse_event(2, 0, 0, 0, 0);
+        mouse_event(4, 0, 0, 0, 0);
+        Await(() =>
+        {
+            try
+            {
+                return CurrentPersonEmail(window) == collapsedManagerEmail &&
+                    FindRow(collapsedManagerEmail) is { } expanded &&
+                    ((SelectionItemPattern)expanded.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected &&
+                    expanded.Current.HasKeyboardFocus &&
+                    ((ExpandCollapsePattern)expanded.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState == ExpandCollapseState.Expanded;
+            }
+            catch (ElementNotAvailableException) { return false; }
+        });
+        Thread.Sleep(150);
+        if (!TryVisibleHeader(collapsedManagerEmail, out _, out var managerAfter, out _) ||
+            Math.Abs(managerAfter.Top - managerBefore.Top) > 2.0 ||
+            treeScroll.Current.HorizontallyScrollable)
+            throw new InvalidOperationException(
+                $"Direct native left-click on bottom-edge collapsed Manager {collapsedManagerEmail} moved its header after expansion (before Top={managerBefore.Top:F1}, after Top={managerAfter.Top:F1}).");
     }
 
     private static void AssertAcceptedSearchBrowsing(AutomationElement window, string email)

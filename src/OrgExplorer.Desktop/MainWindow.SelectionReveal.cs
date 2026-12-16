@@ -520,12 +520,14 @@ public partial class MainWindow
 
                 // Re-settle once after WPF's background virtualization cache pass in case unrealized expanded
                 // sibling subtrees above the target shifted extent or recycled the container, then capture browsing.
+                var pass1Row = row;
                 Dispatcher.BeginInvoke(() =>
                 {
                     if (HasUserScrolled(isArchived) || !IsPeopleRevealCurrent(request, email))
                         return;
                     if (!isArchived && needsUpperThird)
                     {
+                        var currentFocusBeforeSettlement = CaptureCurrentFocus();
                         var settledRow = Resolve(false);
                         if (settledRow is null || !settledRow.IsDescendantOf(hostControl))
                             settledRow = Resolve(true);
@@ -533,10 +535,16 @@ public partial class MainWindow
                         {
                             FrameRevealedRowVertically(settledRow, hostControl, requiredRealizationScroll: true, Resolve);
                             settledRow = Resolve(false) ?? settledRow;
-                            if (wideWorkspace && focusMode == PeopleRevealFocus.FocusRevealedRow)
+                            if (wideWorkspace && focusMode == PeopleRevealFocus.FocusRevealedRow &&
+                                FocusStillBelongsToReveal(currentFocusBeforeSettlement, pass1Row, settledRow, email))
                             {
-                                System.Windows.Input.FocusManager.SetFocusedElement(this, settledRow);
-                                if (IsVisible) settledRow.Focus();
+                                var currentFocusAfterSettlement = CaptureCurrentFocus();
+                                if (!ReferenceEquals(currentFocusAfterSettlement, settledRow) ||
+                                    (IsVisible && System.Windows.Input.Keyboard.FocusedElement is null))
+                                {
+                                    System.Windows.Input.FocusManager.SetFocusedElement(this, settledRow);
+                                    if (IsVisible) settledRow.Focus();
+                                }
                             }
                         }
                     }
@@ -545,6 +553,18 @@ public partial class MainWindow
             }, DispatcherPriority.ContextIdle);
         }, DispatcherPriority.Loaded);
     }
+
+    private bool FocusStillBelongsToReveal(
+        System.Windows.IInputElement? currentFocus, FrameworkElement pass1Row, FrameworkElement settledRow, string email) =>
+        currentFocus is null ||
+        ReferenceEquals(currentFocus, this) ||
+        ReferenceEquals(currentFocus, pass1Row) ||
+        ReferenceEquals(currentFocus, settledRow) ||
+        (ReferenceEquals(currentFocus, PeopleList) && !ReferenceEquals(settledRow, pass1Row)) ||
+        (currentFocus is DependencyObject focusedDep &&
+         ReportingItemFrom(focusedDep) is { DataContext: ReportingNode focusedNode } focusedItem &&
+         focusedItem.IsDescendantOf(PeopleList) &&
+         focusedNode.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
 
     private ListBoxItem? ResolveArchivedRow(PersonProfile item, bool realize, out bool scrolledToRealize)
     {

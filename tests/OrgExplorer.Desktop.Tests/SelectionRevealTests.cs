@@ -1265,4 +1265,117 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });
+
+    [Fact]
+    public Task History_back_disabling_focused_button_and_wheel_cancelling_reveal_does_not_retrigger_on_later_status_update() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-history-disable-wheel-cancel");
+        var folder = Path.Combine(host.Root, "workspace");
+        WpfTestHost.SeedWorkspace(folder, BuildTallReportingWorkspaceJson(rootCount: 60, expandedManagerIndex: 25, directReportCount: 4));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 720);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 720);
+
+            var scroll = FindScrollViewer(window.PeopleList);
+            Assert.True(scroll.ScrollableHeight > 600);
+            var startEmail = window.Email.Text;
+
+            // Navigate to root45 so history is [startEmail, root45] and Back will disable PersonBackButton.
+            await ActivateSearchAsync(window, "root45@example.com", "root45@example.com");
+            await LayoutAndSettleAsync(window, 1100, 720);
+            Assert.True(window.PersonBackButton.IsEnabled);
+
+            // Focus PersonBackButton and invoke Back: PersonBackButton disables, falling back focus to Email before reveal schedules.
+            FocusManager.SetFocusedElement(window, window.PersonBackButton);
+            WpfTestHost.Click(window.PersonBackButton);
+            Assert.Equal(startEmail, window.Email.Text);
+            Assert.False(window.PersonBackButton.IsEnabled);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+
+            // Immediately wheel-scroll PeopleList before Loaded/ContextIdle runs, cancelling the queued reveal.
+            var userWheelOffset = 520.0;
+            window.PeopleList.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, -120)
+            {
+                RoutedEvent = UIElement.PreviewMouseWheelEvent,
+                Source = window.PeopleList
+            });
+            scroll.ScrollToVerticalOffset(userWheelOffset);
+            window.PeopleList.UpdateLayout();
+
+            await WpfTestHost.SettleAsync();
+            Assert.True(Math.Abs(scroll.VerticalOffset - userWheelOffset) <= 1.0,
+                $"Expected wheel input to cancel history reveal and keep offset {userWheelOffset:F1}, got {scroll.VerticalOffset:F1}.");
+
+            // Trigger a subsequent UpdatePeopleNavigation/ShowStatus cycle: the cancelled reveal must NOT remain pending and re-run.
+            window.ShowArchivedPeople.IsChecked = true;
+            await LayoutAndSettleAsync(window, 1100, 720);
+            WpfTestHost.Click(window.FavoriteButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.FavoritesList.Items.Count == 1);
+            await LayoutAndSettleAsync(window, 1100, 720);
+
+            Assert.True(Math.Abs(scroll.VerticalOffset - userWheelOffset) <= 1.0,
+                $"Expected cancelled history reveal not to re-run on later status updates ({userWheelOffset:F1}), got {scroll.VerticalOffset:F1}.");
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Final_reveal_settlement_stays_geometry_only_when_user_moves_focus_after_pass1() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-final-settlement-preserves-user-focus");
+        var folder = Path.Combine(host.Root, "workspace");
+        WpfTestHost.SeedWorkspace(folder, BuildTallReportingWorkspaceJson(rootCount: 60, expandedManagerIndex: 25, directReportCount: 4));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 720);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 720);
+
+            var scroll = FindScrollViewer(window.PeopleList);
+            scroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 1100, 720);
+
+            window.SearchQuery.Text = "root35@example.com";
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.SearchResults.Items.Cast<PersonSearchResult>().Any(r => r.Person.Email == "root35@example.com"));
+            window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>()
+                .Single(r => r.Person.Email == "root35@example.com");
+            WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
+
+            // Wait for accepted destination + cleared query (and Loaded pass), stopping strictly before pass-1 ContextIdle.
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.Email.Text == "root35@example.com" && window.SearchQuery.Text == "");
+            await WpfTestHost.SettleAsync(DispatcherPriority.Background);
+
+            // Enqueue user focus move right behind pass-1 ContextIdle so FIFO ContextIdle runs:
+            // [pass-1 ContextIdle (focuses root35 row) -> user moves focus to Email -> final ContextIdle settlement].
+            var sawPass1RowFocus = false;
+            _ = window.Dispatcher.BeginInvoke(() =>
+            {
+                var focused = FocusManager.GetFocusedElement(window) as TreeViewItem;
+                sawPass1RowFocus = focused?.DataContext is ReportingNode node &&
+                    node.Person.Email.Equals("root35@example.com", StringComparison.OrdinalIgnoreCase);
+                FocusManager.SetFocusedElement(window, window.Email);
+            }, DispatcherPriority.ContextIdle);
+
+            await WpfTestHost.SettleAsync();
+            Assert.True(sawPass1RowFocus, "Precondition: expected pass-1 ContextIdle to focus the Search destination tree row.");
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
 }
