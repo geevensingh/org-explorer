@@ -421,8 +421,14 @@ public sealed partial class ApplicationWorkflow
                 else if (joining)
                     throw new IOException("No complete Workspace snapshot is available to join. Incomplete delivery is not an empty Workspace.");
                 PublishLocalSnapshot(path, folder, validatedContent);
-                synchronization = Synchronization with { Error = null, Phase = WorkspaceSynchronizationPhase.Idle, ErrorGeneration = 0 };
-                Status = Synchronization.Summary;
+                string summary;
+                lock (workspaceGate)
+                {
+                    if (workspace == path && Synchronization.WorkspaceId == identity && Synchronization.Folder == folder)
+                        synchronization = Synchronization with { Error = null, Phase = WorkspaceSynchronizationPhase.Idle, ErrorGeneration = 0 };
+                    summary = synchronization.Summary;
+                }
+                Status = summary;
                 result = true;
             }
             catch (Exception error) when (StorageError(error)) { result = SynchronizationFailed(error.Message); }
@@ -446,18 +452,24 @@ public sealed partial class ApplicationWorkflow
 
     private bool SynchronizationFailed(string message)
     {
-        synchronization = Synchronization with
+        string summary;
+        lock (workspaceGate)
         {
-            Error = "Synchronization failed: " + message,
-            Phase = WorkspaceSynchronizationPhase.Idle,
-            ErrorGeneration = WorkspaceSynchronization.NextErrorGeneration()
-        };
-        return Fail(Synchronization.Summary);
+            synchronization = Synchronization with
+            {
+                Error = "Synchronization failed: " + message,
+                Phase = WorkspaceSynchronizationPhase.Idle,
+                ErrorGeneration = WorkspaceSynchronization.NextErrorGeneration()
+            };
+            summary = synchronization.Summary;
+        }
+        return Fail(summary);
     }
 
     private void SetSynchronizationPhase(WorkspaceSynchronizationPhase phase)
     {
-        synchronization = Synchronization with { Phase = phase };
+        lock (workspaceGate)
+            synchronization = Synchronization with { Phase = phase };
         WorkspaceChanged?.Invoke(this, WorkspaceChangedEventArgs.SynchronizationStatus);
     }
 
@@ -711,7 +723,11 @@ public sealed partial class ApplicationWorkflow
                 transaction.Commit();
             }
             if (diskRevision == revision && workspaceCurrent && localWalFault is null && localSaveFault is null)
-                synchronization = Synchronization with { PublishedRevision = snapshot.Revision };
+                synchronization = Synchronization with
+                {
+                    LocalRevision = ParseSnapshotId(revision!),
+                    PublishedRevision = snapshot.Revision
+                };
             else
                 OpenLocalSqlite(false);
         }

@@ -151,6 +151,142 @@ public sealed class NoteTypingBannerAndFocusReproTests(WpfStaFixture sta)
     }
 
     [Fact]
+    public Task SyncNow_publishing_older_revision_preserves_newer_concurrent_note_commit_as_unpublished() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("repro-sync-rev");
+        var now = new DateTimeOffset(2026, 12, 15, 18, 0, 0, TimeSpan.Zero);
+        host.WorkflowClock.SetUtcNow(now);
+        host.NoteAutosaveClock.SetUtcNow(now);
+        var (workspace, _) = SeedNoteWorkspace(host.Root, host.WorkflowClock);
+
+        var holdPublish = false;
+        using var publisher = new SnapshotPublicationGate(() => Volatile.Read(ref holdPublish));
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(
+            application: ApplicationWorkflow.CreateFileBacked(timeProvider: host.WorkflowClock, filePublisher: publisher),
+            chooseFolder: _ => choices.Dequeue(),
+            workflowClock: host.WorkflowClock,
+            noteAutosaveClock: host.NoteAutosaveClock);
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, workspace);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+            window.PersonNotes.Views.SelectedItem = window.PersonNotes.EditTab;
+            WpfTestHost.Layout(window, 1100, 900);
+
+            // Commit revision A so SyncNow has work to publish.
+            window.PersonNotes.MarkdownEditor.Text = "Revision A";
+            host.NoteAutosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+            await WpfTestHost.WaitUntilAsync(window, () => model.CanSafelyClose && model.Synchronization.HasUnpublishedChanges);
+            var revisionA = model.Synchronization.LocalRevision!.Value;
+
+            // Hold SyncNow during artifact publication of revision A (after SetSynchronizationPhase(Publishing))
+            // and commit a newer note edit B concurrently.
+            publisher.Reset();
+            Volatile.Write(ref holdPublish, true);
+            Task<bool> syncTask;
+            Guid revisionB;
+            try
+            {
+                syncTask = model.SynchronizeAsync();
+                await publisher.EnteredTask.WaitAsync(WpfTestHost.DefaultTimeout);
+
+                window.PersonNotes.MarkdownEditor.Text = "Revision B during publish";
+                host.NoteAutosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+                await WpfTestHost.WaitUntilAsync(window, () =>
+                    model.CanSafelyClose && model.Synchronization.LocalRevision != revisionA);
+                revisionB = model.Synchronization.LocalRevision!.Value;
+            }
+            finally
+            {
+                Volatile.Write(ref holdPublish, false);
+                publisher.Release();
+            }
+
+            Assert.True(await syncTask.WaitAsync(WpfTestHost.DefaultTimeout));
+            Assert.Equal(revisionB, model.Synchronization.LocalRevision);
+            Assert.Equal(revisionA, model.Synchronization.PublishedRevision);
+            Assert.True(model.Synchronization.HasUnpublishedChanges);
+        }
+        finally
+        {
+            Volatile.Write(ref holdPublish, false);
+            publisher.Release();
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Moving_focus_from_Person_blank_title_directly_into_Team_note_editor_surfaces_error_immediately_on_transfer() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("repro-scope-xfer");
+        var now = new DateTimeOffset(2026, 12, 15, 18, 0, 0, TimeSpan.Zero);
+        host.WorkflowClock.SetUtcNow(now);
+        host.NoteAutosaveClock.SetUtcNow(now);
+        var workspace = Path.Combine(host.Root, "workspace");
+        WpfTestHost.SeedWorkspace(workspace, """
+            {"schemaVersion":1,"batchId":"95000000-0000-4000-8000-000000000002",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"casey@example.com","displayName":"Casey Example","managerEmail":null},
+             {"email":"avery@example.com","displayName":"Avery Example","managerEmail":"casey@example.com"}]}
+            """, seed =>
+        {
+            Assert.NotNull(seed.CreatePersonNote("casey@example.com", "Person title", "Person body"));
+            Assert.NotNull(seed.CreateTeamNote("casey@example.com", "Team title", "Team body"));
+        }, timeProvider: host.WorkflowClock);
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(
+            application: ApplicationWorkflow.CreateFileBacked(timeProvider: host.WorkflowClock),
+            chooseFolder: _ => choices.Dequeue(),
+            workflowClock: host.WorkflowClock,
+            noteAutosaveClock: host.NoteAutosaveClock);
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, workspace);
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.SelectTreePerson(window, "casey@example.com");
+            window.PersonNotes.Views.SelectedItem = window.PersonNotes.EditTab;
+            window.TeamNotes.Views.SelectedItem = window.TeamNotes.EditTab;
+            WpfTestHost.Layout(window, 1100, 900);
+            var personNoteId = model.PersonNotesView.SelectedNote!.Id;
+
+            FocusManager.SetFocusedElement(window, window.PersonNotes.NoteTitle);
+            window.PersonNotes.NoteTitle.Text = "";
+            host.NoteAutosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                model.GetRetainedNoteDraft(NoteScope.Person, personNoteId) is { IsSaving: false, Error: not null } &&
+                window.PersonNotes.NoteStatus.Visibility == Visibility.Visible);
+            Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+
+            // Transferring focus directly from Person editor into Team editor must surface the Person error immediately,
+            // before any Team keystroke can shift the Team editor mid-typing.
+            FocusManager.SetFocusedElement(window, window.TeamNotes.MarkdownEditor);
+            await WpfTestHost.SettleAsync(DispatcherPriority.ApplicationIdle);
+            WpfTestHost.Layout(window, 1100, 900);
+
+            Assert.Equal(Visibility.Visible, window.OperationalNotice.Visibility);
+            Assert.Contains("must be nonblank", window.NoticeSummary.Text, StringComparison.OrdinalIgnoreCase);
+
+            var root = (FrameworkElement)window.Content;
+            var teamTopBeforeTyping = WpfTestHost.BoundsIn(root, window.TeamNotes.MarkdownEditor).Top;
+            window.TeamNotes.MarkdownEditor.Text = "Team body + typing";
+            WpfTestHost.Layout(window, 1100, 900);
+            var teamTopDuringTyping = WpfTestHost.BoundsIn(root, window.TeamNotes.MarkdownEditor).Top;
+            Assert.True(Math.Abs(teamTopDuringTyping - teamTopBeforeTyping) <= 1);
+
+            host.NoteAutosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+            await WpfTestHost.WaitUntilAsync(window, () => !model.HasPendingLocalNoteDrafts);
+            model.DiscardUnsavedChanges(personNoteId);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
     public Task SyncNow_on_unchanged_local_revision_must_not_block_note_typing_behind_full_sqlite_reloads() => sta.RunAsync(async () =>
     {
         using var host = new WpfTestHost("repro-sync-stall");

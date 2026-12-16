@@ -102,14 +102,8 @@ public partial class MainWindow
         foreach (var control in new[] { StatusText, WorkflowActivity, WorkspaceFreshness })
             text.AddValueChanged(control, changed);
         TextBox[] noteEditors = [PersonNotes.NoteTitle, PersonNotes.MarkdownEditor, TeamNotes.NoteTitle, TeamNotes.MarkdownEditor];
-        RoutedEventHandler noteFocusLeft = (_, _) =>
-        {
-            if (ActiveFocusedNoteEditor() is null) ShowOperationalNotice();
-        };
-        KeyboardFocusChangedEventHandler noteKeyboardFocusLeft = (_, _) =>
-        {
-            if (ActiveFocusedNoteEditor() is null) ShowOperationalNotice();
-        };
+        RoutedEventHandler noteFocusLeft = (_, _) => ShowOperationalNotice();
+        KeyboardFocusChangedEventHandler noteKeyboardFocusLeft = (_, _) => ShowOperationalNotice();
         foreach (var editor in noteEditors)
         {
             editor.LostFocus += noteFocusLeft;
