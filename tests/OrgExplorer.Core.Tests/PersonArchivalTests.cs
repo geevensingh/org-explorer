@@ -561,6 +561,92 @@ public sealed class PersonArchivalTests
         Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
     }
 
+    [Fact]
+    public void Concurrent_expansion_and_navigation_recheck_zero_archived_count_after_race()
+    {
+        using var inner = ApplicationWorkflow.CreateInMemory();
+        var (proxy, spy) = ArchivedPeopleSpyProxy.Create(inner);
+        using var app = new WorkspaceViewModel(proxy);
+        Assert.True(app.OpenWorkspace("fictitious-archival-expansion-race"));
+        Apply(app, Batch("""
+            {"email":"alex@example.com","displayName":"Alex","managerEmail":null},
+            {"email":"avery@example.com","displayName":"Avery","managerEmail":"alex@example.com"}
+            """, 1));
+
+        // 1. ShowArchivedPeople(true) reads stale count 1, then background sync reactivates the last
+        // archived person and normalizes while ArchivedPeopleVisible is still false.
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        var racedShow = false;
+        spy.OnAfterArchivedPeopleRead = () =>
+        {
+            if (racedShow) return;
+            racedShow = true;
+            Assert.True(inner.EditPersonArchived("avery@example.com", false));
+            spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.Workspace);
+        };
+        app.ShowArchivedPeople(true);
+        spy.OnAfterArchivedPeopleRead = null;
+        Assert.True(racedShow);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 2. NavigatePerson reads Archived == true right before background sync reactivates the last archived person.
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        var racedNavigate = false;
+        spy.ResetCount();
+        spy.OnAfterGetRelationships = (email, result) =>
+        {
+            if (racedNavigate || !email.Equals("avery@example.com", StringComparison.OrdinalIgnoreCase) ||
+                result?.Person.Archived != true ||
+                !string.Equals(app.PeopleNavigation.SelectedEmail, "avery@example.com", StringComparison.OrdinalIgnoreCase))
+                return;
+            racedNavigate = true;
+            Assert.True(inner.EditPersonArchived("avery@example.com", false));
+            spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.Workspace);
+        };
+        Assert.True(app.NavigatePerson("avery@example.com"));
+        spy.OnAfterGetRelationships = null;
+        Assert.True(racedNavigate);
+        Assert.True(spy.ArchivedPeopleReads > 0);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 3. NavigateSearchResult (CompletePersonBrowsing) reads Archived == true right before background reactivation.
+        Assert.True(app.NavigatePerson("alex@example.com"));
+        app.ChangePeopleQuery("avery");
+        var searchMatch = app.PeopleNavigation.HighlightedResult!;
+        Assert.NotNull(searchMatch);
+        Assert.Equal("avery@example.com", searchMatch.Person.Email);
+        var selectedGetRelationshipsCalls = 0;
+        var racedSearch = false;
+        spy.ResetCount();
+        spy.OnAfterGetRelationships = (email, result) =>
+        {
+            if (racedSearch || !email.Equals("avery@example.com", StringComparison.OrdinalIgnoreCase) ||
+                result?.Person.Archived != true ||
+                !string.Equals(app.PeopleNavigation.SelectedEmail, "avery@example.com", StringComparison.OrdinalIgnoreCase))
+                return;
+            // First post-selection GetRelationships is ExpandPeoplePath; second is CompletePersonBrowsing's archived check.
+            if (++selectedGetRelationshipsCalls < 2) return;
+            racedSearch = true;
+            Assert.True(inner.EditPersonArchived("avery@example.com", false));
+            spy.RaiseWorkspaceChanged(WorkspaceChangedEventArgs.Workspace);
+        };
+        Assert.True(app.NavigateSearchResult(searchMatch));
+        spy.OnAfterGetRelationships = null;
+        Assert.True(racedSearch);
+        Assert.True(spy.ArchivedPeopleReads > 0);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true));
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
     private class ArchivedPeopleSpyProxy : DispatchProxy
     {
         private IApplicationWorkflow inner = null!;
@@ -568,6 +654,8 @@ public sealed class PersonArchivalTests
         private int archivedPeopleReads;
         public int ArchivedPeopleReads => Volatile.Read(ref archivedPeopleReads);
         public Action? OnArchivedPeopleRead { get; set; }
+        public Action? OnAfterArchivedPeopleRead { get; set; }
+        public Action<string, PersonRelationships?>? OnAfterGetRelationships { get; set; }
 
         public static (IApplicationWorkflow Proxy, ArchivedPeopleSpyProxy Spy) Create(IApplicationWorkflow inner)
         {
@@ -601,10 +689,16 @@ public sealed class PersonArchivalTests
             {
                 Interlocked.Increment(ref archivedPeopleReads);
                 OnArchivedPeopleRead?.Invoke();
+                var archived = targetMethod.Invoke(inner, args);
+                OnAfterArchivedPeopleRead?.Invoke();
+                return archived;
             }
             if (targetMethod.Name == nameof(IDisposable.Dispose))
                 inner.WorkspaceChanged -= ForwardInnerWorkspaceChanged;
-            return targetMethod.Invoke(inner, args);
+            var result = targetMethod.Invoke(inner, args);
+            if (targetMethod.Name == nameof(IApplicationWorkflow.GetRelationships) && args is [string email])
+                OnAfterGetRelationships?.Invoke(email, result as PersonRelationships);
+            return result;
         }
     }
 }

@@ -127,9 +127,10 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
     public IReadOnlyList<SearchResult> Search(string query) => workflow.Search(query);
     public IReadOnlyList<PersonSearchResult> SearchPeople(string query) => workflow.SearchPeople(query);
     public IReadOnlyList<PersonProfile> FavoritePeople => workflow.FavoritePeople;
-    public bool EditFavorite(string email, bool isFavorite) => CanSubmitLocalSave() && ObserveLocalSave(() => workflow.EditFavorite(email, isFavorite));
+    public bool EditFavorite(string email, bool isFavorite) =>
+        CanSubmitLocalSave() && ObserveLocalSave(() => workflow.EditFavorite(email, isFavorite), mayReloadPopulation: true);
     public bool ReorderFavorite(string email, string? beforeEmail) =>
-        CanSubmitLocalSave() && ObserveLocalSave(() => workflow.ReorderFavorite(email, beforeEmail));
+        CanSubmitLocalSave() && ObserveLocalSave(() => workflow.ReorderFavorite(email, beforeEmail), mayReloadPopulation: true);
     public IReadOnlyList<PersonProfile> ArchivedPeople => workflow.ArchivedPeople;
     public IReadOnlyList<ReportingNode> ReportingRoots => workflow.ReportingRoots;
     public PersonRelationships? GetRelationships(string email) => workflow.GetRelationships(email);
@@ -243,12 +244,9 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
     public bool EditPreferredName(string email, string? preferredName) => CanSubmitLocalSave() && ObserveLocalSave(() => workflow.EditPreferredName(email, preferredName));
     public bool EditPersonArchived(string email, bool archived, bool confirmed = true,
         ProfileLeaveDecision profileDecision = ProfileLeaveDecision.Stay) =>
-        CanSubmitLocalSave() && ObserveLocalSave(() =>
-        {
-            var saved = workflow.EditPersonArchived(email, archived, confirmed, profileDecision);
-            if (saved) NormalizeArchivedPeopleVisibility();
-            return saved;
-        });
+        CanSubmitLocalSave() && ObserveLocalSave(
+            () => workflow.EditPersonArchived(email, archived, confirmed, profileDecision),
+            mayReloadPopulation: true);
     public bool EditPersonManager(string email, string? managerEmail) => CanSubmitLocalSave() && ObserveLocalSave(() => workflow.EditPersonManager(email, managerEmail));
     public PersonPhoto? GetPhoto(string email) => workflow.GetPhoto(email);
     public bool EditPhoto(string email, string? localPath) => CanSubmitLocalSave() && ObserveLocalSave(() => workflow.EditPhoto(email, localPath));
@@ -320,7 +318,7 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
             lock (personTextDraftGate)
                 if (--personTextSaveRequests[key] == 0) personTextSaveRequests.Remove(key);
         }
-    });
+    }, mayReloadPopulation: true);
     public void DiscardPersonTextDraft(PersonProfile basis, PersonTextField field) =>
         Observe(() =>
         {
@@ -357,6 +355,7 @@ public sealed partial class WorkspaceViewModel : IApplicationWorkflow, INotifyPr
 
     private void NormalizeArchivedPeopleVisibility()
     {
+        Interlocked.MemoryBarrier();
         UpdatePeopleNavigation(current =>
             current.ArchivedPeopleVisible && workflow.ArchivedPeople.Count == 0
                 ? current with { ArchivedPeopleVisible = false }

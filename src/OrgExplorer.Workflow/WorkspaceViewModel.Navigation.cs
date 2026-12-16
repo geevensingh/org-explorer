@@ -366,7 +366,11 @@ public sealed partial class WorkspaceViewModel
             var updated = update(current);
             if (ReferenceEquals(updated, current)) return;
             if (ReferenceEquals(Interlocked.CompareExchange(ref peopleNavigation, updated, current), current))
+            {
+                if (!current.ArchivedPeopleVisible && updated.ArchivedPeopleVisible)
+                    NormalizeArchivedPeopleVisibility();
                 return;
+            }
         }
     }
 
@@ -445,9 +449,12 @@ public sealed partial class WorkspaceViewModel
 
     public void ShowArchivedPeople(bool show)
     {
-        UpdatePeopleNavigation(current => current with
+        UpdatePeopleNavigation(current =>
         {
-            ArchivedPeopleVisible = show && workflow.ArchivedPeople.Count > 0
+            var visible = show && workflow.ArchivedPeople.Count > 0;
+            return current.ArchivedPeopleVisible == visible
+                ? current
+                : current with { ArchivedPeopleVisible = visible };
         });
         Notify();
     }

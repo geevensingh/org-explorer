@@ -366,6 +366,72 @@ public sealed class PersonArchivalPersistenceTests : IDisposable
         Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
     }
 
+    [Fact]
+    public void Local_save_population_reloads_normalize_archived_people_visibility_before_rearchive()
+    {
+        using var app = new WorkspaceViewModel(Seed());
+        Assert.True(app.EditPersonArchived("avery@example.com", true), app.Status);
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 1. Successful Preferred-name draft save reloads another writer's reactivation of the last archived person.
+        var morganBasis = app.GetRelationships("morgan@example.com")!.Person;
+        app.RetainPersonTextDraft(morganBasis, PersonTextField.PreferredName, "Mo");
+        using (var external = Open())
+            Assert.True(external.EditPersonArchived("avery@example.com", false), external.Status);
+
+        var savedMorgan = app.SavePersonTextDraft(morganBasis, PersonTextField.PreferredName, "Mo");
+        Assert.NotNull(savedMorgan);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true), app.Status);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 2. Rejected Preferred-name draft save (conflict) still reloaded the external reactivation first.
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        var conflictBasis = app.GetRelationships("morgan@example.com")!.Person;
+        app.RetainPersonTextDraft(conflictBasis, PersonTextField.PreferredName, "Local Mo");
+        using (var external = Open())
+        {
+            Assert.True(external.EditPersonText("morgan@example.com", PersonTextField.PreferredName, "External Mo"), external.Status);
+            Assert.True(external.EditPersonArchived("avery@example.com", false), external.Status);
+        }
+
+        Assert.Null(app.SavePersonTextDraft(conflictBasis, PersonTextField.PreferredName, "Local Mo"));
+        app.DiscardPersonTextDraft(conflictBasis, PersonTextField.PreferredName);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true), app.Status);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 3. Favorite edit reloading another writer's reactivation also normalizes before rearchive.
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        using (var external = Open())
+            Assert.True(external.EditPersonArchived("avery@example.com", false), external.Status);
+
+        Assert.True(app.EditFavorite("morgan@example.com", true), app.Status);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true), app.Status);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+
+        // 4. Profile save reloading another writer's reactivation also normalizes before rearchive.
+        app.ShowArchivedPeople(true);
+        Assert.True(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.BeginProfileEdit("casey@example.com"), app.Status);
+        Assert.True(app.StageProfileText(PersonTextField.Department, "Leadership"), app.Status);
+        using (var external = Open())
+            Assert.True(external.EditPersonArchived("avery@example.com", false), external.Status);
+
+        Assert.True(app.SaveProfileEdit(), app.Status);
+        Assert.Empty(app.ArchivedPeople);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+        Assert.True(app.EditPersonArchived("avery@example.com", true), app.Status);
+        Assert.False(app.PeopleNavigation.ArchivedPeopleVisible);
+    }
+
     public void Dispose()
     {
         foreach (var workflow in workflows) workflow.Dispose();

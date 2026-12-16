@@ -298,17 +298,28 @@ public sealed partial class WorkspaceViewModel
         return false;
     }
 
-    private T ObserveLocalSave<T>(Func<T> operation)
+    private T ObserveLocalSave<T>(Func<T> operation, bool mayReloadPopulation = false)
     {
-        if (!Compatibility.SupportsNonblockingNoteAutosave) return Observe(operation);
-        var request = Compatibility.SupportsNonblockingNoteAutosave ? localSaveRequests.Begin() : (long?)null;
-        using var adoptionDeferral = request is not null ? workflow.DeferSnapshotAdoption() : null;
+        var normalize = mayReloadPopulation || workflow.LocalSave.EditsPaused;
+        var wasRecovered = workflow.LocalSave.Phase == LocalSavePhase.Recovered;
+        T Execute()
+        {
+            try { return operation(); }
+            finally
+            {
+                if (normalize || (!wasRecovered && workflow.LocalSave.Phase == LocalSavePhase.Recovered))
+                    NormalizeArchivedPeopleVisibility();
+            }
+        }
+        if (!Compatibility.SupportsNonblockingNoteAutosave) return Observe(Execute);
+        var request = localSaveRequests.Begin();
+        using var adoptionDeferral = workflow.DeferSnapshotAdoption();
         Interlocked.Increment(ref explicitLocalSaves);
-        try { return Observe(operation); }
+        try { return Observe(Execute); }
         finally
         {
             Interlocked.Decrement(ref explicitLocalSaves);
-            if (request is { } id) localSaveRequests.Complete(id);
+            localSaveRequests.Complete(request);
             NotifyLocalNoteDrafts();
         }
     }

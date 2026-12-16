@@ -305,10 +305,18 @@ public sealed partial class WorkspaceViewModel
     public bool StageProfileText(PersonTextField field, string? value) => AllowLocalDraftEdit() && Observe(() => workflow.StageProfileText(field, value));
     public bool StageProfileManager(string? managerEmail) => AllowLocalDraftEdit() && Observe(() => workflow.StageProfileManager(managerEmail));
     public bool StageProfilePhoto(string? localPath) => AllowLocalDraftEdit() && Observe(() => workflow.StageProfilePhoto(localPath));
-    public bool SaveProfileEdit() => CanSubmitLocalSave() && ObserveLocalSave(workflow.SaveProfileEdit);
-    public bool SaveProfileEdit(ProfileEditSession edit) => CanSubmitLocalSave() && ObserveLocalSave(() => workflow.SaveProfileEdit(edit));
+    public bool SaveProfileEdit() => CanSubmitLocalSave() && ObserveLocalSave(workflow.SaveProfileEdit, mayReloadPopulation: true);
+    public bool SaveProfileEdit(ProfileEditSession edit) =>
+        CanSubmitLocalSave() && ObserveLocalSave(() => workflow.SaveProfileEdit(edit), mayReloadPopulation: true);
     public void SelectProfilePerson(string email) => Observe(() => { workflow.SelectProfilePerson(email); return true; });
-    public bool TryLeaveProfileEdit(ProfileLeaveDecision decision) => Observe(() => workflow.TryLeaveProfileEdit(decision));
+    public bool TryLeaveProfileEdit(ProfileLeaveDecision decision) => Observe(() =>
+    {
+        try { return workflow.TryLeaveProfileEdit(decision); }
+        finally
+        {
+            if (decision == ProfileLeaveDecision.Save) NormalizeArchivedPeopleVisibility();
+        }
+    });
     public void CancelProfileEdit() => Observe(() => { workflow.CancelProfileEdit(); return true; });
     public void DiscardPersonChanges(string email) => Observe(() => { workflow.DiscardPersonChanges(email); return true; });
 }

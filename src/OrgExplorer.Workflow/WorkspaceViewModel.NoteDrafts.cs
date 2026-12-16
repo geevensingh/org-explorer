@@ -280,11 +280,17 @@ public sealed partial class WorkspaceViewModel
                 }
                 NotifyLocalNoteDrafts();
                 NoteDraft? accepted = null;
+                var wasRecovered = workflow.LocalSave.Phase == LocalSavePhase.Recovered;
                 try { accepted = workflow.SaveNoteDraft(basis, title, markdown); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
                 {
                     UnknownLocalSave(error);
                     draft.UnknownOutcome = true;
+                }
+                finally
+                {
+                    if (!wasRecovered && workflow.LocalSave.Phase == LocalSavePhase.Recovered)
+                        NormalizeArchivedPeopleVisibility();
                 }
                 lock (noteDraftGate)
                 {

@@ -386,35 +386,6 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
         }
     });
 
-    private sealed class HeadlessPresentationSource : PresentationSource, IDisposable
-    {
-        private Visual? rootVisual;
-        private bool disposed;
-
-        public HeadlessPresentationSource(Visual root) => RootVisual = root;
-
-        public override Visual RootVisual
-        {
-            get => rootVisual!;
-            set
-            {
-                var previous = rootVisual;
-                rootVisual = value;
-                RootChanged(previous, value);
-            }
-        }
-
-        public override bool IsDisposed => disposed;
-        protected override CompositionTarget GetCompositionTargetCore() => null!;
-
-        public void Dispose()
-        {
-            if (disposed) return;
-            disposed = true;
-            RootVisual = null!;
-        }
-    }
-
     [Theory]
     [InlineData(1100, 900, false)]
     [InlineData(700, 500, true)]

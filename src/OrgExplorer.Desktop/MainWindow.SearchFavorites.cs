@@ -398,7 +398,6 @@ public partial class MainWindow
         }
         ClearSearchContext();
         SearchQuery.Clear();
-        RefreshArchivedPeople();
         expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
         CancelPendingPeopleReveal();
         UpdatePeopleNavigation();

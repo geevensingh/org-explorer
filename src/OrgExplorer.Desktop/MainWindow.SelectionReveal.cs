@@ -136,11 +136,6 @@ public partial class MainWindow
         peopleBrowseRequest++;
     }
 
-    private void SyncArchivedPeopleVisibility()
-    {
-        RefreshArchivedPeople();
-    }
-
     private bool NavigateIndirectPerson(string email)
     {
         if (PeopleSearchWorkBlocked)
@@ -150,7 +145,6 @@ public partial class MainWindow
         }
         if (!TryLeaveLocalEdits(browsing: true)) return false;
         if (!NavigateTo(email)) return false;
-        SyncArchivedPeopleVisibility();
         SchedulePeopleReveal(email, PeopleRevealFocus.Preserve);
         UpdatePeopleNavigation();
         return true;

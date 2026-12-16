@@ -62,7 +62,6 @@ public partial class MainWindow
             RestorePersonSelection();
             return;
         }
-        RefreshArchivedPeople();
         RestorePersonSelection();
         if (!wideWorkspace)
         {

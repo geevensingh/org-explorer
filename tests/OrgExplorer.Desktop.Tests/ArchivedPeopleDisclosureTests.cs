@@ -941,42 +941,6 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             Assert.IsAssignableFrom<AutomationPeer>(UIElementAutomationPeer.CreatePeerForElement(disclosure))
                 .GetPattern(PatternInterface.ExpandCollapse));
 
-    private sealed class HeadlessPresentationSource : PresentationSource, IDisposable
-    {
-        private Visual? rootVisual;
-        private bool disposed;
-
-        public HeadlessPresentationSource(Visual root)
-        {
-            AddSource();
-            RootVisual = root;
-        }
-
-        public override Visual RootVisual
-        {
-            get => rootVisual!;
-            set
-            {
-                var previous = rootVisual;
-                rootVisual = value;
-                RootChanged(previous, value);
-            }
-        }
-
-        public override bool IsDisposed => disposed;
-
-        protected override CompositionTarget GetCompositionTargetCore() => null!;
-
-        public void Dispose()
-        {
-            if (disposed) return;
-            disposed = true;
-            if (rootVisual is not null)
-                RootVisual = null!;
-            RemoveSource();
-        }
-    }
-
     private sealed record BrowsingGeometry(
         double BrowsingHeight,
         double PeopleHeight,

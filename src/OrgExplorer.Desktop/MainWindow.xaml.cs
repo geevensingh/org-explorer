@@ -414,7 +414,6 @@ public partial class MainWindow : Window
         if (!OpenPerson(node.Person)) RestorePersonSelection();
         else
         {
-            RefreshArchivedPeople();
             if (!wideWorkspace) SchedulePeopleReveal(node.Person.Email, PeopleRevealFocus.Preserve);
             if (overlay) FocusPersonAfterOverlay();
         }
