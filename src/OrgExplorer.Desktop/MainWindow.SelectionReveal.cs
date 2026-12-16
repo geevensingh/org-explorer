@@ -23,11 +23,32 @@ public partial class MainWindow
         string? TreeEmail,
         string? ArchivedEmail);
 
+    private sealed record SelectedPersonStructuralPosition(
+        string Email,
+        bool Archived,
+        string? ManagerEmail);
+
     private string? pendingPeopleRevealEmail;
     private PeopleRevealFocus pendingPeopleRevealFocus;
     private HistoryFocusGuard? pendingHistoryFocusGuard;
+    private double? pendingPeopleRevealPreservedOffset;
+    private SelectedPersonStructuralPosition? selectedStructuralPosition;
     private int? queuedPeopleRevealRequest;
     private int peopleBrowseRequest;
+
+    private void ResetSelectedPersonStructuralPosition() =>
+        selectedStructuralPosition = null;
+
+    private bool UpdateSelectedPersonStructuralPosition(PersonProfile person, bool changedPerson)
+    {
+        var previous = selectedStructuralPosition;
+        selectedStructuralPosition = new(person.Email, person.Archived, person.ManagerEmail);
+        if (changedPerson || !workflow.IsWorkspaceCurrent || previous is null) return false;
+        if (!string.Equals(previous.Email, person.Email, StringComparison.OrdinalIgnoreCase)) return false;
+        return !person.Archived &&
+            (previous.Archived ||
+             !string.Equals(previous.ManagerEmail, person.ManagerEmail, StringComparison.OrdinalIgnoreCase));
+    }
 
     private bool CanRevealPeopleNow =>
         !openingViewPending &&
@@ -41,17 +62,51 @@ public partial class MainWindow
     {
         pendingPeopleRevealEmail = null;
         pendingHistoryFocusGuard = null;
+        pendingPeopleRevealPreservedOffset = null;
         queuedPeopleRevealRequest = null;
     }
 
     private void SchedulePeopleReveal(string email, PeopleRevealFocus focusMode,
-        HistoryFocusGuard? historyFocusGuard = null)
+        HistoryFocusGuard? historyFocusGuard = null, double? preservedScrollOffset = null)
     {
         pendingPeopleRevealEmail = email;
         pendingPeopleRevealFocus = focusMode;
         pendingHistoryFocusGuard = historyFocusGuard;
+        pendingPeopleRevealPreservedOffset = preservedScrollOffset;
         queuedPeopleRevealRequest = null;
         peopleBrowseRequest++;
+    }
+
+    private void RestoreReportingScrollOffsetNow(double offset)
+    {
+        if (FindScrollViewer(PeopleList) is not { } scroll) return;
+        PeopleList.ApplyTemplate();
+        PeopleList.UpdateLayout();
+        var clamped = Math.Clamp(offset, 0, scroll.ScrollableHeight);
+        if (Math.Abs(scroll.VerticalOffset - clamped) > SelectionRevealToleranceDip)
+        {
+            scroll.ScrollToVerticalOffset(clamped);
+            PeopleList.UpdateLayout();
+        }
+    }
+
+    private void PreserveReportingScrollOffset(double offset)
+    {
+        var request = peopleBrowseRequest;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (request != peopleBrowseRequest || pendingPeopleRevealEmail is not null ||
+                !workflow.IsWorkspaceCurrent || !CanRevealPeopleNow)
+                return;
+            RestoreReportingScrollOffsetNow(offset);
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (request != peopleBrowseRequest || pendingPeopleRevealEmail is not null ||
+                    !workflow.IsWorkspaceCurrent || !CanRevealPeopleNow)
+                    return;
+                RestoreReportingScrollOffsetNow(offset);
+            }, DispatcherPriority.ContextIdle);
+        }, DispatcherPriority.Loaded);
     }
 
     private System.Windows.IInputElement? CaptureCurrentFocus() =>
@@ -233,6 +288,7 @@ public partial class MainWindow
 
         var focusMode = pendingPeopleRevealFocus;
         var historyFocusGuard = pendingHistoryFocusGuard;
+        var preservedOffset = pendingPeopleRevealPreservedOffset;
         var request = ++peopleBrowseRequest;
         queuedPeopleRevealRequest = request;
 
@@ -264,6 +320,7 @@ public partial class MainWindow
             else
             {
                 expandedPeople.UnionWith(workflow.PeopleNavigation.ExpandedPeople);
+                if (preservedOffset is { } offset) RestoreReportingScrollOffsetNow(offset);
                 row = FindReportingRow(email, realize: true, out scrolledToRealize);
             }
 
@@ -280,6 +337,9 @@ public partial class MainWindow
             {
                 if (queuedPeopleRevealRequest == request) queuedPeopleRevealRequest = null;
                 if (!IsPeopleRevealCurrent(request, email)) return;
+
+                if (!isArchived && !scrolledToRealize && preservedOffset is { } settledOffset)
+                    RestoreReportingScrollOffsetNow(settledOffset);
 
                 ItemsControl hostControl = isArchived ? ArchivedPeopleList : PeopleList;
                 FrameworkElement? ReResolve() => isArchived
@@ -319,6 +379,7 @@ public partial class MainWindow
 
                 pendingPeopleRevealEmail = null;
                 pendingHistoryFocusGuard = null;
+                pendingPeopleRevealPreservedOffset = null;
 
                 // Capture browsing only after the settled reveal scroll has applied.
                 Dispatcher.BeginInvoke(() =>
