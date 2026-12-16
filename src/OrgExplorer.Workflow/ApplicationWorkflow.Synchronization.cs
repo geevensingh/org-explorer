@@ -51,16 +51,16 @@ public sealed partial class ApplicationWorkflow
     private const string SnapshotFormat = "OrgExplorer complete logical Workspace";
     private static readonly JsonSerializerOptions SnapshotJson = new(JsonOptions)
     { RespectRequiredConstructorParameters = true };
-    private sealed record SnapshotRow(string Key, string Value);
-    private sealed record SnapshotNote(string Scope, string Id, string Owner, string Metadata, string Markdown);
-    private sealed record SnapshotPhoto(string Reference, byte[] Content);
-    private sealed record LogicalSnapshot(int WorkspaceFormat, Guid WorkspaceId, Guid Revision, Guid[] Ancestry,
+    internal sealed record SnapshotRow(string Key, string Value);
+    internal sealed record SnapshotNote(string Scope, string Id, string Owner, string Metadata, string Markdown);
+    internal sealed record SnapshotPhoto(string Reference, byte[] Content);
+    internal sealed record LogicalSnapshot(int WorkspaceFormat, Guid WorkspaceId, Guid Revision, Guid[] Ancestry,
         SnapshotRow[] People, SnapshotRow[] History, SnapshotRow[] AcceptedImports, SnapshotNote[] Notes,
         SnapshotRow[] TeamContexts, SnapshotRow[] HistoricalContexts, SnapshotPhoto[] Photos,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? ResolvedRevisions = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? FavoriteOrder = null);
     private sealed record SnapshotEnvelope(string Format, int Version, string Sha256, byte[] Content);
-    private sealed record DeliveredSnapshot(LogicalSnapshot Data, string Hash, byte[] Bytes);
+    internal sealed record DeliveredSnapshot(LogicalSnapshot Data, string Hash, byte[] Bytes);
     private sealed record LocalSyncHead(int FormatVersion, Guid Identity, string Revision, string? Folder,
         Guid? PublishedRevision, bool Joining, string? Divergence);
     private sealed class SnapshotAdoptionDeferred(string message) : IOException(message);
@@ -352,15 +352,9 @@ public sealed partial class ApplicationWorkflow
                     {
                         using var validated = ValidateSnapshot(path, item.Data);
                     }
-                    if (!joining && item.Data.WorkspaceId != identity ||
-                        delivered.Any(other => item.Data.WorkspaceId != other.Data.WorkspaceId))
-                        throw new FormatException("Synchronization folder contains a different Workspace identity. Nothing adopted or overwritten.");
-                    if (delivered.Any(other => other.Data.Revision == item.Data.Revision && other.Hash != item.Hash))
-                        throw new FormatException("One immutable snapshot revision has conflicting content. Nothing adopted.");
+                    ValidateDeliveredSnapshotConsistency(delivered, item, joining ? null : identity);
                 }
-                var heads = delivered.DistinctBy(item => item.Data.Revision).Where(item =>
-                    !delivered.Any(other => item.Data.Revision != other.Data.Revision &&
-                        Continues(item.Data.Ancestry, other.Data.Ancestry, other.Data.ResolvedRevisions))).ToArray();
+                var heads = FindDeliveredSnapshotHeads(delivered);
                 if (heads.Length > 1)
                 {
                     foreach (var item in heads) PreserveDivergence(path, item);
@@ -497,16 +491,40 @@ public sealed partial class ApplicationWorkflow
     private static bool Continues(Guid[] earlier, Guid[] later, Guid[]? resolved) =>
         IsPrefix(earlier, later) || resolved?.Contains(earlier[^1]) == true;
 
+    internal static void ValidateDeliveredSnapshotConsistency(
+        DeliveredSnapshot[] delivered, DeliveredSnapshot item, Guid? expectedWorkspaceId = null)
+    {
+        if (expectedWorkspaceId is { } expected && item.Data.WorkspaceId != expected ||
+            delivered.Any(other => item.Data.WorkspaceId != other.Data.WorkspaceId))
+            throw new FormatException("Synchronization folder contains a different Workspace identity. Nothing adopted or overwritten.");
+        if (delivered.Any(other => other.Data.Revision == item.Data.Revision && other.Hash != item.Hash))
+            throw new FormatException("One immutable snapshot revision has conflicting content. Nothing adopted.");
+    }
+
+    internal static DeliveredSnapshot[] FindDeliveredSnapshotHeads(DeliveredSnapshot[] delivered) =>
+        delivered.DistinctBy(item => item.Data.Revision).Where(item =>
+            !delivered.Any(other => item.Data.Revision != other.Data.Revision &&
+                Continues(item.Data.Ancestry, other.Data.Ancestry, other.Data.ResolvedRevisions))).ToArray();
+
+    internal static Dictionary<string, PersonProfile> ValidateDeliveredSnapshotPeople(DeliveredSnapshot delivered)
+    {
+        var loaded = ReadSnapshotPeople(delivered.Data.People);
+        ValidateGraph(loaded);
+        if (delivered.Data.FavoriteOrder is { } order)
+            ValidateFavoriteOrder(order, loaded);
+        return loaded;
+    }
+
     private static bool ContainsPath(string parent, string child) => parent.Equals(child, StringComparison.OrdinalIgnoreCase) ||
         child.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
-    private static void RejectSnapshotLinks(string path)
+    internal static void RejectSnapshotLinks(string path)
     {
         for (var item = path; item is not null; item = Path.GetDirectoryName(item))
             RejectWorkspaceLink(item, allowMissing: true);
     }
 
-    private static DeliveredSnapshot ReadDeliveredSnapshot(string path)
+    internal static DeliveredSnapshot ReadDeliveredSnapshot(string path)
     {
         RejectSnapshotLinks(path);
         var bytes = File.ReadAllBytes(path);
