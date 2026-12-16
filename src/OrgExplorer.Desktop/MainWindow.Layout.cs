@@ -309,6 +309,8 @@ public partial class MainWindow
             }
             if (row is null)
             {
+                pendingPeopleRevealEmail = null;
+                pendingPeopleRevealFocus = false;
                 ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
                     OperationalNoticeCategory.NavigationOrTarget);
                 return;
@@ -323,6 +325,8 @@ public partial class MainWindow
                     row = FindReportingRow(email, realize: false);
                     if (row is null || !row.IsDescendantOf(PeopleList))
                     {
+                        pendingPeopleRevealEmail = null;
+                        pendingPeopleRevealFocus = false;
                         ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
                             OperationalNoticeCategory.NavigationOrTarget);
                         return;
@@ -340,6 +344,7 @@ public partial class MainWindow
                 autoRevealedPeopleEmail = email;
                 autoRevealedBrowseOffset = null;
                 pendingPeopleRevealEmail = null;
+                pendingPeopleRevealFocus = false;
                 // Capture browsing only after the one queued scroll request has applied.
                 Dispatcher.BeginInvoke(() =>
                 {

@@ -101,14 +101,51 @@ public partial class MainWindow
         EventHandler changed = (_, _) => ShowOperationalNotice();
         foreach (var control in new[] { StatusText, WorkflowActivity, WorkspaceFreshness })
             text.AddValueChanged(control, changed);
+        TextBox[] noteEditors = [PersonNotes.NoteTitle, PersonNotes.MarkdownEditor, TeamNotes.NoteTitle, TeamNotes.MarkdownEditor];
+        RoutedEventHandler noteFocusLeft = (_, _) =>
+        {
+            if (ActiveFocusedNoteEditor() is null) ShowOperationalNotice();
+        };
+        KeyboardFocusChangedEventHandler noteKeyboardFocusLeft = (_, _) =>
+        {
+            if (ActiveFocusedNoteEditor() is null) ShowOperationalNotice();
+        };
+        foreach (var editor in noteEditors)
+        {
+            editor.LostFocus += noteFocusLeft;
+            editor.LostKeyboardFocus += noteKeyboardFocusLeft;
+        }
         Closed += (_, _) =>
         {
             WorkspaceSaveStatus.StopSpinner();
             StopSynchronizationIndicator();
             foreach (var control in new[] { StatusText, WorkflowActivity, WorkspaceFreshness })
                 text.RemoveValueChanged(control, changed);
+            foreach (var editor in noteEditors)
+            {
+                editor.LostFocus -= noteFocusLeft;
+                editor.LostKeyboardFocus -= noteKeyboardFocusLeft;
+            }
         };
         ShowOperationalNotice();
+    }
+
+    private (Workflow.NoteScope Scope, Guid? NoteId)? ActiveFocusedNoteEditor()
+    {
+        if (SettingsPanel.Visibility == Visibility.Visible || ExplorerPanel.Visibility != Visibility.Visible)
+            return null;
+        var focused = (Keyboard.FocusedElement as DependencyObject) ??
+            (FocusManager.GetFocusedElement(this) as DependencyObject);
+        if (focused is null) return null;
+        if ((ReferenceEquals(focused, PersonNotes.NoteTitle) || ReferenceEquals(focused, PersonNotes.MarkdownEditor)) &&
+            PersonNotes.Views.Visibility == Visibility.Visible &&
+            ReferenceEquals(PersonNotes.Views.SelectedItem, PersonNotes.EditTab))
+            return (Workflow.NoteScope.Person, workflow.PersonNotesView.SelectedNote?.Id);
+        if ((ReferenceEquals(focused, TeamNotes.NoteTitle) || ReferenceEquals(focused, TeamNotes.MarkdownEditor)) &&
+            TeamNotes.Views.Visibility == Visibility.Visible &&
+            ReferenceEquals(TeamNotes.Views.SelectedItem, TeamNotes.EditTab))
+            return (Workflow.NoteScope.Team, workflow.TeamNotesView.SelectedNote?.Id);
+        return null;
     }
 
     private void ShowActionNotice(string? message, OperationalNoticeCategory category = OperationalNoticeCategory.OneOffAction)
@@ -174,6 +211,10 @@ public partial class MainWindow
         var error = workflow.LocalSaveError;
         var retainedErrors = error?.Split('\n', StringSplitOptions.RemoveEmptyEntries) ?? [];
         var settingsOwnsOpeningRecovery = SettingsDisplaysOpeningRecovery;
+        var activeNote = ActiveFocusedNoteEditor();
+        // While focus stays in a note editor and the infobar is collapsed, keep active blank-title validation inline
+        // and defer non-blocking background sync/update notices until focus leaves the editor.
+        var deferQuietlyWhileTyping = activeNote is not null && OperationalNotice.Visibility != Visibility.Visible;
 
         // 1. Persistent local-save blockers (non-dismissible).
         if (localSave.EditsPaused)
@@ -206,6 +247,9 @@ public partial class MainWindow
         {
             foreach (var line in retainedErrors)
             {
+                if (deferQuietlyWhileTyping && activeNote is { NoteId: { } activeId } &&
+                    workflow.IsSoleBlankTitleNoteError(activeNote.Value.Scope, activeId, line))
+                    continue;
                 var separator = line.IndexOf(": ", StringComparison.Ordinal);
                 var summary = separator < 0 ? line : line[..separator] + ".";
                 var detail = separator < 0 && retainedErrors.Length == 1 ? null : error;
@@ -249,7 +293,8 @@ public partial class MainWindow
             items.Add(new(summary, OperationalNoticeSeverity.Warning, Dismissible: false,
                 OperationalNoticeCategory.PersistentBlocker, Details: sync.Summary));
         }
-        else if (!dismissedNotices.IsDismissed(NoticeKeys.SynchronizationError, sync.ErrorGeneration, sync.Error) &&
+        else if (!deferQuietlyWhileTyping &&
+            !dismissedNotices.IsDismissed(NoticeKeys.SynchronizationError, sync.ErrorGeneration, sync.Error) &&
             sync.Error is { } synchronizationError)
         {
             var lines = synchronizationError.Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -332,7 +377,8 @@ public partial class MainWindow
         AddPreferenceFailure(NoticeKeys.UpdatePreference, updates?.PreferenceError, updates?.PreferenceErrorGeneration ?? 0);
 
         // 8. Actionable/trust update failures (warm amber, dismissible) and active update install progress (soft blue, non-dismissible).
-        CollectUpdateNoticeItems(items);
+        // Defer automatic background update notices while focused in a note editor; explicit manual checks and active handoffs surface immediately.
+        if (!deferQuietlyWhileTyping || manualUpdateCheck || updateHandoffPending) CollectUpdateNoticeItems(items);
 
         // 9. Remembered Person/note unavailable recovery (soft blue informational, dismissible, auto-cleared on deliberate navigation).
         if (!dismissedNotices.IsDismissed(NoticeKeys.ViewRecovery, workflow.ViewRecoveryFeedbackGeneration, workflow.ViewRecoveryFeedback) &&

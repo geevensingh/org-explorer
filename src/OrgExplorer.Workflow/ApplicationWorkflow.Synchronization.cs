@@ -61,6 +61,8 @@ public sealed partial class ApplicationWorkflow
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? FavoriteOrder = null);
     private sealed record SnapshotEnvelope(string Format, int Version, string Sha256, byte[] Content);
     private sealed record DeliveredSnapshot(LogicalSnapshot Data, string Hash, byte[] Bytes);
+    private sealed record LocalSyncHead(int FormatVersion, Guid Identity, string Revision, string? Folder,
+        Guid? PublishedRevision, bool Joining, string? Divergence);
     private sealed class SnapshotAdoptionDeferred(string message) : IOException(message);
 
     public WorkspaceSynchronization Synchronization => Volatile.Read(ref synchronization);
@@ -369,11 +371,18 @@ public sealed partial class ApplicationWorkflow
                 {
                     LogicalSnapshot? previous = null;
                     string? expectedRevision = null;
+                    var capturePrevious = false;
+                    LocalSyncHead? observedHead = null;
+                    // Check local SQLite head outside workspaceGate so routine periodic sync never starves note commits.
+                    ObserveStoragePhase("snapshot.local-read", () => observedHead = TryReadLocalSqliteSyncHead(path, observeReadSnapshot: true));
                     lock (workspaceGate)
                     {
                         EnsureSynchronizationWorkspace(path, folder, identity);
-                        // A second local process may have committed while folder validation ran.
-                        ObserveStoragePhase("snapshot.local-read", () => OpenLocalSqlite(false));
+                        // A second local process may have committed while folder validation ran;
+                        // only perform a full SQLite reload when disk state actually differs from validated memory.
+                        if (!MatchesLocalSyncHead(observedHead, path, folder, identity) &&
+                            !MatchesLocalSyncHead(TryReadLocalSqliteSyncHead(path), path, folder, identity))
+                            OpenLocalSqlite(false);
                         EnsureSynchronizationWorkspace(path, folder, identity);
                         if (!joiningWorkspace && !Continues(localAncestry, newest.Data.Ancestry, newest.Data.ResolvedRevisions) &&
                             !Continues(newest.Data.Ancestry, localAncestry, localResolvedRevisions))
@@ -386,14 +395,17 @@ public sealed partial class ApplicationWorkflow
                         {
                             EnsureSnapshotAdoptionAllowed();
                             expectedRevision = revision;
-                            if (!joiningWorkspace) previous = CaptureLocalSnapshot();
+                            capturePrevious = !joiningWorkspace;
                         }
                     }
                     if (expectedRevision is not null)
                     {
                         using var candidate = ValidateSnapshot(path, newest.Data);
-                        if (previous is not null)
+                        if (capturePrevious)
                         {
+                            previous = CaptureLocalSnapshot(path);
+                            if (previous.Revision.ToString("D") != expectedRevision)
+                                throw new SnapshotAdoptionDeferred("A new local commit arrived during retention. Incoming data was not installed.");
                             using var validatedPrevious = ValidateSnapshot(path, previous);
                             EnsureSnapshotArtifact(folder, EncodeSnapshot(previous));
                         }
@@ -524,9 +536,81 @@ public sealed partial class ApplicationWorkflow
         return new(data, envelope.Sha256, bytes);
     }
 
-    private LogicalSnapshot CaptureLocalSnapshot()
+    private LocalSyncHead? TryReadLocalSqliteSyncHead(string path, bool observeReadSnapshot = false)
     {
-        using var connection = OpenLocalConnection();
+        var discriminator = Path.Combine(path, SqliteDiscriminator);
+        if (!File.Exists(discriminator) || File.ReadAllText(discriminator) != SqliteFormat) return null;
+        using var readObservation = observeReadSnapshot && fileObserver is not null
+            ? new LocalReadSnapshotObservation(fileObserver) : null;
+        LocalSyncHead? head = null;
+        try
+        {
+            using var connection = OpenLocalConnection(validateOnly: true, workspacePath: path);
+            using var transaction = connection.BeginTransaction(deferred: true);
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "SELECT format_version, identity, revision FROM workspace WHERE singleton=1;";
+            int formatVersion;
+            Guid identity;
+            string committedRevision;
+            using (var reader = command.ExecuteReader())
+            {
+                if (!reader.Read()) return null;
+                formatVersion = reader.GetInt32(0);
+                if (!Guid.TryParseExact(reader.GetString(1), "D", out identity) || identity == Guid.Empty) return null;
+                committedRevision = reader.GetString(2);
+            }
+            readObservation?.KnownHeld();
+            command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='synchronization';";
+            if (Convert.ToInt32(command.ExecuteScalar()) != 0)
+            {
+                command.CommandText = "SELECT folder, published_revision, joining, divergence FROM synchronization WHERE singleton=1;";
+                using var state = command.ExecuteReader();
+                if (state.Read())
+                {
+                    var folder = state.IsDBNull(0) ? null : state.GetString(0);
+                    Guid? published = null;
+                    var validPublished = true;
+                    if (!state.IsDBNull(1))
+                    {
+                        if (Guid.TryParseExact(state.GetString(1), "D", out var parsed) && parsed != Guid.Empty)
+                            published = parsed;
+                        else validPublished = false;
+                    }
+                    if (validPublished)
+                    {
+                        var joining = state.GetInt32(2) != 0;
+                        var divergence = state.IsDBNull(3) ? null : state.GetString(3);
+                        head = new(formatVersion, identity, committedRevision, folder, published, joining, divergence);
+                    }
+                }
+            }
+        }
+        catch (Exception error) when (StorageError(error))
+        {
+            return null;
+        }
+        readObservation?.Released();
+        return head;
+    }
+
+    private bool MatchesLocalSyncHead(LocalSyncHead? head, string path, string folder, Guid? identity) =>
+        head is not null &&
+        head.FormatVersion == 3 &&
+        head.Identity == identity &&
+        head.Revision == revision &&
+        head.Folder == folder &&
+        head.PublishedRevision == Synchronization.PublishedRevision &&
+        head.Joining == joiningWorkspace &&
+        head.Divergence is null &&
+        workspaceCurrent &&
+        localWalFault is null &&
+        localSaveFault is null &&
+        !Directory.EnumerateFiles(path, "local-write-*.json").Any();
+
+    private LogicalSnapshot CaptureLocalSnapshot(string? workspacePath = null)
+    {
+        using var connection = OpenLocalConnection(workspacePath: workspacePath);
         using var transaction = connection.BeginTransaction(deferred: true);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -587,17 +671,16 @@ public sealed partial class ApplicationWorkflow
 
     private void PublishLocalSnapshot(string path, string folder, HashSet<string> validatedContent)
     {
-        LogicalSnapshot snapshot;
-        bool revisionMismatch;
-        string destination;
+        Guid? publishedRevision;
         lock (workspaceGate)
         {
             if (workspace != path || joiningWorkspace)
                 throw new IOException("Workspace changed or has not yet joined. No empty or unrelated version was published.");
-            snapshot = CaptureLocalSnapshot();
-            revisionMismatch = snapshot.Revision != Synchronization.PublishedRevision;
-            destination = Path.Combine(folder, $"{snapshot.WorkspaceId:D}-{snapshot.Revision:D}.oesnapshot");
+            publishedRevision = Synchronization.PublishedRevision;
         }
+        var snapshot = CaptureLocalSnapshot(path);
+        var revisionMismatch = snapshot.Revision != publishedRevision;
+        var destination = Path.Combine(folder, $"{snapshot.WorkspaceId:D}-{snapshot.Revision:D}.oesnapshot");
         if (revisionMismatch || !File.Exists(destination))
             SetSynchronizationPhase(WorkspaceSynchronizationPhase.Publishing);
         using var validated = ValidateSnapshot(path, snapshot);
@@ -607,21 +690,30 @@ public sealed partial class ApplicationWorkflow
         lock (workspaceGate)
         {
             if (workspace != path) throw new IOException("Workspace changed before publication could be recorded.");
-            using var connection = OpenLocalConnection();
-            using var transaction = connection.BeginTransaction();
-            using var command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = """
-                UPDATE synchronization SET published_revision=$revision WHERE singleton=1 AND folder=$folder
-                    AND EXISTS(SELECT 1 FROM workspace WHERE identity=$identity AND format_version=3)
-                    AND EXISTS(SELECT 1 FROM revision_ancestry WHERE revision=$revision);
-                """;
-            command.Parameters.AddWithValue("$revision", snapshot.Revision.ToString("D"));
-            command.Parameters.AddWithValue("$folder", folder);
-            command.Parameters.AddWithValue("$identity", snapshot.WorkspaceId.ToString("D"));
-            if (command.ExecuteNonQuery() != 1) throw new IOException("Synchronization configuration changed during publication.");
-            transaction.Commit();
-            OpenLocalSqlite(false);
+            string? diskRevision;
+            using (var connection = OpenLocalConnection())
+            using (var transaction = connection.BeginTransaction())
+            using (var command = connection.CreateCommand())
+            {
+                command.Transaction = transaction;
+                command.CommandText = """
+                    UPDATE synchronization SET published_revision=$revision WHERE singleton=1 AND folder=$folder
+                        AND EXISTS(SELECT 1 FROM workspace WHERE identity=$identity AND format_version=3)
+                        AND EXISTS(SELECT 1 FROM revision_ancestry WHERE revision=$revision);
+                    """;
+                command.Parameters.AddWithValue("$revision", snapshot.Revision.ToString("D"));
+                command.Parameters.AddWithValue("$folder", folder);
+                command.Parameters.AddWithValue("$identity", snapshot.WorkspaceId.ToString("D"));
+                if (command.ExecuteNonQuery() != 1) throw new IOException("Synchronization configuration changed during publication.");
+                command.Parameters.Clear();
+                command.CommandText = "SELECT revision FROM workspace WHERE singleton=1;";
+                diskRevision = command.ExecuteScalar() as string;
+                transaction.Commit();
+            }
+            if (diskRevision == revision && workspaceCurrent && localWalFault is null && localSaveFault is null)
+                synchronization = Synchronization with { PublishedRevision = snapshot.Revision };
+            else
+                OpenLocalSqlite(false);
         }
         ReclaimRoutineSnapshots(path, folder, snapshot, validatedContent);
     }

@@ -173,5 +173,14 @@ public sealed partial class ApplicationWorkflow
     {
         failedSaves.Remove(NoteSaveKey(scope, id));
         unsavedNoteBases.TryRemove((scope, id), out _);
+        ClearLocalSavingRecoveredIfClean();
+    }
+
+    private void ClearLocalSavingRecoveredIfClean()
+    {
+        if (localSavingRecovered && localSaveFault is null && localWalFault is null &&
+            unsavedNoteBases.IsEmpty && !HasUnsavedProfiles && !HasRetainedPersonTextDrafts &&
+            failedSaves.Count == 0)
+            localSavingRecovered = false;
     }
 }
