@@ -234,12 +234,13 @@ its explicit Save/Cancel and stale-draft behavior. Preserve independent
 Preferred-name and Favorite quick actions, Manager/report navigation, and
 explicit external-link opening.
 
-Outside search, People navigation provides Favorites and the reporting tree.
-During search, temporarily replace those regions with a full-height results
-list instead of stacking several competing small lists. Clearing the query
-without activating a result restores Favorites and the previous reporting-tree
-position. Successful activation instead reveals the chosen Person as described
-below.
+Outside search, People navigation provides Favorites, the reporting tree, and
+(when Archived people exist) a collapsible `Archived people (N)` disclosure at
+the bottom. During search, temporarily replace those regions with a full-height
+results list instead of stacking several competing small lists. Clearing the
+query without activating a result restores Favorites, the previous
+reporting-tree position, and the archived-people disclosure state. Successful
+activation instead reveals the chosen Person as described below.
 
 **Favorites ordering:** keep one Favorites list with the saved sequence described
 in [the product design](design.md#favorites-ordering).
@@ -269,6 +270,56 @@ Secondary notes remain searchable: their matches lead to their Person, whose
 notes remain available through the normal note surfaces. Preserve
 archived-information access and the distinction between the Imported population
 and a complete company directory.
+
+### Archived people disclosure
+
+Approved December 15, 2026; awaiting implementation. Keep this amendment
+unmerged until delivered with its matching behavior.
+
+Remove the `Show archived people` checkbox from above the reporting tree,
+leaving the existing `Imported reporting population` heading as a single line
+above the tree. Do not move archived-people visibility into Settings or add a
+toolbar indicator.
+
+- **Bottom disclosure:** Dock a collapsible `Archived people (N)` disclosure
+  at the bottom of the People browsing pane beneath a subtle top separator
+  (above any active subtree-expansion progress bar). Use the same quiet
+  disclosure pattern as other secondary disclosures in the workspace.
+- **Zero-count visibility:** Hide the disclosure completely when the Workspace
+  has zero Archived people. Show it as soon as at least one Archived person
+  exists, and hide it again if the last Archived person is reactivated.
+- **Header copy and list styling:** Use a single-line `Archived people (N)`
+  header and remove the separate `"Archived profiles: N — retained, not current
+  org"` text line. Place `"Retained profiles, not part of the current reporting
+  org"` in the header's tooltip and accessible help text. Style rows in the
+  archived-people list with the same quiet navigation-row treatment and
+  transparent background as Favorites.
+- **Session-only state and reset:** Keep the expanded/collapsed state
+  session-only and collapsed by default on app startup and Workspace switch
+  (including an all-archived Workspace), without persisting a preference in
+  `WorkspaceSettings`. Reset the state to collapsed whenever the Archived
+  person count drops to zero so a later archival reappears collapsed rather
+  than popping open automatically.
+- **Navigation and reveal:** Activating an Archived person from Search or
+  Back/Forward Person navigation history automatically expands `Archived people
+  (N)` and selects/reveals their row without unarchiving them or inserting them
+  into the current reporting tree, preserving each path's normal layout and
+  focus behavior (for Search activation, focusing the row in wide layout and
+  dismissing the People overlay with focus returned to the `People` button in
+  compact layout). Manual archival (`More → Archive`), Favorites clicks, and
+  Manager-link clicks leave the disclosure in its current collapsed/expanded
+  state, syncing row selection only when already open. Selecting an Archived
+  person directly from the expanded list obeys ordinary navigation/draft guards
+  and preserves ordinary accepted-navigation dismissal of the temporary People
+  overlay and focus return in compact layout.
+- **Responsive height:** Keep the expanded archived-people list bounded and
+  independently scrollable (up to ~220 logical units on tall windows), with a
+  responsive cap on short windows (down to the 700-by-500 minimum window) so
+  the reporting tree retains usable visible height even when Favorites is also
+  populated.
+
+Expected Release version impact: `patch` (UI refinement; no Compatibility
+contract changes).
 
 ### Reporting-tree context menu
 
@@ -386,8 +437,9 @@ deliver the combined implementation and this documentation together.
 - Only after successful activation, clear the query and return to People
   browsing. For a current Person, expand/reveal and select their reporting-tree
   row, scrolling to it instead of restoring an old offset that hides it. For an
-  Archived person, reveal the existing archived-people list and select/reveal
-  their row without unarchiving them or inserting them into the current tree.
+  Archived person, expand the bottom `Archived people (N)` disclosure and
+  select/reveal their row without unarchiving them or inserting them into the
+  current tree.
   In the wide layout, focus the chosen tree or archived-list row. In the compact
   layout, preserve accepted-navigation dismissal of the People overlay and
   return focus to the People button.
