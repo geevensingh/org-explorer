@@ -234,6 +234,14 @@ internal static partial class Program
                 ReadingText(window).Contains("External context"));
             var scroll = (ScrollPattern)Find(window, "ProfileScroll").GetCurrentPattern(ScrollPattern.Pattern);
             if (scroll.Current.VerticallyScrollable) scroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
+            var windowBounds = window.Current.BoundingRectangle;
+            if (!windowBounds.IsEmpty && windowBounds.Width >= 160 && windowBounds.Height >= 24)
+            {
+                // Move pointer off Favorites/photo so no retained hover tooltip obscures pixel probes.
+                MoveAbsolutePointer(new Point(
+                    Math.Clamp(windowBounds.Left + windowBounds.Width / 2, 4, GetSystemMetrics(0) - 5),
+                    Math.Clamp(windowBounds.Top + 12, 4, GetSystemMetrics(1) - 5)));
+            }
             Await(() =>
             {
                 var bounds = Find(window, "PersonPhoto").Current.BoundingRectangle;
