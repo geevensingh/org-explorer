@@ -59,7 +59,7 @@ public partial class MainWindow
             UpdatePeopleNavigation();
             if (transition && wide && workflow.PeopleNavigation.IsBrowsing)
             {
-                if (pendingPeopleRevealEmail is not null) RevealSelectedPerson();
+                if (pendingPeopleReveal is not null) RevealSelectedPerson();
                 else RestorePeopleBrowsing();
             }
         }
@@ -150,7 +150,7 @@ public partial class MainWindow
         {
             if (workflow.PeopleNavigation.IsBrowsing)
             {
-                if (pendingPeopleRevealEmail is not null) RevealSelectedPerson();
+                if (pendingPeopleReveal is not null) RevealSelectedPerson();
                 else RestorePeopleBrowsing();
             }
             Dispatcher.BeginInvoke(() =>
@@ -207,7 +207,7 @@ public partial class MainWindow
         BrowsingPanel.Visibility = workflow.PeopleNavigation.IsBrowsing ? Visibility.Visible : Visibility.Collapsed;
         ReportsSection.Visibility = ReportsList.HasItems && (!wideWorkspace || !workflow.PeopleNavigation.IsBrowsing)
             ? Visibility.Visible : Visibility.Collapsed;
-        if (pendingPeopleRevealEmail is not null) RevealSelectedPerson();
+        if (pendingPeopleReveal is not null) RevealSelectedPerson();
         RevealPreparedContext();
     }
 
@@ -221,8 +221,10 @@ public partial class MainWindow
 
     private void RememberPeopleBrowsing()
     {
-        var scroll = FindScrollViewer(PeopleList);
-        workflow.RememberPeopleBrowsing(expandedPeople, scroll?.VerticalOffset ?? 0);
+        var offset = PeoplePanel.Visibility == Visibility.Visible && FindScrollViewer(PeopleList) is { } scroll
+            ? scroll.VerticalOffset
+            : workflow.PeopleNavigation.BrowseOffset;
+        workflow.RememberPeopleBrowsing(expandedPeople, offset);
     }
 
     private void RestorePeopleBrowsing()

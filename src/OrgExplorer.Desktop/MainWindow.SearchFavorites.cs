@@ -277,7 +277,7 @@ public partial class MainWindow
         UpdatePeopleNavigation();
         if (!wasBrowsing && workflow.PeopleNavigation.IsBrowsing)
         {
-            if (pendingPeopleRevealEmail is not null) RevealSelectedPerson();
+            if (pendingPeopleReveal is not null) RevealSelectedPerson();
             else RestorePeopleBrowsing();
         }
         if (workflow.PeopleNavigation.IsBrowsing)
@@ -389,9 +389,13 @@ public partial class MainWindow
     private bool PresentAcceptedPersonNavigation(string email, PeopleRevealFocus revealFocus,
         HistoryFocusGuard? historyFocusGuard = null)
     {
+        var samePerson = string.Equals(selectedEmail, email, StringComparison.OrdinalIgnoreCase);
         if (!NavigateTo(email, searchNavigation: true)) return false;
-        PersonNotes.RefreshExternalWorkspace();
-        TeamNotes.RefreshExternalWorkspace();
+        if (!samePerson)
+        {
+            PersonNotes.RefreshExternalWorkspace();
+            TeamNotes.RefreshExternalWorkspace();
+        }
         ClearSearchContext();
         SearchQuery.Clear();
         ShowArchivedPeople.IsChecked = workflow.PeopleNavigation.ArchivedPeopleVisible;
@@ -406,8 +410,8 @@ public partial class MainWindow
         }
         else
         {
-            if (EnsureHistoryFocusFallback(historyFocusGuard))
-                pendingHistoryFocusGuard = null;
+            if (EnsureHistoryFocusFallback(historyFocusGuard) && pendingPeopleReveal is not null)
+                pendingPeopleReveal = pendingPeopleReveal with { HistoryFocusGuard = null };
             if (wideWorkspace) RevealSelectedPerson();
         }
         return true;

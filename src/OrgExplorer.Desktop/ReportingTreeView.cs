@@ -3,7 +3,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 
 namespace OrgExplorer.Desktop;
@@ -92,14 +91,9 @@ public sealed class ReportingTreeView : TreeView
         bringIntoViewSuppressionDepth = Math.Max(0, bringIntoViewSuppressionDepth - 1);
     }
 
-    private static DependencyObject? ParentOf(DependencyObject current) =>
-        current is Visual or Visual3D
-            ? VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current)
-            : LogicalTreeHelper.GetParent(current);
-
     private static bool IsInsideReportingRow(DependencyObject? source)
     {
-        for (var current = source; current is not null; current = ParentOf(current))
+        for (var current = source; current is not null; current = MainWindow.GetParentObject(current))
             if (current is TreeViewItem) return true;
         return false;
     }
@@ -210,7 +204,7 @@ public sealed class ReportingTreeView : TreeView
 
         private bool IsDirectRowClick(DependencyObject? source)
         {
-            for (var current = source; current is not null; current = ParentOf(current))
+            for (var current = source; current is not null; current = MainWindow.GetParentObject(current))
             {
                 if (current is ToggleButton) return false;
                 if (current is TreeViewItem item) return ReferenceEquals(item, this);

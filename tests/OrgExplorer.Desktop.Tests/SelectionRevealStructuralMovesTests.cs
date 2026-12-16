@@ -10,34 +10,13 @@ using System.Windows.Input;
 using OrgExplorer.TestFixtures;
 using OrgExplorer.Workflow;
 using Xunit;
+using static OrgExplorer.Desktop.Tests.SelectionRevealTestSupport;
 
 namespace OrgExplorer.Desktop.Tests;
 
 [Collection("WpfSta")]
 public sealed class SelectionRevealStructuralMovesTests(WpfStaFixture sta)
 {
-    private static async Task LayoutAndSettleAsync(MainWindow window, double width = 1100, double height = 900)
-    {
-        WpfTestHost.Layout(window, width, height);
-        await WpfTestHost.SettleAsync();
-        WpfTestHost.Layout(window, width, height);
-        await WpfTestHost.SettleAsync();
-    }
-
-    private static ScrollViewer FindScrollViewer(DependencyObject control) =>
-        WpfTestHost.VisualDescendants(control).OfType<ScrollViewer>().First();
-
-    private static FrameworkElement ViewportHostOf(FrameworkElement control, ScrollViewer scroll) =>
-        scroll.Template?.FindName("PART_ScrollContentPresenter", scroll) is FrameworkElement presenter &&
-        presenter.ActualHeight > 0
-            ? presenter
-            : control;
-
-    private static TreeViewItem? TryFindRealizedTreeRow(MainWindow window, string email) =>
-        WpfTestHost.VisualDescendants(window.PeopleList).OfType<TreeViewItem>()
-            .FirstOrDefault(item => item.DataContext is ReportingNode node &&
-                node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
-
     private static bool IsTreeRowVisible(MainWindow window, string email)
     {
         if (TryFindRealizedTreeRow(window, email) is not { ActualHeight: > 0 } row) return false;
@@ -48,39 +27,6 @@ public sealed class SelectionRevealStructuralMovesTests(WpfStaFixture sta)
                 return false;
         }
         return true;
-    }
-
-    private static TreeViewItem FindRealizedTreeRow(MainWindow window, string email) =>
-        WpfTestHost.VisualDescendants(window.PeopleList).OfType<TreeViewItem>()
-            .Single(item => item.DataContext is ReportingNode node &&
-                node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
-
-    private static Rect HeaderBoundsInViewport(FrameworkElement row, FrameworkElement viewportHost)
-    {
-        var header = row is TreeViewItem item
-            ? (item.Template?.FindName("Row", item) as FrameworkElement
-                ?? item.Template?.FindName("PART_Header", item) as FrameworkElement
-                ?? row)
-            : row;
-        var height = ReferenceEquals(header, row) && row is TreeViewItem
-            ? Math.Min(28, row.ActualHeight)
-            : header.ActualHeight;
-        return header.TransformToAncestor(viewportHost)
-            .TransformBounds(new Rect(0, 0, Math.Max(1, header.ActualWidth), height));
-    }
-
-    private static async Task ActivateSearchAsync(MainWindow window, string query, string expectedEmail)
-    {
-        window.SearchQuery.Text = query;
-        await WpfTestHost.WaitUntilAsync(window, () =>
-            window.SearchResults.Items.Cast<PersonSearchResult>().Any(r =>
-                r.Person.Email.Equals(expectedEmail, StringComparison.OrdinalIgnoreCase)));
-        window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>()
-            .Single(r => r.Person.Email.Equals(expectedEmail, StringComparison.OrdinalIgnoreCase));
-        WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
-        await WpfTestHost.WaitUntilAsync(window, () =>
-            window.Email.Text.Equals(expectedEmail, StringComparison.OrdinalIgnoreCase) &&
-            window.SearchQuery.Text == "");
     }
 
     private static void ClickMenuItem(MenuItem item) =>

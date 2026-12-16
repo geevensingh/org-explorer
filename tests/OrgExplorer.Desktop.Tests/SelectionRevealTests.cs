@@ -7,62 +7,13 @@ using System.Windows.Input;
 using System.Windows.Media;
 using OrgExplorer.Workflow;
 using Xunit;
+using static OrgExplorer.Desktop.Tests.SelectionRevealTestSupport;
 
 namespace OrgExplorer.Desktop.Tests;
 
 [Collection("WpfSta")]
 public sealed class SelectionRevealTests(WpfStaFixture sta)
 {
-    private static async Task LayoutAndSettleAsync(MainWindow window, double width = 1100, double height = 900)
-    {
-        WpfTestHost.Layout(window, width, height);
-        await WpfTestHost.SettleAsync();
-        WpfTestHost.Layout(window, width, height);
-        await WpfTestHost.SettleAsync();
-    }
-
-    private static ScrollViewer FindScrollViewer(DependencyObject control) =>
-        WpfTestHost.VisualDescendants(control).OfType<ScrollViewer>().First();
-
-    private static FrameworkElement ViewportHostOf(FrameworkElement control, ScrollViewer scroll) =>
-        scroll.Template?.FindName("PART_ScrollContentPresenter", scroll) is FrameworkElement presenter &&
-        presenter.ActualHeight > 0
-            ? presenter
-            : control;
-
-    private static TreeViewItem FindRealizedTreeRow(MainWindow window, string email) =>
-        WpfTestHost.VisualDescendants(window.PeopleList).OfType<TreeViewItem>()
-            .Single(item => item.DataContext is ReportingNode node &&
-                node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
-
-    private static Rect HeaderBoundsInViewport(FrameworkElement row, FrameworkElement viewportHost)
-    {
-        var header = row is TreeViewItem item
-            ? (item.Template?.FindName("Row", item) as FrameworkElement
-                ?? item.Template?.FindName("PART_Header", item) as FrameworkElement
-                ?? row)
-            : row;
-        var height = ReferenceEquals(header, row) && row is TreeViewItem
-            ? Math.Min(28, row.ActualHeight)
-            : header.ActualHeight;
-        return header.TransformToAncestor(viewportHost)
-            .TransformBounds(new Rect(0, 0, Math.Max(1, header.ActualWidth), height));
-    }
-
-    private static async Task ActivateSearchAsync(MainWindow window, string query, string expectedEmail)
-    {
-        window.SearchQuery.Text = query;
-        await WpfTestHost.WaitUntilAsync(window, () =>
-            window.SearchResults.Items.Cast<PersonSearchResult>().Any(r =>
-                r.Person.Email.Equals(expectedEmail, StringComparison.OrdinalIgnoreCase)));
-        window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>()
-            .Single(r => r.Person.Email.Equals(expectedEmail, StringComparison.OrdinalIgnoreCase));
-        WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
-        await WpfTestHost.WaitUntilAsync(window, () =>
-            window.Email.Text.Equals(expectedEmail, StringComparison.OrdinalIgnoreCase) &&
-            window.SearchQuery.Text == "");
-    }
-
     private static string BuildTallReportingWorkspaceJson(int rootCount = 50, int expandedManagerIndex = 25, int directReportCount = 12)
     {
         var people = new JsonArray();
@@ -851,6 +802,168 @@ public sealed class SelectionRevealTests(WpfStaFixture sta)
                 $"Precondition: expected PeopleList to shrink when OperationalNotice appears ({heightBeforeNotice:F1} -> {window.PeopleList.ActualHeight:F1}).");
             Assert.Equal(offsetBeforeNotice, scroll.VerticalOffset);
             Assert.Equal(0, scroll.HorizontalOffset);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Virtualized_recycling_into_unrealized_expanded_sibling_subtrees_during_upper_third_pass_recovers_and_frames_target() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-virtualized-sibling-recycle");
+        var folder = Path.Combine(host.Root, "workspace");
+        var people = new JsonArray();
+        for (var i = 0; i < 120; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"root{i:000}@example.com",
+                ["displayName"] = $"Root {i:000}",
+                ["managerEmail"] = null
+            });
+        }
+        // Multiple large sibling branches directly above root030 so realizing them during upward framing grows extent by >4,500 DIP
+        // and forces real container recycling of root030 during pass 0.
+        for (var sibling = 25; sibling <= 29; sibling++)
+        {
+            for (var r = 0; r < 35; r++)
+            {
+                people.Add(new JsonObject
+                {
+                    ["email"] = $"sib{sibling:000}-rep{r:00}@example.com",
+                    ["displayName"] = $"Sib {sibling:000} Report {r:00}",
+                    ["managerEmail"] = $"root{sibling:000}@example.com"
+                });
+            }
+        }
+        for (var r = 0; r < 12; r++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"target-mid{r:00}@example.com",
+                ["displayName"] = $"Target Mid {r:00}",
+                ["managerEmail"] = "root030@example.com"
+            });
+            if (r is >= 6 and <= 9)
+            {
+                for (var leaf = 0; leaf < 25; leaf++)
+                {
+                    people.Add(new JsonObject
+                    {
+                        ["email"] = $"target-mid{r:00}-leaf{leaf:00}@example.com",
+                        ["displayName"] = $"Target Mid {r:00} Leaf {leaf:00}",
+                        ["managerEmail"] = $"target-mid{r:00}@example.com"
+                    });
+                }
+            }
+        }
+        for (var leaf = 0; leaf < 6; leaf++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"target-mid10-leaf{leaf:00}@example.com",
+                ["displayName"] = $"Target Mid 10 Leaf {leaf:00}",
+                ["managerEmail"] = "target-mid10@example.com"
+            });
+        }
+        WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98000000-0000-4000-8000-000000000099",
+            observedAt = "2026-11-01T17:00:00Z",
+            people
+        }));
+
+        var importPath = Path.Combine(host.Root, "refresh-items-source.json");
+        File.WriteAllText(importPath, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98000000-0000-4000-8000-000000000100",
+            observedAt = "2026-11-02T17:00:00Z",
+            people = new[]
+            {
+                new { email = "root119-extra@example.com", displayName = "Root 119 Extra", managerEmail = (string?)null }
+            }
+        }));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var model = WpfTestHost.ModelOf(window);
+            var scroll = FindScrollViewer(window.PeopleList);
+            var viewport = ViewportHostOf(window.PeopleList, scroll);
+
+            // Mark sibling branches root025..root029 expanded, then navigate to root119 at the bottom and replace
+            // PeopleList.ItemsSource via a real accepted Import so root025..root029 are expanded in logical state
+            // while completely unrealized with no cached container heights in ReportingTreePanel.
+            for (var sibling = 25; sibling <= 29; sibling++)
+            {
+                await ActivateSearchAsync(window, $"root{sibling:000}@example.com", $"root{sibling:000}@example.com");
+                await LayoutAndSettleAsync(window, 1100, 900);
+            }
+            for (var mid = 6; mid <= 9; mid++)
+            {
+                await ActivateSearchAsync(window, $"target-mid{mid:00}@example.com", $"target-mid{mid:00}@example.com");
+                await LayoutAndSettleAsync(window, 1100, 900);
+            }
+            await ActivateSearchAsync(window, "root119@example.com", "root119@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var preview = model.PreviewImportFile(importPath);
+            Assert.True(preview.CanApply, model.Status);
+            Assert.True(model.ApplyImport(preview.Id), model.Status);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            // Scroll to the very bottom so root025..root030 and nested mid06..mid10 are completely offscreen above and unrealized.
+            scroll.ScrollToVerticalOffset(scroll.ScrollableHeight);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Null(TryFindRealizedTreeRow(window, "root028@example.com"));
+            Assert.Null(TryFindRealizedTreeRow(window, "root029@example.com"));
+            Assert.Null(TryFindRealizedTreeRow(window, "root030@example.com"));
+            Assert.Null(TryFindRealizedTreeRow(window, "target-mid10@example.com"));
+            var extentBeforeReveal = scroll.ExtentHeight;
+
+            // 1. Reveal nested target-mid10 from below: realizing unrealized expanded nested siblings mid06..mid09
+            //    above target-mid10 grows extent substantially; bounded re-realization must recover and frame in upper third.
+            await ActivateSearchAsync(window, "target-mid10@example.com", "target-mid10@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            Assert.True(Math.Abs(scroll.ExtentHeight - extentBeforeReveal) > 300,
+                $"Expected unrealized expanded sibling subtrees above target-mid10 to shift virtualized scroll extent significantly ({extentBeforeReveal:F1} -> {scroll.ExtentHeight:F1}).");
+            var mid10Row = FindRealizedTreeRow(window, "target-mid10@example.com");
+            Assert.True(mid10Row.IsSelected);
+            Assert.True(mid10Row.IsExpanded);
+            Assert.Same(mid10Row, FocusManager.GetFocusedElement(window));
+            var mid10Header = HeaderBoundsInViewport(mid10Row, viewport);
+            var expectedUpperThird = viewport.ActualHeight / 3.0;
+            Assert.True(Math.Abs(mid10Header.Top - expectedUpperThird) <= 30,
+                $"Expected target-mid10 recovered and framed in upper third ({expectedUpperThird:F1}) after sibling recycling, got Top={mid10Header.Top:F1}, Viewport={viewport.ActualHeight:F1}, Offset={scroll.VerticalOffset:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+            Assert.Equal(0, scroll.ScrollableWidth);
+
+            // 2. Reveal root030 from below after unrealized expanded root siblings root025..root029 sit above it.
+            var extentBeforeRoot30 = scroll.ExtentHeight;
+            await ActivateSearchAsync(window, "root030@example.com", "root030@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            Assert.True(Math.Abs(scroll.ExtentHeight - extentBeforeRoot30) > 300,
+                $"Expected unrealized expanded root sibling subtrees above root030 to shift virtualized scroll extent significantly ({extentBeforeRoot30:F1} -> {scroll.ExtentHeight:F1}).");
+            var root30Row = FindRealizedTreeRow(window, "root030@example.com");
+            Assert.True(root30Row.IsSelected);
+            Assert.True(root30Row.IsExpanded);
+            Assert.Same(root30Row, FocusManager.GetFocusedElement(window));
+            var header = HeaderBoundsInViewport(root30Row, viewport);
+            Assert.True(Math.Abs(header.Top - expectedUpperThird) <= 30,
+                $"Expected root030 recovered and framed in upper third ({expectedUpperThird:F1}) after sibling recycling, got Top={header.Top:F1}, Viewport={viewport.ActualHeight:F1}, Offset={scroll.VerticalOffset:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+            Assert.Equal(0, scroll.ScrollableWidth);
         }
         finally
         {

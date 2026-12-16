@@ -1,6 +1,4 @@
 using System.IO;
-using System.Reflection;
-using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
@@ -10,34 +8,13 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using OrgExplorer.Workflow;
 using Xunit;
+using static OrgExplorer.Desktop.Tests.SelectionRevealTestSupport;
 
 namespace OrgExplorer.Desktop.Tests;
 
 [Collection("WpfSta")]
 public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
 {
-    private static async Task LayoutAndSettleAsync(MainWindow window, double width = 1100, double height = 900)
-    {
-        WpfTestHost.Layout(window, width, height);
-        await WpfTestHost.SettleAsync();
-        WpfTestHost.Layout(window, width, height);
-        await WpfTestHost.SettleAsync();
-    }
-
-    private static ScrollViewer FindScrollViewer(DependencyObject control) =>
-        WpfTestHost.VisualDescendants(control).OfType<ScrollViewer>().First();
-
-    private static FrameworkElement ViewportHostOf(FrameworkElement control, ScrollViewer scroll) =>
-        scroll.Template?.FindName("PART_ScrollContentPresenter", scroll) is FrameworkElement presenter &&
-        presenter.ActualHeight > 0
-            ? presenter
-            : control;
-
-    private static TreeViewItem FindRealizedTreeRow(MainWindow window, string email) =>
-        WpfTestHost.VisualDescendants(window.PeopleList).OfType<TreeViewItem>()
-            .Single(item => item.DataContext is ReportingNode node &&
-                node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
-
     private static ListBoxItem FindFavoriteRow(MainWindow window, string email)
     {
         window.FavoritesList.ApplyTemplate();
@@ -49,20 +26,6 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
                 return item;
         }
         throw new InvalidOperationException($"Favorite row container not found: {email}");
-    }
-
-    private static Rect HeaderBoundsInViewport(FrameworkElement row, FrameworkElement viewportHost)
-    {
-        var header = row is TreeViewItem item
-            ? (item.Template?.FindName("Row", item) as FrameworkElement
-                ?? item.Template?.FindName("PART_Header", item) as FrameworkElement
-                ?? row)
-            : row;
-        var height = ReferenceEquals(header, row) && row is TreeViewItem
-            ? Math.Min(28, row.ActualHeight)
-            : header.ActualHeight;
-        return header.TransformToAncestor(viewportHost)
-            .TransformBounds(new Rect(0, 0, Math.Max(1, header.ActualWidth), height));
     }
 
     private static string BuildTallWorkspaceJson(
@@ -597,6 +560,144 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
             await LayoutAndSettleAsync(window, 1100, 900);
             Assert.Equal("root49@example.com", window.Email.Text);
             Assert.False(model.CanNavigateForward);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Same_person_search_reactivation_preserves_clean_secondary_read_and_edit_note_views_while_revealing_tree_row() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("reveal-same-person-search");
+        var folder = Path.Combine(host.Root, "workspace");
+        Guid personOngoingId = Guid.Empty;
+        Guid personSecondaryId = Guid.Empty;
+        Guid teamOngoingId = Guid.Empty;
+        Guid teamSecondaryId = Guid.Empty;
+        WpfTestHost.SeedWorkspace(folder, BuildTallWorkspaceJson(
+            rootCount: 50,
+            managerIndex: 25,
+            directReportCount: 10,
+            favoriteEmails: ["root00@example.com", "report02@example.com", "root49@example.com"]),
+            seed =>
+            {
+                personOngoingId = seed.CreatePersonNote("report02@example.com", "Person ongoing", "Saved ongoing person body")!.Id;
+                personSecondaryId = seed.CreatePersonNote("report02@example.com", "Person secondary", "Saved secondary person body")!.Id;
+                teamOngoingId = seed.CreateTeamNote("report02@example.com", "Team ongoing", "Saved ongoing team body")!.Id;
+                teamSecondaryId = seed.CreateTeamNote("report02@example.com", "Team secondary", "Saved secondary team body")!.Id;
+            });
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            var model = WpfTestHost.ModelOf(window);
+            var scroll = FindScrollViewer(window.PeopleList);
+            var viewport = ViewportHostOf(window.PeopleList, scroll);
+            var expectedUpperThird = viewport.ActualHeight / 3.0;
+
+            // Build history: root00 -> report02 -> root49 -> Back(report02) so both Back and Forward are available.
+            window.FavoritesList.SelectedItem = FindFavoriteRow(window, "root00@example.com").DataContext;
+            await LayoutAndSettleAsync(window, 1100, 900);
+            window.FavoritesList.SelectedItem = FindFavoriteRow(window, "report02@example.com").DataContext;
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.True(model.DesignateOngoingNote(NoteScope.Person, personOngoingId));
+            Assert.True(model.DesignateOngoingNote(NoteScope.Team, teamOngoingId));
+            window.FavoritesList.SelectedItem = FindFavoriteRow(window, "root49@example.com").DataContext;
+            await LayoutAndSettleAsync(window, 1100, 900);
+            WpfTestHost.Click(window.PersonBackButton);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            // 1. Open clean secondary Person and Team notes in Read mode with OtherNotes expanded.
+            model.ShowOtherNotes(NoteScope.Person, true);
+            window.PersonNotes.OpenNote(personSecondaryId);
+            model.ShowOtherNotes(NoteScope.Team, true);
+            window.TeamNotes.OpenNote(teamSecondaryId);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.True(model.CanSafelyClose);
+            Assert.Equal(personSecondaryId, model.PersonNotesView.SelectedNote?.Id);
+            Assert.False(model.PersonNotesView.IsEditing);
+            Assert.Same(window.PersonNotes.ReadTab, window.PersonNotes.Views.SelectedItem);
+            Assert.Equal(teamSecondaryId, model.TeamNotesView.SelectedNote?.Id);
+            Assert.False(model.TeamNotesView.IsEditing);
+            Assert.Same(window.TeamNotes.ReadTab, window.TeamNotes.Views.SelectedItem);
+
+            // Collapse ancestor branch, scroll to top, and re-activate report02 via Search.
+            var root25 = FindRealizedTreeRow(window, "root25@example.com");
+            MainWindow.CollapseSubtreeCommand.Execute("root25@example.com", root25);
+            Assert.False(root25.IsExpanded);
+            scroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            await ActivateSearchAsync(window, "report02@example.com", "report02@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            Assert.True(FindRealizedTreeRow(window, "root25@example.com").IsExpanded);
+            var rowAfterReadSearch = FindRealizedTreeRow(window, "report02@example.com");
+            Assert.Same(rowAfterReadSearch, FocusManager.GetFocusedElement(window));
+            var headerAfterRead = HeaderBoundsInViewport(rowAfterReadSearch, viewport);
+            Assert.True(Math.Abs(headerAfterRead.Top - expectedUpperThird) <= 30,
+                $"Expected same-Person Search re-activation in upper third ({expectedUpperThird:F1}), got Top={headerAfterRead.Top:F1}.");
+            Assert.True(model.CanNavigateBack);
+            Assert.True(model.CanNavigateForward);
+            Assert.True(model.CanSafelyClose);
+            Assert.Equal(personSecondaryId, model.PersonNotesView.SelectedNote?.Id);
+            Assert.False(model.PersonNotesView.IsEditing);
+            Assert.True(model.PersonNotesView.OtherNotesOpen);
+            Assert.Same(window.PersonNotes.ReadTab, window.PersonNotes.Views.SelectedItem);
+            Assert.Equal(teamSecondaryId, model.TeamNotesView.SelectedNote?.Id);
+            Assert.False(model.TeamNotesView.IsEditing);
+            Assert.True(model.TeamNotesView.OtherNotesOpen);
+            Assert.Same(window.TeamNotes.ReadTab, window.TeamNotes.Views.SelectedItem);
+
+            // 2. Switch secondary Person note to clean Edit mode (no edits typed) and re-activate via Search.
+            window.PersonNotes.Views.SelectedItem = window.PersonNotes.EditTab;
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.True(model.PersonNotesView.IsEditing);
+            Assert.True(model.CanSafelyClose);
+
+            root25 = FindRealizedTreeRow(window, "root25@example.com");
+            MainWindow.CollapseSubtreeCommand.Execute("root25@example.com", root25);
+            scroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            await ActivateSearchAsync(window, "report02@example.com", "report02@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+
+            Assert.True(FindRealizedTreeRow(window, "root25@example.com").IsExpanded);
+            var rowAfterEditSearch = FindRealizedTreeRow(window, "report02@example.com");
+            var headerAfterEdit = HeaderBoundsInViewport(rowAfterEditSearch, viewport);
+            Assert.True(Math.Abs(headerAfterEdit.Top - expectedUpperThird) <= 30,
+                $"Expected clean-Edit same-Person Search re-activation in upper third ({expectedUpperThird:F1}), got Top={headerAfterEdit.Top:F1}.");
+            Assert.True(model.CanNavigateBack);
+            Assert.True(model.CanNavigateForward);
+            Assert.True(model.CanSafelyClose);
+            Assert.Equal(personSecondaryId, model.PersonNotesView.SelectedNote?.Id);
+            Assert.True(model.PersonNotesView.IsEditing);
+            Assert.Same(window.PersonNotes.EditTab, window.PersonNotes.Views.SelectedItem);
+            Assert.Equal("Saved secondary person body", window.PersonNotes.MarkdownEditor.Text);
+
+            // Confirm no duplicate history visit was added (Back goes directly to root00).
+            WpfTestHost.Click(window.PersonBackButton);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root00@example.com", window.Email.Text);
+
+            // 3. Activating a DIFFERENT Person (root00 -> report02) from Search retains ordinary ongoing-note Read behavior.
+            await ActivateSearchAsync(window, "report02@example.com", "report02@example.com");
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal(personOngoingId, model.PersonNotesView.SelectedNote?.Id);
+            Assert.False(model.PersonNotesView.IsEditing);
+            Assert.False(model.PersonNotesView.OtherNotesOpen);
+            Assert.Same(window.PersonNotes.ReadTab, window.PersonNotes.Views.SelectedItem);
+            Assert.Equal(teamOngoingId, model.TeamNotesView.SelectedNote?.Id);
+            Assert.False(model.TeamNotesView.IsEditing);
+            Assert.False(model.TeamNotesView.OtherNotesOpen);
         }
         finally
         {
@@ -1146,28 +1247,6 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
         }
     });
 
-    private class NavigationBlockProxy : DispatchProxy
-    {
-        public IApplicationWorkflow Inner { get; set; } = null!;
-        public bool BlockNavigation { get; set; }
-
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-        {
-            if (targetMethod is null) return null;
-            if (targetMethod.Name == "get_CanNavigatePeople" && BlockNavigation)
-                return false;
-            try
-            {
-                return targetMethod.Invoke(Inner, args);
-            }
-            catch (TargetInvocationException ex) when (ex.InnerException is not null)
-            {
-                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
-                throw;
-            }
-        }
-    }
-
     [Fact]
     public Task Rejected_or_blocked_navigation_and_non_activating_search_highlight_leave_selection_query_overlay_drafts_and_scroll_untouched() => sta.RunAsync(async () =>
     {
@@ -1206,6 +1285,7 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
         }
         Guid root25TeamNoteId = Guid.Empty;
         Guid l1NoteId = Guid.Empty;
+        Guid root49NoteId = Guid.Empty;
         WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
@@ -1216,16 +1296,17 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
         {
             root25TeamNoteId = seed.CreateTeamNote("root25@example.com", "Blocked team note", "Body")!.Id;
             l1NoteId = seed.CreatePersonNote("l1-05@example.com", "L1 ongoing", "Saved body")!.Id;
+            root49NoteId = seed.CreatePersonNote("root49@example.com", "Root49 note", "OrchidTower49")!.Id;
         });
 
-        var proxy = DispatchProxy.Create<IApplicationWorkflow, NavigationBlockProxy>();
-        var gate = (NavigationBlockProxy)(object)proxy;
-        gate.Inner = ApplicationWorkflow.CreateFileBacked();
+        using var application = ApplicationWorkflow.CreateFileBacked();
         var choices = new Queue<string?>();
         var window = host.CreateWindow(
-            application: proxy,
+            application: application,
             chooseFolder: _ => choices.Dequeue(),
             noteAutosaveClock: host.NoteAutosaveClock);
+        using var workGate = new ManualResetEventSlim(initialState: false);
+        Task<bool>? heldWork = null;
         try
         {
             await LayoutAndSettleAsync(window, 1100, 900);
@@ -1260,65 +1341,66 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
                 Assert.False(model.CanSafelyClose);
             }
 
-            // Block navigation through the workflow boundary.
-            gate.BlockNavigation = true;
-
-            // 1. Rejected Favorite selection in wide mode rolls back FavoritesList selection and keeps scroll/draft untouched.
-            window.FavoritesList.SelectedItem = FindFavoriteRow(window, "root49@example.com").DataContext;
-            await LayoutAndSettleAsync(window, 1100, 900);
-            AssertDraftAndSelectionUntouched("");
-            Assert.Equal(anchoredOffset, scroll.VerticalOffset);
-            Assert.Equal(FindFavoriteRow(window, "l1-05@example.com").DataContext, window.FavoritesList.SelectedItem);
-            Assert.Equal(Visibility.Visible, window.OperationalNotice.Visibility);
-
-            // 2. Rejected Manager link keeps selection, draft, and scroll untouched.
-            WpfTestHost.Click(window.Manager);
-            await LayoutAndSettleAsync(window, 1100, 900);
-            AssertDraftAndSelectionUntouched("");
-            Assert.Equal(anchoredOffset, scroll.VerticalOffset);
-
-            // 3. Rejected Direct reports list, Search activation, and inherited Team-note owner while search is open keep query, selection, and draft untouched, and leave no pending reveal.
-            window.SearchQuery.Text = "root49@example.com";
+            // Prepare visible search results and inherited Team-note owner button before holding real non-browsing local work.
+            window.SearchQuery.Text = "OrchidTower49";
             await WpfTestHost.WaitUntilAsync(window, () =>
                 window.SearchResults.Items.Cast<PersonSearchResult>().Any(r => r.Person.Email == "root49@example.com"));
-            await LayoutAndSettleAsync(window, 1100, 900);
-
-            Assert.Equal(Visibility.Visible, window.ReportsSection.Visibility);
-            window.ReportsList.SelectedItem = window.ReportsList.Items.Cast<PersonProfile>()
-                .Single(p => p.Email == "l2-03@example.com");
-            await LayoutAndSettleAsync(window, 1100, 900);
-            AssertDraftAndSelectionUntouched("root49@example.com");
-            Assert.Null(window.ReportsList.SelectedItem);
-            Assert.Equal(Visibility.Visible, window.SearchPanel.Visibility);
-
-            window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>().Single();
-            WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
-            await LayoutAndSettleAsync(window, 1100, 900);
-            AssertDraftAndSelectionUntouched("root49@example.com");
-            Assert.Equal(Visibility.Visible, window.SearchPanel.Visibility);
-
             window.TeamNotes.CurrentTeamContext.IsExpanded = true;
             await LayoutAndSettleAsync(window, 1100, 900);
             var reviewOwner = window.TeamNotes.ReviewOwners.Children.OfType<Button>()
                 .Single(b => AutomationProperties.GetAutomationId(b) == "ReviewTeamNote-" + root25TeamNoteId);
-            WpfTestHost.Click(reviewOwner);
+
+            // Hold real non-browsing Workspace work in flight (workPending && !workAllowsBrowsing -> PeopleSearchWorkBlocked).
+            var workStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            heldWork = window.RunWorkflowAsync(() =>
+            {
+                workStarted.TrySetResult();
+                return workGate.Wait(TimeSpan.FromSeconds(20));
+            }, "Validating Workspace…");
+            await workStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // 1. Blocked Direct reports list, Search activation, and inherited Team-note owner while search is open
+            //    keep query, selection, and draft untouched, and leave no pending reveal.
+            Assert.Equal(Visibility.Visible, window.ReportsSection.Visibility);
+            window.ReportsList.SelectedItem = window.ReportsList.Items.Cast<PersonProfile>()
+                .Single(p => p.Email == "l2-03@example.com");
             await LayoutAndSettleAsync(window, 1100, 900);
-            AssertDraftAndSelectionUntouched("root49@example.com");
+            AssertDraftAndSelectionUntouched("OrchidTower49");
+            Assert.Null(window.ReportsList.SelectedItem);
+            Assert.Equal(Visibility.Visible, window.SearchPanel.Visibility);
+            Assert.Equal(Visibility.Visible, window.OperationalNotice.Visibility);
+
+            window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>().Single();
+            WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            AssertDraftAndSelectionUntouched("OrchidTower49");
             Assert.Equal(Visibility.Visible, window.SearchPanel.Visibility);
 
-            // Clearing search after rejected navigations restores anchoredOffset (no stray pending reveal).
-            window.SearchQuery.Clear();
+            WpfTestHost.Click(reviewOwner);
             await LayoutAndSettleAsync(window, 1100, 900);
-            AssertDraftAndSelectionUntouched("");
-            Assert.Equal(anchoredOffset, scroll.VerticalOffset);
+            AssertDraftAndSelectionUntouched("OrchidTower49");
+            Assert.Equal(Visibility.Visible, window.SearchPanel.Visibility);
 
-            // 4. Rejected Favorite and rejected Search in compact overlay leave overlay open, query intact, draft intact, and scroll untouched.
+            // 2. Blocked Search in compact overlay keeps overlay open, query intact, draft intact, and scroll untouched.
             await LayoutAndSettleAsync(window, 700, 500);
             WpfTestHost.Click(window.OpenPeopleButton);
             await LayoutAndSettleAsync(window, 700, 500);
             Assert.True(model.PeopleNavigation.OverlayOpen);
             Assert.Equal(Visibility.Visible, window.PeoplePanel.Visibility);
 
+            WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Enter);
+            await LayoutAndSettleAsync(window, 700, 500);
+            AssertDraftAndSelectionUntouched("OrchidTower49");
+            Assert.True(model.PeopleNavigation.OverlayOpen);
+            Assert.Equal(Visibility.Visible, window.PeoplePanel.Visibility);
+
+            // 3. Clear search while work is still held -> restores anchoredOffset, then verify blocked Favorite
+            //    (compact overlay and wide mode) and blocked Manager link keep selection, overlay, draft, and scroll untouched.
+            window.SearchQuery.Clear();
+            await LayoutAndSettleAsync(window, 700, 500);
+            AssertDraftAndSelectionUntouched("");
+            Assert.Equal(anchoredOffset, scroll.VerticalOffset);
+
             window.FavoritesList.SelectedItem = FindFavoriteRow(window, "root49@example.com").DataContext;
             await LayoutAndSettleAsync(window, 700, 500);
             AssertDraftAndSelectionUntouched("");
@@ -1327,22 +1409,55 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
             Assert.Equal(anchoredOffset, scroll.VerticalOffset);
             Assert.Equal(FindFavoriteRow(window, "l1-05@example.com").DataContext, window.FavoritesList.SelectedItem);
 
-            window.SearchQuery.Text = "root49@example.com";
-            await WpfTestHost.WaitUntilAsync(window, () =>
-                window.SearchResults.Items.Cast<PersonSearchResult>().Any(r => r.Person.Email == "root49@example.com"));
-            await LayoutAndSettleAsync(window, 700, 500);
-            WpfTestHost.RaiseKey(window, window.SearchQuery, Key.Enter);
-            await LayoutAndSettleAsync(window, 700, 500);
-            AssertDraftAndSelectionUntouched("root49@example.com");
-            Assert.True(model.PeopleNavigation.OverlayOpen);
-            Assert.Equal(Visibility.Visible, window.PeoplePanel.Visibility);
-
-            // 5. Non-activating search highlighting (Up/Down and ListBox selection without Enter/click) leaves selection, drafts, and scroll untouched.
-            gate.BlockNavigation = false;
-            window.SearchQuery.Clear();
             await LayoutAndSettleAsync(window, 1100, 900);
+            window.FavoritesList.SelectedItem = FindFavoriteRow(window, "root49@example.com").DataContext;
+            await LayoutAndSettleAsync(window, 1100, 900);
+            AssertDraftAndSelectionUntouched("");
+            Assert.Equal(anchoredOffset, scroll.VerticalOffset);
+            Assert.Equal(FindFavoriteRow(window, "l1-05@example.com").DataContext, window.FavoritesList.SelectedItem);
+
+            WpfTestHost.Click(window.Manager);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            AssertDraftAndSelectionUntouched("");
             Assert.Equal(anchoredOffset, scroll.VerticalOffset);
 
+            // Release the held non-browsing work and verify anchoredOffset remains undisturbed.
+            workGate.Set();
+            Assert.True(await heldWork.WaitAsync(TimeSpan.FromSeconds(10)));
+            heldWork = null;
+            await LayoutAndSettleAsync(window, 1100, 900);
+            AssertDraftAndSelectionUntouched("");
+            Assert.Equal(anchoredOffset, scroll.VerticalOffset);
+
+            // 4. Real stale/unavailable destinations with no work pending:
+            //    (a) Stale Search match (root49's note no longer contains OrchidTower49) rejects activation cleanly.
+            window.SearchQuery.Text = "OrchidTower49";
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.SearchResults.Items.Cast<PersonSearchResult>().Any(r => r.Person.Email == "root49@example.com"));
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.True(application.EditPersonNote(root49NoteId, "Root49 note", "Willow"));
+
+            window.SearchResults.SelectedItem = window.SearchResults.Items.Cast<PersonSearchResult>().Single();
+            WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            AssertDraftAndSelectionUntouched("OrchidTower49");
+            Assert.Equal(Visibility.Visible, window.SearchPanel.Visibility);
+            Assert.Equal(Visibility.Visible, window.OperationalNotice.Visibility);
+
+            //    (b) Unavailable inherited Team-note owner (note archived) rejects click cleanly.
+            Assert.True(application.ArchiveTeamNote(root25TeamNoteId, true));
+            WpfTestHost.Click(reviewOwner);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            AssertDraftAndSelectionUntouched("OrchidTower49");
+            Assert.Equal(Visibility.Visible, window.SearchPanel.Visibility);
+
+            // Clearing search after real stale/unavailable rejections restores anchoredOffset (no stray pending reveal).
+            window.SearchQuery.Clear();
+            await LayoutAndSettleAsync(window, 1100, 900);
+            AssertDraftAndSelectionUntouched("");
+            Assert.Equal(anchoredOffset, scroll.VerticalOffset);
+
+            // 5. Non-activating search highlighting (Up/Down and ListBox selection without Enter/click) leaves selection, drafts, and scroll untouched.
             window.SearchQuery.Text = "root";
             await WpfTestHost.WaitUntilAsync(window, () => window.SearchResults.Items.Count >= 10);
             await LayoutAndSettleAsync(window, 1100, 900);
@@ -1369,7 +1484,8 @@ public sealed class SelectionRevealIndirectTests(WpfStaFixture sta)
         }
         finally
         {
-            gate.BlockNavigation = false;
+            workGate.Set();
+            if (heldWork is not null) await heldWork.WaitAsync(TimeSpan.FromSeconds(10));
             WpfTestHost.ModelOf(window).DiscardUnsavedChanges(l1NoteId);
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }

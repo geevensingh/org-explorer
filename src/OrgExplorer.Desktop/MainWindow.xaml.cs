@@ -302,9 +302,8 @@ public partial class MainWindow : Window
         FavoriteStatus.Text = "Select a Person.";
         expandedPeople.Clear();
         reportingRows.Clear();
-        ClearPendingPeopleReveal();
+        CancelPendingPeopleReveal();
         ShowTreeExpansion();
-        peopleBrowseRequest++;
         workflow.ShowArchivedPeople(ShowArchivedPeople.IsChecked == true);
         loading = true;
         SearchQuery.Text = destination.Query;
@@ -414,6 +413,7 @@ public partial class MainWindow : Window
         else
         {
             RefreshArchivedPeople();
+            if (!wideWorkspace) SchedulePeopleReveal(node.Person.Email, PeopleRevealFocus.Preserve);
             if (overlay) FocusPersonAfterOverlay();
         }
     }
@@ -457,8 +457,7 @@ public partial class MainWindow : Window
         if (navigation || structuralMove) CancelOutstandingTreeExpansion();
         if (changedPerson)
         {
-            ClearPendingPeopleReveal();
-            peopleBrowseRequest++;
+            CancelPendingPeopleReveal();
             HistoryAccess.IsExpanded = false;
             PersonScroll.ScrollToTop();
         }
@@ -512,7 +511,7 @@ public partial class MainWindow : Window
         {
             selectedEmail = null;
             ResetSelectedPersonStructuralPosition();
-            ClearPendingPeopleReveal();
+            CancelPendingPeopleReveal();
             ClearSearchContext();
             FavoriteButton.IsEnabled = false;
             FavoriteStatus.Text = "Person unavailable.";
@@ -532,7 +531,7 @@ public partial class MainWindow : Window
             ShowProfileTimeline(null);
         }
         UpdatePreferredNameActions();
-        if (pendingPeopleRevealEmail is not null) RevealSelectedPerson();
+        if (pendingPeopleReveal is not null) RevealSelectedPerson();
         else if (reportingChanged && offsetBeforeRefresh is { } preservedOffset)
             PreserveReportingScrollOffset(preservedOffset);
         if (reportingChanged) QueueTreeSizing();
@@ -724,8 +723,7 @@ public partial class MainWindow : Window
         {
             CancelOutstandingTreeExpansion();
             expandedPeople.Remove(node.Person.Email);
-            ClearPendingPeopleReveal();
-            peopleBrowseRequest++;
+            CancelPendingPeopleReveal();
             var wasLoading = loading;
             loading = true;
             try

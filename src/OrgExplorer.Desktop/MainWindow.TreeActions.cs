@@ -87,8 +87,7 @@ public partial class MainWindow
             return;
         }
         ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
-        ClearPendingPeopleReveal();
-        peopleBrowseRequest++;
+        CancelPendingPeopleReveal();
         treeExpansionTarget = target;
         CancelTreeSizing();
         ShowTreeExpansion();
@@ -234,8 +233,7 @@ public partial class MainWindow
                     context = workflow.GetRelationships(manager.Email);
                 }
             }
-            ClearPendingPeopleReveal();
-            peopleBrowseRequest++;
+            CancelPendingPeopleReveal();
             RestoreRealizedTreeState(PeopleList);
             target.BringIntoView(new Rect(0, 0, 1, Math.Min(28, target.ActualHeight)));
             RememberPeopleBrowsing();

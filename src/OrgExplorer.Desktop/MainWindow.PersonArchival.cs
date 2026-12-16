@@ -44,12 +44,19 @@ public partial class MainWindow
     private void SelectArchivedPerson(object sender, SelectionChangedEventArgs e)
     {
         if (loading || ArchivedPeopleList.SelectedItem is not PersonProfile person) return;
+        var overlay = workflow.PeopleNavigation.OverlayOpen;
         if (!OpenPerson(person))
         {
             RefreshArchivedPeople();
             RestorePersonSelection();
+            return;
         }
-        else RestorePersonSelection();
+        RestorePersonSelection();
+        if (!wideWorkspace)
+        {
+            SchedulePeopleReveal(person.Email, PeopleRevealFocus.Preserve);
+            if (overlay) FocusPersonAfterOverlay();
+        }
     }
 
     private void ShowPersonArchival(PersonProfile person)

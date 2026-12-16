@@ -28,10 +28,13 @@ public partial class MainWindow
         bool Archived,
         string? ManagerEmail);
 
-    private string? pendingPeopleRevealEmail;
-    private PeopleRevealFocus pendingPeopleRevealFocus;
-    private HistoryFocusGuard? pendingHistoryFocusGuard;
-    private double? pendingPeopleRevealPreservedOffset;
+    private sealed record PendingPeopleReveal(
+        string Email,
+        PeopleRevealFocus FocusMode,
+        HistoryFocusGuard? HistoryFocusGuard = null,
+        double? PreservedScrollOffset = null);
+
+    private PendingPeopleReveal? pendingPeopleReveal;
     private SelectedPersonStructuralPosition? selectedStructuralPosition;
     private int? queuedPeopleRevealRequest;
     private int peopleBrowseRequest;
@@ -58,21 +61,17 @@ public partial class MainWindow
         workflow.PeopleNavigation.IsBrowsing &&
         !workflow.IsImportOpen;
 
-    private void ClearPendingPeopleReveal()
+    private void CancelPendingPeopleReveal()
     {
-        pendingPeopleRevealEmail = null;
-        pendingHistoryFocusGuard = null;
-        pendingPeopleRevealPreservedOffset = null;
+        pendingPeopleReveal = null;
         queuedPeopleRevealRequest = null;
+        peopleBrowseRequest++;
     }
 
     private void SchedulePeopleReveal(string email, PeopleRevealFocus focusMode,
         HistoryFocusGuard? historyFocusGuard = null, double? preservedScrollOffset = null)
     {
-        pendingPeopleRevealEmail = email;
-        pendingPeopleRevealFocus = focusMode;
-        pendingHistoryFocusGuard = historyFocusGuard;
-        pendingPeopleRevealPreservedOffset = preservedScrollOffset;
+        pendingPeopleReveal = new(email, focusMode, historyFocusGuard, preservedScrollOffset);
         queuedPeopleRevealRequest = null;
         peopleBrowseRequest++;
     }
@@ -116,13 +115,13 @@ public partial class MainWindow
         var request = peopleBrowseRequest;
         Dispatcher.BeginInvoke(() =>
         {
-            if (request != peopleBrowseRequest || pendingPeopleRevealEmail is not null ||
+            if (request != peopleBrowseRequest || pendingPeopleReveal is not null ||
                 !workflow.IsWorkspaceCurrent || !CanRevealPeopleNow)
                 return;
             RestoreReportingScrollOffsetNow(offset);
             Dispatcher.BeginInvoke(() =>
             {
-                if (request != peopleBrowseRequest || pendingPeopleRevealEmail is not null ||
+                if (request != peopleBrowseRequest || pendingPeopleReveal is not null ||
                     !workflow.IsWorkspaceCurrent || !CanRevealPeopleNow)
                     return;
                 RestoreReportingScrollOffsetNow(offset);
@@ -243,20 +242,63 @@ public partial class MainWindow
                headerBounds.Bottom <= viewportHeight - margin + SelectionRevealToleranceDip;
     }
 
-    private static void FrameRevealedRowVertically(
+    private static bool SettleVerticalScroll(
+        ItemsControl hostControl,
+        ScrollViewer scroll,
+        FrameworkElement initialRow,
+        Func<bool, FrameworkElement?> resolveRow,
+        Func<Rect, double, double> computeDeltaDip,
+        int maxPasses = 2,
+        bool reRealizeOnRecycle = false)
+    {
+        hostControl.UpdateLayout();
+        var row = resolveRow(false) ?? initialRow;
+        if (!TryGetSelectionRevealHeaderBounds(row, hostControl, scroll, out var viewportHost, out var headerBounds))
+            return false;
+
+        var scrolled = false;
+        for (var pass = 0; pass < maxPasses; pass++)
+        {
+            if (scroll.ScrollableHeight <= 0) break;
+            var deltaDip = computeDeltaDip(headerBounds, viewportHost.ActualHeight);
+            if (Math.Abs(deltaDip) <= SelectionRevealToleranceDip) break;
+
+            var targetOffset = Math.Clamp(scroll.VerticalOffset + deltaDip, 0, scroll.ScrollableHeight);
+            if (Math.Abs(targetOffset - scroll.VerticalOffset) <= SelectionRevealToleranceDip) break;
+            scroll.ScrollToVerticalOffset(targetOffset);
+            scrolled = true;
+            hostControl.UpdateLayout();
+
+            var updated = resolveRow(false);
+            if (updated is null ||
+                !TryGetSelectionRevealHeaderBounds(updated, hostControl, scroll, out viewportHost, out headerBounds))
+            {
+                if (!reRealizeOnRecycle) break;
+                // Scrolling up into unrealized expanded sibling subtrees can grow extent and recycle the row.
+                updated = resolveRow(true);
+                if (updated is null) break;
+                hostControl.UpdateLayout();
+                if (!TryGetSelectionRevealHeaderBounds(updated, hostControl, scroll, out viewportHost, out headerBounds))
+                    break;
+            }
+        }
+        return scrolled;
+    }
+
+    private static bool FrameRevealedRowVertically(
         FrameworkElement row, ItemsControl hostControl, bool requiredRealizationScroll,
-        Func<FrameworkElement?> reResolveRow)
+        Func<bool, FrameworkElement?> resolveRow)
     {
         var scroll = FindScrollViewer(hostControl);
-        if (scroll is null) return;
+        if (scroll is null) return false;
         hostControl.UpdateLayout();
-        row = reResolveRow() ?? row;
+        row = resolveRow(false) ?? row;
         if (!TryGetSelectionRevealHeaderBounds(row, hostControl, scroll, out var viewportHost, out var headerBounds))
-            return;
+            return false;
 
         var viewportHeight = viewportHost.ActualHeight;
         if (!requiredRealizationScroll && IsHeaderInComfortBand(headerBounds, viewportHeight))
-            return;
+            return false;
 
         var targetTop = viewportHeight * SelectionRevealTargetViewportFraction;
         var isItemBased = scroll.CanContentScroll && scroll.ViewportHeight > 0 &&
@@ -264,52 +306,44 @@ public partial class MainWindow
 
         if (isItemBased)
         {
-            if (scroll.ScrollableHeight <= 0) return;
+            if (scroll.ScrollableHeight <= 0) return false;
             var unitHeight = headerBounds.Height > 0
                 ? headerBounds.Height
                 : viewportHeight / scroll.ViewportHeight;
-            if (unitHeight <= 0) return;
+            if (unitHeight <= 0) return false;
             var itemIndex = hostControl.ItemContainerGenerator.IndexFromContainer(row);
             var targetOffset = itemIndex >= 0
                 ? Math.Clamp(itemIndex - Math.Round(targetTop / unitHeight), 0, scroll.ScrollableHeight)
                 : Math.Clamp(Math.Round(scroll.VerticalOffset + (headerBounds.Top - targetTop) / unitHeight), 0, scroll.ScrollableHeight);
-            if (Math.Abs(targetOffset - scroll.VerticalOffset) <= SelectionRevealToleranceDip) return;
+            if (Math.Abs(targetOffset - scroll.VerticalOffset) <= SelectionRevealToleranceDip) return false;
             scroll.ScrollToVerticalOffset(targetOffset);
             hostControl.UpdateLayout();
-            return;
+            return true;
         }
 
-        for (var pass = 0; pass < 2; pass++)
-        {
-            if (scroll.ScrollableHeight <= 0) break;
-            var deltaDip = headerBounds.Top - targetTop;
-            if (Math.Abs(deltaDip) <= 0.5) break;
-
-            var targetOffset = Math.Clamp(scroll.VerticalOffset + deltaDip, 0, scroll.ScrollableHeight);
-            if (Math.Abs(targetOffset - scroll.VerticalOffset) <= SelectionRevealToleranceDip) break;
-            scroll.ScrollToVerticalOffset(targetOffset);
-            hostControl.UpdateLayout();
-
-            var updated = reResolveRow();
-            if (updated is null ||
-                !TryGetSelectionRevealHeaderBounds(updated, hostControl, scroll, out viewportHost, out headerBounds))
-                break;
-
-            viewportHeight = viewportHost.ActualHeight;
-            targetTop = viewportHeight * SelectionRevealTargetViewportFraction;
-        }
+        return SettleVerticalScroll(
+            hostControl,
+            scroll,
+            row,
+            resolveRow,
+            static (bounds, height) =>
+            {
+                var delta = bounds.Top - height * SelectionRevealTargetViewportFraction;
+                return Math.Abs(delta) <= 0.5 ? 0 : delta;
+            },
+            maxPasses: 6,
+            reRealizeOnRecycle: true);
     }
 
     private void RevealSelectedPerson()
     {
-        if (!CanRevealPeopleNow) return;
-        var email = pendingPeopleRevealEmail;
-        if (email is null) return;
+        if (!CanRevealPeopleNow || pendingPeopleReveal is not { } reveal) return;
         if (queuedPeopleRevealRequest == peopleBrowseRequest) return;
 
-        var focusMode = pendingPeopleRevealFocus;
-        var historyFocusGuard = pendingHistoryFocusGuard;
-        var preservedOffset = pendingPeopleRevealPreservedOffset;
+        var email = reveal.Email;
+        var focusMode = reveal.FocusMode;
+        var historyFocusGuard = reveal.HistoryFocusGuard;
+        var preservedOffset = reveal.PreservedScrollOffset;
         var request = ++peopleBrowseRequest;
         queuedPeopleRevealRequest = request;
 
@@ -363,11 +397,11 @@ public partial class MainWindow
                     RestoreReportingScrollOffsetNow(settledOffset);
 
                 ItemsControl hostControl = isArchived ? ArchivedPeopleList : PeopleList;
-                FrameworkElement? ReResolve() => isArchived
-                    ? (archivedItem is null ? null : ResolveArchivedRow(archivedItem, realize: false, out _))
-                    : FindReportingRow(email, realize: false, out _);
+                FrameworkElement? Resolve(bool realize) => isArchived
+                    ? (archivedItem is null ? null : ResolveArchivedRow(archivedItem, realize, out _))
+                    : FindReportingRow(email, realize, out _);
 
-                row = ReResolve();
+                row = Resolve(false);
                 if (row is null || !row.IsDescendantOf(hostControl))
                 {
                     // Single guarded recovery if layout recycled the container out before ContextIdle.
@@ -384,8 +418,9 @@ public partial class MainWindow
                     }
                 }
 
-                FrameRevealedRowVertically(row, hostControl, scrolledToRealize, ReResolve);
-                row = ReResolve() ?? row;
+                var scrolledToFrame = FrameRevealedRowVertically(row, hostControl, scrolledToRealize, Resolve);
+                var needsUpperThird = scrolledToRealize || scrolledToFrame;
+                row = Resolve(false) ?? row;
 
                 ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
                 if (wideWorkspace && focusMode == PeopleRevealFocus.FocusRevealedRow)
@@ -398,14 +433,29 @@ public partial class MainWindow
                     EnsureHistoryFocusFallback(historyFocusGuard, revealedRow: row);
                 }
 
-                pendingPeopleRevealEmail = null;
-                pendingHistoryFocusGuard = null;
-                pendingPeopleRevealPreservedOffset = null;
+                pendingPeopleReveal = null;
 
-                // Capture browsing only after the settled reveal scroll has applied.
+                // Re-settle once after WPF's background virtualization cache pass in case unrealized expanded
+                // sibling subtrees above the target shifted extent or recycled the container, then capture browsing.
                 Dispatcher.BeginInvoke(() =>
                 {
                     if (!IsPeopleRevealCurrent(request, email)) return;
+                    if (!isArchived && needsUpperThird)
+                    {
+                        var settledRow = Resolve(false);
+                        if (settledRow is null || !settledRow.IsDescendantOf(hostControl))
+                            settledRow = Resolve(true);
+                        if (settledRow is not null && settledRow.IsDescendantOf(hostControl))
+                        {
+                            FrameRevealedRowVertically(settledRow, hostControl, requiredRealizationScroll: true, Resolve);
+                            settledRow = Resolve(false) ?? settledRow;
+                            if (wideWorkspace && focusMode == PeopleRevealFocus.FocusRevealedRow)
+                            {
+                                System.Windows.Input.FocusManager.SetFocusedElement(this, settledRow);
+                                if (IsVisible) settledRow.Focus();
+                            }
+                        }
+                    }
                     RememberPeopleBrowsing();
                 }, DispatcherPriority.ContextIdle);
             }, DispatcherPriority.ContextIdle);
@@ -455,7 +505,8 @@ public partial class MainWindow
             {
                 parent.ApplyTemplate();
                 parent.UpdateLayout();
-                if (parent.ItemContainerGenerator.ContainerFromIndex(index) is not TreeViewItem)
+                if (parent.ItemContainerGenerator.ContainerFromIndex(index) is not TreeViewItem existing ||
+                    existing.ActualHeight <= 0)
                 {
                     FindItemsHost(parent, parent)?.BringIndexIntoViewPublic(index);
                     parent.UpdateLayout();

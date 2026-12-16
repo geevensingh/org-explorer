@@ -7,6 +7,12 @@ namespace OrgExplorer.Desktop;
 
 public partial class MainWindow
 {
+    private enum TreeScrollDirection
+    {
+        Up,
+        Down
+    }
+
     private void InitializeDirectTreeInteraction()
     {
         PeopleList.DirectRowClicked = HandleDirectTreeRowClicked;
@@ -69,6 +75,14 @@ public partial class MainWindow
             RefreshArchivedPeople();
         }
 
+        if (!wideWorkspace && !workflow.PeopleNavigation.OverlayOpen)
+        {
+            SchedulePeopleReveal(targetNode.Person.Email, PeopleRevealFocus.Preserve);
+            if (overlay) FocusPersonAfterOverlay();
+            return;
+        }
+        if (!CanRevealPeopleNow) return;
+
         using (PeopleList.SuppressBringIntoView())
         {
             PeopleList.UpdateLayout();
@@ -98,21 +112,17 @@ public partial class MainWindow
             if (targetRow is not null)
             {
                 if (e.Key is Key.Up or Key.Down)
-                    ApplyKeyboardLookaheadScrolloff(targetRow, targetNode.Person.Email, e.Key == Key.Down ? 1 : -1);
+                    ApplyKeyboardLookaheadScrolloff(targetRow, targetNode.Person.Email,
+                        e.Key == Key.Down ? TreeScrollDirection.Down : TreeScrollDirection.Up);
                 else
                     EnsureTreeHeaderVisibleMinimally(targetRow, targetNode.Person.Email);
 
                 targetRow = ResolveAndSelectTreeRow(targetNode.Person.Email) ?? targetRow;
-                if (overlay) FocusPersonAfterOverlay();
-                else if (targetRow is { Focusable: true, IsEnabled: true })
+                if (targetRow is { Focusable: true, IsEnabled: true })
                 {
                     FocusManager.SetFocusedElement(this, targetRow);
                     if (IsVisible) targetRow.Focus();
                 }
-            }
-            else if (overlay)
-            {
-                FocusPersonAfterOverlay();
             }
         }
         RememberPeopleBrowsing();
@@ -196,85 +206,55 @@ public partial class MainWindow
         return row;
     }
 
-    private void ApplyKeyboardLookaheadScrolloff(TreeViewItem row, string email, int direction)
+    private void ApplyKeyboardLookaheadScrolloff(TreeViewItem row, string email, TreeScrollDirection direction)
     {
-        var scroll = FindScrollViewer(PeopleList);
-        if (scroll is null) return;
-        PeopleList.UpdateLayout();
-        row = FindReportingRow(email, realize: false, out _) ?? row;
-        if (!TryGetSelectionRevealHeaderBounds(row, PeopleList, scroll, out var viewportHost, out var headerBounds))
-            return;
-
-        for (var pass = 0; pass < 2; pass++)
-        {
-            if (scroll.ScrollableHeight <= 0) break;
-            var viewportHeight = viewportHost.ActualHeight;
-            var rawMargin = ComputeSelectionRevealComfortMargin(viewportHeight);
-            var margin = Math.Min(rawMargin, Math.Max(0, (viewportHeight - headerBounds.Height) / 2.0));
-
-            double deltaDip;
-            if (direction > 0)
+        if (FindScrollViewer(PeopleList) is not { } scroll) return;
+        SettleVerticalScroll(
+            PeopleList,
+            scroll,
+            row,
+            realize => FindReportingRow(email, realize, out _),
+            (headerBounds, viewportHeight) =>
             {
-                if (headerBounds.Top < -SelectionRevealToleranceDip)
-                    deltaDip = headerBounds.Top - margin;
-                else if (headerBounds.Bottom > viewportHeight - margin + SelectionRevealToleranceDip)
-                    deltaDip = headerBounds.Bottom - (viewportHeight - margin);
+                var rawMargin = ComputeSelectionRevealComfortMargin(viewportHeight);
+                var margin = Math.Min(rawMargin, Math.Max(0, (viewportHeight - headerBounds.Height) / 2.0));
+                double deltaDip;
+                if (direction == TreeScrollDirection.Down)
+                {
+                    if (headerBounds.Top < -SelectionRevealToleranceDip)
+                        deltaDip = headerBounds.Top - margin;
+                    else if (headerBounds.Bottom > viewportHeight - margin + SelectionRevealToleranceDip)
+                        deltaDip = headerBounds.Bottom - (viewportHeight - margin);
+                    else
+                        return 0;
+                }
                 else
-                    break;
-            }
-            else
-            {
-                if (headerBounds.Bottom > viewportHeight + SelectionRevealToleranceDip)
-                    deltaDip = headerBounds.Bottom - (viewportHeight - margin);
-                else if (headerBounds.Top < margin - SelectionRevealToleranceDip)
-                    deltaDip = headerBounds.Top - margin;
-                else
-                    break;
-            }
-
-            if (Math.Abs(deltaDip) <= 0.5) break;
-            var targetOffset = Math.Clamp(scroll.VerticalOffset + deltaDip, 0, scroll.ScrollableHeight);
-            if (Math.Abs(targetOffset - scroll.VerticalOffset) <= SelectionRevealToleranceDip) break;
-            scroll.ScrollToVerticalOffset(targetOffset);
-            PeopleList.UpdateLayout();
-
-            var updated = FindReportingRow(email, realize: false, out _);
-            if (updated is null ||
-                !TryGetSelectionRevealHeaderBounds(updated, PeopleList, scroll, out viewportHost, out headerBounds))
-                break;
-        }
+                {
+                    if (headerBounds.Bottom > viewportHeight + SelectionRevealToleranceDip)
+                        deltaDip = headerBounds.Bottom - (viewportHeight - margin);
+                    else if (headerBounds.Top < margin - SelectionRevealToleranceDip)
+                        deltaDip = headerBounds.Top - margin;
+                    else
+                        return 0;
+                }
+                return Math.Abs(deltaDip) <= 0.5 ? 0 : deltaDip;
+            },
+            maxPasses: 2,
+            reRealizeOnRecycle: true);
     }
 
     private void EnsureTreeHeaderVisibleMinimally(TreeViewItem row, string email)
     {
-        var scroll = FindScrollViewer(PeopleList);
-        if (scroll is null) return;
-        PeopleList.UpdateLayout();
-        row = FindReportingRow(email, realize: false, out _) ?? row;
-        if (!TryGetSelectionRevealHeaderBounds(row, PeopleList, scroll, out var viewportHost, out var headerBounds))
-            return;
-
-        for (var pass = 0; pass < 2; pass++)
-        {
-            if (scroll.ScrollableHeight <= 0) break;
-            var viewportHeight = viewportHost.ActualHeight;
-            double deltaDip;
-            if (headerBounds.Top < -SelectionRevealToleranceDip)
-                deltaDip = headerBounds.Top;
-            else if (headerBounds.Bottom > viewportHeight + SelectionRevealToleranceDip)
-                deltaDip = headerBounds.Bottom - viewportHeight;
-            else
-                break;
-
-            var targetOffset = Math.Clamp(scroll.VerticalOffset + deltaDip, 0, scroll.ScrollableHeight);
-            if (Math.Abs(targetOffset - scroll.VerticalOffset) <= SelectionRevealToleranceDip) break;
-            scroll.ScrollToVerticalOffset(targetOffset);
-            PeopleList.UpdateLayout();
-
-            var updated = FindReportingRow(email, realize: false, out _);
-            if (updated is null ||
-                !TryGetSelectionRevealHeaderBounds(updated, PeopleList, scroll, out viewportHost, out headerBounds))
-                break;
-        }
+        if (FindScrollViewer(PeopleList) is not { } scroll) return;
+        SettleVerticalScroll(
+            PeopleList,
+            scroll,
+            row,
+            realize => FindReportingRow(email, realize, out _),
+            static (headerBounds, viewportHeight) =>
+                headerBounds.Top < -SelectionRevealToleranceDip ? headerBounds.Top :
+                headerBounds.Bottom > viewportHeight + SelectionRevealToleranceDip ? headerBounds.Bottom - viewportHeight :
+                0,
+            maxPasses: 2);
     }
 }

@@ -7,48 +7,13 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using OrgExplorer.Workflow;
 using Xunit;
+using static OrgExplorer.Desktop.Tests.SelectionRevealTestSupport;
 
 namespace OrgExplorer.Desktop.Tests;
 
 [Collection("WpfSta")]
 public sealed class SelectionRevealDirectTreeTests(WpfStaFixture sta)
 {
-    private static async Task LayoutAndSettleAsync(MainWindow window, double width = 1100, double height = 900)
-    {
-        WpfTestHost.Layout(window, width, height);
-        await WpfTestHost.SettleAsync();
-        WpfTestHost.Layout(window, width, height);
-        await WpfTestHost.SettleAsync();
-    }
-
-    private static ScrollViewer FindScrollViewer(DependencyObject control) =>
-        WpfTestHost.VisualDescendants(control).OfType<ScrollViewer>().First();
-
-    private static FrameworkElement ViewportHostOf(FrameworkElement control, ScrollViewer scroll) =>
-        scroll.Template?.FindName("PART_ScrollContentPresenter", scroll) is FrameworkElement presenter &&
-        presenter.ActualHeight > 0
-            ? presenter
-            : control;
-
-    private static TreeViewItem FindRealizedTreeRow(MainWindow window, string email) =>
-        WpfTestHost.VisualDescendants(window.PeopleList).OfType<TreeViewItem>()
-            .Single(item => item.DataContext is ReportingNode node &&
-                node.Person.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
-
-    private static Rect HeaderBoundsInViewport(FrameworkElement row, FrameworkElement viewportHost)
-    {
-        var header = row is TreeViewItem item
-            ? (item.Template?.FindName("Row", item) as FrameworkElement
-                ?? item.Template?.FindName("PART_Header", item) as FrameworkElement
-                ?? row)
-            : row;
-        var height = ReferenceEquals(header, row) && row is TreeViewItem
-            ? Math.Min(28, row.ActualHeight)
-            : header.ActualHeight;
-        return header.TransformToAncestor(viewportHost)
-            .TransformBounds(new Rect(0, 0, Math.Max(1, header.ActualWidth), height));
-    }
-
     private static void ClickTreeRow(MainWindow window, TreeViewItem row, bool simulateFocusBringIntoView = true)
     {
         row.ApplyTemplate();
@@ -927,6 +892,317 @@ public sealed class SelectionRevealDirectTreeTests(WpfStaFixture sta)
             Assert.Equal("small00@example.com", window.Email.Text);
             Assert.Equal(0, scroll.VerticalOffset);
             Assert.Equal(0, scroll.HorizontalOffset);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Compact_overlay_direct_tree_click_and_keyboard_navigation_defer_reveal_without_scrolling_collapsed_panel() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("direct-tree-compact-overlay");
+        var folder = Path.Combine(host.Root, "workspace");
+        WpfTestHost.SeedWorkspace(folder, BuildDirectTreeWorkspaceJson(rootCount: 50, managerIndex: 25, directReportCount: 10));
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 700, 500);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 700, 500);
+
+            var model = WpfTestHost.ModelOf(window);
+            Assert.Equal(Visibility.Visible, window.OpenPeopleButton.Visibility);
+
+            // Open compact People overlay and position a bottom-clipped reporting-tree row.
+            WpfTestHost.Click(window.OpenPeopleButton);
+            await LayoutAndSettleAsync(window, 700, 500);
+            Assert.Equal(Visibility.Visible, window.PeoplePanel.Visibility);
+
+            var scroll = FindScrollViewer(window.PeopleList);
+            var viewport = ViewportHostOf(window.PeopleList, scroll);
+            var viewportHeight = viewport.ActualHeight;
+            Assert.True(scroll.ScrollableHeight > 0);
+
+            // 1. Clicking a partially clipped row in compact overlay dismisses overlay, never scrolls collapsed PeoplePanel,
+            //    and defers upper-third reveal until People reopens.
+            scroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 700, 500);
+            var bottomClipped = WpfTestHost.VisualDescendants(window.PeopleList).OfType<TreeViewItem>()
+                .Where(item => item.DataContext is ReportingNode node &&
+                    !node.Person.Email.Equals(window.Email.Text, StringComparison.OrdinalIgnoreCase))
+                .Select(item => (Row: item, Bounds: HeaderBoundsInViewport(item, viewport)))
+                .OrderByDescending(entry => entry.Bounds.Bottom)
+                .First(entry => entry.Bounds.Top < viewportHeight - 4 && entry.Bounds.Bottom > viewportHeight - 24);
+            var clipShift = bottomClipped.Bounds.Bottom - (viewportHeight + 12);
+            if (Math.Abs(clipShift) > 0.5)
+            {
+                scroll.ScrollToVerticalOffset(Math.Clamp(scroll.VerticalOffset + clipShift, 0, scroll.ScrollableHeight));
+                await LayoutAndSettleAsync(window, 700, 500);
+            }
+            var clippedEmail = ((ReportingNode)bottomClipped.Row.DataContext).Person.Email;
+            var clippedRow = FindRealizedTreeRow(window, clippedEmail);
+            var clippedBefore = HeaderBoundsInViewport(clippedRow, viewport);
+            Assert.True(clippedBefore.Top < viewportHeight && clippedBefore.Bottom > viewportHeight + 1,
+                $"Precondition: {clippedEmail} must be partially clipped at bottom edge, got {clippedBefore} in {viewportHeight:F1}.");
+            var offsetBeforeClippedClick = scroll.VerticalOffset;
+
+            ClickTreeRow(window, clippedRow);
+            await LayoutAndSettleAsync(window, 700, 500);
+            Assert.Equal(clippedEmail, window.Email.Text);
+            Assert.False(model.PeopleNavigation.OverlayOpen);
+            Assert.Equal(Visibility.Collapsed, window.PeoplePanel.Visibility);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+            Assert.Equal(offsetBeforeClippedClick, scroll.VerticalOffset);
+
+            WpfTestHost.Click(window.OpenPeopleButton);
+            await LayoutAndSettleAsync(window, 700, 500);
+            var reopenedHeader = HeaderBoundsInViewport(FindRealizedTreeRow(window, clippedEmail), viewport);
+            Assert.True(Math.Abs(reopenedHeader.Top - viewport.ActualHeight / 3.0) <= 30,
+                $"Expected compact direct-click deferred reveal of {clippedEmail} in upper third ({viewport.ActualHeight / 3.0:F1}), got Top={reopenedHeader.Top:F1}.");
+            Assert.True(reopenedHeader.Bottom <= viewport.ActualHeight + 0.5);
+
+            // 2. Direct-tree click near bottom edge in compact overlay followed by compact-to-wide transition reveals comfortably.
+            scroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 700, 500);
+            var edgeCandidate = WpfTestHost.VisualDescendants(window.PeopleList).OfType<TreeViewItem>()
+                .Where(item => item.DataContext is ReportingNode node &&
+                    !node.Person.Email.Equals(window.Email.Text, StringComparison.OrdinalIgnoreCase))
+                .Select(item => (Row: item, Bounds: HeaderBoundsInViewport(item, viewport)))
+                .Where(entry => entry.Bounds.Top >= 0 && entry.Bounds.Bottom <= viewportHeight)
+                .OrderByDescending(entry => entry.Bounds.Bottom)
+                .First();
+            var edgeEmail = ((ReportingNode)edgeCandidate.Row.DataContext).Person.Email;
+            ClickTreeRow(window, edgeCandidate.Row);
+            await LayoutAndSettleAsync(window, 700, 500);
+            Assert.Equal(edgeEmail, window.Email.Text);
+            Assert.Equal(Visibility.Collapsed, window.PeoplePanel.Visibility);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal(Visibility.Visible, window.PeoplePanel.Visibility);
+            var wideRow = FindRealizedTreeRow(window, edgeEmail);
+            Assert.True(wideRow.IsSelected);
+            var wideHeader = HeaderBoundsInViewport(wideRow, viewport);
+            Assert.True(wideHeader.Top >= -0.5 && wideHeader.Bottom <= viewport.ActualHeight + 0.5);
+
+            // 3. Keyboard End in compact overlay resolves offscreen root49, dismisses overlay, focuses Email,
+            //    does NOT scroll collapsed PeoplePanel, and reveals root49 at bottom clamp when People reopens.
+            scroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            ClickTreeRow(window, FindRealizedTreeRow(window, "root00@example.com"));
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal("root00@example.com", window.Email.Text);
+            Assert.Equal(0, scroll.VerticalOffset);
+
+            await LayoutAndSettleAsync(window, 700, 500);
+            WpfTestHost.Click(window.OpenPeopleButton);
+            await LayoutAndSettleAsync(window, 700, 500);
+            Assert.True(model.PeopleNavigation.OverlayOpen);
+            Assert.Equal(Visibility.Visible, window.PeoplePanel.Visibility);
+            var root00Row = FindRealizedTreeRow(window, "root00@example.com");
+            FocusManager.SetFocusedElement(window, root00Row);
+            Assert.True(model.PeopleNavigation.OverlayOpen);
+            Assert.True(WpfTestHost.RaiseKey(window, root00Row, Key.End).Handled);
+            await LayoutAndSettleAsync(window, 700, 500);
+
+            Assert.Equal("root49@example.com", window.Email.Text);
+            Assert.False(model.PeopleNavigation.OverlayOpen);
+            Assert.Equal(Visibility.Collapsed, window.PeoplePanel.Visibility);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+            Assert.Equal(0, scroll.VerticalOffset);
+
+            WpfTestHost.Click(window.OpenPeopleButton);
+            await LayoutAndSettleAsync(window, 700, 500);
+            var root49Row = FindRealizedTreeRow(window, "root49@example.com");
+            Assert.True(root49Row.IsSelected);
+            var root49Header = HeaderBoundsInViewport(root49Row, viewport);
+            Assert.True(Math.Abs(scroll.VerticalOffset - scroll.ScrollableHeight) <= 1.0,
+                $"Expected deferred End reveal clamped to bottom ({scroll.ScrollableHeight:F1}), got {scroll.VerticalOffset:F1}.");
+            Assert.True(root49Header.Top >= -0.5 && root49Header.Bottom <= viewport.ActualHeight + 0.5);
+
+            // 4. Keyboard PageDown from root00 in compact overlay resolves offscreen target, dismisses overlay without
+            //    scrolling collapsed PeoplePanel, and frames in upper third on reopen and compact-to-wide transition.
+            await LayoutAndSettleAsync(window, 1100, 900);
+            scroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            ClickTreeRow(window, FindRealizedTreeRow(window, "root00@example.com"));
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await LayoutAndSettleAsync(window, 700, 500);
+            WpfTestHost.Click(window.OpenPeopleButton);
+            await LayoutAndSettleAsync(window, 700, 500);
+            Assert.True(model.PeopleNavigation.OverlayOpen);
+            var topRow = FindRealizedTreeRow(window, "root00@example.com");
+            FocusManager.SetFocusedElement(window, topRow);
+            Assert.True(model.PeopleNavigation.OverlayOpen);
+            Assert.True(WpfTestHost.RaiseKey(window, topRow, Key.PageDown).Handled);
+            await LayoutAndSettleAsync(window, 700, 500);
+
+            var pageTarget = window.Email.Text;
+            Assert.NotEqual("root00@example.com", pageTarget);
+            Assert.NotEqual("root49@example.com", pageTarget);
+            Assert.False(model.PeopleNavigation.OverlayOpen);
+            Assert.Equal(Visibility.Collapsed, window.PeoplePanel.Visibility);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+            Assert.Equal(0, scroll.VerticalOffset);
+
+            WpfTestHost.Click(window.OpenPeopleButton);
+            await LayoutAndSettleAsync(window, 700, 500);
+            var pageTargetCompactRow = FindRealizedTreeRow(window, pageTarget);
+            Assert.True(pageTargetCompactRow.IsSelected);
+            var pageTargetCompactHeader = HeaderBoundsInViewport(pageTargetCompactRow, viewport);
+            Assert.True(Math.Abs(pageTargetCompactHeader.Top - viewport.ActualHeight / 3.0) <= 30,
+                $"Expected deferred PageDown reveal of {pageTarget} in compact upper third ({viewport.ActualHeight / 3.0:F1}), got Top={pageTargetCompactHeader.Top:F1}, Offset={scroll.VerticalOffset:F1}.");
+
+            // 5. Keyboard PageDown again in compact overlay followed by compact-to-wide transition reveals comfortably,
+            //    and keyboard End from root00 followed by widen genuinely scrolls an offscreen target into view.
+            FocusManager.SetFocusedElement(window, pageTargetCompactRow);
+            Assert.True(model.PeopleNavigation.OverlayOpen);
+            var offsetBeforeSecondPageDown = scroll.VerticalOffset;
+            Assert.True(WpfTestHost.RaiseKey(window, pageTargetCompactRow, Key.PageDown).Handled);
+            await LayoutAndSettleAsync(window, 700, 500);
+
+            var secondPageTarget = window.Email.Text;
+            Assert.NotEqual(pageTarget, secondPageTarget);
+            Assert.False(model.PeopleNavigation.OverlayOpen);
+            Assert.Equal(Visibility.Collapsed, window.PeoplePanel.Visibility);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+            Assert.Equal(offsetBeforeSecondPageDown, scroll.VerticalOffset);
+
+            await LayoutAndSettleAsync(window, 1100, 900);
+            var secondPageWideRow = FindRealizedTreeRow(window, secondPageTarget);
+            Assert.True(secondPageWideRow.IsSelected);
+            var secondPageWideHeader = HeaderBoundsInViewport(secondPageWideRow, viewport);
+            var wideMargin = Math.Min(56.0, viewport.ActualHeight * 0.20);
+            Assert.True(secondPageWideHeader.Top >= wideMargin - 0.5 &&
+                        secondPageWideHeader.Bottom <= viewport.ActualHeight - wideMargin + 0.5,
+                $"Expected deferred PageDown reveal of {secondPageTarget} comfortably inside wide comfort band [{wideMargin:F1}, {viewport.ActualHeight - wideMargin:F1}], got {secondPageWideHeader}, Offset={scroll.VerticalOffset:F1}.");
+            Assert.Equal(0, scroll.HorizontalOffset);
+
+            scroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 1100, 900);
+            ClickTreeRow(window, FindRealizedTreeRow(window, "root00@example.com"));
+            await LayoutAndSettleAsync(window, 1100, 900);
+            await LayoutAndSettleAsync(window, 700, 500);
+            WpfTestHost.Click(window.OpenPeopleButton);
+            await LayoutAndSettleAsync(window, 700, 500);
+            var root00BeforeWidenEnd = FindRealizedTreeRow(window, "root00@example.com");
+            FocusManager.SetFocusedElement(window, root00BeforeWidenEnd);
+            Assert.True(WpfTestHost.RaiseKey(window, root00BeforeWidenEnd, Key.End).Handled);
+            await LayoutAndSettleAsync(window, 700, 500);
+            Assert.Equal("root49@example.com", window.Email.Text);
+            Assert.Equal(0, scroll.VerticalOffset);
+
+            await LayoutAndSettleAsync(window, 1100, 900);
+            var root49WideRow = FindRealizedTreeRow(window, "root49@example.com");
+            Assert.True(root49WideRow.IsSelected);
+            Assert.True(Math.Abs(scroll.VerticalOffset - scroll.ScrollableHeight) <= 1.0,
+                $"Expected deferred End reveal on widen clamped to bottom ({scroll.ScrollableHeight:F1}), got {scroll.VerticalOffset:F1}.");
+            var root49WideHeader = HeaderBoundsInViewport(root49WideRow, viewport);
+            Assert.True(root49WideHeader.Top >= -0.5 && root49WideHeader.Bottom <= viewport.ActualHeight + 0.5);
+            Assert.Equal(0, scroll.HorizontalOffset);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    [Fact]
+    public Task Compact_overlay_archived_list_selection_defers_reveal_on_reopen_and_widen() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("direct-archived-compact-overlay");
+        var folder = Path.Combine(host.Root, "workspace");
+        var people = new JsonArray
+        {
+            new JsonObject { ["email"] = "active@example.com", ["displayName"] = "Active Root", ["managerEmail"] = null }
+        };
+        for (var i = 0; i < 30; i++)
+        {
+            people.Add(new JsonObject
+            {
+                ["email"] = $"arch{i:00}@example.com",
+                ["displayName"] = $"Archived {i:00}",
+                ["managerEmail"] = null
+            });
+        }
+        WpfTestHost.SeedWorkspace(folder, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            batchId = "98200000-0000-4000-8000-000000000009",
+            observedAt = "2026-11-01T17:00:00Z",
+            people
+        }), seed =>
+        {
+            for (var i = 0; i < 30; i++)
+                Assert.True(seed.EditPersonArchived($"arch{i:00}@example.com", true));
+        });
+
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(chooseFolder: _ => choices.Dequeue());
+        try
+        {
+            await LayoutAndSettleAsync(window, 700, 500);
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            await LayoutAndSettleAsync(window, 700, 500);
+
+            var model = WpfTestHost.ModelOf(window);
+            WpfTestHost.Click(window.OpenPeopleButton);
+            await LayoutAndSettleAsync(window, 700, 500);
+            window.ShowArchivedPeople.IsChecked = true;
+            await LayoutAndSettleAsync(window, 700, 500);
+
+            var archivedScroll = FindScrollViewer(window.ArchivedPeopleList);
+            var archivedViewport = ViewportHostOf(window.ArchivedPeopleList, archivedScroll);
+            Assert.True(archivedScroll.ScrollableHeight > 0);
+
+            // 1. Selecting an Archived person at the bottom edge of ArchivedPeopleList in compact overlay
+            //    dismisses overlay, focuses Email, and defers upper-third reveal until People reopens.
+            var arch15 = window.ArchivedPeopleList.Items.Cast<PersonProfile>()
+                .Single(p => p.Email == "arch15@example.com");
+            archivedScroll.ScrollToVerticalOffset(0);
+            await LayoutAndSettleAsync(window, 700, 500);
+            window.ArchivedPeopleList.ScrollIntoView(arch15);
+            await LayoutAndSettleAsync(window, 700, 500);
+
+            window.ArchivedPeopleList.SelectedItem = arch15;
+            await LayoutAndSettleAsync(window, 700, 500);
+            Assert.Equal("arch15@example.com", window.Email.Text);
+            Assert.False(model.PeopleNavigation.OverlayOpen);
+            Assert.Equal(Visibility.Collapsed, window.PeoplePanel.Visibility);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+
+            WpfTestHost.Click(window.OpenPeopleButton);
+            await LayoutAndSettleAsync(window, 700, 500);
+            var arch15Row = Assert.IsType<ListBoxItem>(window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(arch15));
+            Assert.True(arch15Row.IsSelected);
+            var arch15Bounds = HeaderBoundsInViewport(arch15Row, archivedViewport);
+            Assert.True(Math.Abs(arch15Bounds.Top - archivedViewport.ActualHeight / 3.0) <= arch15Bounds.Height + 2,
+                $"Expected reopened compact Archived reveal of arch15 in upper third ({archivedViewport.ActualHeight / 3.0:F1}), got Top={arch15Bounds.Top:F1}.");
+
+            // 2. Selecting another Archived person near the bottom edge in compact overlay followed by
+            //    widening to wide mode reveals comfortably in upper third.
+            var arch22 = window.ArchivedPeopleList.Items.Cast<PersonProfile>()
+                .Single(p => p.Email == "arch22@example.com");
+            window.ArchivedPeopleList.ScrollIntoView(arch22);
+            await LayoutAndSettleAsync(window, 700, 500);
+
+            window.ArchivedPeopleList.SelectedItem = arch22;
+            await LayoutAndSettleAsync(window, 700, 500);
+            Assert.Equal("arch22@example.com", window.Email.Text);
+            Assert.Equal(Visibility.Collapsed, window.PeoplePanel.Visibility);
+            Assert.Same(window.Email, FocusManager.GetFocusedElement(window));
+
+            await LayoutAndSettleAsync(window, 1100, 900);
+            Assert.Equal(Visibility.Visible, window.ArchivedPeoplePanel.Visibility);
+            var arch22Row = Assert.IsType<ListBoxItem>(window.ArchivedPeopleList.ItemContainerGenerator.ContainerFromItem(arch22));
+            Assert.True(arch22Row.IsSelected);
+            var arch22Bounds = HeaderBoundsInViewport(arch22Row, archivedViewport);
+            Assert.True(Math.Abs(arch22Bounds.Top - archivedViewport.ActualHeight / 3.0) <= arch22Bounds.Height + 2,
+                $"Expected widened Archived reveal of arch22 in upper third ({archivedViewport.ActualHeight / 3.0:F1}), got Top={arch22Bounds.Top:F1}.");
         }
         finally
         {
