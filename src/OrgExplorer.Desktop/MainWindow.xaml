@@ -316,9 +316,11 @@
         <Setter.Value>
           <ControlTemplate TargetType="Expander">
             <StackPanel>
-              <ToggleButton Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
+              <ToggleButton x:Name="HeaderToggle"
+                            Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
                             IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                             AutomationProperties.HelpText="{Binding Path=(AutomationProperties.HelpText), RelativeSource={RelativeSource TemplatedParent}}"
+                            ToolTip="{Binding Path=(AutomationProperties.HelpText), RelativeSource={RelativeSource TemplatedParent}}"
                             HorizontalContentAlignment="Stretch">
                 <ToggleButton.Template>
                   <ControlTemplate TargetType="ToggleButton">
@@ -357,6 +359,9 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsExpanded" Value="True">
                 <Setter TargetName="DisclosureBody" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="AutomationProperties.HelpText" Value="">
+                <Setter TargetName="HeaderToggle" Property="ToolTip" Value="{x:Null}"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -962,7 +967,6 @@
                     AutomationProperties.AutomationId="ArchivedPeopleDisclosure"
                     AutomationProperties.Name="Archived people (0)"
                     AutomationProperties.HelpText="Retained profiles, not part of the current reporting org"
-                    ToolTip="{Binding RelativeSource={RelativeSource Self}, Path=(AutomationProperties.HelpText)}"
                     Style="{StaticResource ReadingDisclosure}" Margin="0"
                     Expanded="ChangeArchivedDisclosure" Collapsed="ChangeArchivedDisclosure">
             <Expander.Header>

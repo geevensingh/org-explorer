@@ -71,11 +71,11 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             Assert.Equal(0, Grid.GetRow(window.BrowsingPanel));
             Assert.Equal(1, Grid.GetRow(window.TreeExpansionPanel));
 
-            // Quiet secondary disclosure style, tooltip, help text, and Favorites-matching list styling.
+            // Quiet secondary disclosure style, header-scoped tooltip, help text, and Favorites-matching list styling.
             Assert.Same(window.FindResource("ReadingDisclosure"), window.ArchivedPeopleDisclosure.Style);
             Assert.Equal("ArchivedPeopleDisclosure", AutomationProperties.GetAutomationId(window.ArchivedPeopleDisclosure));
             Assert.Equal(ExpectedHelpText, AutomationProperties.GetHelpText(window.ArchivedPeopleDisclosure));
-            Assert.Equal(ExpectedHelpText, window.ArchivedPeopleDisclosure.ToolTip);
+            Assert.Null(window.ArchivedPeopleDisclosure.ToolTip);
             Assert.Equal("ArchivedPeople", AutomationProperties.GetAutomationId(window.ArchivedPeopleList));
             Assert.Equal(Brushes.Transparent, window.ArchivedPeopleList.Background);
             Assert.Equal(new Thickness(0), window.ArchivedPeopleList.BorderThickness);
@@ -95,22 +95,31 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             Assert.False(window.ArchivedPeopleDisclosure.IsExpanded);
             Assert.Equal("Archived people (1)", AutomationProperties.GetName(window.ArchivedPeopleDisclosure));
 
-            // Accessibility: ExpandCollapsePattern + keyboard-focusable header ToggleButton with HelpText.
+            // Accessibility: ExpandCollapsePattern + keyboard-focusable header ToggleButton with HelpText and header-scoped ToolTip.
             WpfTestHost.Layout(window);
             var disclosurePeer = Assert.IsAssignableFrom<AutomationPeer>(
                 UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure));
-            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
-                disclosurePeer.GetPattern(PatternInterface.ExpandCollapse));
+            var expandCollapse = GetExpandCollapsePattern(window.ArchivedPeopleDisclosure);
             Assert.Equal(ExpandCollapseState.Collapsed, expandCollapse.ExpandCollapseState);
             Assert.Equal(ExpectedHelpText, disclosurePeer.GetHelpText());
 
-            var headerToggle = Assert.Single(WpfTestHost.VisualDescendants(window.ArchivedPeopleDisclosure).OfType<ToggleButton>());
+            var headerToggle = Assert.IsType<ToggleButton>(
+                window.ArchivedPeopleDisclosure.Template.FindName("HeaderToggle", window.ArchivedPeopleDisclosure));
+            Assert.Equal(ExpectedHelpText, headerToggle.ToolTip);
+            Assert.Equal(ExpectedHelpText, AutomationProperties.GetHelpText(headerToggle));
             var togglePeer = Assert.IsAssignableFrom<AutomationPeer>(UIElementAutomationPeer.CreatePeerForElement(headerToggle));
             Assert.True(headerToggle.Focusable && KeyboardNavigation.GetIsTabStop(headerToggle));
             Assert.Equal("Archived people (1)", togglePeer.GetName());
             Assert.Equal(ExpectedHelpText, togglePeer.GetHelpText());
             FocusManager.SetFocusedElement(window, headerToggle);
             Assert.Same(headerToggle, FocusManager.GetFocusedElement(window));
+
+            // ReadingDisclosure without HelpText keeps HeaderToggle.ToolTip null (never an empty tooltip).
+            Assert.Same(window.FindResource("ReadingDisclosure"), window.HistoryAccess.Style);
+            Assert.True(string.IsNullOrEmpty(AutomationProperties.GetHelpText(window.HistoryAccess)));
+            var historyToggle = Assert.IsType<ToggleButton>(
+                window.HistoryAccess.Template.FindName("HeaderToggle", window.HistoryAccess));
+            Assert.Null(historyToggle.ToolTip);
 
             // Expand via UIA ExpandCollapsePattern and verify combined heading and AutomationIds on rows.
             expandCollapse.Expand();
@@ -259,8 +268,7 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             WpfTestHost.SelectTreePerson(window, "blair@example.com");
             await WpfTestHost.WaitUntilAsync(window, () => window.Email.Text == "blair@example.com");
 
-            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
-                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure)!.GetPattern(PatternInterface.ExpandCollapse));
+            var expandCollapse = GetExpandCollapsePattern(window.ArchivedPeopleDisclosure);
             expandCollapse.Collapse();
             await WpfTestHost.WaitUntilAsync(window, () => !window.ArchivedPeopleDisclosure.IsExpanded);
 
@@ -395,8 +403,7 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             Assert.False(model.PeopleNavigation.ArchivedPeopleVisible);
 
             // Open disclosure: Favorites click, Manager-link click, and manual archival stay open and sync selection.
-            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
-                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure)!.GetPattern(PatternInterface.ExpandCollapse));
+            var expandCollapse = GetExpandCollapsePattern(window.ArchivedPeopleDisclosure);
             expandCollapse.Expand();
             await WpfTestHost.WaitUntilAsync(window, () => window.ArchivedPeopleDisclosure.IsExpanded);
 
@@ -472,8 +479,7 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             WpfTestHost.Click(window.OpenPeopleButton);
             await WpfTestHost.WaitUntilAsync(window, () =>
                 model.PeopleNavigation.OverlayOpen && window.PeoplePanel.Visibility == Visibility.Visible);
-            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
-                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure)!.GetPattern(PatternInterface.ExpandCollapse));
+            var expandCollapse = GetExpandCollapsePattern(window.ArchivedPeopleDisclosure);
             expandCollapse.Expand();
             await WpfTestHost.WaitUntilAsync(window, () => window.ArchivedPeopleDisclosure.IsExpanded);
 
@@ -537,8 +543,7 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             var model = WpfTestHost.ModelOf(window);
             WpfTestHost.Layout(window, 1920, 1080);
 
-            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
-                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure)!.GetPattern(PatternInterface.ExpandCollapse));
+            var expandCollapse = GetExpandCollapsePattern(window.ArchivedPeopleDisclosure);
             expandCollapse.Expand();
             await WpfTestHost.WaitUntilAsync(window, () => window.ArchivedPeopleDisclosure.IsExpanded);
 
@@ -599,8 +604,7 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             var model = WpfTestHost.ModelOf(window);
             WpfTestHost.Layout(window, 1100, 900);
 
-            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
-                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure)!.GetPattern(PatternInterface.ExpandCollapse));
+            var expandCollapse = GetExpandCollapsePattern(window.ArchivedPeopleDisclosure);
             expandCollapse.Expand();
             await WpfTestHost.WaitUntilAsync(window, () => window.ArchivedPeopleDisclosure.IsExpanded);
 
@@ -681,8 +685,7 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             var model = WpfTestHost.ModelOf(window);
             WpfTestHost.Layout(window, 1100, 900);
 
-            var expandCollapse = Assert.IsAssignableFrom<IExpandCollapseProvider>(
-                UIElementAutomationPeer.CreatePeerForElement(window.ArchivedPeopleDisclosure)!.GetPattern(PatternInterface.ExpandCollapse));
+            var expandCollapse = GetExpandCollapsePattern(window.ArchivedPeopleDisclosure);
             expandCollapse.Expand();
             await WpfTestHost.WaitUntilAsync(window, () => window.ArchivedPeopleDisclosure.IsExpanded);
 
@@ -761,6 +764,11 @@ public sealed class ArchivedPeopleDisclosureTests(WpfStaFixture sta)
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });
+
+    private static IExpandCollapseProvider GetExpandCollapsePattern(Expander disclosure) =>
+        Assert.IsAssignableFrom<IExpandCollapseProvider>(
+            Assert.IsAssignableFrom<AutomationPeer>(UIElementAutomationPeer.CreatePeerForElement(disclosure))
+                .GetPattern(PatternInterface.ExpandCollapse));
 
     private sealed record BrowsingGeometry(
         double BrowsingHeight,

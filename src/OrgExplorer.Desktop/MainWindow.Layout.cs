@@ -65,25 +65,15 @@ public partial class MainWindow
 
     private double ArchivedPeopleChromeHeight()
     {
-        var headerHeight = FindVisualChild<ToggleButton>(ArchivedPeopleDisclosure)?.ActualHeight ?? 0;
-        if (headerHeight <= 0)
-            headerHeight = ArchivedPeopleHeader.ActualHeight > 0
-                ? ArchivedPeopleHeader.ActualHeight + 10
-                : ArchivedPeopleHeaderFallbackHeight;
+        var headerHeight = ArchivedPeopleDisclosure.Template?.FindName("HeaderToggle", ArchivedPeopleDisclosure) is ToggleButton { ActualHeight: > 0 } headerToggle
+            ? headerToggle.ActualHeight
+            : ArchivedPeopleHeaderFallbackHeight;
         return ArchivedPeopleSection.Margin.Top + ArchivedPeopleSection.Margin.Bottom +
             ArchivedPeopleSection.BorderThickness.Top + ArchivedPeopleSection.BorderThickness.Bottom +
             ArchivedPeopleSection.Padding.Top + ArchivedPeopleSection.Padding.Bottom +
             ArchivedPeopleDisclosure.Margin.Top + ArchivedPeopleDisclosure.Margin.Bottom +
             headerHeight +
             ArchivedPeopleList.Margin.Top + ArchivedPeopleList.Margin.Bottom;
-    }
-
-    private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
-    {
-        if (parent is T match) return match;
-        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
-            if (FindVisualChild<T>(VisualTreeHelper.GetChild(parent, index)) is { } child) return child;
-        return null;
     }
 
     private void ResizePeopleList(object sender, SizeChangedEventArgs e)
@@ -303,8 +293,13 @@ public partial class MainWindow
         RevealPreparedContext();
     }
 
-    private static ScrollViewer? FindScrollViewer(DependencyObject parent) =>
-        FindVisualChild<ScrollViewer>(parent);
+    private static ScrollViewer? FindScrollViewer(DependencyObject parent)
+    {
+        if (parent is ScrollViewer scroll) return scroll;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+            if (FindScrollViewer(VisualTreeHelper.GetChild(parent, index)) is { } child) return child;
+        return null;
+    }
 
     private void RememberPeopleBrowsing()
     {
@@ -346,9 +341,7 @@ public partial class MainWindow
                 workflow.ShowArchivedPeople(true);
                 RefreshArchivedPeople();
                 BrowsingPanel.UpdateLayout();
-                var item = ArchivedPeopleList.Items.Cast<PersonProfile>().FirstOrDefault(p =>
-                    p.Email.Equals(person.Email, StringComparison.OrdinalIgnoreCase));
-                row = item is null ? null : RevealArchivedRow(item);
+                row = RevealArchivedRow(person.Email);
             }
             else
             {
@@ -357,8 +350,7 @@ public partial class MainWindow
             }
             if (row is null)
             {
-                ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
-                    OperationalNoticeCategory.NavigationOrTarget);
+                ShowPeopleRevealFailure();
                 return;
             }
             // Expanded realization can publish its scroll extent after the current layout callback.
@@ -371,28 +363,21 @@ public partial class MainWindow
                     row = FindReportingRow(email, realize: false);
                     if (row is null || !row.IsDescendantOf(PeopleList))
                     {
-                        ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
-                            OperationalNoticeCategory.NavigationOrTarget);
+                        ShowPeopleRevealFailure();
                         return;
                     }
-                }
-                else if (row is ListBoxItem)
-                {
-                    var item = ArchivedPeopleList.Items.Cast<PersonProfile>().FirstOrDefault(p =>
-                        p.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
-                    row = item is null ? null : RevealArchivedRow(item);
-                    if (row is null || !row.IsDescendantOf(ArchivedPeopleList))
-                    {
-                        ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
-                            OperationalNoticeCategory.NavigationOrTarget);
-                        return;
-                    }
-                }
-                if (row is TreeViewItem)
-                {
                     // Preserve leading-edge reveal without including the expanded subtree or trailing blank width.
                     var target = new Rect(0, 0, 1, Math.Min(28, row.ActualHeight));
                     row.BringIntoView(target);
+                }
+                else if (row is ListBoxItem)
+                {
+                    row = RevealArchivedRow(email);
+                    if (row is null || !row.IsDescendantOf(ArchivedPeopleList))
+                    {
+                        ShowPeopleRevealFailure();
+                        return;
+                    }
                 }
                 ClearTransientNotice(OperationalNoticeCategory.NavigationOrTarget);
                 if (wideWorkspace && focusRow)
@@ -414,8 +399,15 @@ public partial class MainWindow
         }, DispatcherPriority.Loaded);
     }
 
-    private ListBoxItem? RevealArchivedRow(PersonProfile item)
+    private void ShowPeopleRevealFailure() =>
+        ShowActionNotice("The Person is open, but their People row could not be revealed. Reopen People to try again.",
+            OperationalNoticeCategory.NavigationOrTarget);
+
+    private ListBoxItem? RevealArchivedRow(string email)
     {
+        var item = ArchivedPeopleList.Items.Cast<PersonProfile>().FirstOrDefault(p =>
+            p.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+        if (item is null) return null;
         ArchivedPeopleList.ScrollIntoView(item);
         ArchivedPeopleList.UpdateLayout();
         if (FindScrollViewer(ArchivedPeopleList) is { } scroll && scroll.ScrollableHeight > 0 && scroll.CanContentScroll)
