@@ -202,7 +202,8 @@ public partial class MainWindow
     {
         var items = new List<OperationalNoticeItem>();
         var localSave = observedLocalSave ?? workflow.LocalSave;
-        var error = workflow.LocalSaveError;
+        var localSaveErrors = workflow.CaptureLocalSaveErrors();
+        var error = localSaveErrors.Summary;
         var retainedErrors = error?.Split('\n', StringSplitOptions.RemoveEmptyEntries) ?? [];
         var settingsOwnsOpeningRecovery = SettingsDisplaysOpeningRecovery;
         var activeNote = ActiveFocusedNoteEditor();
@@ -242,7 +243,7 @@ public partial class MainWindow
             foreach (var line in retainedErrors)
             {
                 if (deferQuietlyWhileTyping && activeNote is { NoteId: { } activeId } &&
-                    workflow.IsSoleBlankTitleNoteError(activeNote.Value.Scope, activeId, line))
+                    localSaveErrors.IsSoleBlankTitleNoteError(activeNote.Value.Scope, activeId, line))
                     continue;
                 var separator = line.IndexOf(": ", StringComparison.Ordinal);
                 var summary = separator < 0 ? line : line[..separator] + ".";

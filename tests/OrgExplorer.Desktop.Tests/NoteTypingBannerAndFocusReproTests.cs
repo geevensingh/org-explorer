@@ -589,9 +589,10 @@ public sealed class NoteTypingBannerAndFocusReproTests(WpfStaFixture sta)
         var (workspace, _) = SeedNoteWorkspace(host.Root, host.WorkflowClock);
 
         using var release = new ManualResetEventSlim(false);
+        using var retryObserver = new PhaseGateObserver();
         var proxy = DispatchProxy.Create<IApplicationWorkflow, HeldSaveNoteDraftProxy>();
         var held = (HeldSaveNoteDraftProxy)(object)proxy;
-        held.Inner = ApplicationWorkflow.CreateFileBacked(timeProvider: host.WorkflowClock);
+        held.Inner = ApplicationWorkflow.CreateFileBacked(timeProvider: host.WorkflowClock, fileObserver: retryObserver);
         held.Release = release;
         held.HoldAfterReturn = true;
 
@@ -654,14 +655,40 @@ public sealed class NoteTypingBannerAndFocusReproTests(WpfStaFixture sta)
             Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
             Assert.True(Math.Abs(WpfTestHost.BoundsIn(root, window.PersonNotes.MarkdownEditor).Top - topBefore) <= 1);
 
-            window.PersonNotes.NoteTitle.Text = "New title";
-            host.NoteAutosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+            // Gap 3: Successful retry after blank-title validation must keep error text and ownership in one
+            // immutable snapshot across receipt retirement, AcceptNoteSave, and Status refresh so a concurrent
+            // UI refresh never opens OperationalNotice mid-retry.
+            var preRetrySnapshot = model.CaptureLocalSaveErrors();
+            Assert.Contains("must be nonblank", preRetrySnapshot.Summary ?? "", StringComparison.OrdinalIgnoreCase);
+            retryObserver.Hold("local-write-retire", WorkspaceStoragePhaseKind.End);
+            try
+            {
+                window.PersonNotes.NoteTitle.Text = "New title";
+                host.NoteAutosaveClock.Advance(TimeSpan.FromMilliseconds(250));
+                await retryObserver.EnteredTask.WaitAsync(WpfTestHost.DefaultTimeout);
+
+                window.ShowViewPreferenceStatus();
+                await WpfTestHost.SettleAsync(DispatcherPriority.ApplicationIdle);
+                WpfTestHost.Layout(window, 1100, 900);
+
+                Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+                Assert.True(Math.Abs(WpfTestHost.BoundsIn(root, window.PersonNotes.MarkdownEditor).Top - topBefore) <= 1);
+            }
+            finally
+            {
+                retryObserver.Release();
+            }
+
             await WpfTestHost.WaitUntilAsync(window, () => model.CanSafelyClose);
+            // Even after AcceptNoteSave and Status cleared live failedSaves, the pre-commit snapshot stays self-consistent.
+            Assert.Null(model.LocalSaveError);
+            Assert.True(preRetrySnapshot.IsSoleBlankTitleNoteError(NoteScope.Person, noteId, preRetrySnapshot.Summary!));
             Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
             Assert.Equal(Visibility.Collapsed, window.PersonNotes.NoteStatus.Visibility);
         }
         finally
         {
+            retryObserver.Release();
             held.DisarmAndRelease();
             var model = WpfTestHost.ModelOf(window);
             if (model.HasFailedLocalNoteDrafts) model.DiscardUnsavedChanges();

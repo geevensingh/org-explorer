@@ -453,6 +453,14 @@ public sealed partial class WorkspaceViewModel
     public bool HasUnsavedNoteDraft(NoteScope scope, Guid noteId) =>
         GetRetainedNoteDraft(scope, noteId) is not null || workflow.HasUnsavedNoteDraft(scope, noteId);
 
+    public LocalSaveErrorSnapshot CaptureLocalSaveErrors()
+    {
+        var snapshot = workflow.CaptureLocalSaveErrors();
+        return LocalSave.EditsPaused
+            ? snapshot with { Summary = LocalSave.Message + (snapshot.Summary is { } error ? "\n" + error : "") }
+            : snapshot;
+    }
+
     public bool IsSoleBlankTitleNoteError(NoteScope scope, Guid noteId, string errorLine) =>
-        workflow.IsSoleBlankTitleNoteError(scope, noteId, errorLine);
+        CaptureLocalSaveErrors().IsSoleBlankTitleNoteError(scope, noteId, errorLine);
 }

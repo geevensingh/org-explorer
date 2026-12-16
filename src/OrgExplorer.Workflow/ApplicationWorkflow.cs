@@ -233,9 +233,10 @@ public sealed partial class ApplicationWorkflow : IApplicationWorkflow
         {
             Volatile.Write(ref operationErrorSnapshot, null);
             Volatile.Write(ref operationErrorGeneration, 0);
-            var error = failedSaves.Count == 0 ? null : string.Join("\n", failedSaves.Values.Distinct());
-            Volatile.Write(ref failedImportSnapshot, failedSaves.ContainsKey("import"));
-            Volatile.Write(ref saveErrorSnapshot, error);
+            var entries = failedSaves.ToArray();
+            var error = entries.Length == 0 ? null : string.Join("\n", entries.Select(entry => entry.Value).Distinct());
+            Volatile.Write(ref failedImportSnapshot, entries.Any(entry => entry.Key == "import"));
+            Volatile.Write(ref failedSaveSnapshot, entries.Length == 0 ? LocalSaveErrorSnapshot.Empty : new(error, entries));
             Volatile.Write(ref statusSnapshot, error is not null && !value.Contains(error, StringComparison.Ordinal)
                 ? value + "\n" + error : value);
         }

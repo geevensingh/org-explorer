@@ -16,12 +16,12 @@ public sealed partial class ApplicationWorkflow
     private readonly object workspaceGate = new();
     private bool disposed;
     private bool workspaceCurrent;
-    private string? saveErrorSnapshot;
+    private LocalSaveErrorSnapshot failedSaveSnapshot = LocalSaveErrorSnapshot.Empty;
     private bool failedImportSnapshot;
     private readonly IDictionary<string, string> failedSaves = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
     public bool IsWorkspaceCurrent => Volatile.Read(ref workspaceCurrent);
     public bool CanSafelyClose => !LocalSave.EditsPaused && LocalSave.OutstandingRequests == 0 &&
-        Volatile.Read(ref saveErrorSnapshot) is null && unsavedNoteBases.IsEmpty &&
+        Volatile.Read(ref failedSaveSnapshot).Summary is null && unsavedNoteBases.IsEmpty &&
         !HasUnsavedProfiles && !HasRetainedPersonTextDrafts;
     public bool CanNavigatePeople => true;
     public bool CanEnterImport
@@ -34,7 +34,8 @@ public sealed partial class ApplicationWorkflow
                     !HasUnsavedProfiles;
         }
     }
-    public string? LocalSaveError => Volatile.Read(ref saveErrorSnapshot);
+    public string? LocalSaveError => Volatile.Read(ref failedSaveSnapshot).Summary;
+    public LocalSaveErrorSnapshot CaptureLocalSaveErrors() => Volatile.Read(ref failedSaveSnapshot);
     public bool HasFailedImport => Volatile.Read(ref failedImportSnapshot);
 
     public void DiscardImportChanges()

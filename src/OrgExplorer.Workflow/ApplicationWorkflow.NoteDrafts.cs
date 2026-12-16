@@ -37,12 +37,34 @@ public sealed class NoteDraft
     internal bool IsNew { get; }
 }
 
+public sealed record LocalSaveErrorSnapshot(string? Summary, IReadOnlyList<KeyValuePair<string, string>> Entries)
+{
+    public static LocalSaveErrorSnapshot Empty { get; } = new(null, []);
+
+    public bool IsSoleBlankTitleNoteError(NoteScope scope, Guid noteId, string errorLine)
+    {
+        if (string.IsNullOrEmpty(errorLine) ||
+            !errorLine.Contains("must be nonblank", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var targetKey = scope == NoteScope.Person ? $"note:{noteId}" : $"team-note:{noteId}";
+        var matchedTarget = false;
+        foreach (var entry in Entries)
+        {
+            if (!string.Equals(entry.Value, errorLine, StringComparison.Ordinal)) continue;
+            if (string.Equals(entry.Key, targetKey, StringComparison.Ordinal)) matchedTarget = true;
+            else return false;
+        }
+        return matchedTarget;
+    }
+}
+
 public partial interface IApplicationWorkflow
 {
     NoteDraft? BeginNoteDraft(NoteScope scope, string ownerEmail, Guid? noteId = null);
     void RetainNoteDraft(NoteDraft draft);
     bool HasUnsavedNoteDraft(NoteScope scope, Guid noteId);
     NoteDraft? SaveNoteDraft(NoteDraft draft, string title, string markdown);
+    LocalSaveErrorSnapshot CaptureLocalSaveErrors();
     bool IsSoleBlankTitleNoteError(NoteScope scope, Guid noteId, string errorLine);
 }
 
@@ -58,21 +80,8 @@ public sealed partial class ApplicationWorkflow
     }
     public bool HasUnsavedNoteDraft(NoteScope scope, Guid noteId) => unsavedNoteBases.ContainsKey((scope, noteId));
 
-    public bool IsSoleBlankTitleNoteError(NoteScope scope, Guid noteId, string errorLine)
-    {
-        if (string.IsNullOrEmpty(errorLine) ||
-            !errorLine.Contains("must be nonblank", StringComparison.OrdinalIgnoreCase))
-            return false;
-        var targetKey = NoteSaveKey(scope, noteId);
-        var matchedTarget = false;
-        foreach (var entry in failedSaves)
-        {
-            if (!string.Equals(entry.Value, errorLine, StringComparison.Ordinal)) continue;
-            if (string.Equals(entry.Key, targetKey, StringComparison.Ordinal)) matchedTarget = true;
-            else return false;
-        }
-        return matchedTarget;
-    }
+    public bool IsSoleBlankTitleNoteError(NoteScope scope, Guid noteId, string errorLine) =>
+        CaptureLocalSaveErrors().IsSoleBlankTitleNoteError(scope, noteId, errorLine);
 
     public NoteDraft? BeginNoteDraft(NoteScope scope, string ownerEmail, Guid? noteId = null)
     {
