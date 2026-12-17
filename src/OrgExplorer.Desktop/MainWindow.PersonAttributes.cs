@@ -118,7 +118,8 @@ public partial class MainWindow
 
     private void OpenLinkedIn(object sender, RoutedEventArgs e)
     {
-        if (selectedEmail is not null) workflow.OpenLinkedInProfile(selectedEmail);
+        if (selectedEmail is not null && workflow.ProfileEdit is null)
+            workflow.OpenLinkedInProfile(selectedEmail);
         ShowStatus();
     }
 }

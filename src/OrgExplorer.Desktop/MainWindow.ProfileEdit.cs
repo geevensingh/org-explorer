@@ -131,6 +131,7 @@ public partial class MainWindow
         AttributeEditors.Visibility = ManagerEditor.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
         AttributeEditors.IsEnabled = ManagerEditor.IsEnabled = writable && editing;
         ProfileValues.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
+        LinkedInProfileUrlValue.IsEnabled = !editing;
         PlaceProfileElement(Photo.EditActions, ProfilePhotoActions);
         PlaceProfileElement(TeamNameContext, editing ? TeamNameEditSlot : TeamNameReadingSlot);
         var canEditTeamName = selectedEmail is not null && workflow.CanEditTeamName(selectedEmail);

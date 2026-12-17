@@ -212,6 +212,8 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
              "observedAt":"2026-11-01T17:00:00Z","people":[
              {"email":"avery@example.com","displayName":"Avery Example",
               "linkedInProfileUrl":"https://example.com/in/avery","managerEmail":null},
+             {"email":"morgan@example.com","displayName":"Morgan Example",
+              "linkedInProfileUrl":"https://example.com/in/morgan","managerEmail":null},
              {"email":"unset@example.com","displayName":"Unset Person","managerEmail":null}]}
             """);
 
@@ -231,10 +233,19 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
         try
         {
             var link = window.LinkedInProfileUrlValue;
-            void ClickLink() => link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            void PressLink() => link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.MouseLeftButtonDownEvent
+            });
+            void ReleaseLink() => link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
             {
                 RoutedEvent = UIElement.MouseLeftButtonUpEvent
             });
+            void ClickLink()
+            {
+                PressLink();
+                ReleaseLink();
+            }
 
             // Before any populated URL is ever loaded, the initial control state is neither focusable nor a Tab stop.
             Assert.False(link.Focusable);
@@ -304,6 +315,39 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
                 Assert.Equal(Visibility.Collapsed, window.ProfileCopyFeedback.Visibility);
                 Assert.Contains("Opened LinkedIn", window.StatusText.Text);
             }
+
+            // Release without a matching press on this control, or a press cancelled by leaving, must not launch the browser.
+            opened.Clear();
+            ReleaseLink();
+            Assert.Empty(opened);
+            PressLink();
+            link.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseLeaveEvent });
+            ReleaseLink();
+            Assert.Empty(opened);
+
+            // Queued UIA Invoke is discarded if selection changes to another Person's URL before the callback runs.
+            opened.Clear();
+            invoke.Invoke();
+            WpfTestHost.SelectTreePerson(window, "morgan@example.com");
+            await WpfTestHost.SettleAsync(DispatcherPriority.Input);
+            Assert.Empty(opened);
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+            WpfTestHost.Layout(window, 1100, 900);
+
+            // Entering edit mode cancels queued UIA Invoke and disables retained UIA Invoke providers.
+            opened.Clear();
+            invoke.Invoke();
+            WpfTestHost.Click(window.EditProfileButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ProfileForm.Visibility == Visibility.Visible);
+            await WpfTestHost.SettleAsync(DispatcherPriority.Input);
+            Assert.Empty(opened);
+            Assert.False(link.IsEnabled);
+            Assert.False(populatedPeer.IsEnabled());
+            Assert.Throws<ElementNotEnabledException>(() => invoke.Invoke());
+            WpfTestHost.Click(window.CancelProfileButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ProfileForm.Visibility == Visibility.Collapsed);
+            Assert.True(link.IsEnabled);
+            Assert.True(populatedPeer.IsEnabled());
 
             // Browser launch failure is surfaced through workflow status without launching a bogus URL.
             opened.Clear();
@@ -385,6 +429,11 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
         {
             await WpfTestHost.OpenWorkspaceAsync(unavailableWindow, unavailableChoices, folder);
             WpfTestHost.SelectTreePerson(unavailableWindow, "avery@example.com");
+            unavailableWindow.LinkedInProfileUrlValue.RaiseEvent(
+                new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.MouseLeftButtonDownEvent
+                });
             unavailableWindow.LinkedInProfileUrlValue.RaiseEvent(
                 new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
                 {

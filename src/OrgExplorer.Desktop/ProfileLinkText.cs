@@ -10,10 +10,13 @@ namespace OrgExplorer.Desktop;
 
 public sealed class ProfileLinkText : TextBlock
 {
+    private bool mousePressActive;
+
     public ProfileLinkText()
     {
         Focusable = false;
         KeyboardNavigation.SetIsTabStop(this, false);
+        IsEnabledChanged += (_, _) => CancelMousePress();
     }
 
     public static readonly DependencyProperty LinkUrlProperty = DependencyProperty.Register(
@@ -43,23 +46,57 @@ public sealed class ProfileLinkText : TextBlock
     {
         var value = (ProfileLinkText)sender;
         var canOpen = !string.IsNullOrEmpty(value.LinkUrl);
+        value.CancelMousePress();
         value.SetValue(CanOpenPropertyKey, canOpen);
         value.Cursor = canOpen ? Cursors.Hand : null;
         value.Focusable = canOpen;
         KeyboardNavigation.SetIsTabStop(value, canOpen);
     }
 
-    private void RequestOpen()
+    private void CancelMousePress()
     {
-        if (CanOpen && IsEnabled) RaiseEvent(new RoutedEventArgs(OpenRequestedEvent));
+        mousePressActive = false;
+        if (IsMouseCaptured) ReleaseMouseCapture();
+    }
+
+    private void RequestOpen(string? expectedUrl)
+    {
+        if (CanOpen && IsEnabled && !string.IsNullOrEmpty(expectedUrl) &&
+            string.Equals(LinkUrl, expectedUrl, StringComparison.Ordinal))
+            RaiseEvent(new RoutedEventArgs(OpenRequestedEvent));
+    }
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        if (!CanOpen || !IsEnabled) return;
+        mousePressActive = true;
+        CaptureMouse();
+        e.Handled = true;
+    }
+
+    protected override void OnMouseLeave(MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        CancelMousePress();
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        mousePressActive = false;
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
-        if (!CanOpen || !IsEnabled) return;
+        var wasPressed = mousePressActive;
+        var captured = IsMouseCaptured;
+        CancelMousePress();
+        if (!wasPressed || !CanOpen || !IsEnabled) return;
+        if (captured && !new Rect(RenderSize).Contains(e.GetPosition(this))) return;
         if (IsVisible) Focus();
-        RequestOpen();
+        RequestOpen(LinkUrl);
         e.Handled = true;
     }
 
@@ -68,7 +105,7 @@ public sealed class ProfileLinkText : TextBlock
         base.OnKeyDown(e);
         if (e.Key is not (Key.Enter or Key.Space) || !CanOpen || !IsEnabled) return;
         e.Handled = true;
-        if (!e.IsRepeat) RequestOpen();
+        if (!e.IsRepeat) RequestOpen(LinkUrl);
     }
 
     protected override AutomationPeer OnCreateAutomationPeer() => new LinkPeer(this);
@@ -86,7 +123,8 @@ public sealed class ProfileLinkText : TextBlock
         public void Invoke()
         {
             if (!owner.CanOpen || !IsEnabled()) throw new ElementNotEnabledException();
-            owner.Dispatcher.BeginInvoke(owner.RequestOpen, DispatcherPriority.Input);
+            var requestedUrl = owner.LinkUrl;
+            owner.Dispatcher.BeginInvoke(() => owner.RequestOpen(requestedUrl), DispatcherPriority.Input);
         }
     }
 }
