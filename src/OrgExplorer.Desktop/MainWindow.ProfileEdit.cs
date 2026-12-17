@@ -131,7 +131,6 @@ public partial class MainWindow
         AttributeEditors.Visibility = ManagerEditor.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
         AttributeEditors.IsEnabled = ManagerEditor.IsEnabled = writable && editing;
         ProfileValues.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
-        PlaceProfileElement(OpenLinkedInButton, editing ? LinkedInEditLink : LinkedInProfileUrlValueRow);
         PlaceProfileElement(Photo.EditActions, ProfilePhotoActions);
         PlaceProfileElement(TeamNameContext, editing ? TeamNameEditSlot : TeamNameReadingSlot);
         var canEditTeamName = selectedEmail is not null && workflow.CanEditTeamName(selectedEmail);
@@ -185,12 +184,11 @@ public partial class MainWindow
             ? Visibility.Visible : Visibility.Collapsed;
         ShowProfileValue(OfficeStateValueRow, OfficeStateValue, person?.OfficeState);
         ShowProfileValue(OfficeCountryValueRow, OfficeCountryValue, person?.OfficeCountry);
-        ShowProfileValue(LinkedInProfileUrlValueRow, LinkedInProfileUrlValue, person?.LinkedInProfileUrl);
+        ShowProfileLink(LinkedInProfileUrlValue, person?.LinkedInProfileUrl);
         DirectoryName.Text = person?.DirectoryName ?? "—";
         DirectoryName.CopyText = person?.DirectoryName;
         Email.Text = person?.Email ?? "";
         Email.CopyText = person?.Email;
-        OpenLinkedInButton.Visibility = person?.LinkedInProfileUrl is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private sealed class TeamNameItem(TeamNameSegment segment) : INotifyPropertyChanged
@@ -233,6 +231,12 @@ public partial class MainWindow
         value.Text = text ?? "—";
         value.CopyText = text;
         row.Visibility = reserveSlot || text is not null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static void ShowProfileLink(ProfileLinkText value, string? url)
+    {
+        value.Text = url ?? "—";
+        value.LinkUrl = url;
     }
 
     private void CopyProfileValue(object sender, RoutedEventArgs e)

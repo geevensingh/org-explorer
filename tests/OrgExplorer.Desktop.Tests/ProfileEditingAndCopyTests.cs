@@ -20,7 +20,7 @@ namespace OrgExplorer.Desktop.Tests;
 public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
 {
     [Fact]
-    public Task Profile_copy_matrix_covers_all_ten_fields_five_gestures_two_second_expiry_missing_dashes_and_recovered_retry() => sta.RunAsync(async () =>
+    public Task Profile_copy_matrix_covers_all_nine_fields_five_gestures_two_second_expiry_missing_dashes_and_recovered_retry() => sta.RunAsync(async () =>
     {
         using var host = new WpfTestHost("profile-copy");
         var folder = Path.Combine(host.Root, "workspace");
@@ -93,8 +93,7 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
                 (window.OfficeStateValue, "Ontario", "Office state / province"),
                 (window.OfficeCountryValue, "Canada", "Office country"),
                 (window.DirectoryName, "Avery Example", "Directory name"),
-                (window.AliasValue, "avery", "Alias"),
-                (window.LinkedInProfileUrlValue, "https://example.com/avery", "LinkedIn profile URL")
+                (window.AliasValue, "avery", "Alias")
             };
 
             var checkedThreshold = false;
@@ -202,6 +201,179 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
             await WpfTestHost.CloseWindowCleanlyAsync(window);
         }
     });
+
+    [Fact]
+    public Task LinkedIn_profile_url_opens_in_browser_as_single_link_without_copy_or_separate_button_and_keeps_absent_dash_non_interactive() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("linkedin-link");
+        var folder = Path.Combine(host.Root, "workspace");
+        WpfTestHost.SeedWorkspace(folder, """
+            {"schemaVersion":1,"batchId":"39000000-0000-4000-8000-000000000105",
+             "observedAt":"2026-11-01T17:00:00Z","people":[
+             {"email":"avery@example.com","displayName":"Avery Example",
+              "linkedInProfileUrl":"https://example.com/in/avery","managerEmail":null},
+             {"email":"unset@example.com","displayName":"Unset Person","managerEmail":null}]}
+            """);
+
+        var opened = new List<Uri>();
+        Exception? openFailure = null;
+        var opener = new RecordingProfileLinkOpener(uri =>
+        {
+            if (openFailure is not null) throw openFailure;
+            opened.Add(uri);
+        });
+        var copied = "";
+        var choices = new Queue<string?>();
+        var window = host.CreateWindow(
+            application: ApplicationWorkflow.CreateFileBacked(opener),
+            chooseFolder: _ => choices.Dequeue(),
+            writeClipboard: text => copied = text);
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+            WpfTestHost.Layout(window, 1100, 900);
+
+            // Never opens automatically on load or selection.
+            Assert.Empty(opened);
+            Assert.DoesNotContain(WpfTestHost.LogicalDescendants(window),
+                e => AutomationProperties.GetAutomationId(e) == "OpenLinkedIn");
+
+            // Populated read-mode link presentation and accessibility.
+            var link = window.LinkedInProfileUrlValue;
+            Assert.Equal("https://example.com/in/avery", link.Text);
+            Assert.Equal(TextWrapping.NoWrap, link.TextWrapping);
+            Assert.Equal(TextTrimming.CharacterEllipsis, link.TextTrimming);
+            Assert.Equal(Cursors.Hand, link.Cursor);
+            Assert.Equal("https://example.com/in/avery", link.ToolTip as string);
+            Assert.Null(link.ContextMenu);
+            Assert.True(link.Focusable);
+            Assert.True(KeyboardNavigation.GetIsTabStop(link));
+            Assert.Equal(window.FindResource("AccentBrush"), link.Foreground);
+            Assert.Equal(TextDecorations.Underline, link.TextDecorations);
+
+            var populatedPeer = UIElementAutomationPeer.CreatePeerForElement(link)!;
+            Assert.Equal(AutomationControlType.Hyperlink, populatedPeer.GetAutomationControlType());
+            Assert.Equal("https://example.com/in/avery", populatedPeer.GetName());
+            Assert.True(populatedPeer.IsEnabled());
+            var invoke = Assert.IsAssignableFrom<IInvokeProvider>(populatedPeer.GetPattern(PatternInterface.Invoke));
+
+            // Primary click, Enter, Space, and UIA Invoke all open the browser without copying.
+            foreach (var gesture in new[] { "primary", "Enter", "Space", "invoke" })
+            {
+                opened.Clear();
+                copied = "";
+                switch (gesture)
+                {
+                    case "primary":
+                        link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                        {
+                            RoutedEvent = UIElement.MouseLeftButtonUpEvent
+                        });
+                        break;
+                    case "Enter":
+                        WpfTestHost.RaiseKey(window, link, Key.Enter, Keyboard.KeyDownEvent);
+                        break;
+                    case "Space":
+                        WpfTestHost.RaiseKey(window, link, Key.Space, Keyboard.KeyDownEvent);
+                        break;
+                    case "invoke":
+                        invoke.Invoke();
+                        await WpfTestHost.WaitUntilAsync(window, () => opened.Count == 1);
+                        break;
+                }
+                Assert.Equal("https://example.com/in/avery", Assert.Single(opened).AbsoluteUri);
+                Assert.Equal("", copied);
+                Assert.Equal(Visibility.Collapsed, window.ProfileCopyFeedback.Visibility);
+                Assert.Contains("Opened LinkedIn", window.StatusText.Text);
+            }
+
+            // Browser launch failure is surfaced through workflow status without launching a bogus URL.
+            opened.Clear();
+            openFailure = new System.ComponentModel.Win32Exception("Browser process failed to start.");
+            link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.MouseLeftButtonUpEvent
+            });
+            Assert.Empty(opened);
+            Assert.Contains("LinkedIn could not be opened", window.StatusText.Text);
+            openFailure = null;
+
+            // Absent URL shows neutral dash and is not a link or Tab stop.
+            WpfTestHost.SelectTreePerson(window, "unset@example.com");
+            WpfTestHost.Layout(window, 1100, 900);
+            Assert.Equal("—", link.Text);
+            Assert.NotEqual(Cursors.Hand, link.Cursor);
+            Assert.Null(link.ToolTip);
+            Assert.Null(link.ContextMenu);
+            Assert.False(link.Focusable);
+            Assert.False(KeyboardNavigation.GetIsTabStop(link));
+            Assert.NotEqual(window.FindResource("AccentBrush"), link.Foreground);
+            Assert.Empty(link.TextDecorations);
+
+            var absentPeer = UIElementAutomationPeer.CreatePeerForElement(link)!;
+            Assert.Equal(AutomationControlType.Text, absentPeer.GetAutomationControlType());
+            Assert.Equal("—", absentPeer.GetName());
+            Assert.Null(absentPeer.GetPattern(PatternInterface.Invoke));
+
+            opened.Clear();
+            copied = "";
+            link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.MouseLeftButtonUpEvent
+            });
+            WpfTestHost.RaiseKey(window, link, Key.Enter, Keyboard.KeyDownEvent);
+            WpfTestHost.RaiseKey(window, link, Key.Space, Keyboard.KeyDownEvent);
+            Assert.Empty(opened);
+            Assert.Equal("", copied);
+
+            // Edit mode has only the URL textbox (no OpenLinkedIn button), rejects non-HTTPS, and updates read mode on Save.
+            WpfTestHost.Click(window.EditProfileButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ProfileForm.Visibility == Visibility.Visible);
+            Assert.DoesNotContain(WpfTestHost.LogicalDescendants(window),
+                e => AutomationProperties.GetAutomationId(e) == "OpenLinkedIn");
+
+            window.LinkedInProfileUrl.Text = "http://invalid.example/unset";
+            WpfTestHost.Click(window.SaveProfileButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.StatusText.Text.Contains("https://", StringComparison.OrdinalIgnoreCase));
+            Assert.Empty(opened);
+            Assert.Equal(Visibility.Visible, window.ProfileForm.Visibility);
+
+            window.LinkedInProfileUrl.Text = "https://example.com/in/unset";
+            WpfTestHost.Click(window.SaveProfileButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ProfileForm.Visibility == Visibility.Collapsed);
+            Assert.Equal("https://example.com/in/unset", link.Text);
+            Assert.Equal(Cursors.Hand, link.Cursor);
+            Assert.True(link.Focusable);
+            Assert.Equal(AutomationControlType.Hyperlink, UIElementAutomationPeer.CreatePeerForElement(link)!.GetAutomationControlType());
+
+            link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.MouseLeftButtonUpEvent
+            });
+            Assert.Equal("https://example.com/in/unset", Assert.Single(opened).AbsoluteUri);
+
+            // Clearing the URL and saving returns the slot to non-interactive neutral dash.
+            WpfTestHost.Click(window.EditProfileButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ProfileForm.Visibility == Visibility.Visible);
+            window.LinkedInProfileUrl.Text = "";
+            WpfTestHost.Click(window.SaveProfileButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ProfileForm.Visibility == Visibility.Collapsed);
+            Assert.Equal("—", link.Text);
+            Assert.False(link.Focusable);
+            Assert.Null(link.ToolTip);
+            Assert.Equal(AutomationControlType.Text, UIElementAutomationPeer.CreatePeerForElement(link)!.GetAutomationControlType());
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+    });
+
+    private sealed class RecordingProfileLinkOpener(Action<Uri> onOpen) : IProfileLinkOpener
+    {
+        public void Open(Uri profileUrl) => onOpen(profileUrl);
+    }
 
     [Fact]
     public Task Manager_choices_populates_only_on_edit_demand_and_owned_team_segments_expose_distinct_attribution_and_copy() => sta.RunAsync(async () =>

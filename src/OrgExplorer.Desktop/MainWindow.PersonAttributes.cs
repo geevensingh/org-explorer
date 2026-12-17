@@ -25,7 +25,6 @@ public partial class MainWindow
         System.Windows.Automation.AutomationProperties.SetName(EditPreferredNameButton, "Add preferred name");
         PreferredNameContext.IsEnabled = false;
         AttributeEditors.IsEnabled = false;
-        OpenLinkedInButton.IsEnabled = false;
         loading = false;
     }
 
@@ -45,8 +44,6 @@ public partial class MainWindow
         LinkedInProfileUrl.Text = draft.LinkedInProfileUrl ?? "";
         TeamNameEditor.Text = draft.TeamName ?? "";
         AttributeEditors.IsEnabled = true;
-        OpenLinkedInButton.IsEnabled = person.LinkedInProfileUrl is not null;
-        OpenLinkedInButton.ToolTip = person.LinkedInProfileUrl;
         loading = false;
         ShowProfileValues(person);
         UpdateProfileMode();

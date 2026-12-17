@@ -180,12 +180,17 @@ Save/Cancel, photo pixels, Preferred-name popup, and process reopening run in
 ## Compiled profile and Copy assertions
 
 Layer 3 `ProfileEditingAndCopyTests` in `OrgExplorer.Desktop.Tests` owns the
-headless compiled-XAML profile, header, combined-name, Team-name, and Copy
-contracts on the shared STA `Application` fixture without showing a window or
-creating a native HWND. It verifies that the ten fixed profile Copy targets
-accept focus and Tab navigation and expose an accessible copy action, while
-absent values disable Copy value and expose neither the hand cursor nor a copy
-hint. It also observes note content immediately at profile Save completion,
+headless compiled-XAML profile, header, combined-name, Team-name, LinkedIn-link,
+and Copy contracts on the shared STA `Application` fixture without showing a
+window or creating a native HWND. It verifies that the nine fixed profile Copy
+targets accept focus and Tab navigation and expose an accessible copy action,
+while absent values disable Copy value and expose neither the hand cursor nor a
+copy hint. For LinkedIn, it verifies that a populated saved URL renders as a
+single-line ellipsized, keyboard-accessible Hyperlink whose primary click,
+Enter, Space, and UIA Invoke open the configured browser through the validated
+workflow seam without copying or showing a separate Open LinkedIn button in read
+or edit mode, while absent values retain a non-interactive neutral dash. It also
+observes note content immediately at profile Save completion,
 proving both clean delivery refresh and dirty-note retention, and drives
 controlled-clipboard Copy feedback through an injected `TimeProvider` (visible
 at 1,999 ms, cleared at 2,000 ms) with zero wall-clock sleeps. Actual physical
