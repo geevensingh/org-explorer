@@ -386,6 +386,23 @@ public sealed class LinkedInLookupTests : IDisposable
         ]);
         Assert.Equal("ambiguous", formerLongTitle.Outcome);
 
+        // Historical/unclear affiliations ("Contoso alumni", closed experience date ranges) without CurrentEmployer must stay ambiguous.
+        var alumniHeadline = session.EvaluateCandidates("samuel@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-reed-alum", "Samuel Reed",
+                "Contoso alumni | Principal Engineer", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", alumniHeadline.Outcome);
+        Assert.True(alumniHeadline.NeedsProfileVerification);
+
+        var historicalSnippet = session.EvaluateCandidates("samuel@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-reed-hist", "Samuel Reed",
+                "Principal Engineer", null, "Seattle, WA", "Experience: Software Engineer at Contoso (2018–2020)")
+        ]);
+        Assert.Equal("ambiguous", historicalSnippet.Outcome);
+        Assert.True(historicalSnippet.NeedsProfileVerification);
+
         // Explicit current clause after a past clause still corroborates current employment.
         var exThenCurrent = session.EvaluateCandidates("samuel@contoso.com",
         [
@@ -640,6 +657,66 @@ public sealed class LinkedInLookupTests : IDisposable
         ]);
         Assert.Equal("matched", roleTieBreaker.Outcome);
         Assert.Equal("https://www.linkedin.com/in/alex-tx-eng", roleTieBreaker.CanonicalUrl);
+
+        // 5. Role-based tie-breaking must NOT fire when locations are broad/unknown (Unknown or CountryWithUnknownState).
+        var broadLocationTie = session.EvaluateCandidates("alex.a@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-us-eng", "Alex Smith",
+                "Software Engineer at Contoso", "Contoso", "United States", null),
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-us-trunc", "Alex Smith",
+                "Contoso", "Contoso", "United States", null)
+        ]);
+        Assert.Equal("ambiguous", broadLocationTie.Outcome);
+
+        var unknownLocationTie = session.EvaluateCandidates("alex.a@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-unk-eng", "Alex Smith",
+                "Software Engineer at Contoso", "Contoso", null, null),
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-unk-trunc", "Alex Smith",
+                "Contoso", "Contoso", null, null)
+        ]);
+        Assert.Equal("ambiguous", unknownLocationTie.Outcome);
+
+        // 6. Conflicting second middle token ("Alex James Robert Smith" vs "Alex James William Smith") must NOT match,
+        // while matching middle initial ("Alex James R. Smith") DOES match.
+        using var multiMidWf = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(multiMidWf.OpenWorkspace(Local("multi-mid-ws")), multiMidWf.Status);
+        var mmImport = multiMidWf.PreviewImport("""
+            {
+              "schemaVersion": 1,
+              "batchId": "98000000-0000-4000-8000-000000000019",
+              "observedAt": "2026-12-01T17:00:00Z",
+              "people": [
+                {
+                  "email": "ajr@contoso.com",
+                  "displayName": "Alex James Robert Smith",
+                  "jobTitle": "Software Engineer",
+                  "officeState": "Texas",
+                  "officeCountry": "USA",
+                  "managerEmail": null
+                }
+              ]
+            }
+            """);
+        Assert.True(multiMidWf.ApplyImport(mmImport.Id), multiMidWf.Status);
+        var mmSync = Local("multi-mid-sync");
+        Assert.True(multiMidWf.ConfigureSynchronizationFolder(mmSync), multiMidWf.Status);
+        Assert.True(multiMidWf.SyncNow(), multiMidWf.Status);
+        var mmStarted = LinkedInLookupSession.StartPersonRun(mmSync, ["ajr@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using var mmSession = LinkedInLookupSession.Open(mmStarted.RunPath, clock);
+
+        Assert.Equal("no-match", mmSession.EvaluateCandidates("ajr@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-james-william", "Alex James William Smith",
+                "Software Engineer at Contoso", "Contoso", "Austin, Texas, United States", null,
+                LocationState: "Texas", LocationCountry: "United States")
+        ]).Outcome);
+        Assert.Equal("matched", mmSession.EvaluateCandidates("ajr@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-james-r", "Alex James R. Smith",
+                "Software Engineer at Contoso", "Contoso", "Austin, Texas, United States", null,
+                LocationState: "Texas", LocationCountry: "United States")
+        ]).Outcome);
     }
 
     [Fact]

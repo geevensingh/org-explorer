@@ -759,6 +759,14 @@ public sealed class LinkedInOrgLookupTests : IDisposable
         Assert.Throws<JsonException>(() =>
             LinkedInReviewResolver.Load(extraPropPath, stateRoot: StateRoot, importsRoot: ImportsRoot));
 
+        // Missing/null summary fails closed with FormatException (never NullReferenceException).
+        var noSummaryPath = Local("no-summary-review.json");
+        var parsedReview = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(pub.ReviewJsonPath!))!;
+        parsedReview.Remove("summary");
+        File.WriteAllText(noSummaryPath, JsonSerializer.Serialize(parsedReview));
+        Assert.Throws<FormatException>(() =>
+            LinkedInReviewResolver.Load(noSummaryPath, stateRoot: StateRoot, importsRoot: ImportsRoot));
+
         // Snapshot belonging to a different Workspace fails closed.
         Assert.Throws<InvalidOperationException>(() =>
             LinkedInReviewResolver.Load(pub.ReviewJsonPath!, syncPath: otherSync, stateRoot: StateRoot, importsRoot: ImportsRoot));

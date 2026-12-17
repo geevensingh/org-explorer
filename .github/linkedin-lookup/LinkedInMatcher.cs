@@ -361,15 +361,16 @@ internal static class LinkedInMatcher
         if (!string.Equals(reference[^1], candidate[^1], StringComparison.Ordinal))
             return false;
 
-        // Middle tokens must match identically, or via a single-character initial; missing middle name is allowed.
+        // All overlapping middle tokens must match identically, or via a single-character initial; omitted middle tokens are allowed.
         var refMiddle = reference.Length > 2 ? reference[1..^1] : [];
         var candMiddle = candidate.Length > 2 ? candidate[1..^1] : [];
-        if (refMiddle.Length > 0 && candMiddle.Length > 0)
+        var overlap = Math.Min(refMiddle.Length, candMiddle.Length);
+        for (var i = 0; i < overlap; i++)
         {
-            var refFirstMid = refMiddle[0];
-            var candFirstMid = candMiddle[0];
-            var initialMatch = (refFirstMid.Length == 1 || candFirstMid.Length == 1) && refFirstMid[0] == candFirstMid[0];
-            if (refFirstMid != candFirstMid && !initialMatch)
+            var refMid = refMiddle[i];
+            var candMid = candMiddle[i];
+            var initialMatch = (refMid.Length == 1 || candMid.Length == 1) && refMid[0] == candMid[0];
+            if (refMid != candMid && !initialMatch)
                 return false;
         }
         return true;
@@ -457,33 +458,76 @@ internal static class LinkedInMatcher
         var expected = NormalizeText(expectedEmployer);
         if (expected.Length == 0) return false;
         if (!string.IsNullOrWhiteSpace(candidate.CurrentEmployer))
-            return ContainsCurrentEmployerPhrase(candidate.CurrentEmployer, expected);
-        return ContainsCurrentEmployerPhrase(candidate.Headline, expected) ||
-               ContainsCurrentEmployerPhrase(candidate.Snippet, expected);
+            return ContainsCurrentEmployerPhrase(candidate.CurrentEmployer, expected, requirePositiveEmployment: false, requireCurrentPrefix: false);
+        return ContainsCurrentEmployerPhrase(candidate.Headline, expected, requirePositiveEmployment: true, requireCurrentPrefix: false) ||
+               ContainsCurrentEmployerPhrase(candidate.Snippet, expected, requirePositiveEmployment: true, requireCurrentPrefix: true);
     }
 
-    private static readonly string[] PastEmployerMarkers = ["ex", "former", "formerly", "past", "previously"];
+    private static readonly string[] PastEmployerMarkers =
+        ["ex", "former", "formerly", "past", "previously", "alumni", "alumnus", "alumna", "alum", "retired"];
+    private static readonly string[] NonCurrentContextMarkers = ["experience", "certified"];
     private static readonly string[] CurrentEmployerResetMarkers = ["current", "currently", "now"];
+    private static readonly string[] EmploymentPrepositions = ["at", "en", "with", "for"];
 
-    private static bool ContainsCurrentEmployerPhrase(string? rawText, string normalizedExpected)
+    private static bool ContainsCurrentEmployerPhrase(
+        string? rawText, string normalizedExpected, bool requirePositiveEmployment, bool requireCurrentPrefix)
     {
         if (string.IsNullOrWhiteSpace(rawText)) return false;
-        // Split on clause separators so a "Past: ..." or ", previously Senior SWE at Contoso" clause never corroborates current employment.
-        var clauses = rawText.Split(['|', ';', ',', '(', ')', '/', '\r', '\n', '•', '·'], StringSplitOptions.RemoveEmptyEntries);
+        // Split on clause separators (preserving parenthetical date ranges in-clause) so past/alumni/historical mentions never corroborate current employment.
+        var clauses = rawText.Split(['|', ';', ',', '/', '\r', '\n', '•', '·'], StringSplitOptions.RemoveEmptyEntries);
         foreach (var clause in clauses)
         {
-            var normalizedClause = NormalizeText(clause);
+            var expanded = clause.Replace("@", " at ", StringComparison.Ordinal);
+            var normalizedClause = NormalizeText(expanded);
             if (!ContainsWholePhrase(normalizedClause, normalizedExpected)) continue;
             var clauseTokens = normalizedClause.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (clauseTokens.Length == 0) continue;
+            if (requireCurrentPrefix && !string.Equals(clauseTokens[0], "current", StringComparison.Ordinal))
+                continue;
+            if (HasHistoricalDateRange(clause))
+                continue;
+            if (clauseTokens.Any(t => NonCurrentContextMarkers.Contains(t, StringComparer.Ordinal)))
+                continue;
             var needleTokens = normalizedExpected.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (HasNonPastOccurrence(clauseTokens, needleTokens))
+            if (HasNonPastOccurrence(clauseTokens, needleTokens, requirePositiveEmployment))
                 return true;
         }
         return false;
     }
 
-    private static bool HasNonPastOccurrence(string[] haystack, string[] needle)
+    private static bool HasHistoricalDateRange(string rawClause)
     {
+        var lower = rawClause.ToLowerInvariant();
+        if (lower.Contains("present", StringComparison.Ordinal) || lower.Contains("current", StringComparison.Ordinal))
+            return false;
+        // Detect closed 4-digit year ranges such as "(2018-2020)" or "2018–2020".
+        for (var i = 0; i <= lower.Length - 9; i++)
+        {
+            if (!IsFourDigitYear(lower, i)) continue;
+            var pos = i + 4;
+            while (pos < lower.Length && char.IsWhiteSpace(lower[pos])) pos++;
+            if (pos >= lower.Length || lower[pos] is not ('-' or '–' or '—')) continue;
+            pos++;
+            while (pos < lower.Length && char.IsWhiteSpace(lower[pos])) pos++;
+            if (pos <= lower.Length - 4 && IsFourDigitYear(lower, pos))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsFourDigitYear(string text, int start) =>
+        start + 4 <= text.Length &&
+        (start == 0 || !char.IsDigit(text[start - 1])) &&
+        (start + 4 == text.Length || !char.IsDigit(text[start + 4])) &&
+        ((text[start] == '1' && text[start + 1] == '9') || (text[start] == '2' && text[start + 1] == '0')) &&
+        char.IsDigit(text[start + 2]) && char.IsDigit(text[start + 3]);
+
+    private static bool HasNonPastOccurrence(string[] haystack, string[] needle, bool requirePositiveEmployment)
+    {
+        // Reject alumni/retired markers anywhere in the clause (including trailing "Contoso alumni").
+        if (haystack.Any(t => t is "alumni" or "alumnus" or "alumna" or "alum" or "retired"))
+            return false;
+
         var inPastContext = false;
         for (var i = 0; i <= haystack.Length - needle.Length; i++)
         {
@@ -507,7 +551,17 @@ internal static class LinkedInMatcher
                     break;
                 }
             }
-            if (match && !inPastContext)
+            if (!match || inPastContext) continue;
+
+            if (!requirePositiveEmployment)
+                return true;
+
+            // When CurrentEmployer is absent, require positive employment framing: exact clause match,
+            // a leading preposition ("at/@/en/with/for <employer>"), or an explicit "current" clause prefix.
+            var exactClause = i == 0 && needle.Length == haystack.Length;
+            var precededByPreposition = i > 0 && EmploymentPrepositions.Contains(haystack[i - 1], StringComparer.Ordinal);
+            var currentPrefixed = string.Equals(haystack[0], "current", StringComparison.Ordinal);
+            if (exactClause || precededByPreposition || currentPrefixed)
                 return true;
         }
         return false;
@@ -630,10 +684,9 @@ internal static class LinkedInMatcher
                 $"mutual connections in Workspace ({string.Join(", ", winner.Mutuals.WorkspaceMutualNames)}; best match among {plausible.Count} candidates)");
         }
 
-        // Break a same-tier geography tie only when exactly one candidate matches role/department
-        // and every other candidate has zero role/department overlap (and the winner has no country conflict).
-        if (scored.All(entry => entry.Geo.Kind == scored[0].Geo.Kind) &&
-            scored[0].Geo.Kind != GeoMatchKind.CountryConflict)
+        // Break a same-state tie only when every candidate has concrete matching state evidence
+        // and exactly one candidate matches role/department (unknown/broad-location rivals remain ambiguous).
+        if (scored.All(entry => entry.Geo.Kind == GeoMatchKind.ExactState))
         {
             var withRole = scored.Where(entry => entry.RoleScore > 0).ToArray();
             if (withRole.Length == 1)

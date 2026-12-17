@@ -604,6 +604,8 @@ public static class LinkedInReviewResolver
             throw new FormatException("LinkedIn review file is missing a valid runId, workspaceId, or snapshotRevision.");
         if (string.IsNullOrWhiteSpace(doc.SyncPath))
             throw new FormatException("LinkedIn review file is missing syncPath.");
+        if (doc.Summary is null)
+            throw new FormatException("LinkedIn review file is missing summary.");
         if (doc.Items is null || doc.Items.Count == 0)
             throw new FormatException("LinkedIn review file contains no review items.");
 
