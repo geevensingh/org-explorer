@@ -398,6 +398,8 @@ public static class LinkedInReviewResolver
         }
 
         var ordered = list.OrderBy(m => m.Email, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (ordered.Select(m => m.Email).Distinct(StringComparer.OrdinalIgnoreCase).Count() != ordered.Length)
+            throw new FormatException($"Source run updates.json contains duplicate emails: '{sourceUpdatesPath}'.");
         if (ordered.Length == 0)
             throw new FormatException($"Source run updates.json contains no people entries: '{sourceUpdatesPath}'.");
         if (ordered.Length != context.Review.Summary.Matched)
