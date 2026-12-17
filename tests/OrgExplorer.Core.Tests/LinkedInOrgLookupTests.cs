@@ -1372,6 +1372,41 @@ public sealed class LinkedInOrgLookupTests : IDisposable
         Assert.True(File.Exists(mp4.FullImportPath));
         Assert.NotNull(mp4.FullBatchId);
         Assert.Equal(2, mp4.FullMatchCount);
+
+        // 5. Published URL reservations survive later --recheck no-match/declined outcomes and still block other emails in both Publish and Resolve.
+        var (_, reserveSync, _) = CreateOrgSnapshot("url-reservation");
+        var r1 = LinkedInLookupSession.StartOrgRun(reserveSync, "vp@contoso.com", limit: 2, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        PublishResult r1Pub;
+        using (var s1 = LinkedInLookupSession.Open(r1.RunPath, clock))
+        {
+            s1.ConfirmSelection("vp@contoso.com", "https://www.linkedin.com/in/reserved-vp-url");
+            Assert.Equal("no-match", s1.EvaluateCandidates("dir.b@contoso.com", []).Outcome);
+            r1Pub = s1.Publish();
+        }
+        Assert.NotNull(r1Pub.ImportPath);
+
+        // A --recheck run records vp as no-match, replacing vp's latest search outcome in the ledger,
+        // yet vp's published URL reservation MUST remain active while the immutable Import batch exists.
+        var r2 = LinkedInLookupSession.StartOrgRun(reserveSync, "vp@contoso.com", limit: 1, recheck: true, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using (var s2 = LinkedInLookupSession.Open(r2.RunPath, clock))
+        {
+            Assert.Equal("no-match", s2.EvaluateCandidates("vp@contoso.com", []).Outcome);
+            s2.Publish();
+        }
+
+        // Neither a new run nor Resolve may assign vp's reserved URL to dir.b.
+        var r3 = LinkedInLookupSession.StartPersonRun(reserveSync, ["dir.b@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using (var s3 = LinkedInLookupSession.Open(r3.RunPath, clock))
+        {
+            var err = Assert.Throws<InvalidOperationException>(() =>
+                s3.ConfirmSelection("dir.b@contoso.com", "https://www.linkedin.com/in/reserved-vp-url"));
+            Assert.Contains("vp@contoso.com", err.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        var resolveErr = Assert.Throws<InvalidOperationException>(() => LinkedInReviewResolver.Resolve(
+            r1Pub.BatchId.ToString("D"),
+            [new ReviewDecision("dir.b@contoso.com", "accept", Url: "https://www.linkedin.com/in/reserved-vp-url")],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
+        Assert.Contains("vp@contoso.com", resolveErr.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     private static Task<(int ExitCode, string Output, string Error)> RunCli(params string[] arguments) =>

@@ -19,15 +19,22 @@ internal sealed class LinkedInOutcomeLedger
     private sealed record LedgerDocument(
         int SchemaVersion,
         Guid WorkspaceId,
-        Dictionary<string, LedgerEntry> Entries);
+        Dictionary<string, LedgerEntry> Entries,
+        Dictionary<string, string>? PublishedUrlReservations = null);
 
     public Guid WorkspaceId { get; }
     private readonly Dictionary<string, LedgerEntry> entries;
+    private readonly Dictionary<string, string> publishedUrlReservations;
 
-    private LinkedInOutcomeLedger(Guid workspaceId, Dictionary<string, LedgerEntry> entries)
+    private LinkedInOutcomeLedger(
+        Guid workspaceId,
+        Dictionary<string, LedgerEntry> entries,
+        Dictionary<string, string>? publishedUrlReservations = null)
     {
         WorkspaceId = workspaceId;
         this.entries = new Dictionary<string, LedgerEntry>(entries, StringComparer.OrdinalIgnoreCase);
+        this.publishedUrlReservations = new Dictionary<string, string>(
+            publishedUrlReservations ?? [], StringComparer.OrdinalIgnoreCase);
     }
 
     public static string LedgerPath(string stateRoot, Guid workspaceId) =>
@@ -72,7 +79,7 @@ internal sealed class LinkedInOutcomeLedger
             ?? throw new FormatException("LinkedIn outcome ledger is empty.");
         if (doc.SchemaVersion != 1 || doc.WorkspaceId != workspaceId || doc.Entries is null)
             throw new FormatException("LinkedIn outcome ledger has an invalid schema version or Workspace identity.");
-        return new LinkedInOutcomeLedger(workspaceId, doc.Entries);
+        return new LinkedInOutcomeLedger(workspaceId, doc.Entries, doc.PublishedUrlReservations);
     }
 
     public bool SupersedePopulated(IReadOnlyList<SnapshotPerson> people)
@@ -85,6 +92,15 @@ internal sealed class LinkedInOutcomeLedger
                 string.Equals(existing.State, "staged", StringComparison.OrdinalIgnoreCase))
             {
                 entries.Remove(person.Email);
+                changed = true;
+            }
+            var canonicalSnapshotUrl = LinkedInUrl.TryCanonicalize(person.LinkedInProfileUrl, out var canonical, out _)
+                ? canonical
+                : person.LinkedInProfileUrl;
+            if (publishedUrlReservations.TryGetValue(canonicalSnapshotUrl, out var reservedOwner) &&
+                string.Equals(reservedOwner, person.Email, StringComparison.OrdinalIgnoreCase))
+            {
+                publishedUrlReservations.Remove(canonicalSnapshotUrl);
                 changed = true;
             }
         }
@@ -115,6 +131,8 @@ internal sealed class LinkedInOutcomeLedger
     public Dictionary<string, string> CollectActiveStagedUrls()
     {
         var urls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in publishedUrlReservations)
+            urls[pair.Key] = pair.Value;
         foreach (var entry in entries.Values)
         {
             if (!string.Equals(entry.State, "staged", StringComparison.OrdinalIgnoreCase) ||
@@ -123,7 +141,7 @@ internal sealed class LinkedInOutcomeLedger
             var key = LinkedInUrl.TryCanonicalize(entry.LinkedInProfileUrl, out var canonical, out _)
                 ? canonical
                 : entry.LinkedInProfileUrl;
-            urls[key] = entry.Email;
+            urls.TryAdd(key, entry.Email);
         }
         return urls;
     }
@@ -136,15 +154,28 @@ internal sealed class LinkedInOutcomeLedger
         Guid? batchId = null)
     {
         entries[email] = new LedgerEntry(email, state, recordedAt, linkedInProfileUrl, batchId);
+        if (string.Equals(state, "staged", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(linkedInProfileUrl))
+        {
+            var key = LinkedInUrl.TryCanonicalize(linkedInProfileUrl, out var canonical, out _)
+                ? canonical
+                : linkedInProfileUrl;
+            publishedUrlReservations[key] = email;
+        }
     }
 
     public void Save(string stateRoot)
     {
         var file = LedgerPath(stateRoot, WorkspaceId);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        var ordered = entries.Values
+        var orderedEntries = entries.Values
             .OrderBy(entry => entry.Email, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(entry => entry.Email, entry => entry, StringComparer.OrdinalIgnoreCase);
-        LinkedInLookupSession.WriteJsonAtomic(file, new LedgerDocument(1, WorkspaceId, ordered));
+        var orderedReservations = publishedUrlReservations.Count > 0
+            ? publishedUrlReservations
+                .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase)
+            : null;
+        LinkedInLookupSession.WriteJsonAtomic(file, new LedgerDocument(1, WorkspaceId, orderedEntries, orderedReservations));
     }
 }
