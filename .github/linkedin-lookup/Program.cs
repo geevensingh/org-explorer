@@ -149,7 +149,7 @@ static async Task<NextNavigationResult> RunNextAsync(string[] commandArgs)
     }
     using var session = LinkedInLookupSession.Open(runPath);
     var next = session.PrepareNextNavigation(forEmail);
-    if (wait && !next.Allowed && !next.Stopped && next.Target is not null && next.WaitMilliseconds > 0)
+    while (wait && !next.Allowed && !next.Stopped && next.Target is not null && next.WaitMilliseconds > 0)
     {
         await Task.Delay(TimeSpan.FromMilliseconds(next.WaitMilliseconds), TimeProvider.System);
         next = session.PrepareNextNavigation(forEmail);
