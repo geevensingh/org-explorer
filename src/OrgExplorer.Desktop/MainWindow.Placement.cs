@@ -35,7 +35,8 @@ public partial class MainWindow
         {
             diagnostic(message + " " + error.Message);
             // Retain only fixed product copy and error codes, never paths, writing or exception messages.
-            closeFailures.Add(message + $" ({error.GetType().Name}, 0x{error.HResult:X8})");
+            var errorCode = error is Win32Exception nativeError ? nativeError.NativeErrorCode : error.HResult;
+            closeFailures.Add(message + $" ({error.GetType().Name}, 0x{errorCode:X8})");
         }
 
         if (diagnosticOverride is null)

@@ -62,6 +62,8 @@ public sealed class WindowPlacementTests(WpfStaFixture sta)
         var evidence = File.ReadAllText(evidencePath);
         var expected = nativeFailure ? "NOT captured" : "NOT saved";
         Assert.Contains(expected, evidence, StringComparison.Ordinal);
+        Assert.Contains(nativeFailure ? "(Win32Exception, 0x00000005)" : "(UnauthorizedAccessException, 0x80070005)",
+            evidence, StringComparison.Ordinal);
         Assert.DoesNotContain(host.Root, evidence, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("GetWindowPlacement failed.", evidence, StringComparison.Ordinal);
         Assert.True(new FileInfo(evidencePath).Length < 2048);
