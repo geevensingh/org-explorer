@@ -416,6 +416,36 @@
       <EventSetter Event="CopyRequested" Handler="CopyProfileValue"/>
       <Setter Property="ToolTip" Value="{Binding CopyHint, RelativeSource={RelativeSource Self}}"/>
     </Style>
+    <Style TargetType="local:ProfileLinkText">
+      <EventSetter Event="OpenRequested" Handler="OpenLinkedIn"/>
+      <Setter Property="HorizontalAlignment" Value="Left"/>
+      <Setter Property="TextWrapping" Value="NoWrap"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="ToolTip" Value="{Binding LinkUrl, RelativeSource={RelativeSource Self}}"/>
+      <Style.Triggers>
+        <Trigger Property="CanOpen" Value="True">
+          <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
+          <Setter Property="TextDecorations" Value="Underline"/>
+        </Trigger>
+        <MultiTrigger>
+          <MultiTrigger.Conditions>
+            <Condition Property="CanOpen" Value="True"/>
+            <Condition Property="IsMouseOver" Value="True"/>
+          </MultiTrigger.Conditions>
+          <Setter Property="Foreground" Value="#0550AE"/>
+          <Setter Property="Background" Value="#EAF3FF"/>
+        </MultiTrigger>
+        <MultiTrigger>
+          <MultiTrigger.Conditions>
+            <Condition Property="CanOpen" Value="True"/>
+            <Condition Property="IsKeyboardFocused" Value="True"/>
+          </MultiTrigger.Conditions>
+          <Setter Property="Foreground" Value="#0550AE"/>
+          <Setter Property="Background" Value="#EAF3FF"/>
+        </MultiTrigger>
+      </Style.Triggers>
+    </Style>
     <Style x:Key="NavigationRow" TargetType="ListBoxItem">
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Padding" Value="8,5"/>
@@ -1279,12 +1309,7 @@
           </StackPanel>
           <StackPanel x:Name="LinkedInProfileUrlValueRow" Style="{StaticResource FactSlot}">
             <TextBlock Text="LinkedIn profile URL" Style="{StaticResource FactLabel}"/>
-            <local:ProfileCopyText x:Name="LinkedInProfileUrlValue" CopyLabel="LinkedIn profile URL" TextWrapping="Wrap" AutomationProperties.AutomationId="LinkedInProfileUrlValue"
-                       Focusable="True" KeyboardNavigation.IsTabStop="True">
-            </local:ProfileCopyText>
-            <Button x:Name="OpenLinkedInButton" Content="Open LinkedIn" IsEnabled="False" Visibility="Collapsed"
-                    Style="{StaticResource QuietButton}" Padding="0" HorizontalContentAlignment="Left"
-                    AutomationProperties.AutomationId="OpenLinkedIn" Click="OpenLinkedIn"/>
+            <local:ProfileLinkText x:Name="LinkedInProfileUrlValue" AutomationProperties.AutomationId="LinkedInProfileUrlValue"/>
           </StackPanel>
           </WrapPanel>
         </Border>
@@ -1342,7 +1367,6 @@
             <TextBlock Text="HTTPS only; never fetched automatically." Foreground="{StaticResource MutedBrush}"
                        TextWrapping="Wrap" Margin="0,4"/>
           </StackPanel>
-          <StackPanel x:Name="LinkedInEditLink"/>
           <Border BorderBrush="{StaticResource SeparatorBrush}" BorderThickness="0,1,0,1" Padding="0,12" Margin="0,12">
             <StackPanel>
             <StackPanel x:Name="ManagerEditor" IsEnabled="False" Visibility="Collapsed">

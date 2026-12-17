@@ -204,6 +204,9 @@ internal static partial class Program
             AssertProfileValue(window, "OfficeNumber", "0009C");
             AssertProfileValue(window, "JobTitle", "Principal engineer");
             AssertProfileValue(window, "LinkedInProfileUrl", link);
+            if (window.FindFirst(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, "OpenLinkedIn")) is not null)
+                throw new InvalidOperationException("Separate OpenLinkedIn control must not exist.");
             AssertInitialsCircle(window, "A");
             if (listener.Pending()) throw new InvalidOperationException("Profile presentation fetched a remote link.");
             CloseLocalOnlyWorkspace(process);
@@ -295,7 +298,8 @@ internal static partial class Program
             if (expected.Length == 0)
                 return field is "JobTitle" ? value is null :
                     value is not null && value.Current.ControlType == ControlType.Text && value.Current.Name == "—";
-            return value is not null && value.Current.ControlType == ControlType.Text && value.Current.Name == expected;
+            var expectedType = field is "LinkedInProfileUrl" ? ControlType.Hyperlink : ControlType.Text;
+            return value is not null && value.Current.ControlType == expectedType && value.Current.Name == expected;
         });
     }
 

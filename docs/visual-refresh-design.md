@@ -300,8 +300,8 @@ earlier eight-slot grouping in the consolidated wide reference.
 Populated, read-only profile values with a Copy value context-menu action and no
 existing primary-click action also copy on primary click. This covers job title,
 email, office building/number, individual Team-name segments, Department, office
-state/province, office country, Directory name, Alias, and LinkedIn profile URL
-text. Preserve the context menu and its full, untruncated copy payload; a Team-name
+state/province, office country, Directory name, and Alias.
+Preserve the context menu and its full, untruncated copy payload; a Team-name
 segment copies only that segment, not the whole path.
 
 Keep these values' text-only appearance, without added copy icons. A hand cursor
@@ -318,11 +318,27 @@ copied value. Clipboard failures report failure and never claim success.
 
 This does not add copying to the profile heading, other controls, editors,
 notes/history, or the Workspace path. Manager primary-click navigation, report
-navigation, explicit Open LinkedIn, and existing Workspace-path copying remain
+navigation and existing Workspace-path copying remain
 unchanged.
 
-Remove More details as a gate for ordinary facts. Keep full text and copy-value
-access; links remain explicit actions and are never fetched/opened automatically.
+For LinkedIn, retain the label and show the actual saved URL as a visibly styled,
+keyboard-accessible link in read mode. Primary click or keyboard activation opens
+the configured browser through the existing validated launch path rather than
+copying. Keep long URLs on one line with ellipsis and the full URL available in
+the tooltip and accessible value. Remove the separate Open LinkedIn button in
+both read and edit modes, and remove LinkedIn-specific copy gestures and context
+menu actions. Copying the URL is left to the browser after opening the link.
+Edit mode contains only the URL textbox; opening becomes available after saving
+and returning to read mode, never against an unsaved draft or stale saved value.
+Absent URLs retain the neutral dash and are not links. Preserve HTTPS validation
+and existing status feedback for unusable saved URLs and browser-launch failures;
+an unusable URL must never launch anything. Other fields' copy interactions are
+unchanged. This LinkedIn interaction supersedes the earlier copyable URL and
+separate Open LinkedIn control.
+
+Remove More details as a gate for ordinary facts. Keep full text access and
+copy-value access for copyable fields; links remain explicit actions and are
+never fetched/opened automatically.
 Keep Manager and Imported-report navigation, including the distinction between
 the Imported population and a complete company directory. Use the People tree
 for reports during wide browsing. Show the profile's reports list and count only

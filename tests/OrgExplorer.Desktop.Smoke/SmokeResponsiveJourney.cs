@@ -133,14 +133,10 @@ internal static partial class Program
                     throw new InvalidOperationException($"Compact inline profile field {id} clipped or shifted header: {bounds} vs {viewport}.");
                 if (id is "LinkedInProfileUrl")
                 {
-                    PressCopyKey(0x09);
                     if (window.FindFirst(TreeScope.Descendants,
-                            new PropertyCondition(AutomationElement.AutomationIdProperty, "OpenLinkedIn")) is { } openLinkedIn &&
-                        !openLinkedIn.Current.IsOffscreen && openLinkedIn.Current.IsEnabled)
-                    {
-                        Await(() => openLinkedIn.Current.HasKeyboardFocus);
-                        PressCopyKey(0x09);
-                    }
+                            new PropertyCondition(AutomationElement.AutomationIdProperty, "OpenLinkedIn")) is not null)
+                        throw new InvalidOperationException("Separate OpenLinkedIn control must not exist during profile editing.");
+                    PressCopyKey(0x09);
                 }
                 else if (id is not "ManagerChoice")
                 {
