@@ -230,7 +230,28 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
             writeClipboard: text => copied = text);
         try
         {
+            var link = window.LinkedInProfileUrlValue;
+            void ClickLink() => link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.MouseLeftButtonUpEvent
+            });
+
+            // Before any populated URL is ever loaded, the initial control state is neither focusable nor a Tab stop.
+            Assert.False(link.Focusable);
+            Assert.False(KeyboardNavigation.GetIsTabStop(link));
+            Assert.Equal(AutomationControlType.Text, UIElementAutomationPeer.CreatePeerForElement(link)!.GetAutomationControlType());
+
             await WpfTestHost.OpenWorkspaceAsync(window, choices, folder);
+
+            // First selecting a Person with no saved URL keeps the initial absent slot non-interactive.
+            WpfTestHost.SelectTreePerson(window, "unset@example.com");
+            WpfTestHost.Layout(window, 1100, 900);
+            Assert.Equal("—", link.Text);
+            Assert.False(link.Focusable);
+            Assert.False(KeyboardNavigation.GetIsTabStop(link));
+            Assert.Equal(AutomationControlType.Text, UIElementAutomationPeer.CreatePeerForElement(link)!.GetAutomationControlType());
+            Assert.Null(UIElementAutomationPeer.CreatePeerForElement(link)!.GetPattern(PatternInterface.Invoke));
+
             WpfTestHost.SelectTreePerson(window, "avery@example.com");
             WpfTestHost.Layout(window, 1100, 900);
 
@@ -240,7 +261,6 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
                 e => AutomationProperties.GetAutomationId(e) == "OpenLinkedIn");
 
             // Populated read-mode link presentation and accessibility.
-            var link = window.LinkedInProfileUrlValue;
             Assert.Equal("https://example.com/in/avery", link.Text);
             Assert.Equal(TextWrapping.NoWrap, link.TextWrapping);
             Assert.Equal(TextTrimming.CharacterEllipsis, link.TextTrimming);
@@ -266,10 +286,7 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
                 switch (gesture)
                 {
                     case "primary":
-                        link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
-                        {
-                            RoutedEvent = UIElement.MouseLeftButtonUpEvent
-                        });
+                        ClickLink();
                         break;
                     case "Enter":
                         WpfTestHost.RaiseKey(window, link, Key.Enter, Keyboard.KeyDownEvent);
@@ -291,10 +308,7 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
             // Browser launch failure is surfaced through workflow status without launching a bogus URL.
             opened.Clear();
             openFailure = new System.ComponentModel.Win32Exception("Browser process failed to start.");
-            link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
-            {
-                RoutedEvent = UIElement.MouseLeftButtonUpEvent
-            });
+            ClickLink();
             Assert.Empty(opened);
             Assert.Contains("LinkedIn could not be opened", window.StatusText.Text);
             openFailure = null;
@@ -318,10 +332,7 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
 
             opened.Clear();
             copied = "";
-            link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
-            {
-                RoutedEvent = UIElement.MouseLeftButtonUpEvent
-            });
+            ClickLink();
             WpfTestHost.RaiseKey(window, link, Key.Enter, Keyboard.KeyDownEvent);
             WpfTestHost.RaiseKey(window, link, Key.Space, Keyboard.KeyDownEvent);
             Assert.Empty(opened);
@@ -347,10 +358,7 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
             Assert.True(link.Focusable);
             Assert.Equal(AutomationControlType.Hyperlink, UIElementAutomationPeer.CreatePeerForElement(link)!.GetAutomationControlType());
 
-            link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
-            {
-                RoutedEvent = UIElement.MouseLeftButtonUpEvent
-            });
+            ClickLink();
             Assert.Equal("https://example.com/in/unset", Assert.Single(opened).AbsoluteUri);
 
             // Clearing the URL and saving returns the slot to non-interactive neutral dash.
@@ -361,12 +369,32 @@ public sealed class ProfileEditingAndCopyTests(WpfStaFixture sta)
             await WpfTestHost.WaitUntilAsync(window, () => window.ProfileForm.Visibility == Visibility.Collapsed);
             Assert.Equal("—", link.Text);
             Assert.False(link.Focusable);
+            Assert.False(KeyboardNavigation.GetIsTabStop(link));
             Assert.Null(link.ToolTip);
             Assert.Equal(AutomationControlType.Text, UIElementAutomationPeer.CreatePeerForElement(link)!.GetAutomationControlType());
         }
         finally
         {
             await WpfTestHost.CloseWindowCleanlyAsync(window);
+        }
+
+        // Unavailable browser opener surfaces workflow status failure cleanly.
+        var unavailableChoices = new Queue<string?>();
+        var unavailableWindow = host.CreateWindow(chooseFolder: _ => unavailableChoices.Dequeue());
+        try
+        {
+            await WpfTestHost.OpenWorkspaceAsync(unavailableWindow, unavailableChoices, folder);
+            WpfTestHost.SelectTreePerson(unavailableWindow, "avery@example.com");
+            unavailableWindow.LinkedInProfileUrlValue.RaiseEvent(
+                new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.MouseLeftButtonUpEvent
+                });
+            Assert.Contains("Browser opening is unavailable", unavailableWindow.StatusText.Text);
+        }
+        finally
+        {
+            await WpfTestHost.CloseWindowCleanlyAsync(unavailableWindow);
         }
     });
 

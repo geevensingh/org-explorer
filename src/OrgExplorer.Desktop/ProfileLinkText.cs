@@ -10,6 +10,12 @@ namespace OrgExplorer.Desktop;
 
 public sealed class ProfileLinkText : TextBlock
 {
+    public ProfileLinkText()
+    {
+        Focusable = false;
+        KeyboardNavigation.SetIsTabStop(this, false);
+    }
+
     public static readonly DependencyProperty LinkUrlProperty = DependencyProperty.Register(
         nameof(LinkUrl), typeof(string), typeof(ProfileLinkText), new PropertyMetadata(null, LinkUrlChanged));
     private static readonly DependencyPropertyKey CanOpenPropertyKey = DependencyProperty.RegisterReadOnly(
