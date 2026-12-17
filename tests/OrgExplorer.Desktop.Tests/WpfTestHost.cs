@@ -271,7 +271,9 @@ internal sealed class WpfTestHost : IDisposable
         Func<HttpClient, UpdateTrust, IReleaseFeed>? createReleaseFeed = null,
         Func<HttpClient, IReleasePackageTransport>? createUpdateTransport = null,
         Func<UpdateRestartJournal, IUpdateRestart>? createUpdateRestart = null,
-        Action<int>? terminateProcess = null)
+        Action<int>? terminateProcess = null,
+        IWindowPlacementNative? placementNative = null,
+        Action<string>? placementDiagnostic = null)
     {
         var window = new MainWindow(
             application ?? ApplicationWorkflow.CreateFileBacked(),
@@ -288,7 +290,9 @@ internal sealed class WpfTestHost : IDisposable
             createReleaseFeed,
             createUpdateTransport,
             createUpdateRestart,
-            terminateProcess);
+            terminateProcess,
+            placementNative,
+            placementDiagnostic);
         WpfStaFixture.TrackWindow(window);
         createdWindows.Add(window);
         AssertInvisible(window);

@@ -18,6 +18,7 @@ internal static partial class Program
 {
     private static void RunSmokeLifecycleAndUpdates(string executable, string root)
     {
+        VerifyHostedWindowPlacement(executable, root);
         var appSettings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY")
             ?? throw new InvalidOperationException("Lifecycle smoke requires isolated app-settings.");
         var lifecycleSettings = Path.Combine(root, "lifecycle-settings");
@@ -141,7 +142,7 @@ internal static partial class Program
 
         // Sub-phase C: 2-launch loopback signed update flow (controlled trust/effects build only)
         RunTwoLaunchSignedUpdateFlow(executable, root);
-        Console.WriteLine("PASS: smoke-lifecycle-and-updates (v99 refusal, missing-folder recovery, opening-fixture first-frame/clipboard/cancel, real-EXE ExitDecision termination + reopen, 2-launch loopback signed update handoff).");
+        Console.WriteLine("PASS: smoke-lifecycle-and-updates (native placement close/relaunch, v99 refusal, missing-folder recovery, opening-fixture first-frame/clipboard/cancel, real-EXE ExitDecision termination + reopen, 2-launch loopback signed update handoff).");
     }
 
     private static void RunTwoLaunchSignedUpdateFlow(string executable, string root)

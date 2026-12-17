@@ -40,6 +40,8 @@ public partial class MainWindow
         public const string LayoutPreference = "layout-preference";
         public const string WorkspacePreference = "workspace-preference";
         public const string UpdatePreference = "update-preference";
+        public const string PlacementPreference = "placement-preference";
+        public const string RetainedPlacementFailure = "retained-placement-failure";
         public const string UpdateConfig = "update-config";
         public const string UpdateRecovery = "update-recovery";
         public const string UpdateJournal = "update-journal";
@@ -370,6 +372,8 @@ public partial class MainWindow
             ? wsPref : null;
         AddPreferenceFailure(NoticeKeys.WorkspacePreference, standaloneWorkspacePrefError, workspaceSettings.PreferenceErrorGeneration);
         AddPreferenceFailure(NoticeKeys.UpdatePreference, updates?.PreferenceError, updates?.PreferenceErrorGeneration ?? 0);
+        AddPreferenceFailure(NoticeKeys.PlacementPreference, placementPreferenceError, placementPreferenceErrorGeneration);
+        AddPreferenceFailure(NoticeKeys.RetainedPlacementFailure, retainedPlacementFailure, 1);
 
         // 8. Actionable/trust update failures (warm amber, dismissible) and active update install progress (soft blue, non-dismissible).
         // Defer automatic background update notices while focused in a note editor; explicit manual checks and active handoffs surface immediately.
@@ -490,6 +494,8 @@ public partial class MainWindow
         dismissedNotices.Dismiss(NoticeKeys.LayoutPreference, workflow.LayoutPreferenceFeedbackGeneration, workflow.LayoutPreferenceFeedback);
         dismissedNotices.Dismiss(NoticeKeys.WorkspacePreference, workspaceSettings.PreferenceErrorGeneration, workspaceSettings.PreferenceError);
         dismissedNotices.Dismiss(NoticeKeys.UpdatePreference, updates?.PreferenceErrorGeneration ?? 0, updates?.PreferenceError);
+        dismissedNotices.Dismiss(NoticeKeys.PlacementPreference, placementPreferenceErrorGeneration, placementPreferenceError);
+        dismissedNotices.Dismiss(NoticeKeys.RetainedPlacementFailure, 1, retainedPlacementFailure);
         DismissUpdateNotices();
         ShowOperationalNotice();
     }
