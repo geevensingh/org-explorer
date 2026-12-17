@@ -198,17 +198,31 @@ Matching is **text-evidence-first** (no photo comparison in v1):
   pacing.
 - **High-confidence bar** (all four required to auto-stage into `updates.json`):
   1. **Name match**: candidate matches the Person's `DirectoryName` or
-     `PreferredName` (accounting for ordinary nicknames, middle initials, and
-     parenthetical cleanup consistent with Org explorer's heading rules).
+     `PreferredName` (accounting for ordinary nicknames, middle initials,
+     parenthetical cleanup consistent with Org explorer's heading rules,
+     two-surname profiles such as `First Paternal Maternal`, and parenthetical
+     aliases on LinkedIn candidate names such as `First (Preferred) Last`).
+     When no exact first-name match exists, candidates sharing the first
+     initial, exact surname, current employer, and location are surfaced as
+     `ambiguous` for manual review rather than auto-matched.
   2. **Employer corroboration**: candidate's current (or primary listed)
      employer matches the inferred email-domain employer or `--company`
      override.
-  3. **Uniqueness and secondary corroboration**: exactly one plausible
-     candidate matches name + employer, corroborated by at least one additional
-     signal when available (job title/role keywords, department/org context, or
-     geography such as `Greater Seattle Area` matching `Washington`, without
-     penalizing missing office fields in the snapshot). When multiple plausible
-     candidates match name + employer, record `ambiguous` rather than guessing.
+  3. **Best match and secondary corroboration**: a unique plausible
+     name + employer candidate — or a strictly best match narrowed from
+     multiple candidates via positive state/country conflict elimination
+     (preferring verified current-job location from a selectively opened
+     profile over top-header location), unique Workspace-colleague mutual
+     connections, or clear role/department dominance on the same geography
+     tier — corroborated by at least one additional signal when available (job
+     title/role keywords, department/org context, geography via explicit
+     state/country or agent-normalized single-state metros, or mutual
+     connections / Workspace-colleague overlap, without penalizing missing
+     office fields in the snapshot). A sole same-country candidate whose state
+     differs may still match when role corroborates (with an explicit
+     state-differs note); unresolved country conflicts, equal-role same-state
+     ties without unique Workspace mutuals, and rivals with unknown/broad
+     locations remain `ambiguous`.
   4. **Duplicate-URL guard**: the canonical URL is not already assigned to a
      different `email` in the `.oesnapshot`, the local outcome ledger, or the
      current run. Any collision forces `ambiguous` and blocks auto-staging.
@@ -253,13 +267,20 @@ confirmed or declined outcome back into the shared ledger.
   chat with candidate numbers, canonical URLs, headlines, locations, and match
   notes so the user can pick one or decline immediately.
 - In **`/find-linkedin-org`**, ambiguous and unmatched People never block the
-  run; the helper writes `review.md` (human-readable report with candidate URLs
-  and evidence) and `review.json` (structured state) in the export folder.
+  run; the helper writes `review.md` (human-readable report with clickable
+  candidate URLs, LinkedIn search links, and evidence) and `review.json`
+  (structured state) in the export folder. Whenever any `ambiguous` or
+  `no-match` items exist, the skill automatically opens `review.md` in the
+  sidebar `editor` canvas (`scope: "workspace"`, outside Git).
 - Running **`/find-linkedin-org resolve <run-id-or-review-path>`** accepts user
-  picks (for example, choosing a candidate number or skipping a Person),
-  validates and canonicalizes chosen URLs, re-checks the duplicate-URL guard,
-  updates the shared ledger (`staged` or `declined`), and publishes a follow-up
-  validated `updates.json` Import batch when at least one URL is accepted.
+  picks (for example, choosing a candidate number, supplying a custom
+  `/in/<handle>` URL, or declining a Person), validates and canonicalizes
+  chosen URLs, re-checks the duplicate-URL guard, updates the shared ledger
+  (`staged` or `declined`), and publishes both a follow-up validated
+  `updates.json` Import batch (newly accepted picks) and a combined
+  `full-updates.json` Import batch (all confirmed matches across the source run
+  and resolved picks, with its own fresh UUID `batchId`) when at least one URL
+  is accepted.
 
 ## Output contract and publication
 

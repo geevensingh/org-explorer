@@ -1,0 +1,1258 @@
+using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
+using OrgExplorer.LinkedInLookup;
+using OrgExplorer.Workflow;
+using Xunit;
+
+namespace OrgExplorer.Core.Tests;
+
+[Collection("RealOsProcessAndFilesystem")]
+[Trait("Category", "Filesystem")]
+public sealed class LinkedInOrgLookupTests : IDisposable
+{
+    private readonly string root = Path.GetFullPath(Path.Combine(
+        AppContext.BaseDirectory, "..", "..", "..", ".test-workspaces",
+        "linkedin-org-" + Guid.NewGuid().ToString("N")));
+
+    private readonly FakeTimeProvider clock = new(new DateTimeOffset(2026, 12, 16, 18, 0, 0, TimeSpan.Zero));
+
+    private string Local(string name) => Path.Combine(root, name);
+    private string StateRoot => Local("state");
+    private string ImportsRoot => Local("imports");
+
+    private (string WorkspaceDir, string SyncFolder, Guid WorkspaceId) CreateOrgSnapshot(string name = "org")
+    {
+        var workspaceDir = Local(name + "-ws");
+        var syncFolder = Local(name + "-sync");
+        using var workflow = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(workflow.OpenWorkspace(workspaceDir), workflow.Status);
+        var import = workflow.PreviewImport("""
+            {
+              "schemaVersion": 1,
+              "batchId": "99000000-0000-4000-8000-000000000001",
+              "observedAt": "2026-12-01T17:00:00Z",
+              "producer": "LinkedIn org test",
+              "people": [
+                {
+                  "email": "ceo@contoso.com",
+                  "displayName": "Casey Executive",
+                  "jobTitle": "Chief Executive Officer",
+                  "officeState": "Washington",
+                  "officeCountry": "United States",
+                  "linkedInProfileUrl": "https://www.linkedin.com/in/casey-exec",
+                  "managerEmail": null
+                },
+                {
+                  "email": "vp@contoso.com",
+                  "displayName": "Morgan VP",
+                  "jobTitle": "VP Engineering",
+                  "department": "Cloud Platform",
+                  "officeState": "Washington",
+                  "officeCountry": "United States",
+                  "managerEmail": "ceo@contoso.com"
+                },
+                {
+                  "email": "dir.a@contoso.com",
+                  "displayName": "Alice Director",
+                  "jobTitle": "Engineering Director",
+                  "officeState": "Washington",
+                  "officeCountry": "United States",
+                  "linkedInProfileUrl": "https://www.linkedin.com/in/alice-director",
+                  "managerEmail": "vp@contoso.com"
+                },
+                {
+                  "email": "dir.b@contoso.com",
+                  "displayName": "Bob Director",
+                  "jobTitle": "Product Director",
+                  "officeState": "Texas",
+                  "officeCountry": "United States",
+                  "managerEmail": "vp@contoso.com"
+                },
+                {
+                  "email": "v-lead@contoso.com",
+                  "displayName": "Victor Vendor",
+                  "jobTitle": "Vendor Lead",
+                  "officeState": "Washington",
+                  "officeCountry": "United States",
+                  "managerEmail": "vp@contoso.com"
+                },
+                {
+                  "email": "archived.rep@contoso.com",
+                  "displayName": "Jordan Archived",
+                  "jobTitle": "Former Engineer",
+                  "managerEmail": "vp@contoso.com",
+                  "archived": true
+                },
+                {
+                  "email": "ic.a1@contoso.com",
+                  "displayName": "Avery Engineer",
+                  "jobTitle": "Senior Software Engineer",
+                  "officeState": "Washington",
+                  "officeCountry": "United States",
+                  "managerEmail": "dir.a@contoso.com"
+                },
+                {
+                  "email": "ic.b1@contoso.com",
+                  "displayName": "Brianna Analyst",
+                  "jobTitle": "Senior Program Manager",
+                  "officeState": "Texas",
+                  "officeCountry": "United States",
+                  "managerEmail": "dir.b@contoso.com"
+                },
+                {
+                  "email": "ic.under.vendor@contoso.com",
+                  "displayName": "Devon Employee",
+                  "jobTitle": "Software Engineer",
+                  "officeState": "California",
+                  "officeCountry": "United States",
+                  "managerEmail": "v-lead@contoso.com"
+                },
+                {
+                  "email": "outside@contoso.com",
+                  "displayName": "Olivia Outside",
+                  "jobTitle": "Finance VP",
+                  "officeState": "New York",
+                  "officeCountry": "United States",
+                  "managerEmail": "ceo@contoso.com"
+                }
+              ]
+            }
+            """);
+        Assert.True(import.CanApply, string.Join("; ", import.Errors));
+        Assert.True(workflow.ApplyImport(import.Id), workflow.Status);
+        Assert.True(workflow.ConfigureSynchronizationFolder(syncFolder), workflow.Status);
+        Assert.True(workflow.SyncNow(), workflow.Status);
+        return (workspaceDir, syncFolder, workflow.Synchronization.WorkspaceId!.Value);
+    }
+
+    [Fact]
+    public void StartOrgRun_traverses_breadth_first_filters_archived_vendors_and_existing_and_applies_limit_to_eligible_only()
+    {
+        var (_, syncFolder, workspaceId) = CreateOrgSnapshot();
+
+        // Default run (Vendors excluded, --limit 2):
+        // Subtree under vp@contoso.com:
+        // Tier 0: vp@contoso.com (eligible #1)
+        // Tier 1: archived.rep (skipped-archived), dir.a (skipped-existing), dir.b (eligible #2), v-lead (skipped-vendor)
+        // Tier 2: ic.a1 (eligible #3), ic.b1 (eligible #4), ic.under.vendor (eligible #5 — active Employee under Vendor Manager!)
+        var capped = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "Morgan VP",
+            limit: 2,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+
+        Assert.Equal(workspaceId, capped.WorkspaceId);
+        Assert.Empty(capped.UnresolvedTargets);
+        Assert.Equal(["vp@contoso.com", "dir.b@contoso.com"], capped.Targets.Select(t => t.Email).ToArray());
+        Assert.Single(capped.SkippedExisting);
+        Assert.Equal("dir.a@contoso.com", capped.SkippedExisting[0].Email);
+        Assert.Equal(1, capped.SkippedArchivedCount);
+        Assert.Equal(1, capped.SkippedVendorCount);
+        Assert.Equal(0, capped.SkippedCooldownCount);
+        Assert.Equal(3, capped.RemainingInSubtree);
+
+        // Opt-in --include-vendors with high limit returns exact breadth-first order including v-lead at Tier 1.
+        var withVendors = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 25,
+            includeVendors: true,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+
+        Assert.Equal(
+            ["vp@contoso.com", "dir.b@contoso.com", "v-lead@contoso.com", "ic.a1@contoso.com", "ic.b1@contoso.com", "ic.under.vendor@contoso.com"],
+            withVendors.Targets.Select(t => t.Email).ToArray());
+        Assert.Equal(0, withVendors.SkippedVendorCount);
+        Assert.Equal(1, withVendors.SkippedArchivedCount);
+        Assert.Equal(0, withVendors.RemainingInSubtree);
+    }
+
+    [Fact]
+    public void StartOrgRun_rejects_archived_root_and_handles_zero_eligible_people_cleanly()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("zero-check");
+
+        var error = Assert.Throws<InvalidOperationException>(() => LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "archived.rep@contoso.com",
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock));
+        Assert.Contains("/find-linkedin-person", error.Message, StringComparison.OrdinalIgnoreCase);
+
+        // A subtree whose sole active Person (dir.a) already has a LinkedIn URL except ic.a1 -> make a fresh 1-person populated snapshot.
+        using var populated = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(populated.OpenWorkspace(Local("all-done-ws")), populated.Status);
+        var import = populated.PreviewImport("""
+            {
+              "schemaVersion": 1,
+              "batchId": "99000000-0000-4000-8000-000000000002",
+              "observedAt": "2026-12-01T17:00:00Z",
+              "people": [
+                {
+                  "email": "boss@contoso.com",
+                  "displayName": "Boss Person",
+                  "linkedInProfileUrl": "https://www.linkedin.com/in/boss-person",
+                  "managerEmail": null
+                },
+                {
+                  "email": "v-helper@contoso.com",
+                  "displayName": "Vendor Helper",
+                  "managerEmail": "boss@contoso.com"
+                },
+                {
+                  "email": "past@contoso.com",
+                  "displayName": "Past Employee",
+                  "managerEmail": "boss@contoso.com",
+                  "archived": true
+                }
+              ]
+            }
+            """);
+        Assert.True(populated.ApplyImport(import.Id), populated.Status);
+        var doneSync = Local("all-done-sync");
+        Assert.True(populated.ConfigureSynchronizationFolder(doneSync), populated.Status);
+        Assert.True(populated.SyncNow(), populated.Status);
+
+        var emptyRun = LinkedInLookupSession.StartOrgRun(
+            syncPath: doneSync,
+            rootTarget: "boss@contoso.com",
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+
+        Assert.Empty(emptyRun.Targets);
+        Assert.Single(emptyRun.SkippedExisting);
+        Assert.Equal(1, emptyRun.SkippedArchivedCount);
+        Assert.Equal(1, emptyRun.SkippedVendorCount);
+        Assert.Equal(0, emptyRun.RemainingInSubtree);
+
+        using var session = LinkedInLookupSession.Open(emptyRun.RunPath, clock);
+        var published = session.Publish();
+        Assert.Null(published.ImportPath);
+        Assert.Null(published.ReviewMarkdownPath);
+        Assert.Null(published.ReviewJsonPath);
+        Assert.Equal("complete", published.CompletionReason);
+        Assert.False(Directory.Exists(ImportsRoot));
+    }
+
+    [Fact]
+    public void OutcomeLedger_enforces_30_day_cooldown_supersedes_staged_on_snapshot_url_and_isolates_workspaces()
+    {
+        var (workspaceDir, syncFolder, _) = CreateOrgSnapshot("ledger");
+
+        // Run 1: stage vp, mark dir.b ambiguous, mark ic.a1 no-match.
+        var run1 = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 3,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Equal(["vp@contoso.com", "dir.b@contoso.com", "ic.a1@contoso.com"],
+            run1.Targets.Select(t => t.Email).ToArray());
+
+        PublishResult pub1;
+        using (var s1 = LinkedInLookupSession.Open(run1.RunPath, clock))
+        {
+            Assert.Equal("matched", s1.EvaluateCandidates("vp@contoso.com",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/morgan-vp", "Morgan VP",
+                    "VP Engineering at Contoso", "Contoso", "Redmond, Washington, United States", null,
+                    LocationState: "Washington", LocationCountry: "United States")
+            ]).Outcome);
+            Assert.Equal("ambiguous", s1.EvaluateCandidates("dir.b@contoso.com",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/bob-dir-1", "Bob Director",
+                    "Product Director at Contoso", "Contoso", "Austin, Texas, United States", null),
+                new LinkedInCandidate("https://www.linkedin.com/in/bob-dir-2", "Bob Director",
+                    "Product Director at Contoso", "Contoso", "Dallas, Texas, United States", null)
+            ]).Outcome);
+            Assert.Equal("no-match", s1.EvaluateCandidates("ic.a1@contoso.com", []).Outcome);
+            pub1 = s1.Publish();
+        }
+        Assert.NotNull(pub1.ImportPath);
+
+        // At t + 29 days, all 3 are still suppressed by the 30-day cooldown.
+        clock.Advance(TimeSpan.FromDays(29));
+        var run2 = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 25,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Equal(3, run2.SkippedCooldownCount);
+        Assert.Equal(["ic.b1@contoso.com", "ic.under.vendor@contoso.com"],
+            run2.Targets.Select(t => t.Email).ToArray());
+
+        // Apply Run 1's updates.json to the real Workspace and sync -> vp now has a snapshot URL,
+        // automatically superseding vp's staged ledger entry.
+        using (var app = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(app.OpenWorkspace(workspaceDir, WorkspaceOpenMode.ExistingOnly), app.Status);
+            var preview = app.PreviewImportFile(pub1.ImportPath!);
+            Assert.True(preview.CanApply, string.Join("; ", preview.Errors));
+            Assert.True(app.ApplyImport(preview.Id), app.Status);
+            Assert.True(app.SyncNow(), app.Status);
+        }
+
+        var runAfterSync = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 25,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Contains(runAfterSync.SkippedExisting, p => p.Email == "vp@contoso.com");
+        Assert.Equal(2, runAfterSync.SkippedCooldownCount);
+
+        // A separate Workspace with identical emails has its own isolated ledger (zero cooldowns at t + 29 days).
+        var (_, otherSync, _) = CreateOrgSnapshot("isolated");
+        var otherRun = LinkedInLookupSession.StartOrgRun(
+            syncPath: otherSync,
+            rootTarget: "vp@contoso.com",
+            limit: 25,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Equal(0, otherRun.SkippedCooldownCount);
+        Assert.Contains(otherRun.Targets, t => t.Email == "vp@contoso.com");
+
+        // At t + 30 days, ambiguous and no-match cooldowns expire; vp remains skipped as existing.
+        clock.Advance(TimeSpan.FromDays(1));
+        var runExpired = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 25,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Equal(0, runExpired.SkippedCooldownCount);
+        Assert.Contains(runExpired.Targets, t => t.Email == "dir.b@contoso.com");
+        Assert.Contains(runExpired.Targets, t => t.Email == "ic.a1@contoso.com");
+        Assert.DoesNotContain(runExpired.Targets, t => t.Email == "vp@contoso.com");
+    }
+
+    [Fact]
+    public void OutcomeLedger_shares_state_with_person_skill_blocks_cross_run_duplicate_urls_and_honors_declined_and_recheck()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("shared");
+
+        // /find-linkedin-person stages vp and declines dir.b, writing both to the shared ledger.
+        var personRun = LinkedInLookupSession.StartPersonRun(
+            syncPath: syncFolder,
+            targets: ["vp@contoso.com", "dir.b@contoso.com"],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        using (var ps = LinkedInLookupSession.Open(personRun.RunPath, clock))
+        {
+            Assert.Equal("matched", ps.EvaluateCandidates("vp@contoso.com",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/morgan-vp", "Morgan VP",
+                    "VP Engineering at Contoso", "Contoso", "Redmond, Washington, United States", null,
+                    LocationState: "Washington", LocationCountry: "United States")
+            ]).Outcome);
+            ps.DeclinePerson("dir.b@contoso.com");
+            ps.Publish();
+        }
+
+        // Cross-run duplicate-URL guard blocks assigning vp's staged URL to ic.a1 before Import/sync.
+        var personRun2 = LinkedInLookupSession.StartPersonRun(
+            syncPath: syncFolder,
+            targets: ["ic.a1@contoso.com", "dir.b@contoso.com"],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        // /find-linkedin-person ignores declined/cooldown skips for explicit targets.
+        Assert.Equal(["ic.a1@contoso.com", "dir.b@contoso.com"],
+            personRun2.Targets.Select(t => t.Email).ToArray());
+
+        using (var ps2 = LinkedInLookupSession.Open(personRun2.RunPath, clock))
+        {
+            var collision = ps2.EvaluateCandidates("ic.a1@contoso.com",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/MORGAN-VP/?trk=1", "Avery Engineer",
+                    "Senior Software Engineer at Contoso", "Contoso", "Seattle, WA", null)
+            ]);
+            Assert.Equal("ambiguous", collision.Outcome);
+            Assert.Contains("vp@contoso.com", collision.Reason, StringComparison.OrdinalIgnoreCase);
+            Assert.Throws<InvalidOperationException>(() =>
+                ps2.ConfirmSelection("ic.a1@contoso.com", "https://www.linkedin.com/in/morgan-vp"));
+        }
+
+        // /find-linkedin-person with unresolved ambiguous or no-match writes NO review files and does NOT suppress /find-linkedin-org.
+        var personUnresolved = LinkedInLookupSession.StartPersonRun(
+            syncPath: syncFolder,
+            targets: ["ic.a1@contoso.com", "ic.b1@contoso.com"],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        PublishResult personPub;
+        using (var pu = LinkedInLookupSession.Open(personUnresolved.RunPath, clock))
+        {
+            Assert.Equal("no-match", pu.EvaluateCandidates("ic.a1@contoso.com", []).Outcome);
+            Assert.Equal("ambiguous", pu.EvaluateCandidates("ic.b1@contoso.com",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/brianna-1", "Brianna Analyst",
+                    "Senior Program Manager at Contoso", "Contoso", "Austin, Texas, United States", null),
+                new LinkedInCandidate("https://www.linkedin.com/in/brianna-2", "Brianna Analyst",
+                    "Senior Program Manager at Contoso", "Contoso", "Dallas, Texas, United States", null)
+            ]).Outcome);
+            personPub = pu.Publish();
+        }
+        Assert.Null(personPub.ImportPath);
+        Assert.Null(personPub.ReviewMarkdownPath);
+        Assert.Null(personPub.ReviewJsonPath);
+
+        // Immediately (within 30-day window), vp (staged) and dir.b (declined) are suppressed on -org,
+        // while ic.a1 (no-match) and ic.b1 (ambiguous) from -person were NOT suppressed.
+        var immediateOrg = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 25,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Equal(2, immediateOrg.SkippedCooldownCount);
+        Assert.Contains(immediateOrg.Targets, t => t.Email == "ic.a1@contoso.com");
+        Assert.Contains(immediateOrg.Targets, t => t.Email == "ic.b1@contoso.com");
+
+        // After 40 days, vp's 30-day staged cooldown expires, while dir.b stays skipped as declined.
+        clock.Advance(TimeSpan.FromDays(40));
+        var orgWithoutRecheck = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 25,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Equal(1, orgWithoutRecheck.SkippedCooldownCount);
+        Assert.Contains(orgWithoutRecheck.Targets, t => t.Email == "vp@contoso.com");
+        Assert.Contains(orgWithoutRecheck.Targets, t => t.Email == "ic.a1@contoso.com");
+        Assert.Contains(orgWithoutRecheck.Targets, t => t.Email == "ic.b1@contoso.com");
+        Assert.DoesNotContain(orgWithoutRecheck.Targets, t => t.Email == "dir.b@contoso.com");
+
+        // --recheck overrides declined (and all ledger skips) while still skipping existing snapshot URLs (dir.a).
+        var orgWithRecheck = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 25,
+            recheck: true,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Equal(0, orgWithRecheck.SkippedCooldownCount);
+        Assert.Contains(orgWithRecheck.Targets, t => t.Email == "dir.b@contoso.com");
+        Assert.Single(orgWithRecheck.SkippedExisting);
+        Assert.Equal("dir.a@contoso.com", orgWithRecheck.SkippedExisting[0].Email);
+    }
+
+    [Fact]
+    public void Publish_on_hard_stop_writes_partial_import_and_review_reports_and_leaves_unsearched_targets_for_next_run()
+    {
+        var (workspaceDir, syncFolder, workspaceId) = CreateOrgSnapshot("hardstop");
+
+        var run1 = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 3,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Equal(["vp@contoso.com", "dir.b@contoso.com", "ic.a1@contoso.com"],
+            run1.Targets.Select(t => t.Email).ToArray());
+
+        PublishResult pub1;
+        using (var s1 = LinkedInLookupSession.Open(run1.RunPath, clock))
+        {
+            Assert.Equal("matched", s1.EvaluateCandidates("vp@contoso.com",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/morgan-vp", "Morgan VP",
+                    "VP Engineering at Contoso", "Contoso", "Redmond, Washington, United States", null,
+                    LocationState: "Washington", LocationCountry: "United States")
+            ]).Outcome);
+            Assert.Equal("ambiguous", s1.EvaluateCandidates("dir.b@contoso.com",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/bob-dir-1", "Bob Director",
+                    "Product Director at Contoso", "Contoso", "Austin, Texas, United States", null),
+                new LinkedInCandidate("https://www.linkedin.com/in/bob-dir-2", "Bob Director",
+                    "Product Director at Contoso", "Contoso", "Dallas, Texas, United States", null)
+            ]).Outcome);
+            Assert.True(s1.CheckPageForHardStop("https://www.linkedin.com/checkpoint/challenge/1", "CAPTCHA required", null).Stopped);
+            pub1 = s1.Publish();
+        }
+
+        Assert.NotNull(pub1.ImportPath);
+        Assert.True(File.Exists(pub1.ImportPath));
+        Assert.NotNull(pub1.ReviewMarkdownPath);
+        Assert.True(File.Exists(pub1.ReviewMarkdownPath));
+        Assert.NotNull(pub1.ReviewJsonPath);
+        Assert.True(File.Exists(pub1.ReviewJsonPath));
+        Assert.Equal(Path.GetDirectoryName(pub1.ImportPath), Path.GetDirectoryName(pub1.ReviewMarkdownPath));
+        Assert.Equal("stopped-on-challenge", pub1.CompletionReason);
+        Assert.Equal(1, pub1.MatchedCount);
+        Assert.Equal(1, pub1.AmbiguousCount);
+        Assert.Equal(0, pub1.NoMatchCount);
+        Assert.Equal(1, pub1.SkippedExistingCount);
+        Assert.Equal(1, pub1.SkippedArchivedCount);
+        Assert.Equal(1, pub1.SkippedVendorCount);
+        Assert.Equal(3, pub1.RemainingInSubtree);
+
+        var markdown = File.ReadAllText(pub1.ReviewMarkdownPath!);
+        Assert.Contains("dir.b@contoso.com", markdown);
+        Assert.Contains("[https://www.linkedin.com/in/bob-dir-1](https://www.linkedin.com/in/bob-dir-1)", markdown);
+        Assert.Contains("[https://www.linkedin.com/in/bob-dir-2](https://www.linkedin.com/in/bob-dir-2)", markdown);
+        Assert.Contains("stopped-on-challenge", markdown);
+
+        using (var reviewDoc = JsonDocument.Parse(File.ReadAllText(pub1.ReviewJsonPath!)))
+        {
+            var rootEl = reviewDoc.RootElement;
+            Assert.Equal(1, rootEl.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(pub1.BatchId.ToString("D"), rootEl.GetProperty("runId").GetString());
+            Assert.Equal(workspaceId.ToString("D"), rootEl.GetProperty("workspaceId").GetString());
+            var item = Assert.Single(rootEl.GetProperty("items").EnumerateArray());
+            Assert.Equal("dir.b@contoso.com", item.GetProperty("email").GetString());
+            Assert.Equal("ambiguous", item.GetProperty("outcome").GetString());
+            Assert.Equal(2, item.GetProperty("candidates").GetArrayLength());
+        }
+
+        // Verify published partial updates.json applies cleanly to the real Workspace.
+        using (var app = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(app.OpenWorkspace(workspaceDir, WorkspaceOpenMode.ExistingOnly), app.Status);
+            var preview = app.PreviewImportFile(pub1.ImportPath!);
+            Assert.True(preview.CanApply, string.Join("; ", preview.Errors));
+            Assert.True(app.ApplyImport(preview.Id), app.Status);
+            Assert.Equal("https://www.linkedin.com/in/morgan-vp",
+                app.GetRelationships("vp@contoso.com")!.Person.LinkedInProfileUrl);
+        }
+
+        // Unsearched target ic.a1 was NOT written to the ledger, so the next run picks it up first.
+        var resumed = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 25,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Equal(2, resumed.SkippedCooldownCount);
+        Assert.Equal(["ic.a1@contoso.com", "ic.b1@contoso.com", "ic.under.vendor@contoso.com"],
+            resumed.Targets.Select(t => t.Email).ToArray());
+    }
+
+    [Fact]
+    public void Publish_on_limit_reached_with_zero_matches_omits_updates_json_but_writes_review_files()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("review-only");
+
+        var run = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 2,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+
+        PublishResult pub;
+        using (var session = LinkedInLookupSession.Open(run.RunPath, clock))
+        {
+            Assert.Equal("no-match", session.EvaluateCandidates("vp@contoso.com", []).Outcome);
+            Assert.Equal("ambiguous", session.EvaluateCandidates("dir.b@contoso.com",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/bob-1", "Bob Director",
+                    "Product Director at Contoso", "Contoso", "Austin, Texas, United States", null),
+                new LinkedInCandidate("https://www.linkedin.com/in/bob-2", "Bob Director",
+                    "Product Director at Contoso", "Contoso", "Dallas, Texas, United States", null)
+            ]).Outcome);
+            pub = session.Publish();
+        }
+
+        Assert.Null(pub.ImportPath);
+        Assert.NotNull(pub.ReviewMarkdownPath);
+        Assert.True(File.Exists(pub.ReviewMarkdownPath));
+        Assert.NotNull(pub.ReviewJsonPath);
+        Assert.True(File.Exists(pub.ReviewJsonPath));
+        Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(pub.ReviewMarkdownPath!)!, "updates.json")));
+        Assert.Equal("limit-reached", pub.CompletionReason);
+        Assert.Equal(0, pub.MatchedCount);
+        Assert.Equal(1, pub.AmbiguousCount);
+        Assert.Equal(1, pub.NoMatchCount);
+        Assert.Equal(3, pub.RemainingInSubtree);
+
+        var markdown = File.ReadAllText(pub.ReviewMarkdownPath!);
+        Assert.Contains("dir.b@contoso.com", markdown);
+        Assert.Contains("[https://www.linkedin.com/in/bob-1](https://www.linkedin.com/in/bob-1)", markdown);
+        Assert.Contains("[https://www.linkedin.com/in/bob-2](https://www.linkedin.com/in/bob-2)", markdown);
+        Assert.Contains("vp@contoso.com", markdown);
+        Assert.Contains("](https://www.linkedin.com/search/results/people/?keywords=%22Morgan%20VP%22%20Contoso)", markdown);
+        Assert.Contains("](https://www.linkedin.com/search/results/people/?keywords=Morgan%20VP%20Contoso)", markdown);
+        Assert.Contains("limit-reached", markdown);
+    }
+
+    [Fact]
+    public async Task Cli_start_org_end_to_end_sweeps_subtree_writes_import_and_review_and_honors_flags()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("cli-org");
+
+        // Archived root fails cleanly with JSON stderr diagnostic.
+        var archivedRoot = await RunCli("start-org", "--sync", syncFolder, "--root", "archived.rep@contoso.com",
+            "--state-root", StateRoot, "--imports-root", ImportsRoot);
+        Assert.Equal(1, archivedRoot.ExitCode);
+        Assert.Contains("/find-linkedin-person",
+            JsonDocument.Parse(archivedRoot.Error).RootElement.GetProperty("error").GetString(),
+            StringComparison.OrdinalIgnoreCase);
+
+        // Run 1: capped at 2 eligible targets.
+        var start1 = await RunCli("start-org", "--sync", syncFolder, "--root", "Morgan VP", "--limit", "2",
+            "--state-root", StateRoot, "--imports-root", ImportsRoot);
+        Assert.True(start1.ExitCode == 0, start1.Error);
+        using var s1Doc = JsonDocument.Parse(start1.Output);
+        var run1Path = s1Doc.RootElement.GetProperty("runPath").GetString()!;
+        Assert.Equal(1, s1Doc.RootElement.GetProperty("skippedArchivedCount").GetInt32());
+        Assert.Equal(1, s1Doc.RootElement.GetProperty("skippedVendorCount").GetInt32());
+        Assert.Equal(3, s1Doc.RootElement.GetProperty("remainingInSubtree").GetInt32());
+
+        var vpCandidates = Local("vp-candidates.json");
+        File.WriteAllText(vpCandidates, """
+            [
+              {
+                "url": "https://www.linkedin.com/in/morgan-vp/",
+                "name": "Morgan VP",
+                "headline": "VP Engineering at Contoso",
+                "currentEmployer": "Contoso",
+                "location": "Redmond, Washington, United States",
+                "locationState": "Washington",
+                "locationCountry": "United States"
+              }
+            ]
+            """);
+        var evalVp = await RunCli("evaluate", run1Path, "vp@contoso.com", vpCandidates);
+        Assert.True(evalVp.ExitCode == 0, evalVp.Error);
+
+        var dirBCandidates = Local("dirb-candidates.json");
+        File.WriteAllText(dirBCandidates, """
+            [
+              { "url": "https://www.linkedin.com/in/bob-1", "name": "Bob Director", "headline": "Product Director at Contoso", "currentEmployer": "Contoso", "location": "Austin, Texas, United States" },
+              { "url": "https://www.linkedin.com/in/bob-2", "name": "Bob Director", "headline": "Product Director at Contoso", "currentEmployer": "Contoso", "location": "Dallas, Texas, United States" }
+            ]
+            """);
+        var evalDirB = await RunCli("evaluate", run1Path, "dir.b@contoso.com", dirBCandidates);
+        Assert.True(evalDirB.ExitCode == 0, evalDirB.Error);
+
+        var pub = await RunCli("publish", run1Path);
+        Assert.True(pub.ExitCode == 0, pub.Error);
+        using var pubDoc = JsonDocument.Parse(pub.Output);
+        Assert.Equal("limit-reached", pubDoc.RootElement.GetProperty("completionReason").GetString());
+        Assert.True(File.Exists(pubDoc.RootElement.GetProperty("importPath").GetString()));
+        Assert.True(File.Exists(pubDoc.RootElement.GetProperty("reviewMarkdownPath").GetString()));
+        Assert.True(File.Exists(pubDoc.RootElement.GetProperty("reviewJsonPath").GetString()));
+
+        // Run 2: --include-vendors skips cooldown targets (2) and includes v-lead.
+        var start2 = await RunCli("start-org", "--sync", syncFolder, "--root", "vp@contoso.com", "--include-vendors",
+            "--state-root", StateRoot, "--imports-root", ImportsRoot);
+        Assert.True(start2.ExitCode == 0, start2.Error);
+        using var s2Doc = JsonDocument.Parse(start2.Output);
+        Assert.Equal(2, s2Doc.RootElement.GetProperty("skippedCooldownCount").GetInt32());
+        Assert.Equal(0, s2Doc.RootElement.GetProperty("skippedVendorCount").GetInt32());
+        var run2Emails = s2Doc.RootElement.GetProperty("targets").EnumerateArray()
+            .Select(el => el.GetProperty("email").GetString()!).ToArray();
+        Assert.Equal(["v-lead@contoso.com", "ic.a1@contoso.com", "ic.b1@contoso.com", "ic.under.vendor@contoso.com"], run2Emails);
+
+        // Run 3: --recheck overrides ledger cooldowns.
+        var start3 = await RunCli("start-org", "--sync", syncFolder, "--root", "vp@contoso.com", "--recheck",
+            "--state-root", StateRoot, "--imports-root", ImportsRoot);
+        Assert.True(start3.ExitCode == 0, start3.Error);
+        using var s3Doc = JsonDocument.Parse(start3.Output);
+        Assert.Equal(0, s3Doc.RootElement.GetProperty("skippedCooldownCount").GetInt32());
+        var run3Emails = s3Doc.RootElement.GetProperty("targets").EnumerateArray()
+            .Select(el => el.GetProperty("email").GetString()!).ToArray();
+        Assert.Contains("vp@contoso.com", run3Emails);
+        Assert.Contains("dir.b@contoso.com", run3Emails);
+    }
+
+    private PublishResult PublishOrgReview(
+        string syncFolder,
+        int limit,
+        params (string Email, string ExpectedOutcome, LinkedInCandidate[] Candidates)[] evaluations)
+    {
+        var run = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: limit,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        using var session = LinkedInLookupSession.Open(run.RunPath, clock);
+        foreach (var (email, expectedOutcome, candidates) in evaluations)
+            Assert.Equal(expectedOutcome, session.EvaluateCandidates(email, candidates).Outcome);
+        return session.Publish();
+    }
+
+    private static LinkedInCandidate[] AmbiguousMorganCandidates =>
+    [
+        new LinkedInCandidate("https://www.linkedin.com/in/morgan-1", "Morgan VP",
+            "VP Engineering at Contoso", "Contoso", "Redmond, Washington, United States", null),
+        new LinkedInCandidate("https://www.linkedin.com/in/morgan-2", "Morgan VP",
+            "VP Engineering at Contoso", "Contoso", "Seattle, Washington, United States", null)
+    ];
+
+    private static LinkedInCandidate[] AmbiguousBobCandidates =>
+    [
+        new LinkedInCandidate("https://www.linkedin.com/in/bob-1", "Bob Director",
+            "Product Director at Contoso", "Contoso", "Austin, Texas, United States", null),
+        new LinkedInCandidate("https://www.linkedin.com/in/bob-2", "Bob Director",
+            "Product Director at Contoso", "Contoso", "Dallas, Texas, United States", null)
+    ];
+
+    [Fact]
+    public void LoadReview_resolves_by_run_id_prefix_or_path_and_fails_closed_on_missing_corrupt_or_invalid_reviews()
+    {
+        var (_, syncFolder, workspaceId) = CreateOrgSnapshot("load-review");
+        var (_, otherSync, _) = CreateOrgSnapshot("load-review-other");
+        var pub = PublishOrgReview(syncFolder, 2,
+            ("vp@contoso.com", "ambiguous", AmbiguousMorganCandidates),
+            ("dir.b@contoso.com", "no-match", []));
+
+        // Load by full GUID, 8-char prefix, exact review.json path, and export folder path.
+        var byGuid = LinkedInReviewResolver.Load(pub.BatchId.ToString("D"), stateRoot: StateRoot, importsRoot: ImportsRoot);
+        var byPrefix = LinkedInReviewResolver.Load(pub.BatchId.ToString("N")[..8], stateRoot: StateRoot, importsRoot: ImportsRoot);
+        var byFile = LinkedInReviewResolver.Load(pub.ReviewJsonPath!, stateRoot: StateRoot, importsRoot: ImportsRoot);
+        var byFolder = LinkedInReviewResolver.Load(Path.GetDirectoryName(pub.ReviewJsonPath!)!, stateRoot: StateRoot, importsRoot: ImportsRoot);
+
+        foreach (var loaded in new[] { byGuid, byPrefix, byFile, byFolder })
+        {
+            Assert.Equal(pub.ReviewJsonPath, loaded.ReviewJsonPath);
+            Assert.Equal(pub.ReviewMarkdownPath, loaded.ReviewMarkdownPath);
+            Assert.Equal(pub.BatchId, loaded.Review.RunId);
+            Assert.Equal(workspaceId, loaded.Review.WorkspaceId);
+            Assert.Equal(2, loaded.Items.Count);
+            Assert.All(loaded.Items, item => Assert.Equal("pending", item.Status));
+        }
+
+        // Missing run ID and missing file fail closed.
+        Assert.Throws<FileNotFoundException>(() =>
+            LinkedInReviewResolver.Load(Guid.NewGuid().ToString("D"), stateRoot: StateRoot, importsRoot: ImportsRoot));
+        Assert.Throws<FileNotFoundException>(() =>
+            LinkedInReviewResolver.Load(Local("does-not-exist-review.json"), stateRoot: StateRoot, importsRoot: ImportsRoot));
+
+        // Corrupt JSON fails closed.
+        var corruptPath = Local("corrupt-review.json");
+        File.WriteAllText(corruptPath, "{ not valid json");
+        Assert.ThrowsAny<Exception>(() =>
+            LinkedInReviewResolver.Load(corruptPath, stateRoot: StateRoot, importsRoot: ImportsRoot));
+
+        // Unsupported schemaVersion fails closed.
+        var badSchemaPath = Local("bad-schema-review.json");
+        File.WriteAllText(badSchemaPath, File.ReadAllText(pub.ReviewJsonPath!).Replace("\"schemaVersion\": 1", "\"schemaVersion\": 99", StringComparison.Ordinal));
+        Assert.Throws<FormatException>(() =>
+            LinkedInReviewResolver.Load(badSchemaPath, stateRoot: StateRoot, importsRoot: ImportsRoot));
+
+        // Unknown property fails closed.
+        var extraPropPath = Local("extra-prop-review.json");
+        File.WriteAllText(extraPropPath, File.ReadAllText(pub.ReviewJsonPath!).Replace("\"schemaVersion\": 1,", "\"schemaVersion\": 1, \"unexpectedField\": true,", StringComparison.Ordinal));
+        Assert.Throws<JsonException>(() =>
+            LinkedInReviewResolver.Load(extraPropPath, stateRoot: StateRoot, importsRoot: ImportsRoot));
+
+        // Snapshot belonging to a different Workspace fails closed.
+        Assert.Throws<InvalidOperationException>(() =>
+            LinkedInReviewResolver.Load(pub.ReviewJsonPath!, syncPath: otherSync, stateRoot: StateRoot, importsRoot: ImportsRoot));
+    }
+
+    [Fact]
+    public void ResolveReview_accepts_candidate_picks_and_custom_urls_supports_partial_resolution_and_applies_cleanly_to_workspace()
+    {
+        var (workspaceDir, syncFolder, workspaceId) = CreateOrgSnapshot("resolve-accept");
+        var pub = PublishOrgReview(syncFolder, 3,
+            ("vp@contoso.com", "ambiguous", AmbiguousMorganCandidates),
+            ("dir.b@contoso.com", "no-match", []),
+            ("ic.a1@contoso.com", "ambiguous",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/avery-1", "Avery Engineer",
+                    "Senior Software Engineer at Contoso", "Contoso", "Redmond, Washington, United States", null),
+                new LinkedInCandidate("https://www.linkedin.com/in/avery-2", "Avery Engineer",
+                    "Senior Software Engineer at Contoso", "Contoso", "Bellevue, Washington, United States", null)
+            ]));
+
+        var originalReviewJsonBytes = File.ReadAllBytes(pub.ReviewJsonPath!);
+        var originalReviewMdBytes = File.ReadAllBytes(pub.ReviewMarkdownPath!);
+        var originalExportDir = Path.GetDirectoryName(pub.ReviewJsonPath!)!;
+
+        clock.Advance(TimeSpan.FromHours(1));
+
+        // Pass 1 (partial resolution): accept candidate #2 for vp, supply custom regional/tracking URL for dir.b, leave ic.a1 unresolved.
+        var resolved = LinkedInReviewResolver.Resolve(
+            runIdOrReviewPath: pub.BatchId.ToString("D"),
+            decisions:
+            [
+                new ReviewDecision("vp@contoso.com", "accept", CandidateIndex: 2),
+                new ReviewDecision("dir.b@contoso.com", "accept", Url: "https://uk.linkedin.com/in/Bob-Director-Found/?trk=public_profile#about")
+            ],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+
+        Assert.NotNull(resolved.ImportPath);
+        Assert.True(File.Exists(resolved.ImportPath));
+        Assert.NotEqual(originalExportDir, Path.GetDirectoryName(resolved.ImportPath));
+        Assert.NotEqual(pub.BatchId, resolved.BatchId);
+        Assert.Equal(pub.BatchId, resolved.SourceRunId);
+        Assert.Equal(workspaceId, resolved.WorkspaceId);
+        Assert.Equal(2, resolved.AcceptedCount);
+        Assert.Equal(0, resolved.DeclinedCount);
+        Assert.Equal(1, resolved.UnresolvedCount);
+        Assert.Equal(["ic.a1@contoso.com"], resolved.UnresolvedEmails);
+
+        // Verify v1 partial Import batch contains ONLY email and canonical linkedInProfileUrl.
+        using (var doc = JsonDocument.Parse(File.ReadAllText(resolved.ImportPath!)))
+        {
+            var rootEl = doc.RootElement;
+            Assert.Equal(1, rootEl.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(resolved.BatchId.ToString("D"), rootEl.GetProperty("batchId").GetString());
+            Assert.Equal("2026-12-16T19:00:00Z", rootEl.GetProperty("observedAt").GetString());
+            Assert.Equal("org-explorer-find-linkedin-org-resolve", rootEl.GetProperty("producer").GetString());
+            var people = rootEl.GetProperty("people").EnumerateArray().ToArray();
+            Assert.Equal(2, people.Length);
+            Assert.All(people, p => Assert.Equal(2, p.EnumerateObject().Count()));
+            Assert.Equal("dir.b@contoso.com", people[0].GetProperty("email").GetString());
+            Assert.Equal("https://www.linkedin.com/in/bob-director-found", people[0].GetProperty("linkedInProfileUrl").GetString());
+            Assert.Equal("vp@contoso.com", people[1].GetProperty("email").GetString());
+            Assert.Equal("https://www.linkedin.com/in/morgan-2", people[1].GetProperty("linkedInProfileUrl").GetString());
+        }
+
+        // Earlier export folder remains completely untouched.
+        Assert.Equal(originalReviewJsonBytes, File.ReadAllBytes(pub.ReviewJsonPath!));
+        Assert.Equal(originalReviewMdBytes, File.ReadAllBytes(pub.ReviewMarkdownPath!));
+
+        // Reloading review shows accepted items staged and unresolved item still pending.
+        var reloaded = LinkedInReviewResolver.Load(pub.BatchId.ToString("D"), stateRoot: StateRoot, importsRoot: ImportsRoot);
+        var byEmail = reloaded.Items.ToDictionary(i => i.Item.Email, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal("already-staged", byEmail["vp@contoso.com"].Status);
+        Assert.Equal("https://www.linkedin.com/in/morgan-2", byEmail["vp@contoso.com"].CurrentLinkedInUrl);
+        Assert.Equal("already-staged", byEmail["dir.b@contoso.com"].Status);
+        Assert.Equal("https://www.linkedin.com/in/bob-director-found", byEmail["dir.b@contoso.com"].CurrentLinkedInUrl);
+        Assert.Equal("pending", byEmail["ic.a1@contoso.com"].Status);
+
+        // Pass 2: resolving only the remaining pending item (ic.a1) reports unresolvedCount == 0 (already-staged items are NOT counted as unresolved).
+        clock.Advance(TimeSpan.FromMinutes(15));
+        var pass2 = LinkedInReviewResolver.Resolve(
+            runIdOrReviewPath: pub.BatchId.ToString("D"),
+            decisions: [new ReviewDecision("ic.a1@contoso.com", "decline")],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Null(pass2.ImportPath);
+        Assert.Equal(0, pass2.AcceptedCount);
+        Assert.Equal(1, pass2.DeclinedCount);
+        Assert.Equal(0, pass2.UnresolvedCount);
+        Assert.Empty(pass2.UnresolvedEmails);
+
+        // Applying follow-up updates.json to the real Workspace updates only linkedInProfileUrl on accepted People.
+        using (var app = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(app.OpenWorkspace(workspaceDir, WorkspaceOpenMode.ExistingOnly), app.Status);
+            var preview = app.PreviewImportFile(resolved.ImportPath!);
+            Assert.True(preview.CanApply, string.Join("; ", preview.Errors));
+            Assert.True(app.ApplyImport(preview.Id), app.Status);
+
+            var vp = app.GetRelationships("vp@contoso.com")!.Person;
+            Assert.Equal("https://www.linkedin.com/in/morgan-2", vp.LinkedInProfileUrl);
+            Assert.Equal("VP Engineering", vp.JobTitle);
+            Assert.Equal("Cloud Platform", vp.Department);
+
+            var dirB = app.GetRelationships("dir.b@contoso.com")!.Person;
+            Assert.Equal("https://www.linkedin.com/in/bob-director-found", dirB.LinkedInProfileUrl);
+            Assert.Equal("Product Director", dirB.JobTitle);
+
+            Assert.Null(app.GetRelationships("ic.a1@contoso.com")!.Person.LinkedInProfileUrl);
+        }
+    }
+
+    [Fact]
+    public void ResolveReview_all_declined_omits_updates_json_and_skips_in_subsequent_org_runs_until_recheck()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("resolve-decline");
+        var pub = PublishOrgReview(syncFolder, 2,
+            ("vp@contoso.com", "ambiguous", AmbiguousMorganCandidates),
+            ("dir.b@contoso.com", "no-match", []));
+
+        var foldersBefore = Directory.GetDirectories(ImportsRoot);
+        Assert.Single(foldersBefore);
+
+        clock.Advance(TimeSpan.FromHours(1));
+        var resolved = LinkedInReviewResolver.Resolve(
+            runIdOrReviewPath: pub.ReviewJsonPath!,
+            decisions:
+            [
+                new ReviewDecision("vp@contoso.com", "decline"),
+                new ReviewDecision("dir.b@contoso.com", "decline")
+            ],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+
+        Assert.Null(resolved.ImportPath);
+        Assert.Equal(0, resolved.AcceptedCount);
+        Assert.Equal(2, resolved.DeclinedCount);
+        Assert.Equal(0, resolved.UnresolvedCount);
+        Assert.Equal(["dir.b@contoso.com", "vp@contoso.com"], resolved.DeclinedEmails);
+        Assert.Equal(foldersBefore, Directory.GetDirectories(ImportsRoot));
+
+        var reloaded = LinkedInReviewResolver.Load(pub.BatchId.ToString("D"), stateRoot: StateRoot, importsRoot: ImportsRoot);
+        Assert.All(reloaded.Items, item => Assert.Equal("already-declined", item.Status));
+
+        // Even 40 days later (past the 30-day cooldown), declined People stay skipped until --recheck.
+        clock.Advance(TimeSpan.FromDays(40));
+        var laterWithoutRecheck = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 25,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Equal(2, laterWithoutRecheck.SkippedCooldownCount);
+        Assert.DoesNotContain(laterWithoutRecheck.Targets, t => t.Email == "vp@contoso.com");
+        Assert.DoesNotContain(laterWithoutRecheck.Targets, t => t.Email == "dir.b@contoso.com");
+
+        var laterWithRecheck = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder,
+            rootTarget: "vp@contoso.com",
+            limit: 25,
+            recheck: true,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Equal(0, laterWithRecheck.SkippedCooldownCount);
+        Assert.Contains(laterWithRecheck.Targets, t => t.Email == "vp@contoso.com");
+        Assert.Contains(laterWithRecheck.Targets, t => t.Email == "dir.b@contoso.com");
+    }
+
+    [Fact]
+    public void ResolveReview_rejects_duplicate_urls_non_in_urls_and_existing_snapshot_urls_atomically()
+    {
+        var (workspaceDir, syncFolder, _) = CreateOrgSnapshot("resolve-guards");
+
+        // Run 1: stage vp (morgan-vp) into the shared ledger, leave dir.b & ic.a1 in review.
+        var pub = PublishOrgReview(syncFolder, 3,
+            ("vp@contoso.com", "matched",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/morgan-vp", "Morgan VP",
+                    "VP Engineering at Contoso", "Contoso", "Redmond, Washington, United States", null,
+                    LocationState: "Washington", LocationCountry: "United States")
+            ]),
+            ("dir.b@contoso.com", "ambiguous", AmbiguousBobCandidates),
+            ("ic.a1@contoso.com", "no-match", []));
+
+        var foldersBefore = Directory.GetDirectories(ImportsRoot);
+
+        // 1. Non-/in/ URLs rejected (paired with a valid decline to confirm all-or-nothing atomicity).
+        Assert.Throws<FormatException>(() => LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [
+                new ReviewDecision("dir.b@contoso.com", "decline"),
+                new ReviewDecision("ic.a1@contoso.com", "accept", Url: "https://www.linkedin.com/sales/people/12345")
+            ],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
+        Assert.Throws<FormatException>(() => LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [new ReviewDecision("ic.a1@contoso.com", "accept", Url: "https://www.linkedin.com/pub/avery/1/2/3")],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
+
+        // 2. Out-of-range candidate index rejected.
+        Assert.Throws<ArgumentException>(() => LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [new ReviewDecision("dir.b@contoso.com", "accept", CandidateIndex: 99)],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
+
+        // 3. Collision with existing snapshot URL (dir.a@contoso.com owns alice-director).
+        var snapshotCollision = Assert.Throws<InvalidOperationException>(() => LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [new ReviewDecision("ic.a1@contoso.com", "accept", Url: "https://www.linkedin.com/in/ALICE-DIRECTOR/?trk=1")],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
+        Assert.Contains("dir.a@contoso.com", snapshotCollision.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 4. Collision with active staged URL in shared ledger (vp@contoso.com owns morgan-vp).
+        var ledgerCollision = Assert.Throws<InvalidOperationException>(() => LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [new ReviewDecision("ic.a1@contoso.com", "accept", Url: "https://www.linkedin.com/in/morgan-vp/")],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
+        Assert.Contains("vp@contoso.com", ledgerCollision.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 5. Collision between two picks in the SAME resolve batch.
+        var batchCollision = Assert.Throws<InvalidOperationException>(() => LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [
+                new ReviewDecision("dir.b@contoso.com", "accept", CandidateIndex: 1),
+                new ReviewDecision("ic.a1@contoso.com", "accept", Url: "https://uk.linkedin.com/in/BOB-1/?trk=dup")
+            ],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
+        Assert.Contains("dir.b@contoso.com", batchCollision.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Atomicity check: none of the failed resolves created exports or mutated dir.b's ledger state.
+        Assert.Equal(foldersBefore, Directory.GetDirectories(ImportsRoot));
+        var stillPending = LinkedInReviewResolver.Load(pub.BatchId.ToString("D"), stateRoot: StateRoot, importsRoot: ImportsRoot);
+        Assert.All(stillPending.Items, item => Assert.Equal("pending", item.Status));
+
+        // 6. Existing snapshot URL on a reviewed Person blocks overwriting.
+        using (var app = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(app.OpenWorkspace(workspaceDir, WorkspaceOpenMode.ExistingOnly), app.Status);
+            var manualImport = app.PreviewImport("""
+                {
+                  "schemaVersion": 1,
+                  "batchId": "99000000-0000-4000-8000-000000000099",
+                  "observedAt": "2026-12-16T18:30:00Z",
+                  "producer": "manual-update",
+                  "people": [
+                    { "email": "dir.b@contoso.com", "linkedInProfileUrl": "https://www.linkedin.com/in/bob-existing" }
+                  ]
+                }
+                """);
+            Assert.True(manualImport.CanApply, string.Join("; ", manualImport.Errors));
+            Assert.True(app.ApplyImport(manualImport.Id), app.Status);
+            Assert.True(app.SyncNow(), app.Status);
+        }
+
+        var loadedAfterSync = LinkedInReviewResolver.Load(pub.BatchId.ToString("D"), stateRoot: StateRoot, importsRoot: ImportsRoot);
+        var dirBStatus = loadedAfterSync.Items.Single(i => i.Item.Email == "dir.b@contoso.com");
+        Assert.Equal("already-in-snapshot", dirBStatus.Status);
+        Assert.Equal("https://www.linkedin.com/in/bob-existing", dirBStatus.CurrentLinkedInUrl);
+
+        var overwriteError = Assert.Throws<InvalidOperationException>(() => LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [new ReviewDecision("dir.b@contoso.com", "accept", CandidateIndex: 1)],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
+        Assert.Contains("already has LinkedIn URL", overwriteError.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Cli_inspect_review_and_resolve_end_to_end_validates_updates_ledger_and_applies_to_workspace()
+    {
+        var (workspaceDir, syncFolder, _) = CreateOrgSnapshot("cli-resolve");
+
+        // Publish a review with vp (ambiguous) and dir.b (no-match).
+        var start = await RunCli("start-org", "--sync", syncFolder, "--root", "vp@contoso.com", "--limit", "2",
+            "--state-root", StateRoot, "--imports-root", ImportsRoot);
+        Assert.True(start.ExitCode == 0, start.Error);
+        var runPath = JsonDocument.Parse(start.Output).RootElement.GetProperty("runPath").GetString()!;
+
+        var vpCandidates = Local("cli-res-vp.json");
+        File.WriteAllText(vpCandidates, """
+            [
+              { "url": "https://www.linkedin.com/in/morgan-1", "name": "Morgan VP", "headline": "VP Engineering at Contoso", "currentEmployer": "Contoso", "location": "Redmond, Washington, United States" },
+              { "url": "https://www.linkedin.com/in/morgan-2", "name": "Morgan VP", "headline": "VP Engineering at Contoso", "currentEmployer": "Contoso", "location": "Seattle, Washington, United States" }
+            ]
+            """);
+        var emptyCandidates = Local("cli-res-empty.json");
+        File.WriteAllText(emptyCandidates, "[]");
+
+        Assert.Equal(0, (await RunCli("evaluate", runPath, "vp@contoso.com", vpCandidates)).ExitCode);
+        Assert.Equal(0, (await RunCli("evaluate", runPath, "dir.b@contoso.com", emptyCandidates)).ExitCode);
+
+        var pub = await RunCli("publish", runPath);
+        Assert.True(pub.ExitCode == 0, pub.Error);
+        using var pubDoc = JsonDocument.Parse(pub.Output);
+        var runId = pubDoc.RootElement.GetProperty("batchId").GetString()!;
+        var reviewJsonPath = pubDoc.RootElement.GetProperty("reviewJsonPath").GetString()!;
+
+        // 1. inspect-review by run ID succeeds and reports 2 pending items.
+        var inspect = await RunCli("inspect-review", runId, "--state-root", StateRoot, "--imports-root", ImportsRoot);
+        Assert.True(inspect.ExitCode == 0, inspect.Error);
+        using (var inspectDoc = JsonDocument.Parse(inspect.Output))
+        {
+            Assert.Equal(reviewJsonPath, inspectDoc.RootElement.GetProperty("reviewJsonPath").GetString());
+            var items = inspectDoc.RootElement.GetProperty("items").EnumerateArray().ToArray();
+            Assert.Equal(2, items.Length);
+            Assert.All(items, i => Assert.Equal("pending", i.GetProperty("status").GetString()));
+        }
+
+        // 2. Non-/in/ URL in resolve fails closed with exit code 1 and JSON error on stderr.
+        var badDecisions = Local("cli-bad-decisions.json");
+        File.WriteAllText(badDecisions, """
+            [
+              { "email": "dir.b@contoso.com", "action": "accept", "url": "https://www.linkedin.com/sales/people/999" }
+            ]
+            """);
+        var badResolve = await RunCli("resolve", runId, badDecisions, "--state-root", StateRoot, "--imports-root", ImportsRoot);
+        Assert.Equal(1, badResolve.ExitCode);
+        Assert.Contains("/in/", JsonDocument.Parse(badResolve.Error).RootElement.GetProperty("error").GetString(),
+            StringComparison.OrdinalIgnoreCase);
+
+        // 3. Partial resolve pass 1 (accept candidate #1 for vp only; dir.b remains pending) publishes updates.json.
+        var goodDecisions = Local("cli-good-decisions.json");
+        File.WriteAllText(goodDecisions, """
+            [
+              { "email": "vp@contoso.com", "action": "accept", "candidateIndex": 1 }
+            ]
+            """);
+        var resolved = await RunCli("resolve", runId, goodDecisions, "--state-root", StateRoot, "--imports-root", ImportsRoot);
+        Assert.True(resolved.ExitCode == 0, resolved.Error);
+        using var resDoc = JsonDocument.Parse(resolved.Output);
+        var importPath = resDoc.RootElement.GetProperty("importPath").GetString()!;
+        Assert.True(File.Exists(importPath));
+        Assert.Equal(importPath, resDoc.RootElement.GetProperty("fullImportPath").GetString());
+        Assert.Equal(1, resDoc.RootElement.GetProperty("fullMatchCount").GetInt32());
+        Assert.Equal(1, resDoc.RootElement.GetProperty("acceptedCount").GetInt32());
+        Assert.Equal(0, resDoc.RootElement.GetProperty("declinedCount").GetInt32());
+        Assert.Equal(1, resDoc.RootElement.GetProperty("unresolvedCount").GetInt32());
+
+        // 4. Apply published follow-up updates.json to the real Workspace.
+        using (var app = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(app.OpenWorkspace(workspaceDir, WorkspaceOpenMode.ExistingOnly), app.Status);
+            var preview = app.PreviewImportFile(importPath);
+            Assert.True(preview.CanApply, string.Join("; ", preview.Errors));
+            Assert.True(app.ApplyImport(preview.Id), app.Status);
+            Assert.Equal("https://www.linkedin.com/in/morgan-1",
+                app.GetRelationships("vp@contoso.com")!.Person.LinkedInProfileUrl);
+            Assert.Null(app.GetRelationships("dir.b@contoso.com")!.Person.LinkedInProfileUrl);
+        }
+
+        // 5. Partial resolve pass 2 (all-declined for remaining pending dir.b) omits updates.json and reports 0 unresolved.
+        var declineOnly = Local("cli-decline-only.json");
+        File.WriteAllText(declineOnly, """
+            [
+              { "email": "dir.b@contoso.com", "action": "decline" }
+            ]
+            """);
+        var declinedOnlyRes = await RunCli("resolve", reviewJsonPath, declineOnly, "--state-root", StateRoot, "--imports-root", ImportsRoot);
+        Assert.True(declinedOnlyRes.ExitCode == 0, declinedOnlyRes.Error);
+        using var declDoc = JsonDocument.Parse(declinedOnlyRes.Output);
+        Assert.False(declDoc.RootElement.TryGetProperty("importPath", out _));
+        Assert.Equal(0, declDoc.RootElement.GetProperty("acceptedCount").GetInt32());
+        Assert.Equal(1, declDoc.RootElement.GetProperty("declinedCount").GetInt32());
+        Assert.Equal(0, declDoc.RootElement.GetProperty("unresolvedCount").GetInt32());
+    }
+
+    [Fact]
+    public void ResolveReview_also_writes_full_run_import_combining_source_matches_and_resolved_picks_across_passes()
+    {
+        var (workspaceDir, syncFolder, _) = CreateOrgSnapshot("resolve-full");
+
+        // Source run auto-matches vp@contoso.com (1 match in original updates.json) and leaves dir.b + ic.a1 in review.
+        var pub = PublishOrgReview(syncFolder, 3,
+            ("vp@contoso.com", "matched",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/morgan-vp", "Morgan VP",
+                    "VP Engineering at Contoso", "Contoso", "Redmond, Washington, United States", null,
+                    LocationState: "Washington", LocationCountry: "United States")
+            ]),
+            ("dir.b@contoso.com", "ambiguous", AmbiguousBobCandidates),
+            ("ic.a1@contoso.com", "no-match", []));
+        Assert.NotNull(pub.ImportPath);
+
+        var originalUpdatesBytes = File.ReadAllBytes(pub.ImportPath!);
+
+        // Pass 1: accept dir.b (leave ic.a1 unresolved) -> updates.json has 1 person, full-updates.json has 2 (vp + dir.b).
+        clock.Advance(TimeSpan.FromHours(1));
+        var pass1 = LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [new ReviewDecision("dir.b@contoso.com", "accept", CandidateIndex: 1)],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+
+        Assert.NotNull(pass1.ImportPath);
+        Assert.NotNull(pass1.FullImportPath);
+        Assert.NotEqual(pass1.ImportPath, pass1.FullImportPath);
+        Assert.Equal(Path.GetDirectoryName(pass1.ImportPath), Path.GetDirectoryName(pass1.FullImportPath));
+        Assert.Equal("full-updates.json", Path.GetFileName(pass1.FullImportPath));
+        Assert.NotNull(pass1.FullBatchId);
+        Assert.NotEqual(pass1.BatchId, pass1.FullBatchId.Value);
+        Assert.NotEqual(pub.BatchId, pass1.FullBatchId.Value);
+        Assert.Equal(2, pass1.FullMatchCount);
+
+        using (var followUpDoc = JsonDocument.Parse(File.ReadAllText(pass1.ImportPath!)))
+        {
+            var people = followUpDoc.RootElement.GetProperty("people").EnumerateArray().ToArray();
+            Assert.Single(people);
+            Assert.Equal("dir.b@contoso.com", people[0].GetProperty("email").GetString());
+        }
+
+        using (var full1Doc = JsonDocument.Parse(File.ReadAllText(pass1.FullImportPath!)))
+        {
+            var rootEl = full1Doc.RootElement;
+            Assert.Equal(1, rootEl.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(pass1.FullBatchId.Value.ToString("D"), rootEl.GetProperty("batchId").GetString());
+            Assert.Equal("org-explorer-find-linkedin-org-resolve-full", rootEl.GetProperty("producer").GetString());
+            var people = rootEl.GetProperty("people").EnumerateArray().ToArray();
+            Assert.Equal(2, people.Length);
+            Assert.Equal("dir.b@contoso.com", people[0].GetProperty("email").GetString());
+            Assert.Equal("https://www.linkedin.com/in/bob-1", people[0].GetProperty("linkedInProfileUrl").GetString());
+            Assert.Equal("vp@contoso.com", people[1].GetProperty("email").GetString());
+            Assert.Equal("https://www.linkedin.com/in/morgan-vp", people[1].GetProperty("linkedInProfileUrl").GetString());
+        }
+
+        // Pass 2: accept ic.a1 -> updates.json has 1 person (ic.a1), full-updates.json has all 3 (vp + dir.b + ic.a1).
+        clock.Advance(TimeSpan.FromMinutes(30));
+        var pass2 = LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [new ReviewDecision("ic.a1@contoso.com", "accept", Url: "https://www.linkedin.com/in/avery-found/")],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+
+        Assert.NotNull(pass2.ImportPath);
+        Assert.NotNull(pass2.FullImportPath);
+        Assert.NotEqual(pass2.ImportPath, pass2.FullImportPath);
+        Assert.Equal(3, pass2.FullMatchCount);
+        Assert.Equal(0, pass2.UnresolvedCount);
+
+        // Original export remains completely untouched.
+        Assert.Equal(originalUpdatesBytes, File.ReadAllBytes(pub.ImportPath!));
+
+        // Applying ONLY pass2's full-updates.json to the untouched Workspace imports all 3 matches in one shot.
+        using (var app = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(app.OpenWorkspace(workspaceDir, WorkspaceOpenMode.ExistingOnly), app.Status);
+            var preview = app.PreviewImportFile(pass2.FullImportPath!);
+            Assert.True(preview.CanApply, string.Join("; ", preview.Errors));
+            Assert.True(app.ApplyImport(preview.Id), app.Status);
+
+            Assert.Equal("https://www.linkedin.com/in/morgan-vp",
+                app.GetRelationships("vp@contoso.com")!.Person.LinkedInProfileUrl);
+            Assert.Equal("https://www.linkedin.com/in/bob-1",
+                app.GetRelationships("dir.b@contoso.com")!.Person.LinkedInProfileUrl);
+            Assert.Equal("https://www.linkedin.com/in/avery-found",
+                app.GetRelationships("ic.a1@contoso.com")!.Person.LinkedInProfileUrl);
+        }
+
+        // All-declined resolve on a run with prior auto-matches omits follow-up updates.json, writes no new folder,
+        // and still reports the untouched original updates.json as FullImportPath.
+        var (_, declineSync, _) = CreateOrgSnapshot("resolve-full-decline");
+        var declinePub = PublishOrgReview(declineSync, 2,
+            ("vp@contoso.com", "matched",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/morgan-vp", "Morgan VP",
+                    "VP Engineering at Contoso", "Contoso", "Redmond, Washington, United States", null,
+                    LocationState: "Washington", LocationCountry: "United States")
+            ]),
+            ("dir.b@contoso.com", "no-match", []));
+        var foldersBefore = Directory.GetDirectories(ImportsRoot);
+        var declineOnly = LinkedInReviewResolver.Resolve(
+            declinePub.BatchId.ToString("D"),
+            [new ReviewDecision("dir.b@contoso.com", "decline")],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Null(declineOnly.ImportPath);
+        Assert.Equal(declinePub.ImportPath, declineOnly.FullImportPath);
+        Assert.Equal(declinePub.BatchId, declineOnly.FullBatchId);
+        Assert.Equal(1, declineOnly.FullMatchCount);
+        Assert.Equal(foldersBefore, Directory.GetDirectories(ImportsRoot));
+    }
+
+    private static Task<(int ExitCode, string Output, string Error)> RunCli(params string[] arguments) =>
+        LinkedInLookupTests.RunCli(arguments);
+
+    public void Dispose()
+    {
+        if (Directory.Exists(root))
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+}

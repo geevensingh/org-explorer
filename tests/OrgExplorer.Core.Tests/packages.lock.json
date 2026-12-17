@@ -163,6 +163,12 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
+      "linkedinlookup": {
+        "type": "Project",
+        "dependencies": {
+          "OrgExplorer.Workflow": "[1.0.0, )"
+        }
+      },
       "orgexplorer.installer.processfixture": {
         "type": "Project"
       },

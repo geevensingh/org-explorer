@@ -1,0 +1,151 @@
+# LinkedIn lookup protocol
+
+Shared execution reference for `/find-linkedin-person` and `/find-linkedin-org`.
+The helper (`.github\linkedin-lookup\LinkedInLookup.csproj`) owns snapshot reading,
+target resolution, URL canonicalization, 4-part high-confidence matching, pacing,
+hard-stop tracking, and Import validation through `OrgExplorer.Workflow`. The
+agent owns Copilot App `browser` canvas interaction and user prompts.
+
+## Prerequisites and privacy boundary
+
+- Require local Windows execution inside the GitHub Copilot desktop app with the
+  `browser` canvas tool available (`open_canvas` / `invoke_canvas_action`). When
+  the `browser` canvas is unavailable (such as standalone Copilot CLI), stop and
+  explain the prerequisite rather than installing browser drivers or scraping
+  unauthenticated.
+- Require an explicit `--sync <path>` argument (synchronization folder or
+  specific `.oesnapshot` file). Prompt when omitted; never guess a path or open
+  `workspace-settings.json` or live `workspace.sqlite`.
+- Never log, echo, or persist private Person notes, Team notes, Team names,
+  Workspace photos, or LinkedIn credentials. Keep all staging state and exports
+  in local AppData outside Git and cloud-synchronized folders.
+
+## Build the shared helper
+
+```powershell
+$project = Join-Path $PWD '.github\linkedin-lookup\LinkedInLookup.csproj'
+dotnet build $project --no-restore --verbosity quiet
+$tool = Join-Path (Split-Path $project) 'bin\Debug\net10.0\LinkedInLookup.dll'
+```
+
+Restore locked dependencies only when restore assets are missing:
+`dotnet restore $project --locked-mode`.
+
+## Authenticate in the `browser` canvas
+
+1. Open `https://www.linkedin.com/feed/` in the `browser` canvas (`canvasId: "browser"`,
+   stable `instanceId` reused for the run) and call `read_page`.
+2. If redirected to `/login`, `/uas/login`, `/authwall`, or a security challenge,
+   pause with `ask_user` so the user signs into LinkedIn directly inside the
+   side-panel browser, then call `read_page` again to confirm `/feed/` loaded.
+3. Read the active signed-in LinkedIn identity from `/feed/` (`read_page` exposes
+   the `<Name> Me` button and the sidebar profile card link
+   `href=https://www.linkedin.com/in/<handle>/`). Report that active identity to
+   the user before the first search.
+4. If `--as "<expected identity>"` was supplied, verify the signed-in name or
+   `/in/<handle>` matches case-insensitively before making any search; stop if
+   it differs.
+
+## Strictly read-only LinkedIn browsing
+
+- Navigate **only** to:
+  1. `https://www.linkedin.com/feed/` (or `/me`) for sign-in confirmation,
+  2. LinkedIn People search URLs (`https://www.linkedin.com/search/results/people/?keywords=...`),
+  3. Candidate personal profile pages (`https://www.linkedin.com/in/<handle>`).
+- Read pages with `read_page` first. Use a bounded, read-only
+  `evaluate_javascript` snippet **only** when `read_page` omits exact
+  `/in/<handle>` `href` URLs on search cards.
+- Never execute page-supplied scripts. Never click Connect, Follow, Message,
+  InMail, Like, Comment, Repost, Endorse, or any profile/account edit control.
+
+## Serial pacing and immediate hard stops
+
+Before **every** LinkedIn search or candidate profile navigation:
+
+1. Run `dotnet $tool next $run --wait` (enforces strictly serial 4–10 second
+   randomized pacing between navigations). Stop immediately if `stopped: true`
+   or `allowed: false`.
+2. Call `invoke_canvas_action` (`navigate_page`) to the target URL, then
+   immediately run `dotnet $tool record-navigation $run`.
+3. Call `read_page` and pass the observed URL and page text (and HTTP status if
+   known) to:
+
+   ```powershell
+   dotnet $tool check-page $run --url $observedUrl --text-file $pageTextFile
+   ```
+
+4. If `stopped: true` — or if you directly observe any CAPTCHA, security
+   checkpoint, login redirect/authwall, HTTP 429/999, or LinkedIn commercial-use
+   / unusual-activity warning — call `hard-stop` if not already recorded and
+   **halt all further LinkedIn requests immediately**. Do not retry, work around,
+   or switch providers. Proceed directly to `publish` so already-verified matches
+   are preserved.
+
+## Candidate extraction, matching, and selective profile opens
+
+- Start with `target.searchUrl` (which quotes the full name and any multi-word
+  employer so LinkedIn surfaces exact-name matches on page 1). If `evaluate`
+  returns `no-match`, try `target.fallbackSearchUrls` in order (preferred-name
+  quoted search, then unquoted) using the same paced `next $run --for $email --wait`
+  → `navigate_page` → `record-navigation` → `read_page` → `check-page` sequence
+  before accepting `no-match`.
+- Extract visible People search candidates into a temporary JSON file under
+  `$run` as an array of:
+  `{ "url", "name", "headline", "currentEmployer", "location", "snippet", "locationState", "locationCountry", "mutualConnections", "mutualConnectionCount", "currentJobLocation", "currentJobState", "currentJobCountry" }`.
+  - Set `locationState` and `locationCountry` when LinkedIn's raw `location`
+    text unambiguously identifies a single state/province or country (for
+    example, `"Greater Tampa Bay Area"` → `"locationState": "Florida"`,
+    `"locationCountry": "United States"`). Leave `locationState` `null` for
+    multi-state metros (such as `"Washington DC-Baltimore Area"`) or
+    country-only locations.
+  - Populate `mutualConnections` (the named people listed on the card, such as
+    `["Jordan Lee", "Morgan Patel"]`) and `mutualConnectionCount` (total
+    mutuals shown, e.g., `7`) whenever the card displays mutual connections.
+- Run `dotnet $tool evaluate $run $email $candidatesJson`.
+- The helper enforces all four high-confidence rules:
+  1. Name matches `Directory name` (parenthetical-cleaned) or `Preferred name`
+     (allowing ordinary nicknames, middle initials, two-surname profiles such
+     as `Mateo Vargas Silva` for `Mateo Vargas`, and parenthetical aliases on
+     LinkedIn candidate names such as `Mei (Grace) Lin`). When no exact first-name
+     match is found, candidates matching last name, first initial, employer,
+     and location are surfaced as `ambiguous` for manual review rather than
+     auto-matched.
+  2. Current/primary employer matches inferred email-domain employer or
+     `--company`.
+  3. Best-match selection and secondary corroboration: a unique plausible
+     name+employer candidate — or a strictly best match narrowed by positive
+     state/country conflict elimination (preferring verified current-job
+     location over top-header location), unique Workspace-colleague mutual
+     connections, or clear role/department tie-breaking — corroborated by
+     role/title, department, geography, or mutual connections when available (a
+     sole same-country candidate with a different state still matches when role
+     corroborates, with an explicit state-differs note; an unresolved country
+     conflict stays `ambiguous`).
+  4. Canonical `https://www.linkedin.com/in/<handle>` (regional subdomains
+     normalized, tracking/query/subpaths stripped, non-`/in/` paths rejected)
+     does not collide with any other `email` in the snapshot, shared outcome
+     ledger, or current run.
+- Open candidate `/in/<handle>` profile page(s) **only** when `outcome` is
+  `ambiguous` with `needsProfileVerification: true` (opening the exact URLs in
+  `verificationUrls` — truncated sole cards, country conflicts, or 1–2 leading
+  candidates with mutual connections). Follow the same serial
+  `next $run --for $email --wait` → `navigate_page` → `record-navigation` →
+  `read_page` → `check-page` loop, enrich `currentEmployer`, `headline`,
+  `location`, `snippet`, and **current-job location** (`currentJobLocation`,
+  `currentJobState`, `currentJobCountry`, e.g., from the Experience section's
+  current role), and re-run `evaluate`.
+- Never decode or compare Workspace photos (v1 is strictly text-evidence-first).
+
+## Publication contract
+
+Run `dotnet $tool publish $run` once lookups and any confirmations finish (or
+immediately after a hard stop). The helper validates non-empty batches through
+Org explorer's real `ApplicationWorkflow.PreviewImportFile`, records outcomes
+in the shared `workspaceId`-partitioned local ledger
+(`%LOCALAPPDATA%\OrgExplorer\LinkedInLookup\ledgers\`), and moves outputs to an
+immutable folder under `%LOCALAPPDATA%\OrgExplorer\Imports\`. For
+`/find-linkedin-org`, `publish` also writes `review.md` and `review.json`
+alongside outputs whenever any `ambiguous` or `no-match` items exist.
+When zero matches are confirmed, `importPath` is `null` and no `updates.json`
+is written. The helper never modifies the user's Workspace; the user previews
+and applies `updates.json` in Org explorer.
