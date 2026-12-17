@@ -463,19 +463,18 @@ internal static class LinkedInMatcher
     }
 
     private static readonly string[] PastEmployerMarkers = ["ex", "former", "formerly", "past", "previously"];
+    private static readonly string[] CurrentEmployerResetMarkers = ["current", "currently", "now"];
 
     private static bool ContainsCurrentEmployerPhrase(string? rawText, string normalizedExpected)
     {
         if (string.IsNullOrWhiteSpace(rawText)) return false;
-        // Evaluate clause by clause so a "Past: ..." or "Ex-Contoso" clause never corroborates current employment.
-        var clauses = rawText.Split(['|', ';', '\r', '\n', '•'], StringSplitOptions.RemoveEmptyEntries);
+        // Split on clause separators so a "Past: ..." or ", previously Senior SWE at Contoso" clause never corroborates current employment.
+        var clauses = rawText.Split(['|', ';', ',', '(', ')', '/', '\r', '\n', '•', '·'], StringSplitOptions.RemoveEmptyEntries);
         foreach (var clause in clauses)
         {
             var normalizedClause = NormalizeText(clause);
             if (!ContainsWholePhrase(normalizedClause, normalizedExpected)) continue;
             var clauseTokens = normalizedClause.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (clauseTokens.Length > 0 && PastEmployerMarkers.Contains(clauseTokens[0], StringComparer.Ordinal))
-                continue;
             var needleTokens = normalizedExpected.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (HasNonPastOccurrence(clauseTokens, needleTokens))
                 return true;
@@ -485,8 +484,20 @@ internal static class LinkedInMatcher
 
     private static bool HasNonPastOccurrence(string[] haystack, string[] needle)
     {
+        var inPastContext = false;
         for (var i = 0; i <= haystack.Length - needle.Length; i++)
         {
+            if (PastEmployerMarkers.Contains(haystack[i], StringComparer.Ordinal))
+            {
+                inPastContext = true;
+                continue;
+            }
+            if (CurrentEmployerResetMarkers.Contains(haystack[i], StringComparer.Ordinal))
+            {
+                inPastContext = false;
+                continue;
+            }
+
             var match = true;
             for (var j = 0; j < needle.Length; j++)
             {
@@ -496,19 +507,8 @@ internal static class LinkedInMatcher
                     break;
                 }
             }
-            if (!match) continue;
-            // Reject when immediately preceded by a past-employer marker (e.g., "ex contoso", "former pm at contoso").
-            var lookbackStart = Math.Max(0, i - 3);
-            var precededByPast = false;
-            for (var k = lookbackStart; k < i; k++)
-            {
-                if (PastEmployerMarkers.Contains(haystack[k], StringComparer.Ordinal))
-                {
-                    precededByPast = true;
-                    break;
-                }
-            }
-            if (!precededByPast) return true;
+            if (match && !inPastContext)
+                return true;
         }
         return false;
     }
@@ -666,7 +666,7 @@ internal static class LinkedInMatcher
         List<(string CanonicalUrl, LinkedInCandidate Candidate)> plausible)
     {
         var targetState = CanonicalizeState(target.OfficeState);
-        var targetCountry = CanonicalizeCountry(target.OfficeCountry);
+        var targetCountry = ResolveTargetCountry(target.OfficeCountry, targetState);
 
         if (targetState is not null)
         {
@@ -717,7 +717,7 @@ internal static class LinkedInMatcher
         var (candState, usedCurrentJobState) = ResolveEffectiveState(candidate);
         var targetState = CanonicalizeState(target.OfficeState);
         var (candCountry, usedCurrentJobCountry) = ResolveEffectiveCountry(candidate, candState);
-        var targetCountry = CanonicalizeCountry(target.OfficeCountry);
+        var targetCountry = ResolveTargetCountry(target.OfficeCountry, targetState);
         var usedCurrentJob = usedCurrentJobState || usedCurrentJobCountry;
 
         if (targetCountry is not null && candCountry is not null &&
@@ -808,6 +808,7 @@ internal static class LinkedInMatcher
             {
                 var last = NormalizeText(segments[^1]);
                 if (CountryAliases.TryGetValue(last, out var aliased)) return aliased;
+                if (LooksLikeCountry(last)) return last;
                 if (segments.Length >= 3 && !UsStateByCode.ContainsKey(last) && !UsStateNames.Contains(last))
                     return last;
             }
@@ -826,6 +827,10 @@ internal static class LinkedInMatcher
         return normalized;
     }
 
+    private static string? ResolveTargetCountry(string? rawCountry, string? resolvedState) =>
+        CanonicalizeCountry(rawCountry) ??
+        (resolvedState is not null && UsStateNames.Contains(resolvedState) ? "united states" : null);
+
     private static string? CanonicalizeCountry(string? rawCountry)
     {
         var normalized = NormalizeText(rawCountry);
@@ -837,7 +842,12 @@ internal static class LinkedInMatcher
         CountryAliases.ContainsKey(normalizedSegment) ||
         normalizedSegment is "canada" or "india" or "ireland" or "germany" or "france" or "spain" or
             "italy" or "mexico" or "brazil" or "australia" or "japan" or "china" or "israel" or
-            "portugal" or "hungary" or "chile" or "netherlands" or "sweden" or "switzerland" or "singapore";
+            "portugal" or "hungary" or "chile" or "netherlands" or "sweden" or "switzerland" or "singapore" or
+            "poland" or "romania" or "czechia" or "czech republic" or "austria" or "belgium" or
+            "denmark" or "norway" or "finland" or "new zealand" or "south korea" or "taiwan" or
+            "vietnam" or "philippines" or "colombia" or "argentina" or "peru" or "egypt" or
+            "nigeria" or "south africa" or "united arab emirates" or "saudi arabia" or "turkey" or
+            "greece" or "ukraine";
 
     private static bool ContainsWholePhrase(string normalizedHaystack, string normalizedNeedle)
     {

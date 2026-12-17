@@ -572,36 +572,50 @@ public sealed class LinkedInLookupSession : IDisposable
             : state.DeferredByLimitCount > 0 ? "limit-reached" : "complete";
         var reviewItems = state.Mode == "org" ? BuildReviewItems() : [];
 
-        string? importPath = null;
-        string? reviewMarkdownPath = null;
-        string? reviewJsonPath = null;
-        if (matches.Length > 0 || reviewItems.Length > 0)
+        return LinkedInOutcomeLedger.WithWorkspaceLock(state.StateRoot, state.WorkspaceId, ledger =>
         {
-            var published = PublishOutputs(matches, reviewItems, completionReason, remainingInSubtree);
-            importPath = published.ImportPath;
-            reviewMarkdownPath = published.ReviewMarkdownPath;
-            reviewJsonPath = published.ReviewJsonPath;
-        }
+            // Revalidate every match against snapshot URLs and freshly loaded ledger ownership under the Workspace lease
+            // so concurrent runs can never publish the same LinkedIn profile URL for two distinct emails.
+            var ownedUrls = new Dictionary<string, string>(state.ExistingSnapshotUrls, StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in ledger.CollectActiveStagedUrls())
+                ownedUrls.TryAdd(pair.Key, pair.Value);
+            foreach (var match in matches)
+            {
+                EnsureUrlAvailable(ownedUrls, match.LinkedInProfileUrl, match.Email);
+                ownedUrls[match.LinkedInProfileUrl] = match.Email;
+            }
 
-        UpdateOutcomeLedger(matches);
-        File.WriteAllText(Path.Combine(path, ".sealed"), clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
-        return new PublishResult(
-            importPath,
-            state.BatchId,
-            matches.Length,
-            state.AmbiguousEmails.Count,
-            state.NoMatchEmails.Count,
-            state.DeclinedEmails.Count,
-            state.SkippedExisting.Length,
-            completionReason,
-            state.StopReason,
-            Array.AsReadOnly(matches),
-            state.SkippedArchivedCount,
-            state.SkippedVendorCount,
-            state.SkippedCooldownCount,
-            remainingInSubtree,
-            reviewMarkdownPath,
-            reviewJsonPath);
+            string? importPath = null;
+            string? reviewMarkdownPath = null;
+            string? reviewJsonPath = null;
+            if (matches.Length > 0 || reviewItems.Length > 0)
+            {
+                var published = PublishOutputs(matches, reviewItems, completionReason, remainingInSubtree);
+                importPath = published.ImportPath;
+                reviewMarkdownPath = published.ReviewMarkdownPath;
+                reviewJsonPath = published.ReviewJsonPath;
+            }
+
+            UpdateOutcomeLedger(ledger, matches);
+            File.WriteAllText(Path.Combine(path, ".sealed"), clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
+            return new PublishResult(
+                importPath,
+                state.BatchId,
+                matches.Length,
+                state.AmbiguousEmails.Count,
+                state.NoMatchEmails.Count,
+                state.DeclinedEmails.Count,
+                state.SkippedExisting.Length,
+                completionReason,
+                state.StopReason,
+                Array.AsReadOnly(matches),
+                state.SkippedArchivedCount,
+                state.SkippedVendorCount,
+                state.SkippedCooldownCount,
+                remainingInSubtree,
+                reviewMarkdownPath,
+                reviewJsonPath);
+        });
     }
 
     private ReviewItem[] BuildReviewItems()
@@ -835,21 +849,21 @@ public sealed class LinkedInLookupSession : IDisposable
     private Dictionary<string, string> BuildOwnedUrlMap()
     {
         var map = new Dictionary<string, string>(state.ExistingSnapshotUrls, StringComparer.OrdinalIgnoreCase);
-        var ledger = LinkedInOutcomeLedger.Load(state.StateRoot, state.WorkspaceId);
+        var ledger = LinkedInOutcomeLedger.WithWorkspaceLock(state.StateRoot, state.WorkspaceId, l => l);
         foreach (var pair in ledger.CollectActiveStagedUrls())
             map.TryAdd(pair.Key, pair.Value);
         foreach (var match in state.ConfirmedMatches.Values)
-            map[match.LinkedInProfileUrl] = match.Email;
+            map.TryAdd(match.LinkedInProfileUrl, match.Email);
         return map;
     }
 
-    internal static LinkedInOutcomeLedger LoadAndReconcileLedger(string stateRoot, SnapshotPeople snapshot)
-    {
-        var ledger = LinkedInOutcomeLedger.Load(stateRoot, snapshot.WorkspaceId);
-        if (ledger.SupersedePopulated(snapshot.People))
-            ledger.Save(stateRoot);
-        return ledger;
-    }
+    internal static LinkedInOutcomeLedger LoadAndReconcileLedger(string stateRoot, SnapshotPeople snapshot) =>
+        LinkedInOutcomeLedger.WithWorkspaceLock(stateRoot, snapshot.WorkspaceId, ledger =>
+        {
+            if (ledger.SupersedePopulated(snapshot.People))
+                ledger.Save(stateRoot);
+            return ledger;
+        });
 
     private bool IsEvaluated(string email) =>
         state.ConfirmedMatches.ContainsKey(email) ||
@@ -857,14 +871,13 @@ public sealed class LinkedInLookupSession : IDisposable
         state.NoMatchEmails.Contains(email) ||
         state.DeclinedEmails.Contains(email);
 
-    private void UpdateOutcomeLedger(ConfirmedMatch[] matches)
+    private void UpdateOutcomeLedger(LinkedInOutcomeLedger ledger, ConfirmedMatch[] matches)
     {
         var recordOrgOutcomes = state.Mode == "org";
         if (matches.Length == 0 && state.DeclinedEmails.Count == 0 &&
             (!recordOrgOutcomes || (state.AmbiguousEmails.Count == 0 && state.NoMatchEmails.Count == 0)))
             return;
         var now = clock.GetUtcNow();
-        var ledger = LinkedInOutcomeLedger.Load(state.StateRoot, state.WorkspaceId);
         foreach (var match in matches)
             ledger.Record(match.Email, "staged", now, match.LinkedInProfileUrl, state.BatchId);
         if (recordOrgOutcomes)

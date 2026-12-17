@@ -1247,6 +1247,125 @@ public sealed class LinkedInOrgLookupTests : IDisposable
         Assert.Equal(foldersBefore, Directory.GetDirectories(ImportsRoot));
     }
 
+    [Fact]
+    public async Task Publish_and_resolve_enforce_workspace_lease_revalidate_url_ownership_and_preserve_multi_pass_history()
+    {
+        // 1. Concurrent runs confirming the same URL before either publishes: second Publish fails closed under the Workspace lease.
+        var (_, syncFolder, _) = CreateOrgSnapshot("concurrent-guards");
+        var runA = LinkedInLookupSession.StartPersonRun(syncFolder, ["vp@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        var runB = LinkedInLookupSession.StartPersonRun(syncFolder, ["dir.b@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+
+        using (var sA = LinkedInLookupSession.Open(runA.RunPath, clock))
+        using (var sB = LinkedInLookupSession.Open(runB.RunPath, clock))
+        {
+            sA.ConfirmSelection("vp@contoso.com", "https://www.linkedin.com/in/shared-handle");
+            sB.ConfirmSelection("dir.b@contoso.com", "https://www.linkedin.com/in/shared-handle");
+            var pubA = sA.Publish();
+            Assert.NotNull(pubA.ImportPath);
+
+            var foldersAfterA = Directory.GetDirectories(ImportsRoot);
+            var dupError = Assert.Throws<InvalidOperationException>(() => sB.Publish());
+            Assert.Contains("vp@contoso.com", dupError.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(foldersAfterA, Directory.GetDirectories(ImportsRoot));
+        }
+
+        // 2. Parallel publishes on distinct emails serialize under the Workspace lease with zero lost ledger updates.
+        var runC = LinkedInLookupSession.StartPersonRun(syncFolder, ["ic.a1@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        var runD = LinkedInLookupSession.StartPersonRun(syncFolder, ["ic.b1@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using (var sC = LinkedInLookupSession.Open(runC.RunPath, clock))
+        using (var sD = LinkedInLookupSession.Open(runD.RunPath, clock))
+        {
+            sC.ConfirmSelection("ic.a1@contoso.com", "https://www.linkedin.com/in/avery-unique");
+            sD.ConfirmSelection("ic.b1@contoso.com", "https://www.linkedin.com/in/brianna-unique");
+            await Task.WhenAll(Task.Run(() => sC.Publish()), Task.Run(() => sD.Publish()));
+        }
+        var afterParallel = LinkedInLookupSession.StartOrgRun(syncFolder, "vp@contoso.com", limit: 25, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.DoesNotContain(afterParallel.Targets, t => t.Email == "ic.a1@contoso.com");
+        Assert.DoesNotContain(afterParallel.Targets, t => t.Email == "ic.b1@contoso.com");
+
+        // 3. Mismatched sibling updates.json batchId fails closed.
+        var (_, mismatchSync, _) = CreateOrgSnapshot("mismatch-sibling");
+        var mismatchPub = PublishOrgReview(mismatchSync, 2,
+            ("vp@contoso.com", "matched",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/morgan-vp", "Morgan VP",
+                    "VP Engineering at Contoso", "Contoso", "Redmond, Washington, United States", null,
+                    LocationState: "Washington", LocationCountry: "United States")
+            ]),
+            ("dir.b@contoso.com", "no-match", []));
+        File.WriteAllText(mismatchPub.ImportPath!, File.ReadAllText(mismatchPub.ImportPath!)
+            .Replace(mismatchPub.BatchId.ToString("D"), Guid.NewGuid().ToString("D"), StringComparison.Ordinal));
+        var mismatchError = Assert.Throws<FormatException>(() => LinkedInReviewResolver.Resolve(
+            mismatchPub.BatchId.ToString("D"),
+            [new ReviewDecision("dir.b@contoso.com", "decline")],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
+        Assert.Contains("does not match review runId", mismatchError.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 4. Multi-pass resolve across snapshot sync retains earlier accepted pick AND declining remaining item still returns aggregate FullImportPath.
+        var (multiWs, multiSync, _) = CreateOrgSnapshot("multi-sync");
+        var multiPub = PublishOrgReview(multiSync, 3,
+            ("vp@contoso.com", "ambiguous", AmbiguousMorganCandidates),
+            ("dir.b@contoso.com", "ambiguous", AmbiguousBobCandidates),
+            ("ic.a1@contoso.com", "no-match", []));
+
+        // Pass 1 accepts vp; apply & sync vp into the real Workspace (which removes vp from cooldown ledger!).
+        clock.Advance(TimeSpan.FromMinutes(10));
+        var mp1 = LinkedInReviewResolver.Resolve(
+            multiPub.BatchId.ToString("D"),
+            [new ReviewDecision("vp@contoso.com", "accept", CandidateIndex: 1)],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.NotNull(mp1.FullImportPath);
+
+        using (var app = ApplicationWorkflow.CreateFileBacked())
+        {
+            Assert.True(app.OpenWorkspace(multiWs, WorkspaceOpenMode.ExistingOnly), app.Status);
+            var preview = app.PreviewImportFile(mp1.ImportPath!);
+            Assert.True(preview.CanApply, string.Join("; ", preview.Errors));
+            Assert.True(app.ApplyImport(preview.Id), app.Status);
+            Assert.True(app.SyncNow(), app.Status);
+        }
+
+        // Pass 2 accepts dir.b -> full-updates.json MUST still contain BOTH vp (from persisted run history) and dir.b!
+        clock.Advance(TimeSpan.FromMinutes(10));
+        var mp2 = LinkedInReviewResolver.Resolve(
+            multiPub.BatchId.ToString("D"),
+            [new ReviewDecision("dir.b@contoso.com", "accept", CandidateIndex: 2)],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.NotNull(mp2.FullImportPath);
+        Assert.Equal(2, mp2.FullMatchCount);
+        using (var mp2Full = JsonDocument.Parse(File.ReadAllText(mp2.FullImportPath!)))
+        {
+            var emails = mp2Full.RootElement.GetProperty("people").EnumerateArray()
+                .Select(p => p.GetProperty("email").GetString()!).ToArray();
+            Assert.Equal(["dir.b@contoso.com", "vp@contoso.com"], emails);
+        }
+
+        // Pass 3 declines remaining ic.a1 -> follow-up ImportPath is null, FullImportPath reuses mp2's matching aggregate export!
+        clock.Advance(TimeSpan.FromMinutes(10));
+        var mp3 = LinkedInReviewResolver.Resolve(
+            multiPub.BatchId.ToString("D"),
+            [new ReviewDecision("ic.a1@contoso.com", "decline")],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.Null(mp3.ImportPath);
+        Assert.Equal(mp2.FullImportPath, mp3.FullImportPath);
+        Assert.Equal(mp2.FullBatchId, mp3.FullBatchId);
+        Assert.Equal(2, mp3.FullMatchCount);
+        Assert.Equal(0, mp3.UnresolvedCount);
+
+        // If the prior aggregate file was removed, a decline-only pass publishes a fresh validated full-only batch while keeping ImportPath null.
+        File.Delete(mp2.FullImportPath!);
+        clock.Advance(TimeSpan.FromMinutes(10));
+        var mp4 = LinkedInReviewResolver.Resolve(
+            multiPub.BatchId.ToString("D"),
+            [new ReviewDecision("ic.a1@contoso.com", "decline")],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.Null(mp4.ImportPath);
+        Assert.NotNull(mp4.FullImportPath);
+        Assert.True(File.Exists(mp4.FullImportPath));
+        Assert.NotNull(mp4.FullBatchId);
+        Assert.Equal(2, mp4.FullMatchCount);
+    }
+
     private static Task<(int ExitCode, string Output, string Error)> RunCli(params string[] arguments) =>
         LinkedInLookupTests.RunCli(arguments);
 

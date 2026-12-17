@@ -378,6 +378,39 @@ public sealed class LinkedInLookupTests : IDisposable
         ]);
         Assert.Equal("ambiguous", formerNoCurrent.Outcome);
 
+        // Long role title between past-employer marker and company name (exceeding 3 tokens) must still be rejected.
+        var formerLongTitle = session.EvaluateCandidates("samuel@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-reed-prev", "Samuel Reed",
+                "Engineer at Fabrikam, previously Senior Software Engineer at Contoso", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", formerLongTitle.Outcome);
+
+        // Explicit current clause after a past clause still corroborates current employment.
+        var exThenCurrent = session.EvaluateCandidates("samuel@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-reed-now", "Samuel Reed",
+                "Ex-Fabrikam, now Principal Software Engineer at Contoso", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", exThenCurrent.Outcome);
+
+        // Country-only ("Germany") and city/country ("Berlin, Germany") locations without explicit normalized fields must still flag country conflict.
+        var countryOnlyConflict = session.EvaluateCandidates("samuel@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-reed-de-1", "Samuel Reed",
+                "Principal Engineer at Contoso", "Contoso", "Germany", null)
+        ]);
+        Assert.Equal("ambiguous", countryOnlyConflict.Outcome);
+        Assert.Contains("country conflict", countryOnlyConflict.Reason, StringComparison.OrdinalIgnoreCase);
+
+        var cityCountryConflict = session.EvaluateCandidates("samuel@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-reed-de-2", "Samuel Reed",
+                "Principal Engineer at Contoso", "Contoso", "Berlin, Germany", null)
+        ]);
+        Assert.Equal("ambiguous", cityCountryConflict.Outcome);
+        Assert.Contains("country conflict", cityCountryConflict.Reason, StringComparison.OrdinalIgnoreCase);
+
         // Distinct given name (Samantha != Samuel) must not match.
         var wrongGivenName = session.EvaluateCandidates("samuel@contoso.com",
         [
@@ -823,6 +856,11 @@ public sealed class LinkedInLookupTests : IDisposable
         Assert.True(second.Allowed);
         Assert.Equal(0, second.WaitMilliseconds);
         Assert.Equal("v-sam@contoso.com", second.Target!.Email);
+
+        // Any /checkpoint path (including /checkpoint/ or /checkpoint/verify) and "Verify your identity" text trigger hard stop.
+        Assert.NotNull(LinkedInHardStopDetector.Detect("https://www.linkedin.com/checkpoint/", "Verify your identity", null));
+        Assert.NotNull(LinkedInHardStopDetector.Detect("https://www.linkedin.com/checkpoint/verify", "Continue", null));
+        Assert.NotNull(LinkedInHardStopDetector.Detect("https://www.linkedin.com/feed/", "Please verify your identity to continue", null));
 
         session.RecordNavigation();
         var stopCheck = session.CheckPageForHardStop(

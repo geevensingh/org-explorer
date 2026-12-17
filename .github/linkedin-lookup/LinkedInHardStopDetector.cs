@@ -6,8 +6,7 @@ public static class LinkedInHardStopDetector
     [
         "/login",
         "/uas/login",
-        "/checkpoint/challenge",
-        "/checkpoint/lg/",
+        "/checkpoint",
         "/authwall"
     ];
 
@@ -15,6 +14,7 @@ public static class LinkedInHardStopDetector
     [
         "security verification",
         "quick security check",
+        "verify your identity",
         "complete this captcha",
         "captcha",
         "unusual activity",
@@ -36,7 +36,7 @@ public static class LinkedInHardStopDetector
             var path = uri.AbsolutePath.ToLowerInvariant();
             foreach (var marker in BlockedUrlPathSegments)
             {
-                if (path.StartsWith(marker, StringComparison.Ordinal))
+                if (path == marker || path.StartsWith(marker + "/", StringComparison.Ordinal))
                     return $"LinkedIn redirected to '{uri.AbsolutePath}' (authentication wall or security challenge).";
             }
         }

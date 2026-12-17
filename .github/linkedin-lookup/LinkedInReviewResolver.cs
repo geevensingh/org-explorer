@@ -43,17 +43,27 @@ public static class LinkedInReviewResolver
     public const string Producer = "org-explorer-find-linkedin-org-resolve";
     public const string FullProducer = "org-explorer-find-linkedin-org-resolve-full";
 
+    private sealed record RunResolutionHistory(
+        int SchemaVersion,
+        Guid RunId,
+        Guid WorkspaceId,
+        Dictionary<string, ConfirmedMatch> AcceptedMatches,
+        string? LastFullImportPath,
+        Guid? LastFullBatchId,
+        ConfirmedMatch[] LastFullMatches);
+
     public static LoadedReviewResult Load(
         string runIdOrReviewPath,
         string? syncPath = null,
         string? stateRoot = null,
         string? importsRoot = null)
     {
-        var context = LoadValidatedContext(runIdOrReviewPath, syncPath, stateRoot, importsRoot);
+        var context = LoadReviewAndSnapshot(runIdOrReviewPath, syncPath, stateRoot, importsRoot);
+        var ledger = LinkedInLookupSession.LoadAndReconcileLedger(context.StateRoot, context.Snapshot);
         var peopleByEmail = context.Snapshot.People.ToDictionary(p => p.Email, StringComparer.OrdinalIgnoreCase);
 
         var loadedItems = context.Review.Items
-            .Select(item => ClassifyItem(item, peopleByEmail, context.Ledger))
+            .Select(item => ClassifyItem(item, peopleByEmail, ledger))
             .ToArray();
 
         return new LoadedReviewResult(
@@ -87,177 +97,265 @@ public static class LinkedInReviewResolver
             throw new ArgumentException("At least one review decision (accept or decline) is required.", nameof(decisions));
 
         var clock = timeProvider ?? TimeProvider.System;
-        var context = LoadValidatedContext(runIdOrReviewPath, syncPath, stateRoot, importsRoot);
+        var context = LoadReviewAndSnapshot(runIdOrReviewPath, syncPath, stateRoot, importsRoot);
         var (baseline, existingSnapshotUrls) = LinkedInLookupSession.BuildSnapshotBaseline(context.Snapshot);
         var peopleByEmail = context.Snapshot.People.ToDictionary(p => p.Email, StringComparer.OrdinalIgnoreCase);
         var reviewItemsByEmail = context.Review.Items.ToDictionary(i => i.Email, StringComparer.OrdinalIgnoreCase);
 
-        var ownedUrls = new Dictionary<string, string>(existingSnapshotUrls, StringComparer.OrdinalIgnoreCase);
-        foreach (var pair in context.Ledger.CollectActiveStagedUrls())
-            ownedUrls.TryAdd(pair.Key, pair.Value);
-
-        var seenDecisionEmails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var accepted = new List<ConfirmedMatch>();
-        var declined = new List<string>();
-
-        // Validate every decision upfront so any error fails closed without writing outputs or mutating the ledger.
-        foreach (var decision in decisions)
+        // Serialize the entire load -> validate -> publish -> history/ledger save transaction under the Workspace lease.
+        return LinkedInOutcomeLedger.WithWorkspaceLock(context.StateRoot, context.Review.WorkspaceId, ledger =>
         {
-            if (decision is null || string.IsNullOrWhiteSpace(decision.Email))
-                throw new ArgumentException("Every review decision must specify an email.");
+            var reconciled = ledger.SupersedePopulated(context.Snapshot.People);
 
-            var rawEmail = decision.Email.Trim();
-            if (!reviewItemsByEmail.TryGetValue(rawEmail, out var item))
-                throw new ArgumentException($"'{rawEmail}' is not an item in review '{context.Review.RunId:D}'.");
-            if (!seenDecisionEmails.Add(item.Email))
-                throw new ArgumentException($"Duplicate review decision supplied for '{item.Email}'.");
+            var ownedUrls = new Dictionary<string, string>(existingSnapshotUrls, StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in ledger.CollectActiveStagedUrls())
+                ownedUrls.TryAdd(pair.Key, pair.Value);
 
-            var action = (decision.Action ?? "").Trim().ToLowerInvariant();
-            switch (action)
+            var seenDecisionEmails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var accepted = new List<ConfirmedMatch>();
+            var declined = new List<string>();
+
+            // Validate every decision upfront so any error fails closed without writing outputs or mutating state.
+            foreach (var decision in decisions)
             {
-                case "accept":
-                    var hasIndex = decision.CandidateIndex.HasValue;
-                    var hasUrl = !string.IsNullOrWhiteSpace(decision.Url);
-                    if (hasIndex == hasUrl)
-                        throw new ArgumentException(
-                            $"Accept decision for '{item.Email}' must specify either candidateIndex or url (not both or neither).");
+                if (decision is null || string.IsNullOrWhiteSpace(decision.Email))
+                    throw new ArgumentException("Every review decision must specify an email.");
 
-                    string rawUrl;
-                    if (hasIndex)
+                var rawEmail = decision.Email.Trim();
+                if (!reviewItemsByEmail.TryGetValue(rawEmail, out var item))
+                    throw new ArgumentException($"'{rawEmail}' is not an item in review '{context.Review.RunId:D}'.");
+                if (!seenDecisionEmails.Add(item.Email))
+                    throw new ArgumentException($"Duplicate review decision supplied for '{item.Email}'.");
+
+                var action = (decision.Action ?? "").Trim().ToLowerInvariant();
+                switch (action)
+                {
+                    case "accept":
+                        var hasIndex = decision.CandidateIndex.HasValue;
+                        var hasUrl = !string.IsNullOrWhiteSpace(decision.Url);
+                        if (hasIndex == hasUrl)
+                            throw new ArgumentException(
+                                $"Accept decision for '{item.Email}' must specify either candidateIndex or url (not both or neither).");
+
+                        string rawUrl;
+                        if (hasIndex)
+                        {
+                            var candidate = item.Candidates.FirstOrDefault(c => c.Index == decision.CandidateIndex!.Value)
+                                ?? throw new ArgumentException(
+                                    $"Candidate #{decision.CandidateIndex!.Value} does not exist for '{item.Email}'.");
+                            rawUrl = candidate.CanonicalUrl;
+                        }
+                        else
+                        {
+                            rawUrl = decision.Url!;
+                        }
+
+                        if (!LinkedInUrl.TryCanonicalize(rawUrl, out var canonical, out var urlError))
+                            throw new FormatException($"Invalid LinkedIn URL for '{item.Email}': {urlError}");
+
+                        if (!peopleByEmail.TryGetValue(item.Email, out var snapshotPerson))
+                            throw new InvalidOperationException(
+                                $"'{item.Email}' is no longer present in the Workspace snapshot.");
+                        if (snapshotPerson.LinkedInProfileUrl is not null)
+                            throw new InvalidOperationException(
+                                $"'{item.Email}' already has LinkedIn URL '{snapshotPerson.LinkedInProfileUrl}' in the Workspace snapshot and will not be overwritten.");
+
+                        LinkedInLookupSession.EnsureUrlAvailable(ownedUrls, canonical, item.Email);
+
+                        ownedUrls[canonical] = item.Email;
+                        accepted.Add(new ConfirmedMatch(item.Email, canonical, "review-resolved"));
+                        break;
+
+                    case "decline":
+                        if (decision.CandidateIndex.HasValue || !string.IsNullOrWhiteSpace(decision.Url))
+                            throw new ArgumentException(
+                                $"Decline decision for '{item.Email}' must not specify candidateIndex or url.");
+                        declined.Add(item.Email);
+                        break;
+
+                    default:
+                        throw new ArgumentException(
+                            $"Invalid decision action '{decision.Action}' for '{item.Email}'; expected 'accept' or 'decline'.");
+                }
+            }
+
+            var orderedMatches = accepted
+                .OrderBy(m => m.Email, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            var orderedDeclined = declined
+                .OrderBy(e => e, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            var history = LoadResolutionHistory(context.StateRoot, context.Review.RunId, context.Review.WorkspaceId);
+            var (sourceUpdatesPath, sourceBatchId, sourceMatches) = ReadSourceRunUpdates(context);
+            var fullMatches = BuildFullRunMatches(
+                context, ledger, history, peopleByEmail, ownedUrls, sourceMatches, seenDecisionEmails, orderedMatches, orderedDeclined);
+
+            var batchId = Guid.NewGuid();
+            var now = clock.GetUtcNow();
+            var observedAt = now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+            string? importPath = null;
+            string? fullImportPath = null;
+            Guid? fullBatchId = null;
+
+            if (orderedMatches.Length > 0)
+            {
+                var stagingDir = Path.Combine(context.StateRoot, ".staging", $"resolve-{batchId:D}");
+                Directory.CreateDirectory(stagingDir);
+                try
+                {
+                    var candidateFile = Path.Combine(stagingDir, "updates.json");
+                    LinkedInLookupSession.WriteAndValidateUpdatesJson(
+                        candidateFile, batchId, observedAt, Producer, orderedMatches, baseline, clock);
+
+                    var writeCombinedFile = !MatchesEqual(fullMatches, orderedMatches);
+                    if (writeCombinedFile)
                     {
-                        var candidate = item.Candidates.FirstOrDefault(c => c.Index == decision.CandidateIndex!.Value)
-                            ?? throw new ArgumentException(
-                                $"Candidate #{decision.CandidateIndex!.Value} does not exist for '{item.Email}'.");
-                        rawUrl = candidate.CanonicalUrl;
+                        fullBatchId = Guid.NewGuid();
+                        var fullCandidateFile = Path.Combine(stagingDir, "full-updates.json");
+                        LinkedInLookupSession.WriteAndValidateUpdatesJson(
+                            fullCandidateFile, fullBatchId.Value, observedAt, FullProducer, fullMatches, baseline, clock);
+                    }
+
+                    var exportFolder = LinkedInLookupSession.MoveToImmutableExportFolder(
+                        stagingDir, context.ImportsRoot, "resolve", batchId, now);
+                    importPath = Path.Combine(exportFolder, "updates.json");
+                    if (writeCombinedFile)
+                    {
+                        fullImportPath = Path.Combine(exportFolder, "full-updates.json");
                     }
                     else
                     {
-                        rawUrl = decision.Url!;
+                        fullImportPath = importPath;
+                        fullBatchId = batchId;
                     }
-
-                    if (!LinkedInUrl.TryCanonicalize(rawUrl, out var canonical, out var urlError))
-                        throw new FormatException($"Invalid LinkedIn URL for '{item.Email}': {urlError}");
-
-                    if (!peopleByEmail.TryGetValue(item.Email, out var snapshotPerson))
-                        throw new InvalidOperationException(
-                            $"'{item.Email}' is no longer present in the Workspace snapshot.");
-                    if (snapshotPerson.LinkedInProfileUrl is not null)
-                        throw new InvalidOperationException(
-                            $"'{item.Email}' already has LinkedIn URL '{snapshotPerson.LinkedInProfileUrl}' in the Workspace snapshot and will not be overwritten.");
-
-                    LinkedInLookupSession.EnsureUrlAvailable(ownedUrls, canonical, item.Email);
-
-                    ownedUrls[canonical] = item.Email;
-                    accepted.Add(new ConfirmedMatch(item.Email, canonical, "review-resolved"));
-                    break;
-
-                case "decline":
-                    if (decision.CandidateIndex.HasValue || !string.IsNullOrWhiteSpace(decision.Url))
-                        throw new ArgumentException(
-                            $"Decline decision for '{item.Email}' must not specify candidateIndex or url.");
-                    declined.Add(item.Email);
-                    break;
-
-                default:
-                    throw new ArgumentException(
-                        $"Invalid decision action '{decision.Action}' for '{item.Email}'; expected 'accept' or 'decline'.");
-            }
-        }
-
-        var orderedMatches = accepted
-            .OrderBy(m => m.Email, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        var orderedDeclined = declined
-            .OrderBy(e => e, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-        var (sourceUpdatesPath, sourceBatchId, sourceMatches) = ReadSourceRunUpdates(context);
-        var fullMatches = BuildFullRunMatches(
-            context, peopleByEmail, ownedUrls, sourceMatches, seenDecisionEmails, orderedMatches, orderedDeclined);
-
-        var batchId = Guid.NewGuid();
-        var now = clock.GetUtcNow();
-        string? importPath = null;
-        string? fullImportPath = null;
-        Guid? fullBatchId = null;
-
-        if (orderedMatches.Length > 0)
-        {
-            var observedAt = now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-            var stagingDir = Path.Combine(context.StateRoot, ".staging", $"resolve-{batchId:D}");
-            Directory.CreateDirectory(stagingDir);
-            try
-            {
-                var candidateFile = Path.Combine(stagingDir, "updates.json");
-                LinkedInLookupSession.WriteAndValidateUpdatesJson(
-                    candidateFile, batchId, observedAt, Producer, orderedMatches, baseline, clock);
-
-                var writeCombinedFile = !MatchesEqual(fullMatches, orderedMatches);
-                if (writeCombinedFile)
-                {
-                    fullBatchId = Guid.NewGuid();
-                    var fullCandidateFile = Path.Combine(stagingDir, "full-updates.json");
-                    LinkedInLookupSession.WriteAndValidateUpdatesJson(
-                        fullCandidateFile, fullBatchId.Value, observedAt, FullProducer, fullMatches, baseline, clock);
                 }
-
-                var exportFolder = LinkedInLookupSession.MoveToImmutableExportFolder(
-                    stagingDir, context.ImportsRoot, "resolve", batchId, now);
-                importPath = Path.Combine(exportFolder, "updates.json");
-                if (writeCombinedFile)
+                finally
                 {
-                    fullImportPath = Path.Combine(exportFolder, "full-updates.json");
+                    if (Directory.Exists(stagingDir))
+                        try { Directory.Delete(stagingDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+            }
+            else if (fullMatches.Length > 0)
+            {
+                if (sourceUpdatesPath is not null && MatchesEqual(fullMatches, sourceMatches))
+                {
+                    fullImportPath = sourceUpdatesPath;
+                    fullBatchId = sourceBatchId;
+                }
+                else if (history.LastFullImportPath is not null &&
+                    history.LastFullBatchId is not null &&
+                    File.Exists(history.LastFullImportPath) &&
+                    MatchesEqual(fullMatches, history.LastFullMatches))
+                {
+                    fullImportPath = history.LastFullImportPath;
+                    fullBatchId = history.LastFullBatchId;
                 }
                 else
                 {
-                    fullImportPath = importPath;
-                    fullBatchId = batchId;
+                    // Prior aggregate is missing or the combined set changed after a decline; publish a full-only batch while keeping follow-up importPath null.
+                    fullBatchId = Guid.NewGuid();
+                    var stagingDir = Path.Combine(context.StateRoot, ".staging", $"resolve-full-{fullBatchId.Value:D}");
+                    Directory.CreateDirectory(stagingDir);
+                    try
+                    {
+                        var fullCandidateFile = Path.Combine(stagingDir, "full-updates.json");
+                        LinkedInLookupSession.WriteAndValidateUpdatesJson(
+                            fullCandidateFile, fullBatchId.Value, observedAt, FullProducer, fullMatches, baseline, clock);
+                        var exportFolder = LinkedInLookupSession.MoveToImmutableExportFolder(
+                            stagingDir, context.ImportsRoot, "resolve", fullBatchId.Value, now);
+                        fullImportPath = Path.Combine(exportFolder, "full-updates.json");
+                    }
+                    finally
+                    {
+                        if (Directory.Exists(stagingDir))
+                            try { Directory.Delete(stagingDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    }
                 }
             }
-            finally
+
+            // Persist run-specific resolution history so prior confirmed picks remain available across passes even after snapshot sync.
+            var updatedHistoryMatches = new Dictionary<string, ConfirmedMatch>(history.AcceptedMatches, StringComparer.OrdinalIgnoreCase);
+            foreach (var email in orderedDeclined)
+                updatedHistoryMatches.Remove(email);
+            foreach (var match in orderedMatches)
+                updatedHistoryMatches[match.Email] = match;
+            if (updatedHistoryMatches.Count > 0 || history.AcceptedMatches.Count > 0 || fullImportPath is not null)
             {
-                if (Directory.Exists(stagingDir))
-                    try { Directory.Delete(stagingDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                SaveResolutionHistory(context.StateRoot, new RunResolutionHistory(
+                    1,
+                    context.Review.RunId,
+                    context.Review.WorkspaceId,
+                    updatedHistoryMatches,
+                    fullImportPath,
+                    fullBatchId,
+                    fullMatches));
             }
-        }
-        else if (sourceUpdatesPath is not null && MatchesEqual(fullMatches, sourceMatches))
+
+            foreach (var match in orderedMatches)
+                ledger.Record(match.Email, "staged", now, match.LinkedInProfileUrl, batchId);
+            foreach (var email in orderedDeclined)
+                ledger.Record(email, "declined", now);
+            if (reconciled || orderedMatches.Length > 0 || orderedDeclined.Length > 0)
+                ledger.Save(context.StateRoot);
+
+            // Count only items still pending against the snapshot + updated ledger (excluding already-resolved items).
+            var unresolvedEmails = context.Review.Items
+                .Where(item => ClassifyItem(item, peopleByEmail, ledger).Status == "pending")
+                .Select(item => item.Email)
+                .OrderBy(e => e, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            return new ResolveReviewResult(
+                importPath,
+                batchId,
+                context.Review.RunId,
+                context.Review.WorkspaceId,
+                context.ReviewJsonPath,
+                orderedMatches.Length,
+                orderedDeclined.Length,
+                unresolvedEmails.Length,
+                Array.AsReadOnly(orderedMatches),
+                Array.AsReadOnly(orderedDeclined),
+                Array.AsReadOnly(unresolvedEmails),
+                fullImportPath,
+                fullBatchId,
+                fullMatches.Length);
+        });
+    }
+
+    private static string ResolutionHistoryPath(string stateRoot, Guid runId) =>
+        Path.Combine(stateRoot, "resolutions", $"{runId:D}.json");
+
+    private static RunResolutionHistory LoadResolutionHistory(string stateRoot, Guid runId, Guid workspaceId)
+    {
+        var file = ResolutionHistoryPath(stateRoot, runId);
+        if (!File.Exists(file))
+            return new RunResolutionHistory(1, runId, workspaceId, new(StringComparer.OrdinalIgnoreCase), null, null, []);
+
+        var doc = JsonSerializer.Deserialize<RunResolutionHistory>(File.ReadAllBytes(file), LinkedInLookupSession.Json)
+            ?? throw new FormatException($"LinkedIn resolution history is empty: '{file}'.");
+        if (doc.SchemaVersion != 1 || doc.RunId != runId || doc.WorkspaceId != workspaceId || doc.AcceptedMatches is null)
+            throw new FormatException($"LinkedIn resolution history has an invalid schema or run identity: '{file}'.");
+        return doc with
         {
-            fullImportPath = sourceUpdatesPath;
-            fullBatchId = sourceBatchId;
-        }
+            AcceptedMatches = new(doc.AcceptedMatches, StringComparer.OrdinalIgnoreCase),
+            LastFullMatches = doc.LastFullMatches ?? []
+        };
+    }
 
-        foreach (var match in orderedMatches)
-            context.Ledger.Record(match.Email, "staged", now, match.LinkedInProfileUrl, batchId);
-        foreach (var email in orderedDeclined)
-            context.Ledger.Record(email, "declined", now);
-        context.Ledger.Save(context.StateRoot);
-
-        // Count only items still pending against the snapshot + updated ledger (excluding already-resolved items).
-        var unresolvedEmails = context.Review.Items
-            .Where(item => ClassifyItem(item, peopleByEmail, context.Ledger).Status == "pending")
-            .Select(item => item.Email)
-            .OrderBy(e => e, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-        return new ResolveReviewResult(
-            importPath,
-            batchId,
-            context.Review.RunId,
-            context.Review.WorkspaceId,
-            context.ReviewJsonPath,
-            orderedMatches.Length,
-            orderedDeclined.Length,
-            unresolvedEmails.Length,
-            Array.AsReadOnly(orderedMatches),
-            Array.AsReadOnly(orderedDeclined),
-            Array.AsReadOnly(unresolvedEmails),
-            fullImportPath,
-            fullBatchId,
-            fullMatches.Length);
+    private static void SaveResolutionHistory(string stateRoot, RunResolutionHistory history)
+    {
+        var file = ResolutionHistoryPath(stateRoot, history.RunId);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        var ordered = history.AcceptedMatches.Values
+            .OrderBy(m => m.Email, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(m => m.Email, m => m, StringComparer.OrdinalIgnoreCase);
+        LinkedInLookupSession.WriteJsonAtomic(file, history with { AcceptedMatches = ordered });
     }
 
     private static (string? Path, Guid? BatchId, ConfirmedMatch[] Matches) ReadSourceRunUpdates(
-        ValidatedReviewContext context)
+        ReviewSnapshotContext context)
     {
         var sourceUpdatesPath = Path.Combine(Path.GetDirectoryName(context.ReviewJsonPath)!, "updates.json");
         if (!File.Exists(sourceUpdatesPath))
@@ -276,6 +374,10 @@ public static class LinkedInReviewResolver
             !root.TryGetProperty("batchId", out var batchEl) || !Guid.TryParse(batchEl.GetString(), out var sourceBatchId) ||
             !root.TryGetProperty("people", out var peopleEl) || peopleEl.ValueKind != JsonValueKind.Array)
             throw new FormatException($"Source run updates.json is invalid: '{sourceUpdatesPath}'.");
+
+        if (sourceBatchId != context.Review.RunId)
+            throw new FormatException(
+                $"Source run updates.json batchId '{sourceBatchId:D}' does not match review runId '{context.Review.RunId:D}': '{sourceUpdatesPath}'.");
 
         var list = new List<ConfirmedMatch>();
         foreach (var entry in peopleEl.EnumerateArray())
@@ -298,7 +400,9 @@ public static class LinkedInReviewResolver
     }
 
     private static ConfirmedMatch[] BuildFullRunMatches(
-        ValidatedReviewContext context,
+        ReviewSnapshotContext context,
+        LinkedInOutcomeLedger ledger,
+        RunResolutionHistory history,
         IReadOnlyDictionary<string, SnapshotPerson> peopleByEmail,
         IReadOnlyDictionary<string, string> ownedUrls,
         ConfirmedMatch[] sourceMatches,
@@ -314,10 +418,21 @@ public static class LinkedInReviewResolver
                 combined[match.Email] = match;
         }
 
+        // Include prior resolution picks persisted for this run (survives ledger superseding after snapshot sync).
+        foreach (var prior in history.AcceptedMatches.Values)
+        {
+            if (seenDecisionEmails.Contains(prior.Email)) continue;
+            if (LinkedInUrl.TryCanonicalize(prior.LinkedInProfileUrl, out var canonicalPrior, out _) &&
+                CanIncludeInFullBatch(prior.Email, canonicalPrior, peopleByEmail))
+            {
+                combined[prior.Email] = new ConfirmedMatch(prior.Email, canonicalPrior, "review-resolved");
+            }
+        }
+
         foreach (var item in context.Review.Items)
         {
-            if (seenDecisionEmails.Contains(item.Email)) continue;
-            var (status, stagedUrl) = context.Ledger.ClassifyReviewStatus(item.Email);
+            if (seenDecisionEmails.Contains(item.Email) || combined.ContainsKey(item.Email)) continue;
+            var (status, stagedUrl) = ledger.ClassifyReviewStatus(item.Email);
             if (status == "already-staged" &&
                 !string.IsNullOrWhiteSpace(stagedUrl) &&
                 LinkedInUrl.TryCanonicalize(stagedUrl, out var canonicalStaged, out _) &&
@@ -369,17 +484,16 @@ public static class LinkedInReviewResolver
         return true;
     }
 
-    internal sealed record ValidatedReviewContext(
+    internal sealed record ReviewSnapshotContext(
         string ReviewJsonPath,
         string? ReviewMarkdownPath,
         string SyncPath,
         string StateRoot,
         string ImportsRoot,
         ReviewDocument Review,
-        SnapshotPeople Snapshot,
-        LinkedInOutcomeLedger Ledger);
+        SnapshotPeople Snapshot);
 
-    internal static ValidatedReviewContext LoadValidatedContext(
+    internal static ReviewSnapshotContext LoadReviewAndSnapshot(
         string runIdOrReviewPath,
         string? syncPath,
         string? stateRoot,
@@ -404,17 +518,14 @@ public static class LinkedInReviewResolver
             throw new InvalidOperationException(
                 $"Snapshot Workspace '{snapshot.WorkspaceId:D}' does not match review Workspace '{review.WorkspaceId:D}'.");
 
-        var ledger = LinkedInLookupSession.LoadAndReconcileLedger(resolvedStateRoot, snapshot);
-
-        return new ValidatedReviewContext(
+        return new ReviewSnapshotContext(
             reviewJsonPath,
             reviewMarkdownPath,
             Path.GetFullPath(effectiveSyncPath),
             resolvedStateRoot,
             resolvedImportsRoot,
             review,
-            snapshot,
-            ledger);
+            snapshot);
     }
 
     private static (string Path, ReviewDocument Document) LocateAndReadReview(string query, string importsRoot)

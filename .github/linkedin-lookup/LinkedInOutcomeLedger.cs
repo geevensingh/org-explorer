@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using OrgExplorer.Workflow;
 
@@ -13,6 +14,7 @@ public sealed record LedgerEntry(
 internal sealed class LinkedInOutcomeLedger
 {
     public static readonly TimeSpan DefaultCooldown = TimeSpan.FromDays(30);
+    private static readonly TimeSpan LeaseAcquireTimeout = TimeSpan.FromSeconds(10);
 
     private sealed record LedgerDocument(
         int SchemaVersion,
@@ -30,6 +32,35 @@ internal sealed class LinkedInOutcomeLedger
 
     public static string LedgerPath(string stateRoot, Guid workspaceId) =>
         Path.Combine(stateRoot, "ledgers", $"{workspaceId:D}.json");
+
+    public static string WorkspaceLeasePath(string stateRoot, Guid workspaceId) =>
+        Path.Combine(stateRoot, "ledgers", $"{workspaceId:D}.lease");
+
+    public static FileStream AcquireWorkspaceLease(string stateRoot, Guid workspaceId)
+    {
+        var leaseFile = WorkspaceLeasePath(stateRoot, workspaceId);
+        Directory.CreateDirectory(Path.GetDirectoryName(leaseFile)!);
+        var stopwatch = Stopwatch.StartNew();
+        using var backoff = new ManualResetEventSlim(false);
+        while (true)
+        {
+            try
+            {
+                return new FileStream(leaseFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (stopwatch.Elapsed < LeaseAcquireTimeout)
+            {
+                backoff.Wait(25);
+            }
+        }
+    }
+
+    public static T WithWorkspaceLock<T>(string stateRoot, Guid workspaceId, Func<LinkedInOutcomeLedger, T> action)
+    {
+        using var workspaceLease = AcquireWorkspaceLease(stateRoot, workspaceId);
+        var ledger = Load(stateRoot, workspaceId);
+        return action(ledger);
+    }
 
     public static LinkedInOutcomeLedger Load(string stateRoot, Guid workspaceId)
     {
