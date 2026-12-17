@@ -10,6 +10,7 @@ namespace OrgExplorer.Desktop;
 public partial class MainWindow
 {
     private string? placementPreferenceError;
+    private string? retainedPlacementFailure;
     private long placementPreferenceErrorGeneration;
 
     private void ReportPlacementFailure(string message)
@@ -47,7 +48,8 @@ public partial class MainWindow
                 var evidence = reader.ReadToEnd();
                 if (string.IsNullOrWhiteSpace(evidence))
                     throw new FormatException("Window-placement failure evidence is empty.");
-                diagnostic("Previous close: " + evidence);
+                retainedPlacementFailure = "Previous close: " + evidence;
+                ShowOperationalNotice();
             }
             catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { }
             catch (Exception error) when (IsPlacementFailure(error))

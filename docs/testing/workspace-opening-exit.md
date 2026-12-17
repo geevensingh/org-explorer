@@ -22,7 +22,9 @@ dismissible preference notices, and completed-close capture/write failures retai
 bounded, sanitized user-local evidence for the next launch. A later successful
 placement save clears that evidence; dismissal alone does not. A locked evidence
 file preserves the previous record and reports retention failure without preventing
-close. These checks do not establish native HWND behavior.
+close. Retained close evidence and a current restore failure remain separate
+dismissible preference notices on the same fresh launch. These checks do not
+establish native HWND behavior.
 
 The hosted `smoke-lifecycle-and-updates` journey launches the real executable
 three times, observes native placement without the harness's usual automatic

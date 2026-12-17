@@ -82,6 +82,31 @@ public sealed class WindowPlacementTests(WpfStaFixture sta)
     });
 
     [Fact]
+    public Task Fresh_launch_preserves_retained_close_notice_alongside_current_restore_failure() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("placement-combined-failures");
+        var failed = host.CreateWindow(placementNative: new InvisiblePlacementNative { FailCapture = true });
+        await WpfTestHost.CloseWindowCleanlyAsync(failed);
+        var evidencePath = Path.Combine(host.SettingsDirectory, "window-placement-failure.txt");
+        var evidence = File.ReadAllBytes(evidencePath);
+        File.WriteAllText(Path.Combine(host.SettingsDirectory, "window-placement.json"), "invalid placement");
+
+        var reopened = host.CreateWindow(placementNative: new InvisiblePlacementNative());
+        Assert.Equal(1100, reopened.Width);
+        Assert.Equal(900, reopened.Height);
+        Assert.Equal(Visibility.Visible, reopened.OperationalNotice.Visibility);
+        Assert.Contains("Previous close: Window placement was NOT captured", reopened.NoticeSummary.Text, StringComparison.Ordinal);
+        Assert.Contains("Window placement was NOT restored", reopened.NoticeSummary.Text, StringComparison.Ordinal);
+        Assert.Equal(Visibility.Visible, reopened.DismissNoticeButton.Visibility);
+        WpfTestHost.Click(reopened.DismissNoticeButton);
+        Assert.Equal(Visibility.Collapsed, reopened.OperationalNotice.Visibility);
+        await WpfTestHost.SettleAsync();
+        Assert.Equal(Visibility.Collapsed, reopened.OperationalNotice.Visibility);
+        Assert.Equal(evidence, File.ReadAllBytes(evidencePath));
+        WpfTestHost.AssertInvisible(reopened);
+    });
+
+    [Fact]
     public Task Default_native_restore_failure_uses_notice_and_keeps_startup_defaults() => sta.RunAsync(async () =>
     {
         using var host = new WpfTestHost("placement-default-native");
