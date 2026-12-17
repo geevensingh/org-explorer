@@ -6,6 +6,34 @@ Open this reference when changing Create/Open, compatibility, startup preference
 
 For real local Commit, reader locks and unknown outcomes, read [storage and recovery](workspace-storage-recovery.md). For publication, adoption or divergent versions, read [synchronization](workspace-synchronization.md). For safe updater handoff, read [application updates](application-updates.md). For retained writing, read [Person profiles](person-profiles.md) and [note writing](note-writing.md).
 
+## Main-window placement (#305/#307)
+
+Layer 3 `WindowPlacementTests` drives actual compiled `MainWindow` construction,
+guarded close/cancel/completed close and fresh construction with real isolated
+preference files. Only the native HWND/display boundary is substituted; storage
+and exit wiring are real. Assertions cover normal/maximized/minimized states,
+preserved normal bounds, first-run and malformed-data defaults, genuine locked-file
+read/write failures, native failures with diagnostics, per-local-settings-owner
+isolation, untouched Workspace/update preferences and display/work-area/DPI
+recovery including secondary monitors and minimum dimensions.
+
+Default-route cases omit the diagnostic callback: restore/read failures produce
+dismissible preference notices, and completed-close capture/write failures retain
+bounded, sanitized user-local evidence for the next launch. A later successful
+placement save clears that evidence; dismissal alone does not. A locked evidence
+file preserves the previous record and reports retention failure without preventing
+close. Retained close evidence and a current restore failure remain separate
+dismissible preference notices on the same fresh launch. These checks do not
+establish native HWND behavior.
+
+The hosted `smoke-lifecycle-and-updates` journey launches the real executable
+three times, observes native placement without the harness's usual automatic
+maximize, and verifies normal bounds, maximized reopening, unmaximize bounds
+and work-area reachability. Headless results do not prove native first-frame,
+HWND or display behavior. Actual monitor removal or DPI changes require a
+suitably isolated hosted fixture; deterministic substituted display information
+is not that native evidence. Never alter shared-workstation displays.
+
 ## Dedicated opening gate (#171)
 
 `WorkspaceOpeningTests` observes real Create/Open through `IApplicationWorkflow`

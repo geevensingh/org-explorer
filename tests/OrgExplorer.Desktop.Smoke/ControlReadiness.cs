@@ -182,6 +182,40 @@ internal static class ControlReadiness
 
     internal sealed record PersonIdentity(string? Email, bool? StartingViewOffscreen);
 
+    internal sealed record LocalWorkControl(string Name, bool Visible, bool Enabled, string ItemStatus);
+
+    internal static bool IsLocalWorkIdle(string activity, string status, Func<string, LocalWorkControl?> observe)
+    {
+        if (activity != "Ready" || status.StartsWith("Pending", StringComparison.Ordinal)) return false;
+        bool Visible(string id) => observe(id)?.Visible == true;
+        LocalWorkControl Required(string id) => observe(id) ??
+            throw new InvalidOperationException("Missing actual UI control: " + id);
+        if (observe("Email") is null)
+        {
+            if (Visible("WorkspaceStart")) return true;
+            if (Visible("WorkspaceStartupStatus") && Required("WorkspaceStartupStatus").Name.Length > 0)
+                return Visible("SettingsTitle") &&
+                    Visible("RetryStartupWorkspace") && Required("RetryStartupWorkspace").Enabled &&
+                    Visible("ChooseAnotherWorkspace") && Required("ChooseAnotherWorkspace").Enabled;
+            if (Visible("NoticeSummary") &&
+                Required("NoticeSummary").Name.StartsWith("Workspace unavailable.", StringComparison.Ordinal))
+                return Visible("SettingsTitle") &&
+                    Visible("NoticeChooseWorkspace") && Required("NoticeChooseWorkspace").Enabled &&
+                    Visible("NoticeRetry") && Required("NoticeRetry").Enabled;
+            if (Visible("SettingsTitle"))
+                return Visible("WorkspaceSaveStatus") &&
+                    (Required("WorkspaceSaveStatus").Name == "Workspace save status: All local changes saved" ||
+                     status == "Choose a Workspace." &&
+                     Required("WorkspaceSaveStatus").Name == "Workspace save status: No Workspace open");
+            if (observe("WorkspaceStart") is null)
+                throw new InvalidOperationException("Missing actual UI control: WorkspaceStart");
+            throw new InvalidOperationException("Startup has neither a Person identity nor a purposeful starting view.");
+        }
+        return Required("Email").Name.Length == 0 ||
+            !Required("PersonNotesSurface").ItemStatus.StartsWith("Pending", StringComparison.Ordinal) &&
+            !Required("TeamNotesSurface").ItemStatus.StartsWith("Pending", StringComparison.Ordinal);
+    }
+
     internal static void AssertPersonHistoryState(Func<(bool? Back, bool? Forward)> observe,
         bool back, bool forward, Action<Func<bool>> awaitState)
     {

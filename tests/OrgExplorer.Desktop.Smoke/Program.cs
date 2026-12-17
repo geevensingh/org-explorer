@@ -135,7 +135,7 @@ internal static partial class Program
         internal Rect Bounds(string id) => this[id].Cached.BoundingRectangle;
     }
 
-    internal static Process Launch(string path)
+    internal static Process Launch(string path, string? placementFirstFramePath = null)
     {
         var settings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
         if (string.IsNullOrWhiteSpace(settings) || !Path.IsPathFullyQualified(settings))
@@ -146,6 +146,13 @@ internal static partial class Program
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
+        if (placementFirstFramePath is not null)
+        {
+            start.Environment.TryGetValue("DOTNET_STARTUP_HOOKS", out var hooks);
+            start.Environment["DOTNET_STARTUP_HOOKS"] = string.IsNullOrEmpty(hooks)
+                ? typeof(Program).Assembly.Location : hooks + Path.PathSeparator + typeof(Program).Assembly.Location;
+            start.Environment["ORG_EXPLORER_SMOKE_PLACEMENT_FRAME"] = placementFirstFramePath;
+        }
         var process = Process.Start(start)
             ?? throw new InvalidOperationException("WPF application did not launch.");
         var output = new BoundedProcessOutput();
@@ -733,33 +740,20 @@ internal static partial class Program
 
     private static bool IsLocalWorkIdle(AutomationElement window)
     {
-        if (Activity(window) != "Ready" || Status(window).StartsWith("Pending", StringComparison.Ordinal)) return false;
+        var activity = Activity(window);
+        var status = Status(window);
+        if (activity != "Ready" || status.StartsWith("Pending", StringComparison.Ordinal)) return false;
         using var observed = HarnessRuntime.Measure(HarnessRuntime.Work.UiaDiscovery);
         var state = ControlObservation.Capture(window,
             "Email", "WorkspaceStart", "PersonNotesSurface", "TeamNotesSurface",
             "SettingsTitle", "WorkspaceStartupStatus", "RetryStartupWorkspace", "ChooseAnotherWorkspace",
             "NoticeSummary", "NoticeChooseWorkspace", "NoticeRetry", "WorkspaceSaveStatus");
-        if (!state.Contains("Email"))
+        return ControlReadiness.IsLocalWorkIdle(activity, status, id =>
         {
-            if (state.IsVisible("WorkspaceStart")) return true;
-            if (state.IsVisible("WorkspaceStartupStatus") && state["WorkspaceStartupStatus"].Cached.Name.Length > 0)
-                return state.IsVisible("SettingsTitle") &&
-                    state.IsVisible("RetryStartupWorkspace") && state["RetryStartupWorkspace"].Cached.IsEnabled &&
-                    state.IsVisible("ChooseAnotherWorkspace") && state["ChooseAnotherWorkspace"].Cached.IsEnabled;
-            if (state.IsVisible("NoticeSummary") &&
-                state["NoticeSummary"].Cached.Name.StartsWith("Workspace unavailable.", StringComparison.Ordinal))
-                return state.IsVisible("SettingsTitle") &&
-                    state.IsVisible("NoticeChooseWorkspace") && state["NoticeChooseWorkspace"].Cached.IsEnabled &&
-                    state.IsVisible("NoticeRetry") && state["NoticeRetry"].Cached.IsEnabled;
-            if (state.IsVisible("SettingsTitle"))
-                return state.IsVisible("WorkspaceSaveStatus") &&
-                    state["WorkspaceSaveStatus"].Cached.Name == "Workspace save status: All local changes saved";
-            if (!state.Contains("WorkspaceStart")) throw new InvalidOperationException("Missing actual UI control: WorkspaceStart");
-            throw new InvalidOperationException("Startup has neither a Person identity nor a purposeful starting view.");
-        }
-        return state["Email"].Cached.Name.Length == 0 ||
-            !state["PersonNotesSurface"].Cached.ItemStatus.StartsWith("Pending", StringComparison.Ordinal) &&
-            !state["TeamNotesSurface"].Cached.ItemStatus.StartsWith("Pending", StringComparison.Ordinal);
+            if (!state.Contains(id)) return null;
+            var control = state[id].Cached;
+            return new(control.Name, !control.IsOffscreen, control.IsEnabled, control.ItemStatus);
+        });
     }
 
     private static string CurrentPersonEmail(AutomationElement window) =>
