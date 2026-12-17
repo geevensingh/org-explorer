@@ -92,6 +92,12 @@ dotnet run --project tests\OrgExplorer.Desktop.Smoke -c Release -- <desktop-exe>
   360 s rich tree). Multi-control checks batch IDs and cached properties via
   `ControlObservation.Capture` per poll without reusing stale frames across
   actions. Click/value helpers retry only control preparation, never the action.
+- **Ordinary close readiness:** First-run Settings with `Choose a Workspace.`
+  and `Workspace save status: No Workspace open` is idle without a Person or
+  starting-view provider. The shared close predicate has a captured hosted-state
+  replay in `ControlReadinessTests` and compiled first-run close/reopen coverage
+  in `WindowPlacementTests`; pending work, save failures, unsubmitted edits and
+  guarded exit remain non-idle.
 - **Window discovery & teardown diagnostics:** `FindWindow` scans all PID
   top-level UIA windows with `MainWindowHandle` fallback; `Window` waits for
   `WindowPattern` readiness and maximizes once. `Launch` drains child

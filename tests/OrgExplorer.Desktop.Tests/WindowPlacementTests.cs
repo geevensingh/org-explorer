@@ -1,7 +1,10 @@
 using System.IO;
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using OrgExplorer.Desktop;
+using OrgExplorer.Desktop.Smoke;
 using OrgExplorer.Workflow;
 using Xunit;
 
@@ -10,6 +13,56 @@ namespace OrgExplorer.Desktop.Tests;
 [Collection("WpfSta")]
 public sealed class WindowPlacementTests(WpfStaFixture sta)
 {
+    [Theory]
+    [InlineData(1100, 900)]
+    [InlineData(820, 620)]
+    public Task First_run_compiled_Settings_allows_smoke_close_and_real_placement_reopen(double width, double height) =>
+        sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("placement-first-run-readiness");
+        var window = host.CreateWindow(placementNative: new InvisiblePlacementNative());
+        await WpfTestHost.SettleAsync();
+        window.Left = 40;
+        window.Top = 40;
+        window.Width = width;
+        window.Height = height;
+        WpfTestHost.Layout(window, width, height);
+
+        bool InVisibleContent(FrameworkElement control)
+        {
+            for (DependencyObject? current = control; current is not null && current != window;
+                current = LogicalTreeHelper.GetParent(current))
+                if (current is UIElement element && element.Visibility != Visibility.Visible) return false;
+            return control.ActualWidth > 0 && control.ActualHeight > 0;
+        }
+        var controls = WpfTestHost.LogicalDescendants(window).OfType<FrameworkElement>()
+            .Where(InVisibleContent)
+            .Select(UIElementAutomationPeer.CreatePeerForElement)
+            .OfType<AutomationPeer>()
+            .Where(peer => peer.GetAutomationId().Length > 0)
+            .GroupBy(peer => peer.GetAutomationId())
+            .ToDictionary(group => group.Key, group =>
+            {
+                var peer = group.First();
+                return new ControlReadiness.LocalWorkControl(peer.GetName(), true, peer.IsEnabled(), peer.GetItemStatus());
+            });
+        Assert.Equal("Settings", controls["SettingsTitle"].Name);
+        Assert.Equal("Workspace save status: No Workspace open", controls["WorkspaceSaveStatus"].Name);
+        Assert.False(controls.ContainsKey("Email"));
+        Assert.False(controls.ContainsKey("WorkspaceStart"));
+        Assert.True(ControlReadiness.IsLocalWorkIdle(AutomationProperties.GetItemStatus(window),
+            AutomationProperties.GetHelpText(window), id => controls.GetValueOrDefault(id)),
+            "Ordinary placement close must accept the actual first-run Settings controls.");
+        await WpfTestHost.CloseWindowCleanlyAsync(window);
+
+        var reopened = host.CreateWindow(placementNative: new InvisiblePlacementNative());
+        Assert.Equal(40, reopened.Left);
+        Assert.Equal(40, reopened.Top);
+        Assert.Equal(width, reopened.Width);
+        Assert.Equal(height, reopened.Height);
+        WpfTestHost.AssertInvisible(reopened);
+    });
+
     [Fact]
     public Task Completed_close_restores_normal_bounds_from_real_user_local_file() => sta.RunAsync(async () =>
     {
