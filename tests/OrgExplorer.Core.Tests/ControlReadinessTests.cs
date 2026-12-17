@@ -9,6 +9,71 @@ public sealed class ControlReadinessTests
 {
     [Fact]
     [Trait("Category", "Runner")]
+    public void Ordinary_close_readiness_accepts_the_hosted_first_run_Settings_capture_without_Person_or_WorkspaceStart()
+    {
+        // Run 49957176174, lifecycle job 153983172792: first close at 40,40 / 820x620.
+        var controls = new Dictionary<string, ControlReadiness.LocalWorkControl>
+        {
+            ["SettingsTitle"] = new("Settings", true, true, ""),
+            ["WorkspacePath"] = new("No Workspace open", true, true, ""),
+            ["WorkspaceSyncStatus"] = new("Synchronization status: No Workspace open", true, true, ""),
+            ["WorkspaceSaveStatus"] = new("Workspace save status: No Workspace open", true, true, "Blank")
+        };
+        var clock = new FakeTimeProvider();
+        ControlReadiness.AwaitCondition(
+            () => ControlReadiness.IsLocalWorkIdle("Ready", "Choose a Workspace.", id => controls.GetValueOrDefault(id)),
+            ControlReadiness.OrdinaryUiDeadlines.Await, _ => false, clock, clock.Advance,
+            _ => TimeSpan.FromSeconds(1), "Ordinary placement close never became ready on first-run Settings.");
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData("Opening Workspace", "Choose a Workspace.", "No Workspace open", true)]
+    [InlineData("Waiting for exit decision", "Choose a Workspace.", "No Workspace open", true)]
+    [InlineData("Ready", "Pending local save", "No Workspace open", true)]
+    [InlineData("Ready", "Workspace opened.", "No Workspace open", true)]
+    [InlineData("Ready", "Choose a Workspace.", "Warning - Local save failed.", true)]
+    [InlineData("Ready", "Choose a Workspace.", "Saving locally", true)]
+    [InlineData("Ready", "Choose a Workspace.", "Unsubmitted edits waiting to be saved", true)]
+    [InlineData("Ready", "Choose a Workspace.", "No Workspace open", false)]
+    [InlineData("Ready", "Choose a Workspace.", null, true)]
+    public void First_run_Settings_close_rejects_pending_guarded_failed_inconsistent_or_missing_readiness(
+        string activity, string status, string? saveStatus, bool saveVisible)
+    {
+        Assert.False(ControlReadiness.IsLocalWorkIdle(activity, status, id => id switch
+        {
+            "SettingsTitle" => new("Settings", true, true, ""),
+            "WorkspaceSaveStatus" when saveStatus is not null =>
+                new("Workspace save status: " + saveStatus, saveVisible, true, ""),
+            _ => null
+        }));
+    }
+
+    [Theory]
+    [Trait("Category", "Runner")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Ordinary_close_keeps_open_Workspace_Settings_and_Person_note_pending_checks(bool settings)
+    {
+        var pending = true;
+        ControlReadiness.LocalWorkControl? Observe(string id) => id switch
+        {
+            "SettingsTitle" when settings => new("Settings", true, true, ""),
+            "WorkspaceSaveStatus" when settings => new(
+                pending ? "Workspace save status: Saving locally" : "Workspace save status: All local changes saved",
+                true, true, ""),
+            "Email" when !settings => new("alex@example.com", true, true, ""),
+            "PersonNotesSurface" when !settings => new("", true, true, pending ? "Pending local save" : "Saved"),
+            "TeamNotesSurface" when !settings => new("", true, true, "Saved"),
+            _ => null
+        };
+        Assert.False(ControlReadiness.IsLocalWorkIdle("Ready", "Workspace opened.", Observe));
+        pending = false;
+        Assert.True(ControlReadiness.IsLocalWorkIdle("Ready", "Workspace opened.", Observe));
+    }
+
+    [Fact]
+    [Trait("Category", "Runner")]
     public void History_endpoint_reacquires_both_controls_after_transient_discovery_without_input()
     {
         var observations = 0;

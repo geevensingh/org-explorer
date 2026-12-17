@@ -26,6 +26,7 @@ and `xUnit1031` compile-time guardrails as Layers 1–2:
 - `ImportReviewAndSyncTests` — grouped Import preview layout, stale-preview invalidation, and sync preservation.
 - `WorkspaceOpeningTests` — opening gate, cancellation, and failed-opening Settings recovery controls.
 - `WorkspaceExitTests` — normal close, `Cancel`, local-only exit, and all eight `ExitDecision` risk-copy modes.
+- `WindowPlacementTests` — actual close/reopen with real local preferences, normal/maximized/minimized states, guarded cancellation and deterministic display/DPI recovery at a substituted native boundary.
 - `QuietSaveStatusTests`, `ContextualInfobarTests`, `UnifiedInfobarNoticesTests` — toolbar Local save / Synchronization indicators and operational infobar rules.
 - `KeyboardShortcutsAndFocusTests` — routed shortcuts, Tab order, and logical focus transitions.
 - `UpdateYieldAndNoticeSuppressionTests` — safe-point update yield and notice suppression.
@@ -91,12 +92,24 @@ dotnet run --project tests\OrgExplorer.Desktop.Smoke -c Release -- <desktop-exe>
   360 s rich tree). Multi-control checks batch IDs and cached properties via
   `ControlObservation.Capture` per poll without reusing stale frames across
   actions. Click/value helpers retry only control preparation, never the action.
+- **Ordinary close readiness:** First-run Settings with `Choose a Workspace.`
+  and `Workspace save status: No Workspace open` is idle without a Person or
+  starting-view provider. The shared close predicate has a captured hosted-state
+  replay in `ControlReadinessTests` and compiled first-run close/reopen coverage
+  in `WindowPlacementTests`; pending work, save failures, unsubmitted edits and
+  guarded exit remain non-idle.
 - **Window discovery & teardown diagnostics:** `FindWindow` scans all PID
   top-level UIA windows with `MainWindowHandle` fallback; `Window` waits for
   `WindowPattern` readiness and maximizes once. `Launch` drains child
   `stdout`/`stderr` on dedicated threads; discovery timeouts and abnormal
   teardown collect process state and UIA diagnostics on a 5-second MTA worker
   without hanging cleanup.
+- **Placement first display:** Only the normal/maximized placement relaunches
+  inject the smoke assembly through `DOTNET_STARTUP_HOOKS`. Its test-only
+  observer records native restored bounds, displayed bounds and state
+  synchronously at the actual executable's first `ContentRendered`, then
+  detaches. The parent waits for immutable evidence delivery, not for placement
+  to converge; no observer or fixture dependency ships in product output.
 - **Clipboard & native picker:** Clipboard waits pump STA OLE messages and
   retry only read-side `CLIPBRD_E_CANT_OPEN` (`0x800401D0`) within the 20 s
   bound. Native folder pickers target Folder Edit ID `1152` and verify Button
