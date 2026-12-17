@@ -166,7 +166,7 @@ internal static partial class Program
             try
             {
                 var window = Window(process);
-                ShowTechnicalSettings(window);
+                SetSettingsVisible(window, true);
                 Await(() => server.RequestArrived.Task.IsCompleted && Find(window, "UpdateGuidance").Current.Name.Contains("Checking"));
                 if (IsVisible(window, "OperationalNotice"))
                     throw new InvalidOperationException("Routine startup update checking must stay inside Settings.");
@@ -190,6 +190,7 @@ internal static partial class Program
                 held.SetResult();
                 AwaitUpdateFailure(window, "project signature is invalid");
 
+                ShowTechnicalSettings(window);
                 startup = (TogglePattern)Find(window, "StartupUpdateChecks").GetCurrentPattern(TogglePattern.Pattern);
                 startup.Toggle();
                 AwaitStartupPreference(window, ToggleState.Off);

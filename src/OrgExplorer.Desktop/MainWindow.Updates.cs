@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using OrgExplorer.Workflow.Updates;
 
 namespace OrgExplorer.Desktop;
@@ -177,8 +178,12 @@ public partial class MainWindow
         var message = showInstallProgress ? updateInstaller?.Message : updateCheckPending
             ? "Checking project-authorized updates… Local browsing and editing remain available."
             : updates?.Result.Message;
-        UpdateGuidance.Text = updateConfigurationError ??
+        var guidance = updateConfigurationError ??
             string.Join("\n", new[] { message, updates?.PreferenceError, updateRecoveryError, updateJournal?.Message }.Where(text => !string.IsNullOrEmpty(text)));
+        var changed = !string.Equals(UpdateGuidance.Text, guidance, StringComparison.Ordinal);
+        UpdateGuidance.Text = guidance;
+        if (changed && SettingsPanel.Visibility == Visibility.Visible && !string.IsNullOrEmpty(guidance))
+            UIElementAutomationPeer.CreatePeerForElement(UpdateGuidance)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         ShowOperationalNotice();
     }
 

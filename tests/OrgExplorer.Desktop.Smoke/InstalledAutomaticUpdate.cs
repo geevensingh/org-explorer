@@ -61,9 +61,9 @@ internal static partial class Program
             try
             {
                 window = Window(restarted);
-                ShowTechnicalSettings(window);
+                SetSettingsVisible(window, true);
                 if (!Find(window, "ApplicationVersion").Current.Name.Contains($"Org explorer {args[4]} (Windows x64 / win)"))
-                    throw new InvalidOperationException("Restarted desktop version/platform/channel in Technical details did not match the updated fixture.");
+                    throw new InvalidOperationException("Restarted desktop version/platform/channel in Settings did not match the updated fixture.");
                 Await(() => Find(window, "UpdateGuidance").Current.Name.Contains($"installation confirmed by running version {args[4]}"));
                 if (Find(window, "WorkspacePath").Current.Name != Path.GetFullPath(args[1]))
                     throw new InvalidOperationException("The update restart did not display the original Workspace path.");
