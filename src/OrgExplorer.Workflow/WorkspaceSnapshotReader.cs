@@ -34,6 +34,8 @@ public static class WorkspaceSnapshotReader
             return ReadFromFolder(normalized);
         if (!File.Exists(normalized))
             throw new FileNotFoundException("Snapshot path was not found.", normalized);
+        if (!string.Equals(Path.GetExtension(normalized), ".oesnapshot", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("A snapshot file must have the .oesnapshot extension.", nameof(path));
         var delivered = ApplicationWorkflow.ReadDeliveredSnapshot(normalized);
         var validatedPeople = ApplicationWorkflow.ValidateDeliveredSnapshotPeople(delivered);
         return ProjectPeople(delivered.Data, validatedPeople);
