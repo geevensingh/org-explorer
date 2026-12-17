@@ -104,6 +104,12 @@ dotnet run --project tests\OrgExplorer.Desktop.Smoke -c Release -- <desktop-exe>
   `stdout`/`stderr` on dedicated threads; discovery timeouts and abnormal
   teardown collect process state and UIA diagnostics on a 5-second MTA worker
   without hanging cleanup.
+- **Placement first display:** Only the normal/maximized placement relaunches
+  inject the smoke assembly through `DOTNET_STARTUP_HOOKS`. Its test-only
+  observer records native restored bounds, displayed bounds and state
+  synchronously at the actual executable's first `ContentRendered`, then
+  detaches. The parent waits for immutable evidence delivery, not for placement
+  to converge; no observer or fixture dependency ships in product output.
 - **Clipboard & native picker:** Clipboard waits pump STA OLE messages and
   retry only read-side `CLIPBRD_E_CANT_OPEN` (`0x800401D0`) within the 20 s
   bound. Native folder pickers target Folder Edit ID `1152` and verify Button

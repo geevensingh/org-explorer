@@ -1,7 +1,9 @@
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Interop;
 
 namespace OrgExplorer.Desktop.Smoke;
 
@@ -16,6 +18,8 @@ internal static partial class Program
         try
         {
             ResizeRect expected;
+            WindowPlacementFrame normalFrame;
+            WindowPlacementFrame maximizedFrame;
             using (var process = Launch(executable))
             {
                 try
@@ -33,34 +37,40 @@ internal static partial class Program
                     Await(() => Math.Abs(window.Current.BoundingRectangle.Left - info.WorkArea.Left - 40) < 2 &&
                         Math.Abs(window.Current.BoundingRectangle.Top - info.WorkArea.Top - 40) < 2);
                     expected = ReadSmokePlacement(handle).Normal;
+                    normalFrame = ReadPlacementFrame(handle);
                     Close(process);
                     if (process.ExitCode != 0) throw new InvalidOperationException("Placement normal close failed.");
                 }
                 finally { StopApplication(process); }
             }
 
-            using (var process = Launch(executable))
+            var normalFramePath = Path.Combine(directory, "normal-first-frame.json");
+            using (var process = Launch(executable, normalFramePath))
             {
                 try
                 {
                     var window = FindWindow(process);
                     var handle = (IntPtr)window.Current.NativeWindowHandle;
+                    AssertFirstPlacementFrame(normalFramePath, normalFrame);
                     AssertSmokePlacement(handle, expected, maximized: false);
                     ((WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern))
                         .SetWindowVisualState(WindowVisualState.Maximized);
                     Await(() => IsZoomed(handle));
+                    maximizedFrame = ReadPlacementFrame(handle);
                     Close(process);
                     if (process.ExitCode != 0) throw new InvalidOperationException("Placement maximized close failed.");
                 }
                 finally { StopApplication(process); }
             }
 
-            using (var process = Launch(executable))
+            var maximizedFramePath = Path.Combine(directory, "maximized-first-frame.json");
+            using (var process = Launch(executable, maximizedFramePath))
             {
                 try
                 {
                     var window = FindWindow(process);
                     var handle = (IntPtr)window.Current.NativeWindowHandle;
+                    AssertFirstPlacementFrame(maximizedFramePath, maximizedFrame);
                     AssertSmokePlacement(handle, expected, maximized: true);
                     ((WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern))
                         .SetWindowVisualState(WindowVisualState.Normal);
@@ -77,9 +87,51 @@ internal static partial class Program
                 }
                 finally { StopApplication(process); }
             }
-            Console.WriteLine("PASS: native ordinary close/relaunch restores normal bounds, maximized state, unmaximize bounds and work-area reachability.");
+            Console.WriteLine("PASS: native ordinary close/relaunch restores first displayed normal/maximized geometry, unmaximize bounds and work-area reachability.");
         }
         finally { Environment.SetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY", previous); }
+    }
+
+    internal static void ObserveFirstPlacementFrame()
+    {
+        var path = Environment.GetEnvironmentVariable("ORG_EXPLORER_SMOKE_PLACEMENT_FRAME");
+        if (path is null) return;
+        if (!Path.IsPathFullyQualified(path) ||
+            !path.Contains(Path.DirectorySeparatorChar + ".test-workspaces" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new ArgumentException("Placement first-frame observation requires an owned isolated fixture.");
+        EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) =>
+        {
+            if (sender is not Window window || window.GetType().FullName != "OrgExplorer.Desktop.MainWindow") return;
+            EventHandler? rendered = null;
+            rendered = (_, _) =>
+            {
+                window.ContentRendered -= rendered;
+                var frame = ReadPlacementFrame(new WindowInteropHelper(window).Handle);
+                using (var file = new FileStream(path + ".pending", FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    JsonSerializer.Serialize(file, frame);
+                File.Move(path + ".pending", path);
+            };
+            window.ContentRendered += rendered;
+        }));
+    }
+
+    private static WindowPlacementFrame ReadPlacementFrame(IntPtr handle)
+    {
+        var placement = ReadSmokePlacement(handle);
+        if (!GetWindowRect(handle, out var bounds))
+            throw new InvalidOperationException("First-frame native bounds observation failed: Win32 " + Marshal.GetLastWin32Error());
+        static Rect ToRect(ResizeRect value) =>
+            new(value.Left, value.Top, value.Right - value.Left, value.Bottom - value.Top);
+        return new(ToRect(placement.Normal), ToRect(bounds), IsZoomed(handle), IsIconic(handle));
+    }
+
+    private static void AssertFirstPlacementFrame(string path, WindowPlacementFrame expected)
+    {
+        // Wait only for delivery of the immutable first ContentRendered observation, never for geometry to converge.
+        Await(() => File.Exists(path));
+        var first = JsonSerializer.Deserialize<WindowPlacementFrame>(File.ReadAllBytes(path))
+            ?? throw new InvalidOperationException("Missing first displayed placement observation.");
+        first.AssertMatches(expected);
     }
 
     private static void AssertSmokePlacement(IntPtr handle, ResizeRect expected, bool maximized)
@@ -114,4 +166,8 @@ internal static partial class Program
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowPlacement(IntPtr handle, ref SmokePlacement placement);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr handle);
 }

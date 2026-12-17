@@ -21,6 +21,7 @@
     <Compile Include="..\WorkspaceSignals.cs" Link="WorkspaceSignals.cs" />
     <Compile Include="..\HeldNotePublisher.cs" Link="HeldNotePublisher.cs" />
     <Compile Include="..\OrgExplorer.Desktop.Smoke\ControlReadiness.cs" Link="ControlReadiness.cs" />
+    <Compile Include="..\OrgExplorer.Desktop.Smoke\WindowPlacementFrame.cs" Link="WindowPlacementFrame.cs" />
     <Compile Include="..\SignedReleaseFixture.cs" Link="SignedReleaseFixture.cs" />
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Fixtures\**\*" Link="Fixtures\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

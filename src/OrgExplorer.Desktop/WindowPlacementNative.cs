@@ -12,6 +12,10 @@ internal sealed record WindowPlacement(Rect NormalBounds, double Dpi, bool Maxim
         if (displays.Count == 0) throw new FormatException("No usable display is available.");
         foreach (var display in displays)
             new WindowPlacement(display.WorkArea, display.Dpi, false).Validate();
+        if (NormalBounds.Width >= minWidth * Dpi / 96 && NormalBounds.Height >= minHeight * Dpi / 96 &&
+            displays.Where(display => display.WorkArea.IntersectsWith(NormalBounds)).All(display => display.Dpi == Dpi) &&
+            IsCoveredByWorkAreas(NormalBounds, displays))
+            return this;
         var displayToUse = displays.OrderByDescending(display =>
         {
             var intersection = Rect.Intersect(NormalBounds, display.WorkArea);
@@ -31,6 +35,36 @@ internal sealed record WindowPlacement(Rect NormalBounds, double Dpi, bool Maxim
         var left = Math.Clamp(NormalBounds.Left, work.Left, Math.Max(work.Left, work.Right - width));
         var top = Math.Clamp(NormalBounds.Top, work.Top, Math.Max(work.Top, work.Bottom - height));
         return new(new Rect(left, top, width, height), displayToUse.Dpi, Maximized);
+    }
+
+    private static bool IsCoveredByWorkAreas(Rect bounds, IReadOnlyList<PlacementDisplay> displays)
+    {
+        // Subtract work areas rather than their bounding box, which could hide gaps or taskbars.
+        List<Rect> uncovered = [bounds];
+        foreach (var display in displays)
+        {
+            var remaining = new List<Rect>();
+            foreach (var region in uncovered)
+            {
+                var covered = Rect.Intersect(region, display.WorkArea);
+                if (covered.IsEmpty || covered.Width == 0 || covered.Height == 0)
+                {
+                    remaining.Add(region);
+                    continue;
+                }
+                if (covered.Top > region.Top)
+                    remaining.Add(new(region.Left, region.Top, region.Width, covered.Top - region.Top));
+                if (covered.Bottom < region.Bottom)
+                    remaining.Add(new(region.Left, covered.Bottom, region.Width, region.Bottom - covered.Bottom));
+                if (covered.Left > region.Left)
+                    remaining.Add(new(region.Left, covered.Top, covered.Left - region.Left, covered.Height));
+                if (covered.Right < region.Right)
+                    remaining.Add(new(covered.Right, covered.Top, region.Right - covered.Right, covered.Height));
+            }
+            uncovered = remaining;
+            if (uncovered.Count == 0) return true;
+        }
+        return false;
     }
 
     public void Validate()

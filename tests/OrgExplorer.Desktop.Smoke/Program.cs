@@ -135,7 +135,7 @@ internal static partial class Program
         internal Rect Bounds(string id) => this[id].Cached.BoundingRectangle;
     }
 
-    internal static Process Launch(string path)
+    internal static Process Launch(string path, string? placementFirstFramePath = null)
     {
         var settings = Environment.GetEnvironmentVariable("ORG_EXPLORER_SETTINGS_DIRECTORY");
         if (string.IsNullOrWhiteSpace(settings) || !Path.IsPathFullyQualified(settings))
@@ -146,6 +146,13 @@ internal static partial class Program
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
+        if (placementFirstFramePath is not null)
+        {
+            start.Environment.TryGetValue("DOTNET_STARTUP_HOOKS", out var hooks);
+            start.Environment["DOTNET_STARTUP_HOOKS"] = string.IsNullOrEmpty(hooks)
+                ? typeof(Program).Assembly.Location : hooks + Path.PathSeparator + typeof(Program).Assembly.Location;
+            start.Environment["ORG_EXPLORER_SMOKE_PLACEMENT_FRAME"] = placementFirstFramePath;
+        }
         var process = Process.Start(start)
             ?? throw new InvalidOperationException("WPF application did not launch.");
         var output = new BoundedProcessOutput();

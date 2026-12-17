@@ -14,6 +14,18 @@ namespace OrgExplorer.Desktop.Tests;
 public sealed class WindowPlacementTests(WpfStaFixture sta)
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void First_display_assertion_rejects_default_geometry_even_with_correct_saved_normal_bounds(bool maximized)
+    {
+        var normal = new Rect(40, 40, 820, 620);
+        var expected = new WindowPlacementFrame(normal,
+            maximized ? new Rect(-8, -8, 1040, 784) : normal, maximized, false);
+        var first = expected with { DisplayBounds = new Rect(0, 0, 1100, 900) };
+        Assert.Throws<InvalidOperationException>(() => first.AssertMatches(expected));
+    }
+
+    [Theory]
     [InlineData(1100, 900)]
     [InlineData(820, 620)]
     public Task First_run_compiled_Settings_allows_smoke_close_and_real_placement_reopen(double width, double height) =>
@@ -289,6 +301,8 @@ public sealed class WindowPlacementTests(WpfStaFixture sta)
     });
 
     [Theory]
+    [InlineData(100, 100, 3000, 700, 100, 100, 3000, 700)]
+    [InlineData(100, 20, 3000, 700, 0, 40, 1920, 700)]
     [InlineData(2100, 100, 800, 600, 2100, 100, 800, 600)]
     [InlineData(-100, -100, 200, 100, 0, 40, 700, 500)]
     [InlineData(1700, 900, 800, 600, 1920, 440, 800, 600)]
