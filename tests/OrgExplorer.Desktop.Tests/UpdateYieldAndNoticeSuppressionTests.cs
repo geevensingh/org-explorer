@@ -113,6 +113,38 @@ public sealed class UpdateYieldAndNoticeSuppressionTests(WpfStaFixture sta)
                 quietWindow.CheckForUpdatesButton.IsEnabled &&
                 quietWindow.UpdateGuidance.Text.Contains("offline", StringComparison.OrdinalIgnoreCase));
             Assert.Equal(Visibility.Collapsed, quietWindow.OperationalNotice.Visibility);
+
+            // Manual Check for updates when already up to date renders inline in Settings -> Updates with TechnicalDetails collapsed.
+            if (quietWindow.SettingsPanel.Visibility != Visibility.Visible)
+                WpfTestHost.Click(quietWindow.OpenSettingsButton);
+            Assert.False(quietWindow.TechnicalDetails.IsExpanded);
+            var manualHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                feed.Handler = async _ =>
+                {
+                    await manualHold.Task;
+                    return fixture.Sign(fixture.Manifest(installedVersion));
+                };
+                WpfTestHost.Click(quietWindow.CheckForUpdatesButton);
+                await WpfTestHost.WaitUntilAsync(quietWindow, () =>
+                    !quietWindow.CheckForUpdatesButton.IsEnabled &&
+                    quietWindow.UpdateGuidance.Text.Contains("Checking", StringComparison.Ordinal));
+                Assert.Equal(Visibility.Collapsed, quietWindow.OperationalNotice.Visibility);
+            }
+            finally
+            {
+                manualHold.TrySetResult();
+            }
+            await WpfTestHost.WaitUntilAsync(quietWindow, () =>
+                quietWindow.CheckForUpdatesButton.IsEnabled &&
+                quietWindow.UpdateGuidance.Text.Contains("up to date", StringComparison.Ordinal));
+            WpfTestHost.Layout(quietWindow, 1100, 900);
+            Assert.Equal(Visibility.Collapsed, quietWindow.OperationalNotice.Visibility);
+            Assert.False(quietWindow.TechnicalDetails.IsExpanded);
+            Assert.True(quietWindow.ApplicationVersion.ActualHeight > 0);
+            Assert.True(quietWindow.UpdateGuidance.ActualHeight > 0);
+            Assert.Equal(0, quietWindow.SettingsGuidance.ActualHeight);
         }
         finally
         {

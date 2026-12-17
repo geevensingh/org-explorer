@@ -59,9 +59,16 @@ public sealed class MainWindowStructureAndBindingsTests(WpfStaFixture sta)
                 .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
             Assert.True(window.ApplicationVersion.Focusable);
             Assert.True(KeyboardNavigation.GetIsTabStop(window.ApplicationVersion));
-            Assert.True(WpfTestHost.ContainsLogical(window.TechnicalDetails, window.ApplicationVersion));
+            Assert.True(WpfTestHost.ContainsLogical(window.SettingsPanel, window.ApplicationVersion));
+            Assert.False(WpfTestHost.ContainsLogical(window.TechnicalDetails, window.ApplicationVersion));
             Assert.Equal("ApplicationVersion", AutomationProperties.GetAutomationId(window.ApplicationVersion));
             Assert.Equal($"Org explorer {expectedVersion} (Windows x64 / win)", window.ApplicationVersion.Text);
+
+            Assert.True(WpfTestHost.ContainsLogical(window.SettingsPanel, window.UpdateGuidance));
+            Assert.False(WpfTestHost.ContainsLogical(window.TechnicalDetails, window.UpdateGuidance));
+            Assert.Equal("UpdateGuidance", AutomationProperties.GetAutomationId(window.UpdateGuidance));
+            Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(window.UpdateGuidance));
+            Assert.False(window.TechnicalDetails.IsExpanded);
 
             var chromePeer = Assert.IsAssignableFrom<AutomationPeer>(UIElementAutomationPeer.CreatePeerForElement(window.WorkspaceChrome));
             Assert.False(window.WorkspaceChrome.Focusable);
