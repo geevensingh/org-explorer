@@ -122,8 +122,9 @@ or Playwright packages.
   should confirm LinkedIn sign-in behaves cleanly inside the Copilot App
   WebView.)
 - **Signed-in identity check**: open `https://www.linkedin.com/feed/` (or
-  `/me`). If redirected to login or a security challenge, pause and ask the
-  user to sign into LinkedIn inside the side-panel browser before continuing.
+  `/me`). If redirected to an ordinary login, pause and ask the user to sign
+  into LinkedIn inside the side-panel browser before continuing. A security
+  challenge or signup redirect is a hard stop: end the invocation instead.
   Once authenticated, read and display the active signed-in LinkedIn identity
   before the first search; if optional `--as "<name or handle>"` was supplied,
   require it to match before proceeding.

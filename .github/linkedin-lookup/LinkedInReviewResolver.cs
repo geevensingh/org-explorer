@@ -386,7 +386,8 @@ public static class LinkedInReviewResolver
         {
             if (entry.ValueKind != JsonValueKind.Object ||
                 !entry.TryGetProperty("email", out var emailEl) ||
-                !entry.TryGetProperty("linkedInProfileUrl", out var urlEl))
+                !entry.TryGetProperty("linkedInProfileUrl", out var urlEl) ||
+                entry.EnumerateObject().Any(p => p.Name is not ("email" or "linkedInProfileUrl")))
                 throw new FormatException($"Source run updates.json contains an invalid person entry: '{sourceUpdatesPath}'.");
             var email = emailEl.GetString()?.Trim();
             var rawUrl = urlEl.GetString();

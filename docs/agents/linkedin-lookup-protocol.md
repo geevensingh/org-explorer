@@ -35,10 +35,12 @@ Restore locked dependencies only when restore assets are missing:
 
 1. Open `https://www.linkedin.com/feed/` in the `browser` canvas (`canvasId: "browser"`,
    stable `instanceId` reused for the run) and call `read_page`.
-2. If redirected to `/login`, `/uas/login`, `/signup`, `/authwall`, or a
-   security challenge, pause with `ask_user` so the user signs into LinkedIn
+2. If redirected to `/login`, `/uas/login`, or `/authwall` (an ordinary
+   signed-out state), pause with `ask_user` so the user signs into LinkedIn
    directly inside the side-panel browser, then call `read_page` again to
-   confirm `/feed/` loaded.
+   confirm `/feed/` loaded. If redirected to `/signup`, `/checkpoint`, or any
+   security challenge, do not resume: treat it as a hard stop, record it,
+   publish any verified results, and end the invocation.
 3. Immediately call `dotnet $tool record-navigation $run` after confirming
    `/feed/` so the 4–10 second pacing gap applies before the first search too.
    Read the active signed-in LinkedIn identity from `/feed/` (`read_page` exposes
