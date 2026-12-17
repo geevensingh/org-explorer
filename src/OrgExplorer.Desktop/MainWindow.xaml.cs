@@ -130,7 +130,7 @@ public partial class MainWindow : Window
         InitializeExit();
         InitializeOpeningPresentation();
         InitializePlacement(placementNative ?? new WindowPlacementNative(),
-            placementDiagnostic ?? (message => System.Diagnostics.Trace.TraceWarning(message)));
+            placementDiagnostic);
     }
     private static string? ChooseWorkspaceFolder(Window owner)
     {

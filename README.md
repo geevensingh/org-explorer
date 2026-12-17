@@ -159,6 +159,13 @@ snapshots or exports. Display/work-area/DPI changes recover a reachable window;
 missing or invalid placement keeps the existing startup defaults. Placement
 failures are diagnosed without a dialog or bypassing guarded exit. Canceled exit,
 forced termination and updater restart do not save placement.
+Restore failures appear as dismissible preference notices. Completed-close
+failures retain one sanitized `window-placement-failure.txt` record in the local
+settings directory and appear on the next launch; a successful placement save
+clears it. The record contains failure summaries and error codes, not Workspace
+content, paths, or exception messages. If evidence storage also fails, the app
+reports that failure without retrying or preventing close; durable evidence is
+then unavailable.
 
 Settings groups Workspace, Import and Updates in one bounded scrolling page.
 **Compatibility, recovery and technical details** retains local validation/recovery

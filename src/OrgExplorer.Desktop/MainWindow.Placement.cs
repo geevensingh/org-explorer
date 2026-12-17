@@ -9,12 +9,52 @@ namespace OrgExplorer.Desktop;
 
 public partial class MainWindow
 {
-    private void InitializePlacement(IWindowPlacementNative native, Action<string> diagnostic)
+    private string? placementPreferenceError;
+    private long placementPreferenceErrorGeneration;
+
+    private void ReportPlacementFailure(string message)
     {
+        placementPreferenceError = message;
+        placementPreferenceErrorGeneration++;
+        ShowOperationalNotice();
+    }
+
+    private void InitializePlacement(IWindowPlacementNative native, Action<string>? diagnosticOverride)
+    {
+        var diagnostic = diagnosticOverride ?? ReportPlacementFailure;
         var directory = SettingsDirectory;
         var path = Path.Combine(directory, "window-placement.json");
+        var failurePath = Path.Combine(directory, "window-placement-failure.txt");
         var lastMaximized = false;
         WindowPlacement? closingPlacement = null;
+        var closeFailures = new List<string>();
+        var saved = false;
+
+        void ReportCloseFailure(string message, Exception error)
+        {
+            diagnostic(message + " " + error.Message);
+            // Retain only fixed product copy and error codes, never paths, writing or exception messages.
+            closeFailures.Add(message + $" ({error.GetType().Name}, 0x{error.HResult:X8})");
+        }
+
+        if (diagnosticOverride is null)
+        {
+            try
+            {
+                using var file = new FileStream(failurePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (file.Length > 2048) throw new FormatException("Window-placement failure evidence is too large.");
+                using var reader = new StreamReader(file);
+                var evidence = reader.ReadToEnd();
+                if (string.IsNullOrWhiteSpace(evidence))
+                    throw new FormatException("Window-placement failure evidence is empty.");
+                diagnostic("Previous close: " + evidence);
+            }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { }
+            catch (Exception error) when (IsPlacementFailure(error))
+            {
+                diagnostic("Window-placement failure evidence could not be read. " + error.Message);
+            }
+        }
 
         void Restore()
         {
@@ -55,6 +95,7 @@ public partial class MainWindow
         Closing += (_, e) =>
         {
             closingPlacement = null;
+            closeFailures.Clear();
             if (e.Cancel || forceCloseForTest || updateInstaller?.Status == UpdateInstallStatus.Restarting ||
                 !native.IsReady(this)) return;
             try
@@ -65,7 +106,7 @@ public partial class MainWindow
             catch (Exception error) when (IsPlacementFailure(error))
             {
                 closingPlacement = null;
-                diagnostic("Window placement was NOT captured for saving. " + error.Message);
+                ReportCloseFailure("Window placement was NOT captured for saving.", error);
             }
         };
         Closed += (_, _) =>
@@ -84,10 +125,11 @@ public partial class MainWindow
                     file.Flush(true);
                 }
                 File.Move(pending, path, true);
+                saved = true;
             }
             catch (Exception error) when (IsPlacementFailure(error))
             {
-                diagnostic("Window placement was NOT saved; the previous durable preference is unchanged. " + error.Message);
+                ReportCloseFailure("Window placement was NOT saved; the previous durable preference is unchanged.", error);
             }
             finally
             {
@@ -95,10 +137,53 @@ public partial class MainWindow
                     try { File.Delete(pending); }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                     {
-                        diagnostic("Window-placement staging file could not be removed. " + error.Message);
+                        ReportCloseFailure("Window-placement staging file could not be removed.", error);
                     }
             }
         };
+        Closed += (_, _) =>
+        {
+            if (diagnosticOverride is not null) return;
+            string? pending = null;
+            try
+            {
+                if (closeFailures.Count == 0)
+                {
+                    if (saved) File.Delete(failurePath);
+                    return;
+                }
+                // One latest-close record; no lock waits, retries, modal UI or background work lost at shutdown.
+                Directory.CreateDirectory(directory);
+                pending = failurePath + "." + Guid.NewGuid().ToString("N") + ".pending";
+                using (var file = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    using var writer = new StreamWriter(file, leaveOpen: true);
+                    writer.Write(string.Join("\n", closeFailures));
+                    writer.Flush();
+                    file.Flush(true);
+                }
+                File.Move(pending, failurePath, true);
+            }
+            catch (Exception error) when (IsPlacementFailure(error))
+            {
+                ReportEvidenceFailure("Window-placement failure evidence was NOT retained or cleared.", error);
+            }
+            finally
+            {
+                if (pending is not null)
+                    try { File.Delete(pending); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        ReportEvidenceFailure("Window-placement failure-evidence staging file could not be removed.", error);
+                    }
+            }
+        };
+
+        void ReportEvidenceFailure(string message, Exception error)
+        {
+            diagnostic(message + " " + error.Message);
+            Console.Error.WriteLine(message + $" ({error.GetType().Name}, 0x{error.HResult:X8})");
+        }
     }
 
     private static bool IsPlacementFailure(Exception error) =>

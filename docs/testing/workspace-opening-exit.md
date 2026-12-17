@@ -17,6 +17,13 @@ read/write failures, native failures with diagnostics, per-local-settings-owner
 isolation, untouched Workspace/update preferences and display/work-area/DPI
 recovery including secondary monitors and minimum dimensions.
 
+Default-route cases omit the diagnostic callback: restore/read failures produce
+dismissible preference notices, and completed-close capture/write failures retain
+bounded, sanitized user-local evidence for the next launch. A later successful
+placement save clears that evidence; dismissal alone does not. A locked evidence
+file preserves the previous record and reports retention failure without preventing
+close. These checks do not establish native HWND behavior.
+
 The hosted `smoke-lifecycle-and-updates` journey launches the real executable
 three times, observes native placement without the harness's usual automatic
 maximize, and verifies normal bounds, maximized reopening, unmaximize bounds

@@ -13,6 +13,121 @@ namespace OrgExplorer.Desktop.Tests;
 [Collection("WpfSta")]
 public sealed class WindowPlacementTests(WpfStaFixture sta)
 {
+    [Fact]
+    public Task Default_restore_failure_is_a_dismissible_preference_notice() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("placement-default-read");
+        var path = Path.Combine(host.SettingsDirectory, "window-placement.json");
+        File.WriteAllText(path, "invalid placement");
+        using var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var window = host.CreateWindow(placementNative: new InvisiblePlacementNative());
+        Assert.Equal(1100, window.Width);
+        Assert.Equal(900, window.Height);
+        Assert.Equal(Visibility.Visible, window.OperationalNotice.Visibility);
+        Assert.Contains("NOT restored", window.NoticeSummary.Text, StringComparison.Ordinal);
+        Assert.Equal(Visibility.Visible, window.DismissNoticeButton.Visibility);
+        WpfTestHost.Click(window.DismissNoticeButton);
+        Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+        await WpfTestHost.SettleAsync();
+        Assert.Equal(Visibility.Collapsed, window.OperationalNotice.Visibility);
+        WpfTestHost.AssertInvisible(window);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Default_close_failure_is_retained_locally_and_visible_on_fresh_launch(bool nativeFailure) => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("placement-default-close");
+        var first = host.CreateWindow(placementNative: new InvisiblePlacementNative());
+        first.Left = 100;
+        first.Top = 80;
+        first.Width = 800;
+        first.Height = 600;
+        await WpfTestHost.CloseWindowCleanlyAsync(first);
+        var path = Path.Combine(host.SettingsDirectory, "window-placement.json");
+        var previous = File.ReadAllBytes(path);
+        var failed = host.CreateWindow(placementNative: new InvisiblePlacementNative { FailCapture = nativeFailure });
+        failed.Left = 200;
+        if (nativeFailure)
+            await WpfTestHost.CloseWindowCleanlyAsync(failed);
+        else
+        {
+            using var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            await WpfTestHost.CloseWindowCleanlyAsync(failed);
+        }
+        Assert.True(failed.IsClosedForTest);
+        Assert.Equal(previous, File.ReadAllBytes(path));
+        var evidencePath = Path.Combine(host.SettingsDirectory, "window-placement-failure.txt");
+        var evidence = File.ReadAllText(evidencePath);
+        var expected = nativeFailure ? "NOT captured" : "NOT saved";
+        Assert.Contains(expected, evidence, StringComparison.Ordinal);
+        Assert.DoesNotContain(host.Root, evidence, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("GetWindowPlacement failed.", evidence, StringComparison.Ordinal);
+        Assert.True(new FileInfo(evidencePath).Length < 2048);
+        Assert.Empty(Directory.EnumerateFiles(host.SettingsDirectory, "*.pending"));
+
+        var reopened = host.CreateWindow(placementNative: new InvisiblePlacementNative());
+        Assert.Equal(100, reopened.Left);
+        Assert.Contains(expected, reopened.NoticeSummary.Text, StringComparison.Ordinal);
+        Assert.Equal(Visibility.Visible, reopened.OperationalNotice.Visibility);
+        WpfTestHost.Click(reopened.DismissNoticeButton);
+        Assert.Equal(Visibility.Collapsed, reopened.OperationalNotice.Visibility);
+        Assert.Equal(evidence, File.ReadAllText(evidencePath));
+        await WpfTestHost.CloseWindowCleanlyAsync(reopened);
+        Assert.False(File.Exists(evidencePath));
+        var healthy = host.CreateWindow(placementNative: new InvisiblePlacementNative());
+        Assert.Equal(Visibility.Collapsed, healthy.OperationalNotice.Visibility);
+        WpfTestHost.AssertInvisible(healthy);
+    });
+
+    [Fact]
+    public Task Default_native_restore_failure_uses_notice_and_keeps_startup_defaults() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("placement-default-native");
+        var first = host.CreateWindow(placementNative: new InvisiblePlacementNative());
+        first.Left = 100;
+        first.Top = 80;
+        first.Width = 800;
+        first.Height = 600;
+        await WpfTestHost.CloseWindowCleanlyAsync(first);
+        var reopened = host.CreateWindow(placementNative: new InvisiblePlacementNative { FailRestore = true });
+        Assert.Equal(1100, reopened.Width);
+        Assert.Equal(900, reopened.Height);
+        Assert.Equal(WindowState.Normal, reopened.WindowState);
+        Assert.Equal(Visibility.Visible, reopened.OperationalNotice.Visibility);
+        Assert.Contains("NOT restored", reopened.NoticeSummary.Text, StringComparison.Ordinal);
+        WpfTestHost.Click(reopened.DismissNoticeButton);
+        Assert.Equal(Visibility.Collapsed, reopened.OperationalNotice.Visibility);
+        WpfTestHost.AssertInvisible(reopened);
+    });
+
+    [Fact]
+    public Task Failure_evidence_write_failure_is_explicit_and_does_not_block_completed_close() => sta.RunAsync(async () =>
+    {
+        using var host = new WpfTestHost("placement-default-sink");
+        var first = host.CreateWindow(placementNative: new InvisiblePlacementNative { FailCapture = true });
+        await WpfTestHost.CloseWindowCleanlyAsync(first);
+        var evidencePath = Path.Combine(host.SettingsDirectory, "window-placement-failure.txt");
+        var previous = File.ReadAllBytes(evidencePath);
+        var failed = host.CreateWindow(placementNative: new InvisiblePlacementNative { FailCapture = true });
+        var previousError = Console.Error;
+        using var errors = new StringWriter();
+        try
+        {
+            Console.SetError(errors);
+            using var locked = new FileStream(evidencePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            await WpfTestHost.CloseWindowCleanlyAsync(failed);
+            Assert.True(failed.IsClosedForTest);
+            Assert.Contains("evidence was NOT retained", failed.NoticeSummary.Text, StringComparison.Ordinal);
+            Assert.Contains("evidence was NOT retained", errors.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(host.Root, errors.ToString(), StringComparison.OrdinalIgnoreCase);
+        }
+        finally { Console.SetError(previousError); }
+        Assert.Equal(previous, File.ReadAllBytes(evidencePath));
+        Assert.Empty(Directory.EnumerateFiles(host.SettingsDirectory, "*.pending"));
+    });
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
