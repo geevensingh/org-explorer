@@ -41,7 +41,9 @@ native display capacity without changing it):
 - **`smoke-lifecycle-and-updates`** (`Desktop smoke (lifecycle-updates)`, the
   **only** PR smoke job built with `-ControlledUpdates`, injecting ephemeral
   `-p:UpdateTrustFile` and `-p:UpdateEffectsFile`): unsupported `v99` Workspace
-  refusal without mutation; missing-folder startup recovery (Retry/Choose);
+  refusal without mutation; three-launch native main-window normal/maximized
+  placement round-trip, unmaximize bounds and work-area reachability;
+  missing-folder startup recovery (Retry/Choose);
   native opening-fixture first frame, diagnostics clipboard copy, and
   cancellation; real-EXE `ExitDecision` (`Exit anyway`) process termination and
   independent reopen; two-launch controlled loopback signed update download,

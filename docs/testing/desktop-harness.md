@@ -26,6 +26,7 @@ and `xUnit1031` compile-time guardrails as Layers 1–2:
 - `ImportReviewAndSyncTests` — grouped Import preview layout, stale-preview invalidation, and sync preservation.
 - `WorkspaceOpeningTests` — opening gate, cancellation, and failed-opening Settings recovery controls.
 - `WorkspaceExitTests` — normal close, `Cancel`, local-only exit, and all eight `ExitDecision` risk-copy modes.
+- `WindowPlacementTests` — actual close/reopen with real local preferences, normal/maximized/minimized states, guarded cancellation and deterministic display/DPI recovery at a substituted native boundary.
 - `QuietSaveStatusTests`, `ContextualInfobarTests`, `UnifiedInfobarNoticesTests` — toolbar Local save / Synchronization indicators and operational infobar rules.
 - `KeyboardShortcutsAndFocusTests` — routed shortcuts, Tab order, and logical focus transitions.
 - `UpdateYieldAndNoticeSuppressionTests` — safe-point update yield and notice suppression.

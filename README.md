@@ -152,6 +152,14 @@ retains the saved preference and writing, explains the problem, and shows a
 purposeful search/Favorites/People start instead of opening replacement writing.
 No unsaved edit buffer is restored.
 
+The main window remembers its normal size/position and last non-minimized
+normal/maximized state after an ordinary completed close. This Windows-user-local
+preference is separate from Workspace and update settings and never travels in
+snapshots or exports. Display/work-area/DPI changes recover a reachable window;
+missing or invalid placement keeps the existing startup defaults. Placement
+failures are diagnosed without a dialog or bypassing guarded exit. Canceled exit,
+forced termination and updater restart do not save placement.
+
 Settings groups Workspace, Import and Updates in one bounded scrolling page.
 **Compatibility, recovery and technical details** retains local validation/recovery
 and update/signing/rollback guidance. Synchronization has its own revision-bound

@@ -71,7 +71,9 @@ public partial class MainWindow : Window
         Func<HttpClient, UpdateTrust, IReleaseFeed>? createReleaseFeed,
         Func<HttpClient, IReleasePackageTransport>? createUpdateTransport,
         Func<UpdateRestartJournal, IUpdateRestart>? createUpdateRestart,
-        Action<int>? terminateProcess = null)
+        Action<int>? terminateProcess = null,
+        IWindowPlacementNative? placementNative = null,
+        Action<string>? placementDiagnostic = null)
     {
         this.chooseWorkspaceFolder = chooseWorkspaceFolder;
         this.writeClipboard = writeClipboard;
@@ -127,6 +129,8 @@ public partial class MainWindow : Window
         });
         InitializeExit();
         InitializeOpeningPresentation();
+        InitializePlacement(placementNative ?? new WindowPlacementNative(),
+            placementDiagnostic ?? (message => System.Diagnostics.Trace.TraceWarning(message)));
     }
     private static string? ChooseWorkspaceFolder(Window owner)
     {
