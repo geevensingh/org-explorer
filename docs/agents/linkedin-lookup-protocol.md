@@ -35,10 +35,13 @@ Restore locked dependencies only when restore assets are missing:
 
 1. Open `https://www.linkedin.com/feed/` in the `browser` canvas (`canvasId: "browser"`,
    stable `instanceId` reused for the run) and call `read_page`.
-2. If redirected to `/login`, `/uas/login`, `/authwall`, or a security challenge,
-   pause with `ask_user` so the user signs into LinkedIn directly inside the
-   side-panel browser, then call `read_page` again to confirm `/feed/` loaded.
-3. Read the active signed-in LinkedIn identity from `/feed/` (`read_page` exposes
+2. If redirected to `/login`, `/uas/login`, `/signup`, `/authwall`, or a
+   security challenge, pause with `ask_user` so the user signs into LinkedIn
+   directly inside the side-panel browser, then call `read_page` again to
+   confirm `/feed/` loaded.
+3. Immediately call `dotnet $tool record-navigation $run` after confirming
+   `/feed/` so the 4–10 second pacing gap applies before the first search too.
+   Read the active signed-in LinkedIn identity from `/feed/` (`read_page` exposes
    the `<Name> Me` button and the sidebar profile card link
    `href=https://www.linkedin.com/in/<handle>/`). Report that active identity to
    the user before the first search.
@@ -84,11 +87,15 @@ Before **every** LinkedIn search or candidate profile navigation:
 ## Candidate extraction, matching, and selective profile opens
 
 - Start with `target.searchUrl` (which quotes the full name and any multi-word
-  employer so LinkedIn surfaces exact-name matches on page 1). If `evaluate`
-  returns `no-match`, try `target.fallbackSearchUrls` in order (preferred-name
-  quoted search, then unquoted) using the same paced `next $run --for $email --wait`
-  → `navigate_page` → `record-navigation` → `read_page` → `check-page` sequence
-  before accepting `no-match`.
+  employer so LinkedIn surfaces exact-name matches on page 1). If no candidates
+  appear on `target.searchUrl` (or `evaluate` returns `no-match`) and
+  `target.fallbackSearchUrls` remain, run `target.fallbackSearchUrls` in order
+  (preferred-name quoted search, then unquoted) using the same paced
+  `next $run --for $email --wait` → `navigate_page` → `record-navigation` →
+  `read_page` → `check-page` sequence before committing a final `no-match`
+  (avoid calling `evaluate` with an empty `[]` while fallback searches remain so
+  an interrupted fallback leaves the target unsearched rather than prematurely
+  recorded as `no-match`).
 - Extract visible People search candidates into a temporary JSON file under
   `$run` as an array of:
   `{ "url", "name", "headline", "currentEmployer", "location", "snippet", "locationState", "locationCountry", "mutualConnections", "mutualConnectionCount", "currentJobLocation", "currentJobState", "currentJobCountry" }`.
@@ -128,12 +135,14 @@ Before **every** LinkedIn search or candidate profile navigation:
 - Open candidate `/in/<handle>` profile page(s) **only** when `outcome` is
   `ambiguous` with `needsProfileVerification: true` (opening the exact URLs in
   `verificationUrls` — truncated sole cards, country conflicts, or 1–2 leading
-  candidates with mutual connections). Follow the same serial
-  `next $run --for $email --wait` → `navigate_page` → `record-navigation` →
-  `read_page` → `check-page` loop, enrich `currentEmployer`, `headline`,
-  `location`, `snippet`, and **current-job location** (`currentJobLocation`,
-  `currentJobState`, `currentJobCountry`, e.g., from the Experience section's
-  current role), and re-run `evaluate`.
+  candidates with mutual connections). Open each verification URL **at most
+  once** per target: follow the same serial `next $run --for $email --wait` →
+  `navigate_page` → `record-navigation` → `read_page` → `check-page` loop,
+  enrich `currentEmployer`, `headline`, `location`, `snippet`, and **current-job
+  location** (`currentJobLocation`, `currentJobState`, `currentJobCountry`,
+  e.g., from the Experience section's current role), and re-run `evaluate`. If
+  the target remains `ambiguous` afterward, keep it `ambiguous` for user review
+  without reopening the same profile.
 - Never decode or compare Workspace photos (v1 is strictly text-evidence-first).
 
 ## Publication contract

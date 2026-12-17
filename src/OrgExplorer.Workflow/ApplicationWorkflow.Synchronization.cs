@@ -512,7 +512,35 @@ public sealed partial class ApplicationWorkflow
         ValidateGraph(loaded);
         if (delivered.Data.FavoriteOrder is { } order)
             ValidateFavoriteOrder(order, loaded);
+        ValidateUniqueRowKeys(delivered.Data.History, loaded, "profile history");
+        ValidateUniqueRowKeys(delivered.Data.AcceptedImports, null, "accepted imports");
+        ValidateUniqueRowKeys(delivered.Data.TeamContexts, loaded, "team context");
+        ValidateUniqueRowKeys(delivered.Data.HistoricalContexts, loaded, "historical team context");
+        var seenNotes = new HashSet<(string Scope, string Id)>();
+        foreach (var note in delivered.Data.Notes)
+        {
+            if (note.Scope is not ("person" or "team"))
+                throw new FormatException($"Snapshot note has invalid scope '{note.Scope}'.");
+            if (!loaded.ContainsKey(note.Owner))
+                throw new FormatException($"Snapshot note owner '{note.Owner}' does not exist in People.");
+            if (!seenNotes.Add((note.Scope, note.Id)))
+                throw new FormatException($"Snapshot contains duplicate note '{note.Scope}/{note.Id}'.");
+        }
         return loaded;
+    }
+
+    private static void ValidateUniqueRowKeys(
+        SnapshotRow[] rows, Dictionary<string, PersonProfile>? requiredPeople, string tableName)
+    {
+        var comparer = requiredPeople is not null ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var seen = new HashSet<string>(comparer);
+        foreach (var row in rows)
+        {
+            if (!seen.Add(row.Key))
+                throw new FormatException($"Snapshot contains duplicate {tableName} key '{row.Key}'.");
+            if (requiredPeople is not null && !requiredPeople.ContainsKey(row.Key))
+                throw new FormatException($"Snapshot {tableName} references unknown Person '{row.Key}'.");
+        }
     }
 
     private static bool ContainsPath(string parent, string child) => parent.Equals(child, StringComparison.OrdinalIgnoreCase) ||

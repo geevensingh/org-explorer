@@ -308,40 +308,50 @@ internal static class LinkedInMatcher
     private static List<string[]> ExtractCandidateNameVariants(string candidateName)
     {
         var variants = new List<string[]>();
-        var rawTokens = TokenizeName(candidateName);
+        if (string.IsNullOrWhiteSpace(candidateName)) return variants;
+
+        AddNameVariantsFromSegment(candidateName, variants);
+        // Also strip trailing credential suffixes after the first comma (e.g., "Priyanka Rao, PhD, PMP" -> "Priyanka Rao").
+        var commaIndex = candidateName.IndexOf(',');
+        if (commaIndex > 0)
+            AddNameVariantsFromSegment(candidateName[..commaIndex], variants);
+        return variants;
+    }
+
+    private static void AddNameVariantsFromSegment(string segment, List<string[]> variants)
+    {
+        var rawTokens = TokenizeName(segment);
         if (rawTokens.Length >= 2) variants.Add(rawTokens);
 
-        var cleaned = LinkedInLookupSession.CleanDirectoryName(candidateName);
+        var cleaned = LinkedInLookupSession.CleanDirectoryName(segment);
         var cleanedTokens = TokenizeName(cleaned);
         if (cleanedTokens.Length >= 2) variants.Add(cleanedTokens);
 
         // Extract parenthetical aliases (e.g. "Mei (Grace) Lin" -> "Grace Lin").
-        if (!string.IsNullOrWhiteSpace(candidateName) && candidateName.Contains('('))
+        if (segment.Contains('('))
         {
             var depth = 0;
             var start = -1;
-            for (var i = 0; i < candidateName.Length; i++)
+            for (var i = 0; i < segment.Length; i++)
             {
-                if (candidateName[i] == '(')
+                if (segment[i] == '(')
                 {
                     if (depth++ == 0) start = i + 1;
                 }
-                else if (candidateName[i] == ')' && depth > 0)
+                else if (segment[i] == ')' && depth > 0)
                 {
                     if (--depth == 0 && start >= 0)
                     {
-                        var aliasTokens = TokenizeName(candidateName[start..i]);
+                        var aliasTokens = TokenizeName(segment[start..i]);
                         if (aliasTokens.Length >= 2)
                             variants.Add(aliasTokens);
-                        else if (aliasTokens.Length == 1 && cleanedTokens.Length >= 2 && i < candidateName.LastIndexOf(' '))
+                        else if (aliasTokens.Length == 1 && cleanedTokens.Length >= 2 && i < segment.LastIndexOf(' '))
                             variants.Add([aliasTokens[0], cleanedTokens[^1]]);
                         start = -1;
                     }
                 }
             }
         }
-
-        return variants;
     }
 
     private static bool NameTokensMatch(string[] reference, string[] candidate, bool allowNickname)

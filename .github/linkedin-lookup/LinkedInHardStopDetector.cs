@@ -6,6 +6,7 @@ public static class LinkedInHardStopDetector
     [
         "/login",
         "/uas/login",
+        "/signup",
         "/checkpoint",
         "/authwall"
     ];

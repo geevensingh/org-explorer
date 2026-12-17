@@ -658,6 +658,16 @@ public sealed class LinkedInLookupTests : IDisposable
         Assert.Equal("matched", roleTieBreaker.Outcome);
         Assert.Equal("https://www.linkedin.com/in/alex-tx-eng", roleTieBreaker.CanonicalUrl);
 
+        // Credential suffixes after a comma ("Alex Smith, PhD, PMP") match cleanly without corrupting the surname token.
+        var credentialSuffix = session.EvaluateCandidates("alex.a@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-smith-phd", "Alex Smith, PhD, PMP",
+                "Software Engineer at Contoso", "Contoso", "Austin, Texas, United States", null,
+                LocationState: "Texas", LocationCountry: "United States")
+        ]);
+        Assert.Equal("matched", credentialSuffix.Outcome);
+        Assert.Equal("https://www.linkedin.com/in/alex-smith-phd", credentialSuffix.CanonicalUrl);
+
         // 5. Role-based tie-breaking must NOT fire when locations are broad/unknown (Unknown or CountryWithUnknownState).
         var broadLocationTie = session.EvaluateCandidates("alex.a@contoso.com",
         [
@@ -934,9 +944,10 @@ public sealed class LinkedInLookupTests : IDisposable
         Assert.Equal(0, second.WaitMilliseconds);
         Assert.Equal("v-sam@contoso.com", second.Target!.Email);
 
-        // Any /checkpoint path (including /checkpoint/ or /checkpoint/verify) and "Verify your identity" text trigger hard stop.
+        // Any /checkpoint or /signup path and "Verify your identity" text trigger hard stop.
         Assert.NotNull(LinkedInHardStopDetector.Detect("https://www.linkedin.com/checkpoint/", "Verify your identity", null));
         Assert.NotNull(LinkedInHardStopDetector.Detect("https://www.linkedin.com/checkpoint/verify", "Continue", null));
+        Assert.NotNull(LinkedInHardStopDetector.Detect("https://www.linkedin.com/signup/cold-join", "Join LinkedIn", null));
         Assert.NotNull(LinkedInHardStopDetector.Detect("https://www.linkedin.com/feed/", "Please verify your identity to continue", null));
 
         session.RecordNavigation();
@@ -958,6 +969,11 @@ public sealed class LinkedInLookupTests : IDisposable
         var published = session.Publish();
         Assert.NotNull(published.ImportPath);
         Assert.True(File.Exists(published.ImportPath));
+
+        // Same session instance must reject mutations and re-publication once sealed.
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.Throws<InvalidOperationException>(() => session.ConfirmSelection("priya@contoso.com", "https://www.linkedin.com/in/other-handle"));
+        Assert.Throws<InvalidOperationException>(() => session.Publish());
         Assert.Equal(1, published.MatchedCount);
         Assert.Equal("stopped-on-challenge", published.CompletionReason);
         Assert.Equal(stopCheck.Reason, published.StopReason);

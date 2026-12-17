@@ -487,6 +487,7 @@ public sealed class LinkedInLookupSession : IDisposable
 
     public DateTimeOffset RecordNavigation()
     {
+        EnsureNotSealed();
         if (state.StopReason is not null)
             throw new InvalidOperationException("LinkedIn lookup run is halted: " + state.StopReason);
         var now = clock.GetUtcNow();
@@ -504,8 +505,15 @@ public sealed class LinkedInLookupSession : IDisposable
         return RecordHardStop(reason);
     }
 
+    private void EnsureNotSealed()
+    {
+        if (File.Exists(Path.Combine(path, ".sealed")))
+            throw new InvalidOperationException("This LinkedIn lookup run has already been published.");
+    }
+
     public HardStopResult RecordHardStop(string reason)
     {
+        EnsureNotSealed();
         if (string.IsNullOrWhiteSpace(reason))
             throw new ArgumentException("A non-empty hard-stop reason is required.", nameof(reason));
         state = state with { StopReason = reason.Trim() };
@@ -515,6 +523,7 @@ public sealed class LinkedInLookupSession : IDisposable
 
     public ConfirmedMatch ConfirmSelection(string email, string rawUrl)
     {
+        EnsureNotSealed();
         var target = FindTarget(email);
         if (!LinkedInUrl.TryCanonicalize(rawUrl, out var canonical, out var error))
             throw new FormatException(error);
@@ -529,6 +538,7 @@ public sealed class LinkedInLookupSession : IDisposable
 
     public void DeclinePerson(string email)
     {
+        EnsureNotSealed();
         var target = FindTarget(email);
         ClearOutcome(target.Email);
         state.DeclinedEmails.Add(target.Email);
@@ -537,6 +547,7 @@ public sealed class LinkedInLookupSession : IDisposable
 
     public CandidateEvaluationResult EvaluateCandidates(string email, IReadOnlyList<LinkedInCandidate> candidates)
     {
+        EnsureNotSealed();
         var target = FindTarget(email);
         var ownedUrls = BuildOwnedUrlMap();
         var workspaceNames = BuildWorkspaceColleagueNames(target.Email);
@@ -562,6 +573,7 @@ public sealed class LinkedInLookupSession : IDisposable
 
     public PublishResult Publish()
     {
+        EnsureNotSealed();
         var matches = state.ConfirmedMatches.Values
             .OrderBy(match => match.Email, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -574,6 +586,7 @@ public sealed class LinkedInLookupSession : IDisposable
 
         return LinkedInOutcomeLedger.WithWorkspaceLock(state.StateRoot, state.WorkspaceId, ledger =>
         {
+            EnsureNotSealed();
             // Revalidate every match against snapshot URLs and freshly loaded ledger ownership under the Workspace lease
             // so concurrent runs can never publish the same LinkedIn profile URL for two distinct emails.
             var ownedUrls = new Dictionary<string, string>(state.ExistingSnapshotUrls, StringComparer.OrdinalIgnoreCase);
@@ -585,19 +598,28 @@ public sealed class LinkedInLookupSession : IDisposable
                 ownedUrls[match.LinkedInProfileUrl] = match.Email;
             }
 
+            var now = clock.GetUtcNow();
+            string? stagingExport = null;
+            if (matches.Length > 0 || reviewItems.Length > 0)
+                stagingExport = StageOutputs(matches, reviewItems, completionReason, remainingInSubtree, now);
+
+            // Persist ledger reservations BEFORE exposing the export folder so an interruption can never leave
+            // an importable updates.json whose URLs are unreserved.
+            UpdateOutcomeLedger(ledger, matches, now);
+
             string? importPath = null;
             string? reviewMarkdownPath = null;
             string? reviewJsonPath = null;
-            if (matches.Length > 0 || reviewItems.Length > 0)
+            if (stagingExport is not null)
             {
-                var published = PublishOutputs(matches, reviewItems, completionReason, remainingInSubtree);
-                importPath = published.ImportPath;
-                reviewMarkdownPath = published.ReviewMarkdownPath;
-                reviewJsonPath = published.ReviewJsonPath;
+                var exportFolder = MoveToImmutableExportFolder(
+                    stagingExport, state.ImportsRoot, state.Mode, state.BatchId, now);
+                importPath = matches.Length > 0 ? Path.Combine(exportFolder, "updates.json") : null;
+                reviewMarkdownPath = reviewItems.Length > 0 ? Path.Combine(exportFolder, "review.md") : null;
+                reviewJsonPath = reviewItems.Length > 0 ? Path.Combine(exportFolder, "review.json") : null;
             }
 
-            UpdateOutcomeLedger(ledger, matches);
-            File.WriteAllText(Path.Combine(path, ".sealed"), clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
+            File.WriteAllText(Path.Combine(path, ".sealed"), now.ToString("O", CultureInfo.InvariantCulture));
             return new PublishResult(
                 importPath,
                 state.BatchId,
@@ -647,13 +669,13 @@ public sealed class LinkedInLookupSession : IDisposable
         return items.ToArray();
     }
 
-    private (string? ImportPath, string? ReviewMarkdownPath, string? ReviewJsonPath) PublishOutputs(
+    private string StageOutputs(
         ConfirmedMatch[] matches,
         ReviewItem[] reviewItems,
         string completionReason,
-        int remainingInSubtree)
+        int remainingInSubtree,
+        DateTimeOffset now)
     {
-        var now = clock.GetUtcNow();
         var observedAt = now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         var stagingExport = Path.Combine(path, "export");
         if (Directory.Exists(stagingExport)) Directory.Delete(stagingExport, recursive: true);
@@ -666,7 +688,6 @@ public sealed class LinkedInLookupSession : IDisposable
                 candidateFile, state.BatchId, observedAt, state.Producer, matches, state.SnapshotBaseline, clock);
         }
 
-        ReviewDocument? reviewDoc = null;
         if (reviewItems.Length > 0)
         {
             var summary = new ReviewSummary(
@@ -679,7 +700,7 @@ public sealed class LinkedInLookupSession : IDisposable
                 state.SkippedVendorCount,
                 state.SkippedCooldownCount,
                 remainingInSubtree);
-            reviewDoc = new ReviewDocument(
+            var reviewDoc = new ReviewDocument(
                 1,
                 state.BatchId,
                 state.WorkspaceId,
@@ -694,21 +715,20 @@ public sealed class LinkedInLookupSession : IDisposable
             File.WriteAllText(Path.Combine(stagingExport, "review.md"), LinkedInReviewReport.RenderMarkdown(reviewDoc), Encoding.UTF8);
         }
 
-        var exportFolder = MoveToImmutableExportFolder(
-            stagingExport, state.ImportsRoot, state.Mode, state.BatchId, now);
+        return stagingExport;
+    }
 
-        return (
-            matches.Length > 0 ? Path.Combine(exportFolder, "updates.json") : null,
-            reviewItems.Length > 0 ? Path.Combine(exportFolder, "review.md") : null,
-            reviewItems.Length > 0 ? Path.Combine(exportFolder, "review.json") : null);
+    internal static string ExportFolderPath(string importsRoot, string label, Guid batchId, DateTimeOffset now)
+    {
+        var stamp = now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        return Path.Combine(importsRoot, $"{stamp}-linkedin-{label}-{batchId.ToString("N")[..8]}");
     }
 
     internal static string MoveToImmutableExportFolder(
         string stagingDir, string importsRoot, string label, Guid batchId, DateTimeOffset now)
     {
         Directory.CreateDirectory(importsRoot);
-        var stamp = now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-        var exportFolder = Path.Combine(importsRoot, $"{stamp}-linkedin-{label}-{batchId.ToString("N")[..8]}");
+        var exportFolder = ExportFolderPath(importsRoot, label, batchId, now);
         Directory.Move(stagingDir, exportFolder);
         return exportFolder;
     }
@@ -871,13 +891,12 @@ public sealed class LinkedInLookupSession : IDisposable
         state.NoMatchEmails.Contains(email) ||
         state.DeclinedEmails.Contains(email);
 
-    private void UpdateOutcomeLedger(LinkedInOutcomeLedger ledger, ConfirmedMatch[] matches)
+    private void UpdateOutcomeLedger(LinkedInOutcomeLedger ledger, ConfirmedMatch[] matches, DateTimeOffset now)
     {
         var recordOrgOutcomes = state.Mode == "org";
         if (matches.Length == 0 && state.DeclinedEmails.Count == 0 &&
             (!recordOrgOutcomes || (state.AmbiguousEmails.Count == 0 && state.NoMatchEmails.Count == 0)))
             return;
-        var now = clock.GetUtcNow();
         foreach (var match in matches)
             ledger.Record(match.Email, "staged", now, match.LinkedInProfileUrl, state.BatchId);
         if (recordOrgOutcomes)

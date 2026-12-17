@@ -1407,6 +1407,45 @@ public sealed class LinkedInOrgLookupTests : IDisposable
             [new ReviewDecision("dir.b@contoso.com", "accept", Url: "https://www.linkedin.com/in/reserved-vp-url")],
             stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
         Assert.Contains("vp@contoso.com", resolveErr.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 6. Empty people array or count mismatch in sibling updates.json fails closed.
+        var (_, emptyBatchSync, _) = CreateOrgSnapshot("empty-sibling-batch");
+        var emptyBatchPub = PublishOrgReview(emptyBatchSync, 2,
+            ("vp@contoso.com", "matched",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/morgan-vp-empty", "Morgan VP",
+                    "VP Engineering at Contoso", "Contoso", "Redmond, Washington, United States", null,
+                    LocationState: "Washington", LocationCountry: "United States")
+            ]),
+            ("dir.b@contoso.com", "no-match", []));
+        File.WriteAllText(emptyBatchPub.ImportPath!, $$"""
+            {
+              "schemaVersion": 1,
+              "batchId": "{{emptyBatchPub.BatchId:D}}",
+              "observedAt": "2026-12-16T18:00:00Z",
+              "producer": "org-explorer-find-linkedin-org",
+              "people": []
+            }
+            """);
+        Assert.Throws<FormatException>(() => LinkedInReviewResolver.Resolve(
+            emptyBatchPub.BatchId.ToString("D"),
+            [new ReviewDecision("dir.b@contoso.com", "decline")],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
+
+        // 7. LinkedIn-controlled profile text in review.md escapes Markdown links/HTML and collapses control characters.
+        var (_, escapeSync, _) = CreateOrgSnapshot("escape-md");
+        var escapePub = PublishOrgReview(escapeSync, 1,
+            ("vp@contoso.com", "ambiguous",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/morgan-phish", "Morgan VP\n### Forged",
+                    "[Confirm](https://phish.example) <script>x</script>", "OtherCo", "Seattle\r\nWA", null)
+            ]));
+        var escapedMd = File.ReadAllText(escapePub.ReviewMarkdownPath!);
+        Assert.DoesNotContain("[Confirm](https://phish.example)", escapedMd, StringComparison.Ordinal);
+        Assert.Contains("\\[Confirm\\](https://phish.example)", escapedMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("<script>", escapedMd, StringComparison.Ordinal);
+        Assert.Contains("&lt;script&gt;", escapedMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n### Forged", escapedMd, StringComparison.Ordinal);
     }
 
     private static Task<(int ExitCode, string Output, string Error)> RunCli(params string[] arguments) =>

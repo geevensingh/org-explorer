@@ -473,6 +473,36 @@ public sealed class WorkspaceSnapshotReaderTests : IDisposable
 
         Assert.Throws<FormatException>(() => WorkspaceSnapshotReader.ReadPeople(graphFile));
         Assert.Throws<FormatException>(() => WorkspaceSnapshotReader.ReadPeople(graphSync));
+
+        // Invalid note scope and duplicate history keys fail closed just like SyncNow.
+        var noteFile = Local("invalid-note-scope.oesnapshot");
+        File.Copy(graphFile, noteFile);
+        WorkspaceFixtures.RewriteSnapshot(noteFile, data =>
+        {
+            WorkspaceFixtures.EditSnapshotRow(data, "people", "manager@example.com",
+                profile => profile["archived"] = false);
+            var notes = data["notes"]!.AsArray();
+            notes.Add(new System.Text.Json.Nodes.JsonObject
+            {
+                ["scope"] = "invalid-scope",
+                ["id"] = Guid.NewGuid().ToString("D"),
+                ["owner"] = "manager@example.com",
+                ["metadata"] = "{}",
+                ["markdown"] = "bad"
+            });
+        });
+        Assert.Throws<FormatException>(() => WorkspaceSnapshotReader.ReadPeople(noteFile));
+
+        var histFile = Local("dup-history-key.oesnapshot");
+        File.Copy(graphFile, histFile);
+        WorkspaceFixtures.RewriteSnapshot(histFile, data =>
+        {
+            WorkspaceFixtures.EditSnapshotRow(data, "people", "manager@example.com",
+                profile => profile["archived"] = false);
+            var hist = data["history"]!.AsArray();
+            hist.Add(hist[0]!.DeepClone());
+        });
+        Assert.Throws<FormatException>(() => WorkspaceSnapshotReader.ReadPeople(histFile));
     }
 
     [Fact]

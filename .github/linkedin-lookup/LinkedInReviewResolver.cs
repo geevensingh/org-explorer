@@ -197,14 +197,16 @@ public static class LinkedInReviewResolver
             string? importPath = null;
             string? fullImportPath = null;
             Guid? fullBatchId = null;
+            string? stagedDirToMove = null;
+            Guid stagedFolderBatchId = batchId;
 
-            if (orderedMatches.Length > 0)
+            try
             {
-                var stagingDir = Path.Combine(context.StateRoot, ".staging", $"resolve-{batchId:D}");
-                Directory.CreateDirectory(stagingDir);
-                try
+                if (orderedMatches.Length > 0)
                 {
-                    var candidateFile = Path.Combine(stagingDir, "updates.json");
+                    stagedDirToMove = Path.Combine(context.StateRoot, ".staging", $"resolve-{batchId:D}");
+                    Directory.CreateDirectory(stagedDirToMove);
+                    var candidateFile = Path.Combine(stagedDirToMove, "updates.json");
                     LinkedInLookupSession.WriteAndValidateUpdatesJson(
                         candidateFile, batchId, observedAt, Producer, orderedMatches, baseline, clock);
 
@@ -212,17 +214,16 @@ public static class LinkedInReviewResolver
                     if (writeCombinedFile)
                     {
                         fullBatchId = Guid.NewGuid();
-                        var fullCandidateFile = Path.Combine(stagingDir, "full-updates.json");
+                        var fullCandidateFile = Path.Combine(stagedDirToMove, "full-updates.json");
                         LinkedInLookupSession.WriteAndValidateUpdatesJson(
                             fullCandidateFile, fullBatchId.Value, observedAt, FullProducer, fullMatches, baseline, clock);
                     }
 
-                    var exportFolder = LinkedInLookupSession.MoveToImmutableExportFolder(
-                        stagingDir, context.ImportsRoot, "resolve", batchId, now);
-                    importPath = Path.Combine(exportFolder, "updates.json");
+                    var targetFolder = LinkedInLookupSession.ExportFolderPath(context.ImportsRoot, "resolve", batchId, now);
+                    importPath = Path.Combine(targetFolder, "updates.json");
                     if (writeCombinedFile)
                     {
-                        fullImportPath = Path.Combine(exportFolder, "full-updates.json");
+                        fullImportPath = Path.Combine(targetFolder, "full-updates.json");
                     }
                     else
                     {
@@ -230,74 +231,75 @@ public static class LinkedInReviewResolver
                         fullBatchId = batchId;
                     }
                 }
-                finally
+                else if (fullMatches.Length > 0)
                 {
-                    if (Directory.Exists(stagingDir))
-                        try { Directory.Delete(stagingDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                }
-            }
-            else if (fullMatches.Length > 0)
-            {
-                if (sourceUpdatesPath is not null && MatchesEqual(fullMatches, sourceMatches))
-                {
-                    fullImportPath = sourceUpdatesPath;
-                    fullBatchId = sourceBatchId;
-                }
-                else if (history.LastFullImportPath is not null &&
-                    history.LastFullBatchId is not null &&
-                    File.Exists(history.LastFullImportPath) &&
-                    MatchesEqual(fullMatches, history.LastFullMatches))
-                {
-                    fullImportPath = history.LastFullImportPath;
-                    fullBatchId = history.LastFullBatchId;
-                }
-                else
-                {
-                    // Prior aggregate is missing or the combined set changed after a decline; publish a full-only batch while keeping follow-up importPath null.
-                    fullBatchId = Guid.NewGuid();
-                    var stagingDir = Path.Combine(context.StateRoot, ".staging", $"resolve-full-{fullBatchId.Value:D}");
-                    Directory.CreateDirectory(stagingDir);
-                    try
+                    if (sourceUpdatesPath is not null && MatchesEqual(fullMatches, sourceMatches))
                     {
-                        var fullCandidateFile = Path.Combine(stagingDir, "full-updates.json");
+                        fullImportPath = sourceUpdatesPath;
+                        fullBatchId = sourceBatchId;
+                    }
+                    else if (history.LastFullImportPath is not null &&
+                        history.LastFullBatchId is not null &&
+                        File.Exists(history.LastFullImportPath) &&
+                        MatchesEqual(fullMatches, history.LastFullMatches))
+                    {
+                        fullImportPath = history.LastFullImportPath;
+                        fullBatchId = history.LastFullBatchId;
+                    }
+                    else
+                    {
+                        // Prior aggregate is missing or the combined set changed after a decline; stage a full-only batch while keeping follow-up importPath null.
+                        fullBatchId = Guid.NewGuid();
+                        stagedFolderBatchId = fullBatchId.Value;
+                        stagedDirToMove = Path.Combine(context.StateRoot, ".staging", $"resolve-full-{fullBatchId.Value:D}");
+                        Directory.CreateDirectory(stagedDirToMove);
+                        var fullCandidateFile = Path.Combine(stagedDirToMove, "full-updates.json");
                         LinkedInLookupSession.WriteAndValidateUpdatesJson(
                             fullCandidateFile, fullBatchId.Value, observedAt, FullProducer, fullMatches, baseline, clock);
-                        var exportFolder = LinkedInLookupSession.MoveToImmutableExportFolder(
-                            stagingDir, context.ImportsRoot, "resolve", fullBatchId.Value, now);
-                        fullImportPath = Path.Combine(exportFolder, "full-updates.json");
-                    }
-                    finally
-                    {
-                        if (Directory.Exists(stagingDir))
-                            try { Directory.Delete(stagingDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                        var targetFolder = LinkedInLookupSession.ExportFolderPath(context.ImportsRoot, "resolve", fullBatchId.Value, now);
+                        fullImportPath = Path.Combine(targetFolder, "full-updates.json");
                     }
                 }
-            }
 
-            // Persist run-specific resolution history so prior confirmed picks remain available across passes even after snapshot sync.
-            var updatedHistoryMatches = new Dictionary<string, ConfirmedMatch>(history.AcceptedMatches, StringComparer.OrdinalIgnoreCase);
-            foreach (var email in orderedDeclined)
-                updatedHistoryMatches.Remove(email);
-            foreach (var match in orderedMatches)
-                updatedHistoryMatches[match.Email] = match;
-            if (updatedHistoryMatches.Count > 0 || history.AcceptedMatches.Count > 0 || fullImportPath is not null)
+                // Persist ledger reservations BEFORE exposing the export folder so an interruption can never leave
+                // an importable batch whose URLs are unreserved.
+                foreach (var match in orderedMatches)
+                    ledger.Record(match.Email, "staged", now, match.LinkedInProfileUrl, batchId);
+                foreach (var email in orderedDeclined)
+                    ledger.Record(email, "declined", now);
+                if (reconciled || orderedMatches.Length > 0 || orderedDeclined.Length > 0)
+                    ledger.Save(context.StateRoot);
+
+                if (stagedDirToMove is not null)
+                {
+                    LinkedInLookupSession.MoveToImmutableExportFolder(
+                        stagedDirToMove, context.ImportsRoot, "resolve", stagedFolderBatchId, now);
+                    stagedDirToMove = null;
+                }
+
+                // Persist run-specific resolution history so prior confirmed picks remain available across passes even after snapshot sync.
+                var updatedHistoryMatches = new Dictionary<string, ConfirmedMatch>(history.AcceptedMatches, StringComparer.OrdinalIgnoreCase);
+                foreach (var email in orderedDeclined)
+                    updatedHistoryMatches.Remove(email);
+                foreach (var match in orderedMatches)
+                    updatedHistoryMatches[match.Email] = match;
+                if (updatedHistoryMatches.Count > 0 || history.AcceptedMatches.Count > 0 || fullImportPath is not null)
+                {
+                    SaveResolutionHistory(context.StateRoot, new RunResolutionHistory(
+                        1,
+                        context.Review.RunId,
+                        context.Review.WorkspaceId,
+                        updatedHistoryMatches,
+                        fullImportPath,
+                        fullBatchId,
+                        fullMatches));
+                }
+            }
+            finally
             {
-                SaveResolutionHistory(context.StateRoot, new RunResolutionHistory(
-                    1,
-                    context.Review.RunId,
-                    context.Review.WorkspaceId,
-                    updatedHistoryMatches,
-                    fullImportPath,
-                    fullBatchId,
-                    fullMatches));
+                if (stagedDirToMove is not null && Directory.Exists(stagedDirToMove))
+                    try { Directory.Delete(stagedDirToMove, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
-
-            foreach (var match in orderedMatches)
-                ledger.Record(match.Email, "staged", now, match.LinkedInProfileUrl, batchId);
-            foreach (var email in orderedDeclined)
-                ledger.Record(email, "declined", now);
-            if (reconciled || orderedMatches.Length > 0 || orderedDeclined.Length > 0)
-                ledger.Save(context.StateRoot);
 
             // Count only items still pending against the snapshot + updated ledger (excluding already-resolved items).
             var unresolvedEmails = context.Review.Items
@@ -396,6 +398,11 @@ public static class LinkedInReviewResolver
         }
 
         var ordered = list.OrderBy(m => m.Email, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (ordered.Length == 0)
+            throw new FormatException($"Source run updates.json contains no people entries: '{sourceUpdatesPath}'.");
+        if (ordered.Length != context.Review.Summary.Matched)
+            throw new FormatException(
+                $"Source run updates.json contains {ordered.Length} person(s), which disagrees with review summary matched count {context.Review.Summary.Matched}: '{sourceUpdatesPath}'.");
         return (sourceUpdatesPath, sourceBatchId, ordered);
     }
 
