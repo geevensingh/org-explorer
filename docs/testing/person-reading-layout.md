@@ -306,10 +306,10 @@ under the main scroll, and leave identity fixed. Compact layout uses fewer fact
 columns, and opening its overlay must not move the Person viewport. The actual
 clear-search action returns to browsing without replacing the selected Person.
 The same compiled layout check saves a genuinely long LinkedIn URL through the
-profile form and measures four/three/two-column reading. Each facts row must fit
-its own content with a compact 12-DIP inter-row gap; a wrapped URL and its action
-in a later row must not enlarge an earlier row. Full URL text and wrapped height
-remain intact within the viewport. The check restores the original empty URL.
+profile form and measures compact and wide column reading. The LinkedIn link
+stays on a single line with character ellipsis, full-URL tooltip and accessible
+name, and zero horizontal scrolling without inflating its facts row height; a
+LinkedIn profile search match navigates to that Person with the full link intact.
 
 Paired proportional columns keep both opposing People/Person minimums in WPF's
 shared resize constraint. This does not replace

@@ -358,6 +358,40 @@ public sealed class ResponsiveLayoutAndSearchTests(WpfStaFixture sta)
                 Assert.Equal(0, window.PersonScroll.ScrollableWidth);
             }
 
+            // Long LinkedIn URL stays single-line ellipsized without inflating facts-row height or adding horizontal scroll.
+            const string longUrl = "https://www.linkedin.com/in/alexandra-reference-deliberately-long-profile-identifier-for-single-line-truncation-check";
+            WpfTestHost.SelectTreePerson(window, "avery@example.com");
+            WpfTestHost.Click(window.EditProfileButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ProfileForm.Visibility == Visibility.Visible);
+            window.LinkedInProfileUrl.Text = longUrl;
+            WpfTestHost.Click(window.SaveProfileButton);
+            await WpfTestHost.WaitUntilAsync(window, () => window.ProfileForm.Visibility == Visibility.Collapsed);
+            foreach (var (width, height) in new[] { (700d, 500d), (960d, 900d), (1100d, 900d), (1920d, 1040d) })
+            {
+                WpfTestHost.Layout(window, width, height);
+                Assert.Equal(longUrl, window.LinkedInProfileUrlValue.Text);
+                Assert.Equal(longUrl, window.LinkedInProfileUrlValue.ToolTip as string);
+                Assert.Equal(longUrl, UIElementAutomationPeer.CreatePeerForElement(window.LinkedInProfileUrlValue)!.GetName());
+                Assert.Equal(TextWrapping.NoWrap, window.LinkedInProfileUrlValue.TextWrapping);
+                Assert.Equal(TextTrimming.CharacterEllipsis, window.LinkedInProfileUrlValue.TextTrimming);
+                Assert.True(window.LinkedInProfileUrlValue.ActualHeight <= window.AliasValue.ActualHeight + 2,
+                    $"Long LinkedIn URL wrapped at {width}x{height}: {window.LinkedInProfileUrlValue.ActualHeight} vs {window.AliasValue.ActualHeight}.");
+                Assert.True(window.LinkedInProfileUrlValueRow.ActualHeight <= window.AliasValueRow.ActualHeight + 2,
+                    $"Long LinkedIn slot inflated facts row at {width}x{height}: {window.LinkedInProfileUrlValueRow.ActualHeight} vs {window.AliasValueRow.ActualHeight}.");
+                Assert.True(window.LinkedInProfileUrlValue.ActualWidth <= window.LinkedInProfileUrlValueRow.ActualWidth + 1);
+                Assert.Equal(0, window.PersonScroll.ScrollableWidth);
+            }
+
+            // Profile search matching the long LinkedIn URL navigates back to Avery and displays the full link.
+            WpfTestHost.SelectTreePerson(window, "v-longread@example.com");
+            window.SearchQuery.Text = "single-line-truncation-check";
+            await WpfTestHost.WaitUntilAsync(window, () => window.SearchResults.Items.Count == 1);
+            window.SearchResults.SelectedIndex = 0;
+            WpfTestHost.RaiseKey(window, window.SearchResults, Key.Enter);
+            await WpfTestHost.WaitUntilAsync(window, () =>
+                window.Email.Text == "avery@example.com" && window.SearchQuery.Text == "");
+            Assert.Equal(longUrl, window.LinkedInProfileUrlValue.Text);
+
             // 600-DIP prose cap, anchored identity during scroll, headerless opaque #FAFBFC PeoplePanel, and 10-DIP keyboard divider nudge.
             WpfTestHost.SelectTreePerson(window, "avery@example.com");
             WpfTestHost.Layout(window, 1920, 1040);
