@@ -281,7 +281,7 @@ internal static partial class Program
             Await(() => !IsVisible(window, "OperationalNotice") &&
                 Find(window, "WorkspaceSyncStatus").Current.ItemStatus == "Published");
 
-            // 7. PersonMore archival confirmation + ShowArchivedPeople filter + reopen
+            // 7. PersonMore archival confirmation + ArchivedPeopleDisclosure + reopen
             RequestPersonArchival(window, archived: true, confirmed: true);
             Await(() => HasArchivedIdentity(window));
             AssertAbsentFromCurrentTree(window, "avery@example.com");
@@ -294,8 +294,8 @@ internal static partial class Program
             Await(() => WorkspacePath(window) == Path.GetFullPath(workspace) && Activity(window) == "Ready");
             EnsurePeopleBrowsing(window);
             AssertFavoriteOrder(window, "avery@example.com", "alex@example.com");
-            if (((TogglePattern)Find(window, "ShowArchivedPeople").GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState != ToggleState.Off)
-                throw new InvalidOperationException("ShowArchivedPeople should start unchecked on relaunch before Archived Favorite reveal.");
+            if (((ExpandCollapsePattern)Find(window, "ArchivedPeopleDisclosure").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState != ExpandCollapseState.Collapsed)
+                throw new InvalidOperationException("ArchivedPeopleDisclosure should start collapsed on relaunch before Archived Favorite reveal.");
             ClickFavoritePerson(window, "avery@example.com");
             Await(() => CurrentPersonEmail(window) == "avery@example.com");
             AssertComfortableArchivedReveal(window, "avery@example.com", requireFocus: false);
@@ -305,8 +305,8 @@ internal static partial class Program
                 throw new InvalidOperationException("Reopened archived Person lost archived status or synced note.");
             ClickFavoritePerson(window, "alex@example.com");
             Await(() => CurrentPersonEmail(window) == "alex@example.com");
-            if (((TogglePattern)Find(window, "ShowArchivedPeople").GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState != ToggleState.On)
-                throw new InvalidOperationException("ShowArchivedPeople did not remain checked after Archived Favorite reveal.");
+            if (((ExpandCollapsePattern)Find(window, "ArchivedPeopleDisclosure").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Current.ExpandCollapseState != ExpandCollapseState.Expanded)
+                throw new InvalidOperationException("ArchivedPeopleDisclosure did not remain expanded after Archived Favorite reveal.");
             SelectArchivedPerson(window, "avery@example.com");
             if (!HasArchivedIdentity(window) || !ReadingText(window).Contains("External context"))
                 throw new InvalidOperationException("Reopened archived Person lost archived status or synced note.");
@@ -704,8 +704,8 @@ internal static partial class Program
         {
             try
             {
-                var toggle = (TogglePattern)Find(window, "ShowArchivedPeople").GetCurrentPattern(TogglePattern.Pattern);
-                if (toggle.Current.ToggleState != ToggleState.On) return false;
+                var disclosure = (ExpandCollapsePattern)Find(window, "ArchivedPeopleDisclosure").GetCurrentPattern(ExpandCollapsePattern.Pattern);
+                if (disclosure.Current.ExpandCollapseState != ExpandCollapseState.Expanded) return false;
                 var list = Find(window, "ArchivedPeople");
                 if (list.Current.IsOffscreen) return false;
                 var viewport = list.Current.BoundingRectangle;

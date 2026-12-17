@@ -14,6 +14,9 @@ public partial class MainWindow
     private const double PeopleMinimum = 240;
     private const double PersonMinimum = 420;
     private const double DividerWidth = 8;
+    private const double ArchivedPeopleMaxHeightCeiling = 220;
+    private const double ArchivedPeopleMaxHeightShare = 0.40;
+    private const double ArchivedPeopleHeaderFallbackHeight = 30;
     private bool wideWorkspace;
     private bool arrangingPanes;
     private bool draggingPane;
@@ -21,6 +24,46 @@ public partial class MainWindow
 
     private void ResizeWorkspace(object sender, SizeChangedEventArgs e) => ArrangeWorkspace();
     private void ResizePersonBody(object sender, SizeChangedEventArgs e) => ArrangePersonBody();
+
+    private void ResizeArchivedPeopleCap(object sender, SizeChangedEventArgs e)
+    {
+        if (e.HeightChanged) UpdateArchivedPeopleMaxHeight();
+    }
+
+    private void UpdateArchivedPeopleMaxHeight()
+    {
+        if (PeoplePanel is null || BrowsingPanel is null || ArchivedPeopleList is null ||
+            PeoplePanel.Visibility != Visibility.Visible || BrowsingPanel.Visibility != Visibility.Visible ||
+            !double.IsFinite(BrowsingPanel.ActualHeight) || BrowsingPanel.ActualHeight <= 0)
+            return;
+
+        // Derive available height from independent siblings and non-list disclosure chrome to avoid layout feedback loops.
+        var reserved = VerticalFootprint(FavoritesSection) +
+            VerticalFootprint(ReportingPopulationHeading) +
+            ArchivedPeopleChromeHeight();
+        var available = Math.Max(0, BrowsingPanel.ActualHeight - reserved);
+        var cap = Math.Clamp(Math.Floor(available * ArchivedPeopleMaxHeightShare), 0, ArchivedPeopleMaxHeightCeiling);
+        if (Math.Abs(ArchivedPeopleList.MaxHeight - cap) >= 0.5)
+            ArchivedPeopleList.MaxHeight = cap;
+    }
+
+    private static double VerticalFootprint(FrameworkElement? element) =>
+        element is null || element.Visibility != Visibility.Visible
+            ? 0
+            : element.ActualHeight + element.Margin.Top + element.Margin.Bottom;
+
+    private double ArchivedPeopleChromeHeight()
+    {
+        var headerHeight = ArchivedPeopleDisclosure.Template?.FindName("HeaderToggle", ArchivedPeopleDisclosure) is ToggleButton { ActualHeight: > 0 } headerToggle
+            ? headerToggle.ActualHeight
+            : ArchivedPeopleHeaderFallbackHeight;
+        return ArchivedPeopleSection.Margin.Top + ArchivedPeopleSection.Margin.Bottom +
+            ArchivedPeopleSection.BorderThickness.Top + ArchivedPeopleSection.BorderThickness.Bottom +
+            ArchivedPeopleSection.Padding.Top + ArchivedPeopleSection.Padding.Bottom +
+            ArchivedPeopleDisclosure.Margin.Top + ArchivedPeopleDisclosure.Margin.Bottom +
+            headerHeight +
+            ArchivedPeopleList.Margin.Top + ArchivedPeopleList.Margin.Bottom;
+    }
 
     private void ArrangeWorkspace()
     {
@@ -205,6 +248,7 @@ public partial class MainWindow
         PeopleDismissSurface.Visibility = overlay ? Visibility.Visible : Visibility.Collapsed;
         SearchPanel.Visibility = workflow.PeopleNavigation.IsBrowsing ? Visibility.Collapsed : Visibility.Visible;
         BrowsingPanel.Visibility = workflow.PeopleNavigation.IsBrowsing ? Visibility.Visible : Visibility.Collapsed;
+        UpdateArchivedPeopleMaxHeight();
         ReportsSection.Visibility = ReportsList.HasItems && (!wideWorkspace || !workflow.PeopleNavigation.IsBrowsing)
             ? Visibility.Visible : Visibility.Collapsed;
         if (pendingPeopleReveal is not null) RevealSelectedPerson();

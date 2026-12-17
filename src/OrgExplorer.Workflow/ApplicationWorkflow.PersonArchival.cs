@@ -12,9 +12,8 @@ public partial interface IApplicationWorkflow
 
 public sealed partial class ApplicationWorkflow
 {
-    public IReadOnlyList<PersonProfile> ArchivedPeople
-    { get { if (queryView is { } view) return view.ArchivedPeople;
-        lock (workspaceGate) return People.Where(p => p.Archived).ToArray(); } }
+    public IReadOnlyList<PersonProfile> ArchivedPeople =>
+        queryView is { } view ? view.archivedPeople : Volatile.Read(ref archivedPeople);
 
     public bool EditPersonArchived(string email, bool archived, bool confirmed = true,
         ProfileLeaveDecision profileDecision = ProfileLeaveDecision.Stay)

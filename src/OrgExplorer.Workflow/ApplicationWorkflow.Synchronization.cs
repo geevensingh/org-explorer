@@ -967,6 +967,7 @@ public sealed partial class ApplicationWorkflow
                 foreach (var owner in localProfileEdits.Where(item => !item.Value.IsDirty).Select(item => item.Key).ToArray())
                     localProfileEdits.Remove(owner);
                 if (profileEdit is not { IsDirty: true }) profileEdit = null;
+                Volatile.Write(ref archivedPeople, accepted.archivedPeople);
                 queryView = accepted.queryView;
             }
         }

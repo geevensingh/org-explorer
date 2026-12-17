@@ -73,7 +73,6 @@ public partial class MainWindow
                 RestorePersonSelection();
                 return;
             }
-            RefreshArchivedPeople();
         }
 
         if (!wideWorkspace && !workflow.PeopleNavigation.OverlayOpen)
