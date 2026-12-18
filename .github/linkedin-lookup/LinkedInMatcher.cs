@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using OrgExplorer.Workflow;
 
 namespace OrgExplorer.LinkedInLookup;
 
@@ -291,7 +292,7 @@ internal static class LinkedInMatcher
         var variants = ExtractCandidateNameVariants(candidateName);
         if (variants.Count == 0) return false;
 
-        var cleanedDirectory = LinkedInLookupSession.CleanDirectoryName(target.DirectoryName);
+        var cleanedDirectory = PersonNames.CleanDirectoryName(target.DirectoryName);
         var dirTokens = TokenizeName(cleanedDirectory);
         if (dirTokens.Length >= 2 && variants.Any(v => NameTokensMatch(dirTokens, v, allowNickname: true)))
             return true;
@@ -326,7 +327,7 @@ internal static class LinkedInMatcher
         var rawTokens = TokenizeName(segment);
         if (rawTokens.Length >= 2) variants.Add(rawTokens);
 
-        var cleaned = LinkedInLookupSession.CleanDirectoryName(segment);
+        var cleaned = PersonNames.CleanDirectoryName(segment);
         var cleanedTokens = TokenizeName(cleaned);
         if (cleanedTokens.Length >= 2) variants.Add(cleanedTokens);
 
@@ -393,7 +394,7 @@ internal static class LinkedInMatcher
         TargetPerson target,
         List<(string CanonicalUrl, LinkedInCandidate Candidate)> candidates)
     {
-        var dirTokens = TokenizeName(LinkedInLookupSession.CleanDirectoryName(target.DirectoryName));
+        var dirTokens = TokenizeName(PersonNames.CleanDirectoryName(target.DirectoryName));
         var prefTokens = TokenizeName(target.PreferredName);
         var reference = dirTokens.Length >= 2 ? dirTokens : (prefTokens.Length >= 2 ? prefTokens : []);
         if (reference.Length < 2) return [];
@@ -407,7 +408,7 @@ internal static class LinkedInMatcher
         foreach (var item in candidates)
         {
             if (!MatchesEmployer(target.ExpectedEmployer, item.Candidate)) continue;
-            var candTokens = TokenizeName(LinkedInLookupSession.CleanDirectoryName(item.Candidate.Name));
+            var candTokens = TokenizeName(PersonNames.CleanDirectoryName(item.Candidate.Name));
             if (candTokens.Length < 2) continue;
 
             // Surface close alternate first-name spellings (e.g. transliterations <= 2 edits apart sharing first initial),
@@ -621,7 +622,7 @@ internal static class LinkedInMatcher
                 if (string.IsNullOrWhiteSpace(rawName)) continue;
                 // Strip credential suffixes like ", MBA" or ", PMP" before comparing to Workspace names.
                 var beforeComma = rawName.Split(',', 2)[0];
-                var normalized = NormalizeText(LinkedInLookupSession.CleanDirectoryName(beforeComma));
+                var normalized = NormalizeText(PersonNames.CleanDirectoryName(beforeComma));
                 if (normalized.Length > 0 && workspaceColleagueNames.Contains(normalized) && seen.Add(normalized))
                     workspaceMatches.Add(beforeComma.Trim());
             }
