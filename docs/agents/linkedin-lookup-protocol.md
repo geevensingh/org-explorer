@@ -41,12 +41,18 @@ Restore locked dependencies only when restore assets are missing:
    confirm `/feed/` loaded. If redirected to `/signup`, `/checkpoint`, or any
    security challenge, do not resume: treat it as a hard stop, record it,
    publish any verified results, and end the invocation.
-3. Immediately call `dotnet $tool record-navigation $run` after confirming
-   `/feed/` so the 4–10 second pacing gap applies before the first search too.
-   Read the active signed-in LinkedIn identity from `/feed/` (`read_page` exposes
+3. Read the active signed-in LinkedIn identity from `/feed/` (`read_page` exposes
    the `<Name> Me` button and the sidebar profile card link
-   `href=https://www.linkedin.com/in/<handle>/`). Report that active identity to
-   the user before the first search.
+   `href=https://www.linkedin.com/in/<handle>/`) and report it to the user
+   before the first search. Then immediately call
+   `dotnet $tool record-navigation $run --account "<signed-in /in/<handle>>"`
+   (use the display name only when no handle is shown) so the 4–10 second pacing
+   gap applies before the first search too. `--account` binds the run to that
+   account: every run of the same account shares one machine-wide
+   next-allowed-navigation time, runs of other accounts do not delay each other,
+   and the run rejects a different account afterwards. Pass it once, on this
+   call. The `/feed/` navigation itself precedes identity discovery and is paced
+   only by this run.
 4. If `--as "<expected identity>"` was supplied, verify the signed-in name or
    `/in/<handle>` matches case-insensitively before making any search; stop if
    it differs.
@@ -68,8 +74,9 @@ Restore locked dependencies only when restore assets are missing:
 Before **every** LinkedIn search or candidate profile navigation:
 
 1. Run `dotnet $tool next $run --wait` (enforces strictly serial 4–10 second
-   randomized pacing between navigations). Stop immediately if `stopped: true`
-   or `allowed: false`.
+   randomized pacing between navigations, shared with other runs of the same
+   signed-in account, and repeats the wait until navigation is allowed). Stop
+   immediately if `stopped: true` or `allowed: false`.
 2. Call `invoke_canvas_action` (`navigate_page`) to the target URL, then
    immediately run `dotnet $tool record-navigation $run`.
 3. Call `read_page` and pass the observed URL and page text (and HTTP status if

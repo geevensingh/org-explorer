@@ -148,21 +148,29 @@ static async Task<NextNavigationResult> RunNextAsync(string[] commandArgs)
         }
     }
     using var session = LinkedInLookupSession.Open(runPath);
-    var next = session.PrepareNextNavigation(forEmail);
-    while (wait && !next.Allowed && !next.Stopped && next.Target is not null && next.WaitMilliseconds > 0)
-    {
-        await Task.Delay(TimeSpan.FromMilliseconds(next.WaitMilliseconds), TimeProvider.System);
-        next = session.PrepareNextNavigation(forEmail);
-    }
-    return next;
+    return wait
+        ? await session.WaitForNextNavigationAsync(forEmail)
+        : session.PrepareNextNavigation(forEmail);
 }
 
 static object RunRecordNavigation(string[] commandArgs)
 {
-    if (commandArgs.Length != 1)
-        throw new ArgumentException("Usage: record-navigation <run-path>");
+    if (commandArgs.Length < 1)
+        throw new ArgumentException("Usage: record-navigation <run-path> [--account <signed-in-linkedin-identity>]");
+    string? account = null;
+    for (var i = 1; i < commandArgs.Length; i++)
+    {
+        switch (commandArgs[i])
+        {
+            case "--account":
+                account = RequireValue(commandArgs, ref i, "--account");
+                break;
+            default:
+                throw new ArgumentException($"Unknown option '{commandArgs[i]}' for record-navigation.");
+        }
+    }
     using var session = LinkedInLookupSession.Open(commandArgs[0]);
-    return new { nextAllowedAt = session.RecordNavigation() };
+    return new { nextAllowedAt = session.RecordNavigation(account) };
 }
 
 static HardStopResult RunCheckPage(string[] commandArgs)
