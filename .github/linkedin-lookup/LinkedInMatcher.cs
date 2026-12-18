@@ -181,9 +181,38 @@ internal static class LinkedInMatcher
         if (deduplicated.Count == 0)
             return new(target.Email, "no-match", null, "No valid LinkedIn /in/<handle> candidates were found.", false, []);
 
-        var nameMatches = deduplicated.Where(item => MatchesTargetName(target, item.Candidate.Name)).ToList();
+        // Every candidate returned for review reports a URL that another Person owns in the snapshot or this run.
+        IReadOnlyList<string>? CollisionWarnings(IEnumerable<(string CanonicalUrl, LinkedInCandidate Candidate)> items)
+        {
+            var warnings = items
+                .Where(item => ownedUrls.TryGetValue(item.CanonicalUrl, out var owner) &&
+                               !string.Equals(owner, target.Email, StringComparison.OrdinalIgnoreCase))
+                .Select(item => $"Duplicate URL: {item.CanonicalUrl} is already assigned to {ownedUrls[item.CanonicalUrl]} in the Workspace snapshot or earlier in this run.")
+                .ToArray();
+            return warnings.Length == 0 ? null : Array.AsReadOnly(warnings);
+        }
+
+        var classified = deduplicated
+            .Select(item => (Item: item, Kind: ClassifyTargetName(target, item.Candidate.Name)))
+            .ToList();
+        var nameMatches = classified.Where(entry => entry.Kind == NameMatch.Match).Select(entry => entry.Item).ToList();
         if (nameMatches.Count == 0)
         {
+            // A preferred-name match whose middle name conflicts with the Directory name is kept for review, never staged.
+            var middleConflicts = classified
+                .Where(entry => entry.Kind == NameMatch.MiddleNameConflict &&
+                                MatchesEmployer(target.ExpectedEmployer, entry.Item.Candidate))
+                .Select(entry => entry.Item)
+                .ToList();
+            if (middleConflicts.Count > 0)
+            {
+                var options = ToEvaluated(middleConflicts,
+                    "Name and employer matched, but the middle name conflicts with the Directory name (verify this is the same Person).");
+                return new(target.Email, "ambiguous", null,
+                    "First and last name and employer matched, but the middle name conflicts with the Directory name; candidate(s) kept for manual review.",
+                    false, options, Warnings: CollisionWarnings(middleConflicts));
+            }
+
             var surnameFallbacks = FindSurnameFallbackCandidates(target, deduplicated);
             if (surnameFallbacks.Count > 0)
             {
@@ -191,7 +220,7 @@ internal static class LinkedInMatcher
                     "Last name, employer, and location matched, but first name differed (verify spelling or alternate given name).");
                 return new(target.Email, "ambiguous", null,
                     "No exact first-name match found, but candidate(s) matched last name, employer, and location for manual review.",
-                    false, options);
+                    false, options, Warnings: CollisionWarnings(surnameFallbacks));
             }
             return new(target.Email, "no-match", null, "No candidate matched the Person's Directory name or Preferred name.", false, []);
         }
@@ -203,7 +232,7 @@ internal static class LinkedInMatcher
             var verify = nameMatches.Count == 1 ? Array.AsReadOnly(new[] { nameMatches[0].CanonicalUrl }) : null;
             return new(target.Email, "ambiguous", null,
                 $"Name matched {nameMatches.Count} candidate(s), but employer '{target.ExpectedEmployer ?? "(unspecified)"}' was not corroborated.",
-                nameMatches.Count == 1, options, verify);
+                nameMatches.Count == 1, options, verify, CollisionWarnings(nameMatches));
         }
 
         string? narrowedNote = null;
@@ -216,21 +245,21 @@ internal static class LinkedInMatcher
                 var options = ToEvaluated(plausible, "Matched name and employer; multiple plausible candidates.");
                 return new(target.Email, "ambiguous", null,
                     $"Multiple plausible candidates ({plausible.Count}) matched name and employer '{target.ExpectedEmployer}'.",
-                    verifyUrls.Length > 0, options, verifyUrls.Length > 0 ? Array.AsReadOnly(verifyUrls) : null);
+                    verifyUrls.Length > 0, options, verifyUrls.Length > 0 ? Array.AsReadOnly(verifyUrls) : null,
+                    CollisionWarnings(plausible));
             }
             plausible = [narrowed.Value.Winner];
             narrowedNote = narrowed.Value.Note;
         }
 
         var sole = plausible[0];
-        if (ownedUrls.TryGetValue(sole.CanonicalUrl, out var ownerEmail) &&
-            !string.Equals(ownerEmail, target.Email, StringComparison.OrdinalIgnoreCase))
+        if (CollisionWarnings(plausible) is { } soleWarnings)
         {
-            var options = ToEvaluated(plausible, $"Duplicate URL collision with {ownerEmail}.");
+            var owner = ownedUrls[sole.CanonicalUrl];
+            var options = ToEvaluated(plausible, $"Duplicate URL collision with {owner}.");
             return new(target.Email, "ambiguous", null,
-                $"Canonical URL {sole.CanonicalUrl} is already assigned to {ownerEmail}.",
-                false, options,
-                Warnings: [$"Duplicate URL: {sole.CanonicalUrl} is already assigned to {ownerEmail} in the Workspace snapshot or earlier in this run."]);
+                $"Canonical URL {sole.CanonicalUrl} is already assigned to {owner}.",
+                false, options, Warnings: soleWarnings);
         }
 
         var geo = AssessGeography(target, sole.Candidate);
@@ -299,30 +328,36 @@ internal static class LinkedInMatcher
             item.Candidate.Location,
             note)).ToArray());
 
-    private static bool MatchesTargetName(TargetPerson target, string candidateName)
+    private enum NameMatch { None, Match, MiddleNameConflict }
+
+    private static NameMatch ClassifyTargetName(TargetPerson target, string candidateName)
     {
         var variants = ExtractCandidateNameVariants(candidateName);
-        if (variants.Count == 0) return false;
+        if (variants.Count == 0) return NameMatch.None;
 
         var cleanedDirectory = PersonNames.CleanDirectoryName(target.DirectoryName);
         var dirTokens = TokenizeName(cleanedDirectory);
-        if (dirTokens.Length >= 2 && variants.Any(v => NameTokensMatch(dirTokens, v, allowNickname: true)))
-            return true;
+        if (dirTokens.Length >= 2 && variants.Any(v => CompareNames(dirTokens, v, allowNickname: true) == NameMatch.Match))
+            return NameMatch.Match;
 
         var prefTokens = TokenizeName(target.PreferredName);
         if (prefTokens.Length >= 2)
         {
             // A preferred "First Last" must not discard the directory's middle names when comparing with a candidate.
             var directoryMiddle = dirTokens.Length > 2 ? dirTokens[1..^1] : [];
-            return variants.Any(v => NameTokensMatch(prefTokens, v, allowNickname: false, directoryMiddle));
+            var results = variants.Select(v => CompareNames(prefTokens, v, allowNickname: false, directoryMiddle)).ToList();
+            if (results.Contains(NameMatch.Match)) return NameMatch.Match;
+            return results.Contains(NameMatch.MiddleNameConflict) ? NameMatch.MiddleNameConflict : NameMatch.None;
         }
         if (prefTokens.Length == 1 && dirTokens.Length >= 2)
         {
             string[] combined = [prefTokens[0], .. dirTokens[1..]];
-            return variants.Any(v => NameTokensMatch(combined, v, allowNickname: false));
+            return variants.Any(v => CompareNames(combined, v, allowNickname: false) == NameMatch.Match)
+                ? NameMatch.Match
+                : NameMatch.None;
         }
 
-        return false;
+        return NameMatch.None;
     }
 
     private static List<string[]> ExtractCandidateNameVariants(string candidateName)
@@ -374,32 +409,41 @@ internal static class LinkedInMatcher
         }
     }
 
-    private static bool NameTokensMatch(
-        string[] reference, string[] candidate, bool allowNickname, string[]? fallbackMiddle = null)
+    private static NameMatch CompareNames(
+        string[] reference, string[] candidate, bool allowNickname, string[]? alsoMiddle = null)
     {
         var firstMatches = allowNickname
             ? FirstNamesMatch(reference[0], candidate[0])
             : string.Equals(reference[0], candidate[0], StringComparison.Ordinal);
         if (!firstMatches)
-            return false;
+            return NameMatch.None;
 
         // Support two-surname LinkedIn profiles (e.g. "Mateo Vargas Silva" for directory "Mateo Vargas").
         if (reference.Length == 2 && candidate.Length == 3 &&
             string.Equals(reference[1], candidate[1], StringComparison.Ordinal))
-            return true;
+            return NameMatch.Match;
 
         // Last name must match cleanly.
         if (!string.Equals(reference[^1], candidate[^1], StringComparison.Ordinal))
-            return false;
+            return NameMatch.None;
 
-        // All overlapping middle tokens must match identically, or via a single-character initial; omitted middle tokens are allowed.
-        var refMiddle = reference.Length > 2 ? reference[1..^1] : fallbackMiddle ?? [];
+        // Overlapping candidate middle names must agree with the reference's own middle tokens and with any
+        // additional (directory) middle names, so a preferred initial cannot hide a conflicting full directory name.
         var candMiddle = candidate.Length > 2 ? candidate[1..^1] : [];
-        var overlap = Math.Min(refMiddle.Length, candMiddle.Length);
+        var refMiddle = reference.Length > 2 ? reference[1..^1] : [];
+        return MiddleNamesCompatible(refMiddle, candMiddle) && MiddleNamesCompatible(alsoMiddle ?? [], candMiddle)
+            ? NameMatch.Match
+            : NameMatch.MiddleNameConflict;
+    }
+
+    // All overlapping middle tokens must match identically, or via a single-character initial; omitted middle tokens are allowed.
+    private static bool MiddleNamesCompatible(string[] referenceMiddle, string[] candidateMiddle)
+    {
+        var overlap = Math.Min(referenceMiddle.Length, candidateMiddle.Length);
         for (var i = 0; i < overlap; i++)
         {
-            var refMid = refMiddle[i];
-            var candMid = candMiddle[i];
+            var refMid = referenceMiddle[i];
+            var candMid = candidateMiddle[i];
             var initialMatch = (refMid.Length == 1 || candMid.Length == 1) && refMid[0] == candMid[0];
             if (refMid != candMid && !initialMatch)
                 return false;
@@ -499,6 +543,7 @@ internal static class LinkedInMatcher
     private static readonly string[] NonCurrentContextMarkers = ["experience", "certified"];
     private static readonly string[] CurrentEmployerResetMarkers = ["current", "currently", "now"];
     private static readonly string[] EmploymentPrepositions = ["at", "en", "with", "for"];
+    private static readonly string[] StrongEmploymentPrepositions = ["at", "en"];
     private static readonly string[] LegalEntitySuffixes =
         ["inc", "incorporated", "corp", "corporation", "llc", "ltd", "limited", "gmbh", "plc", "co", "company"];
     private static readonly string[] PastQualifierFillers = ["employee", "employer", "role", "position", "contractor", "staff", "member", "intern"];
@@ -609,11 +654,10 @@ internal static class LinkedInMatcher
             }
             if (!match || inPastContext) continue;
 
-            // The employer must be the whole name: it starts the clause or follows an employment
-            // preposition/"current" marker, and nothing but qualifiers follows it.
+            // The employer must be the whole name: it starts the employer span (see StartsEmployerSpan)
+            // and nothing but qualifiers follows it.
             var precededByPreposition = i > 0 && EmploymentPrepositions.Contains(haystack[i - 1], StringComparer.Ordinal);
-            var precededByCurrentMarker = i > 0 && CurrentEmployerResetMarkers.Contains(haystack[i - 1], StringComparer.Ordinal);
-            if (i > 0 && !precededByPreposition && !precededByCurrentMarker) continue;
+            if (!StartsEmployerSpan(haystack, i, wholeValue: !requirePositiveEmployment)) continue;
             // A trailing legal-entity suffix ("Inc.", "Corporation") is part of the same employer name.
             var nameEnd = i + needle.Length;
             while (nameEnd < haystack.Length && LegalEntitySuffixes.Contains(haystack[nameEnd], StringComparer.Ordinal))
@@ -632,6 +676,28 @@ internal static class LinkedInMatcher
                 return true;
         }
         return false;
+    }
+
+    // The employer span starts the clause or follows the preposition that introduces it: the first "at"/"en"
+    // before the occurrence, else the first "with"/"for". A preposition inside a longer employer name
+    // ("Foundation for Northwind") therefore never starts a suffix that passes as the employer, while a title
+    // with its own preposition ("Lead for Azure at Northwind") still ends at the employer. A CurrentEmployer
+    // value is the employer name itself, so only a leading "current"/"now" marker or preposition may precede it.
+    private static bool StartsEmployerSpan(string[] haystack, int index, bool wholeValue)
+    {
+        if (index == 0) return true;
+        var before = haystack.Take(index).ToArray();
+        if (wholeValue)
+        {
+            return before.All(token => CurrentEmployerResetMarkers.Contains(token, StringComparer.Ordinal) ||
+                                       EmploymentPrepositions.Contains(token, StringComparer.Ordinal));
+        }
+        if (CurrentEmployerResetMarkers.Contains(before[^1], StringComparer.Ordinal)) return true;
+
+        var introducer = Array.FindIndex(before, token => StrongEmploymentPrepositions.Contains(token, StringComparer.Ordinal));
+        if (introducer < 0)
+            introducer = Array.FindIndex(before, token => EmploymentPrepositions.Contains(token, StringComparer.Ordinal));
+        return introducer == index - 1;
     }
 
     // After the employer phrase only punctuation and qualifiers (parenthetical groups, date ranges) may

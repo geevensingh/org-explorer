@@ -629,13 +629,17 @@ public sealed class LinkedInLookupSession : IDisposable
         var evaluation = LinkedInMatcher.Evaluate(target, candidates ?? [], ownedUrls, workspaceNames);
 
         // A first no-match is provisional until the primary search and every fallback search have been evaluated,
-        // so an interrupted fallback leaves the Person unsearched instead of recording a cooldown.
-        if (evaluation.Outcome == "no-match" && !IsEvaluated(target.Email))
+        // so an interrupted fallback leaves the Person unsearched instead of recording a cooldown. A no-match that
+        // follows an ambiguous evaluation (for example after profile verification eliminated every candidate)
+        // replaces that outcome and stays provisional, because no fallback search has run for it.
+        if (evaluation.Outcome == "no-match" &&
+            (!IsEvaluated(target.Email) || state.AmbiguousEmails.Contains(target.Email)))
         {
             var searches = state.NoMatchSearches!.GetValueOrDefault(target.Email) + 1;
             var remaining = 1 + target.FallbackSearchUrls.Count - searches;
             if (remaining > 0)
             {
+                ClearOutcome(target.Email);
                 state.NoMatchSearches![target.Email] = searches;
                 SaveState();
                 return evaluation with { RemainingSearches = remaining };

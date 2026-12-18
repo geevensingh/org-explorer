@@ -1909,6 +1909,50 @@ public sealed class LinkedInOrgLookupTests : IDisposable
     }
 
     [Fact]
+    public void A_no_match_after_an_ambiguous_evaluation_stays_provisional_until_every_fallback_search_finishes()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("provisional-after-ambiguous");
+        var run = LinkedInLookupSession.StartOrgRun(
+            syncFolder, "vp@contoso.com", limit: 2, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        var fallbackSearches = run.Targets[0].FallbackSearchUrls.Count;
+        Assert.True(fallbackSearches > 0);
+
+        PublishResult interrupted;
+        using (var session = LinkedInLookupSession.Open(run.RunPath, clock))
+        {
+            Assert.Equal("ambiguous", session.EvaluateCandidates("vp@contoso.com", AmbiguousMorganCandidates).Outcome);
+
+            // Profile verification eliminates the candidates, yet no fallback search has run.
+            var verified = session.EvaluateCandidates("vp@contoso.com", []);
+            Assert.Equal("no-match", verified.Outcome);
+            Assert.Equal(fallbackSearches, verified.RemainingSearches);
+            Assert.Equal("vp@contoso.com", session.PrepareNextNavigation().Target?.Email);
+            Assert.True(session.CheckPageForHardStop(
+                "https://www.linkedin.com/checkpoint/challenge/1", "CAPTCHA required", null).Stopped);
+            interrupted = session.Publish();
+        }
+        Assert.Equal(0, interrupted.NoMatchCount);
+        Assert.Equal(0, interrupted.AmbiguousCount);
+        Assert.Equal(5, interrupted.RemainingInSubtree);
+
+        var resumed = LinkedInLookupSession.StartOrgRun(
+            syncFolder, "vp@contoso.com", limit: 2, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.Equal(0, resumed.SkippedCooldownCount);
+        Assert.Equal("vp@contoso.com", resumed.Targets[0].Email);
+
+        using var finishing = LinkedInLookupSession.Open(resumed.RunPath, clock);
+        Assert.Equal("ambiguous", finishing.EvaluateCandidates("vp@contoso.com", AmbiguousMorganCandidates).Outcome);
+        for (var search = 0; search <= fallbackSearches; search++)
+        {
+            var result = finishing.EvaluateCandidates("vp@contoso.com", []);
+            Assert.Equal("no-match", result.Outcome);
+            int? expectedRemaining = search < fallbackSearches ? fallbackSearches - search : null;
+            Assert.Equal(expectedRemaining, result.RemainingSearches);
+        }
+        Assert.Equal(1, finishing.Publish().NoMatchCount);
+    }
+
+    [Fact]
     public void Run_state_is_deleted_once_a_run_is_sealed_or_abandoned_and_a_run_with_no_targets_leaves_none()
     {
         var (_, syncFolder, workspaceId) = CreateOrgSnapshot("run-lifecycle");

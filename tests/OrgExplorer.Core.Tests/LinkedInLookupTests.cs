@@ -222,6 +222,56 @@ public sealed class LinkedInLookupTests : IDisposable
     }
 
     [Fact]
+    public void EvaluateCandidates_warns_about_duplicate_urls_on_every_returned_review_candidate()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        var started = LinkedInLookupSession.StartPersonRun(
+            syncPath: syncFolder,
+            targets: ["priya@contoso.com", "alex.a@contoso.com"],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        using var session = LinkedInLookupSession.Open(started.RunPath, clock);
+
+        // Neither candidate is owned by another Person, so no warning is invented.
+        var clean = session.EvaluateCandidates("alex.a@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-smith-tx-1", "Alex Smith", "Software Engineer at Contoso", "Contoso", "Austin, Texas", null),
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-smith-tx-2", "Alex Smith", "Software Engineer at Contoso", "Contoso", "Dallas, Texas", null)
+        ]);
+        Assert.Equal("ambiguous", clean.Outcome);
+        Assert.Null(clean.Warnings);
+
+        // A multi-candidate ambiguity still reports a snapshot-owned URL.
+        var snapshotOwned = session.EvaluateCandidates("alex.a@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-smith-tx-1", "Alex Smith", "Software Engineer at Contoso", "Contoso", "Austin, Texas", null),
+            new LinkedInCandidate("https://www.linkedin.com/in/morgan-manager", "Alex Smith", "Software Engineer at Contoso", "Contoso", "Dallas, Texas", null)
+        ]);
+        Assert.Equal("ambiguous", snapshotOwned.Outcome);
+        Assert.Equal(2, snapshotOwned.Candidates.Count);
+        var snapshotWarning = Assert.Single(snapshotOwned.Warnings!);
+        Assert.Contains("Duplicate URL", snapshotWarning, StringComparison.Ordinal);
+        Assert.Contains("https://www.linkedin.com/in/morgan-manager", snapshotWarning, StringComparison.Ordinal);
+        Assert.Contains("manager@contoso.com", snapshotWarning, StringComparison.OrdinalIgnoreCase);
+
+        // So does a URL staged earlier in this run, even when employer corroboration is what keeps the result ambiguous.
+        Assert.Equal("matched", session.EvaluateCandidates("priya@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/priya-rao", "Priya K. Rao", "Principal Product Manager at Contoso",
+                "Contoso", "Greater Seattle Area", "Cloud AI leadership at Contoso")
+        ]).Outcome);
+        var runOwned = session.EvaluateCandidates("alex.a@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/priya-rao", "Alex Smith", "Engineer at Fabrikam", "Fabrikam", "Austin, Texas", null),
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-smith-fab", "Alex Smith", "Engineer at Fabrikam", "Fabrikam", "Dallas, Texas", null)
+        ]);
+        Assert.Equal("ambiguous", runOwned.Outcome);
+        Assert.Equal(2, runOwned.Candidates.Count);
+        Assert.Contains("priya@contoso.com", Assert.Single(runOwned.Warnings!), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void EvaluateCandidates_supports_company_override_nicknames_missing_geography_and_profile_verification_hint()
     {
         using var workflow = ApplicationWorkflow.CreateFileBacked();
@@ -500,14 +550,18 @@ public sealed class LinkedInLookupTests : IDisposable
             }
             """, "samuel.reed@contoso.com");
 
-        // Employer and location agree, but Kevin conflicts with the directory's Karen.
+        // Employer and location agree, but Kevin conflicts with the directory's Karen: kept for review, never staged.
         var conflictingMiddle = session.EvaluateCandidates("samuel.reed@contoso.com",
         [
             new LinkedInCandidate("https://www.linkedin.com/in/sam-kevin-reed", "Sam Kevin Reed",
                 "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
         ]);
-        Assert.NotEqual("matched", conflictingMiddle.Outcome);
+        Assert.Equal("ambiguous", conflictingMiddle.Outcome);
         Assert.Null(conflictingMiddle.CanonicalUrl);
+        Assert.Null(conflictingMiddle.RemainingSearches);
+        var retained = Assert.Single(conflictingMiddle.Candidates);
+        Assert.Equal("https://www.linkedin.com/in/sam-kevin-reed", retained.CanonicalUrl);
+        Assert.Contains("middle name conflicts", retained.Note, StringComparison.OrdinalIgnoreCase);
 
         var omittedMiddle = session.EvaluateCandidates("samuel.reed@contoso.com",
         [
@@ -529,6 +583,44 @@ public sealed class LinkedInLookupTests : IDisposable
                 "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
         ]);
         Assert.Equal("matched", sameMiddle.Outcome);
+    }
+
+    [Fact]
+    public void EvaluateCandidates_checks_candidate_middle_names_against_both_preferred_and_directory_names()
+    {
+        using var session = OpenSessionForPeople("preferred-middle-initial", """
+            {
+              "email": "samuel.reed@contoso.com",
+              "displayName": "Samuel Karen Reed",
+              "preferredName": "Sam K. Reed",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Washington",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """, "samuel.reed@contoso.com");
+
+        // The preferred initial K is compatible with Kevin, but the directory's full Karen is not.
+        var conflictingMiddle = session.EvaluateCandidates("samuel.reed@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-kevin-reed", "Sam Kevin Reed",
+                "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", conflictingMiddle.Outcome);
+        Assert.Null(conflictingMiddle.CanonicalUrl);
+        var retained = Assert.Single(conflictingMiddle.Candidates);
+        Assert.Equal("https://www.linkedin.com/in/sam-kevin-reed", retained.CanonicalUrl);
+        Assert.Contains("middle name conflicts", retained.Note, StringComparison.OrdinalIgnoreCase);
+
+        foreach (var (handle, name) in new[] { ("sam-k-reed", "Sam K. Reed"), ("sam-karen-reed", "Sam Karen Reed"), ("sam-reed", "Sam Reed") })
+        {
+            var compatible = session.EvaluateCandidates("samuel.reed@contoso.com",
+            [
+                new LinkedInCandidate($"https://www.linkedin.com/in/{handle}", name,
+                    "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+            ]);
+            Assert.True(compatible.Outcome == "matched", $"{name}: {compatible.Outcome}");
+        }
     }
 
     [Fact]
@@ -573,6 +665,31 @@ public sealed class LinkedInLookupTests : IDisposable
                 "Principal Engineer at Northwind", null, "Seattle, WA", null)
         ]);
         Assert.Equal("matched", exactHeadline.Outcome);
+
+        // A preposition inside a longer name does not start the employer: the whole name must be Northwind.
+        var embeddedField = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-foundation-field", "Casey Park",
+                "Principal Engineer", "Foundation for Northwind", "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", embeddedField.Outcome);
+        Assert.Null(embeddedField.CanonicalUrl);
+
+        var embeddedHeadline = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-foundation-headline", "Casey Park",
+                "Principal Engineer at Foundation for Northwind", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", embeddedHeadline.Outcome);
+        Assert.Null(embeddedHeadline.CanonicalUrl);
+
+        // A title that contains its own preposition still ends at the employer that follows "at".
+        var titleWithPreposition = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-title-for", "Casey Park",
+                "Principal Engineer for Azure at Northwind", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", titleWithPreposition.Outcome);
     }
 
     [Fact]
