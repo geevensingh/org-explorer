@@ -208,6 +208,9 @@ public sealed class LinkedInLookupTests : IDisposable
         ]);
         Assert.Equal("ambiguous", snapshotCollision.Outcome);
         Assert.Contains("manager@contoso.com", snapshotCollision.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(snapshotCollision.Warnings!, warning =>
+            warning.Contains("Duplicate URL", StringComparison.Ordinal) &&
+            warning.Contains("manager@contoso.com", StringComparison.OrdinalIgnoreCase));
 
         // 4. Duplicate URL against same-run confirmed match -> forced ambiguous
         var runCollision = session.EvaluateCandidates("jordan@contoso.com",
@@ -216,6 +219,56 @@ public sealed class LinkedInLookupTests : IDisposable
         ]);
         Assert.Equal("ambiguous", runCollision.Outcome);
         Assert.Contains("priya@contoso.com", runCollision.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void EvaluateCandidates_warns_about_duplicate_urls_on_every_returned_review_candidate()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        var started = LinkedInLookupSession.StartPersonRun(
+            syncPath: syncFolder,
+            targets: ["priya@contoso.com", "alex.a@contoso.com"],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        using var session = LinkedInLookupSession.Open(started.RunPath, clock);
+
+        // Neither candidate is owned by another Person, so no warning is invented.
+        var clean = session.EvaluateCandidates("alex.a@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-smith-tx-1", "Alex Smith", "Software Engineer at Contoso", "Contoso", "Austin, Texas", null),
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-smith-tx-2", "Alex Smith", "Software Engineer at Contoso", "Contoso", "Dallas, Texas", null)
+        ]);
+        Assert.Equal("ambiguous", clean.Outcome);
+        Assert.Null(clean.Warnings);
+
+        // A multi-candidate ambiguity still reports a snapshot-owned URL.
+        var snapshotOwned = session.EvaluateCandidates("alex.a@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-smith-tx-1", "Alex Smith", "Software Engineer at Contoso", "Contoso", "Austin, Texas", null),
+            new LinkedInCandidate("https://www.linkedin.com/in/morgan-manager", "Alex Smith", "Software Engineer at Contoso", "Contoso", "Dallas, Texas", null)
+        ]);
+        Assert.Equal("ambiguous", snapshotOwned.Outcome);
+        Assert.Equal(2, snapshotOwned.Candidates.Count);
+        var snapshotWarning = Assert.Single(snapshotOwned.Warnings!);
+        Assert.Contains("Duplicate URL", snapshotWarning, StringComparison.Ordinal);
+        Assert.Contains("https://www.linkedin.com/in/morgan-manager", snapshotWarning, StringComparison.Ordinal);
+        Assert.Contains("manager@contoso.com", snapshotWarning, StringComparison.OrdinalIgnoreCase);
+
+        // So does a URL staged earlier in this run, even when employer corroboration is what keeps the result ambiguous.
+        Assert.Equal("matched", session.EvaluateCandidates("priya@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/priya-rao", "Priya K. Rao", "Principal Product Manager at Contoso",
+                "Contoso", "Greater Seattle Area", "Cloud AI leadership at Contoso")
+        ]).Outcome);
+        var runOwned = session.EvaluateCandidates("alex.a@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/priya-rao", "Alex Smith", "Engineer at Fabrikam", "Fabrikam", "Austin, Texas", null),
+            new LinkedInCandidate("https://www.linkedin.com/in/alex-smith-fab", "Alex Smith", "Engineer at Fabrikam", "Fabrikam", "Dallas, Texas", null)
+        ]);
+        Assert.Equal("ambiguous", runOwned.Outcome);
+        Assert.Equal(2, runOwned.Candidates.Count);
+        Assert.Contains("priya@contoso.com", Assert.Single(runOwned.Warnings!), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -451,6 +504,405 @@ public sealed class LinkedInLookupTests : IDisposable
                 "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
         ]);
         Assert.Equal("matched", validMiddleInitial.Outcome);
+    }
+
+    private LinkedInLookupSession OpenSessionForPeople(string name, string peopleJson, string target, string? company = null)
+    {
+        using var workflow = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(workflow.OpenWorkspace(Local(name + "-ws")), workflow.Status);
+        var import = workflow.PreviewImport($$"""
+            {
+              "schemaVersion": 1,
+              "batchId": "98000000-0000-4000-8000-000000000318",
+              "observedAt": "2026-12-01T17:00:00Z",
+              "people": [{{peopleJson}}]
+            }
+            """);
+        Assert.True(import.CanApply, string.Join("; ", import.Errors));
+        Assert.True(workflow.ApplyImport(import.Id), workflow.Status);
+        var syncFolder = Local(name + "-sync");
+        Assert.True(workflow.ConfigureSynchronizationFolder(syncFolder), workflow.Status);
+        Assert.True(workflow.SyncNow(), workflow.Status);
+
+        var started = LinkedInLookupSession.StartPersonRun(
+            syncPath: syncFolder,
+            targets: [target],
+            companyOverride: company,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Empty(started.UnresolvedTargets);
+        return LinkedInLookupSession.Open(started.RunPath, clock);
+    }
+
+    [Fact]
+    public void EvaluateCandidates_keeps_directory_middle_names_when_a_two_part_preferred_name_matches()
+    {
+        using var session = OpenSessionForPeople("preferred-middle", """
+            {
+              "email": "samuel.reed@contoso.com",
+              "displayName": "Samuel Karen Reed",
+              "preferredName": "Sam Reed",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Washington",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """, "samuel.reed@contoso.com");
+
+        // Employer and location agree, but Kevin conflicts with the directory's Karen: kept for review, never staged.
+        var conflictingMiddle = session.EvaluateCandidates("samuel.reed@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-kevin-reed", "Sam Kevin Reed",
+                "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", conflictingMiddle.Outcome);
+        Assert.Null(conflictingMiddle.CanonicalUrl);
+        Assert.Null(conflictingMiddle.RemainingSearches);
+        var retained = Assert.Single(conflictingMiddle.Candidates);
+        Assert.Equal("https://www.linkedin.com/in/sam-kevin-reed", retained.CanonicalUrl);
+        Assert.Contains("middle name conflicts", retained.Note, StringComparison.OrdinalIgnoreCase);
+
+        var omittedMiddle = session.EvaluateCandidates("samuel.reed@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-reed-plain", "Sam Reed",
+                "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", omittedMiddle.Outcome);
+
+        var middleInitial = session.EvaluateCandidates("samuel.reed@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-k-reed-initial", "Sam K. Reed",
+                "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", middleInitial.Outcome);
+
+        var sameMiddle = session.EvaluateCandidates("samuel.reed@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-karen-reed", "Sam Karen Reed",
+                "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", sameMiddle.Outcome);
+    }
+
+    [Fact]
+    public void EvaluateCandidates_checks_candidate_middle_names_against_both_preferred_and_directory_names()
+    {
+        using var session = OpenSessionForPeople("preferred-middle-initial", """
+            {
+              "email": "samuel.reed@contoso.com",
+              "displayName": "Samuel Karen Reed",
+              "preferredName": "Sam K. Reed",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Washington",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """, "samuel.reed@contoso.com");
+
+        // The preferred initial K is compatible with Kevin, but the directory's full Karen is not.
+        var conflictingMiddle = session.EvaluateCandidates("samuel.reed@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-kevin-reed", "Sam Kevin Reed",
+                "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", conflictingMiddle.Outcome);
+        Assert.Null(conflictingMiddle.CanonicalUrl);
+        var retained = Assert.Single(conflictingMiddle.Candidates);
+        Assert.Equal("https://www.linkedin.com/in/sam-kevin-reed", retained.CanonicalUrl);
+        Assert.Contains("middle name conflicts", retained.Note, StringComparison.OrdinalIgnoreCase);
+
+        foreach (var (handle, name) in new[] { ("sam-k-reed", "Sam K. Reed"), ("sam-karen-reed", "Sam Karen Reed"), ("sam-reed", "Sam Reed") })
+        {
+            var compatible = session.EvaluateCandidates("samuel.reed@contoso.com",
+            [
+                new LinkedInCandidate($"https://www.linkedin.com/in/{handle}", name,
+                    "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+            ]);
+            Assert.True(compatible.Outcome == "matched", $"{name}: {compatible.Outcome}");
+        }
+    }
+
+    [Fact]
+    public void EvaluateCandidates_requires_an_exact_employer_name_not_a_longer_look_alike()
+    {
+        using var session = OpenSessionForPeople("employer-exact", """
+            {
+              "email": "casey.park@contoso.com",
+              "displayName": "Casey Park",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Washington",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """, "casey.park@contoso.com", company: "Northwind");
+
+        var lookAlikeEmployer = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-school", "Casey Park",
+                "Principal Engineer at Northwind High School", "Northwind High School", "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", lookAlikeEmployer.Outcome);
+        Assert.Null(lookAlikeEmployer.CanonicalUrl);
+
+        var lookAlikeHeadline = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-headline", "Casey Park",
+                "Principal Engineer at Northwind High School", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", lookAlikeHeadline.Outcome);
+
+        var exactEmployer = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-exact", "Casey Park",
+                "Principal Engineer at NORTHWIND", "Northwind", "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", exactEmployer.Outcome);
+
+        var exactHeadline = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-exact-headline", "Casey Park",
+                "Principal Engineer at Northwind", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", exactHeadline.Outcome);
+
+        // A preposition inside a longer name does not start the employer: the whole name must be Northwind.
+        var embeddedField = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-foundation-field", "Casey Park",
+                "Principal Engineer", "Foundation for Northwind", "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", embeddedField.Outcome);
+        Assert.Null(embeddedField.CanonicalUrl);
+
+        var embeddedHeadline = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-foundation-headline", "Casey Park",
+                "Principal Engineer at Foundation for Northwind", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", embeddedHeadline.Outcome);
+        Assert.Null(embeddedHeadline.CanonicalUrl);
+
+        // A title that contains its own preposition still ends at the employer that follows "at".
+        var titleWithPreposition = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-title-for", "Casey Park",
+                "Principal Engineer for Azure at Northwind", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", titleWithPreposition.Outcome);
+    }
+
+    [Fact]
+    public void EvaluateCandidates_never_counts_past_employment_as_employer_corroboration()
+    {
+        using var session = OpenSessionForPeople("employer-past", """
+            {
+              "email": "robin.lee@contoso.com",
+              "displayName": "Robin Lee",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Washington",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """, "robin.lee@contoso.com");
+
+        string[] pastHeadlines =
+        [
+            "Principal Engineer at Contoso (Jan 2018 – Dec 2020)",
+            "Principal Engineer at Contoso (January 2018 to December 2020)",
+            "Principal Engineer at Contoso (2018–2020)",
+            "Principal Engineer at Contoso (former)",
+            "Former Principal Engineer at Contoso",
+            "Ex-Contoso Principal Engineer",
+            "Previously Principal Engineer at Contoso"
+        ];
+        foreach (var headline in pastHeadlines)
+        {
+            var past = session.EvaluateCandidates("robin.lee@contoso.com",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/robin-lee-past", "Robin Lee",
+                    headline, null, "Seattle, WA", null)
+            ]);
+            Assert.True(past.Outcome == "ambiguous", $"'{headline}' should not corroborate: {past.Outcome}");
+            Assert.Null(past.CanonicalUrl);
+        }
+
+        var pastEmployerField = session.EvaluateCandidates("robin.lee@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/robin-lee-past", "Robin Lee",
+                "Principal Engineer", "Contoso (former)", "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", pastEmployerField.Outcome);
+
+        var stillCurrent = session.EvaluateCandidates("robin.lee@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/robin-lee-now", "Robin Lee",
+                "Principal Engineer at Contoso (Jan 2018 – Present)", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", stillCurrent.Outcome);
+    }
+
+    [Fact]
+    public void EvaluateCandidates_needs_explicit_country_evidence_for_ambiguous_place_names()
+    {
+        using var usSession = OpenSessionForPeople("place-georgia-us", """
+            {
+              "email": "jules.hart@contoso.com",
+              "displayName": "Jules Hart",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Georgia",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """, "jules.hart@contoso.com");
+
+        LinkedInCandidate Candidate(string handle, string location, string? locationCountry = null) =>
+            new($"https://www.linkedin.com/in/{handle}", "Jules Hart", "Principal Engineer at Contoso",
+                "Contoso", location, null, LocationCountry: locationCountry);
+
+        // "Tbilisi, Georgia" names the country or the US state; nothing says which, so no auto-match.
+        var tbilisiNoEvidence = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Candidate("jules-hart-tbilisi", "Tbilisi, Georgia")]);
+        Assert.Equal("ambiguous", tbilisiNoEvidence.Outcome);
+        Assert.Null(tbilisiNoEvidence.CanonicalUrl);
+        Assert.True(tbilisiNoEvidence.NeedsProfileVerification);
+        Assert.Contains("ambiguous place name", tbilisiNoEvidence.Reason, StringComparison.OrdinalIgnoreCase);
+
+        var tbilisiCountry = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Candidate("jules-hart-tbilisi-country", "Tbilisi, Georgia", "Georgia")]);
+        Assert.Equal("ambiguous", tbilisiCountry.Outcome);
+        Assert.Contains("country conflict", tbilisiCountry.Reason, StringComparison.OrdinalIgnoreCase);
+
+        var atlantaWithCountry = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Candidate("jules-hart-atlanta", "Atlanta, Georgia, United States")]);
+        Assert.Equal("matched", atlantaWithCountry.Outcome);
+
+        var atlantaCountryField = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Candidate("jules-hart-atlanta-field", "Atlanta, Georgia", "United States")]);
+        Assert.Equal("matched", atlantaCountryField.Outcome);
+
+        var atlantaCode = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Candidate("jules-hart-atlanta-code", "Atlanta, GA")]);
+        Assert.Equal("matched", atlantaCode.Outcome);
+
+        // A structured state field cannot bypass the check: "Georgia" needs country evidence, "GA" does not.
+        LinkedInCandidate Structured(string handle, string state, string? country = null) =>
+            new($"https://www.linkedin.com/in/{handle}", "Jules Hart", "Principal Engineer at Contoso",
+                "Contoso", "Atlanta", null, LocationState: state, LocationCountry: country);
+        var structuredNoCountry = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Structured("jules-hart-structured", "Georgia")]);
+        Assert.Equal("ambiguous", structuredNoCountry.Outcome);
+        Assert.Null(structuredNoCountry.CanonicalUrl);
+        Assert.Equal("matched", usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Structured("jules-hart-structured-us", "Georgia", "United States")]).Outcome);
+        Assert.Equal("matched", usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Structured("jules-hart-structured-code", "GA")]).Outcome);
+        var jobStateNoCountry = usSession.EvaluateCandidates("jules.hart@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/jules-hart-job-state", "Jules Hart",
+                "Principal Engineer at Contoso", "Contoso", "Atlanta", null, CurrentJobState: "Georgia")
+        ]);
+        Assert.Equal("ambiguous", jobStateNoCountry.Outcome);
+
+        // Country evidence in the raw location counts even when only the state is structured.
+        Assert.Equal("matched", usSession.EvaluateCandidates("jules.hart@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/jules-hart-structured-raw", "Jules Hart",
+                "Principal Engineer at Contoso", "Contoso", "Atlanta, Georgia, United States", null,
+                LocationState: "Georgia")
+        ]).Outcome);
+        Assert.Equal("matched", usSession.EvaluateCandidates("jules.hart@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/jules-hart-job-raw", "Jules Hart",
+                "Principal Engineer at Contoso", "Contoso", "Atlanta", null,
+                CurrentJobLocation: "Atlanta, Georgia, United States", CurrentJobState: "Georgia")
+        ]).Outcome);
+
+        using var georgiaSession = OpenSessionForPeople("place-georgia-country", """
+            {
+              "email": "nika.beridze@contoso.com",
+              "displayName": "Nika Beridze",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Tbilisi",
+              "officeCountry": "Georgia",
+              "managerEmail": null
+            }
+            """, "nika.beridze@contoso.com");
+
+        LinkedInCandidate Local(string handle, string location, string? locationCountry = null) =>
+            new($"https://www.linkedin.com/in/{handle}", "Nika Beridze", "Principal Engineer at Contoso",
+                "Contoso", location, null, LocationCountry: locationCountry);
+
+        // The reverse: a US "Atlanta, Georgia" must not support a Tbilisi-region target either.
+        var atlantaNoEvidence = georgiaSession.EvaluateCandidates("nika.beridze@contoso.com",
+            [Local("nika-beridze-atlanta", "Atlanta, Georgia")]);
+        Assert.Equal("ambiguous", atlantaNoEvidence.Outcome);
+        Assert.Null(atlantaNoEvidence.CanonicalUrl);
+
+        var tbilisiAmbiguous = georgiaSession.EvaluateCandidates("nika.beridze@contoso.com",
+            [Local("nika-beridze-tbilisi", "Tbilisi, Georgia")]);
+        Assert.Equal("ambiguous", tbilisiAmbiguous.Outcome);
+
+        var tbilisiResolved = georgiaSession.EvaluateCandidates("nika.beridze@contoso.com",
+            [Local("nika-beridze-tbilisi-country", "Tbilisi, Georgia", "Georgia")]);
+        Assert.Equal("matched", tbilisiResolved.Outcome);
+    }
+
+    [Fact]
+    public void EvaluateCandidates_ignores_trailing_legal_entity_suffixes_but_not_longer_names()
+    {
+        const string dana = """
+            {
+              "email": "dana.wells@contoso.com",
+              "displayName": "Dana Wells",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Washington",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """;
+        using var session = OpenSessionForPeople("employer-suffix", dana, "dana.wells@contoso.com");
+
+        LinkedInCandidate Candidate(string handle, string? currentEmployer, string headline) =>
+            new($"https://www.linkedin.com/in/{handle}", "Dana Wells", headline, currentEmployer, "Seattle, WA", null);
+
+        string[] employers =
+        [
+            "Contoso Inc", "Contoso Inc.", "Contoso Incorporated", "Contoso Corp", "Contoso Corp.",
+            "Contoso Corporation", "Contoso LLC", "Contoso Ltd", "Contoso Ltd.", "Contoso Limited",
+            "Contoso GmbH", "Contoso plc", "Contoso Co.", "Contoso Company", "Contoso Co Ltd"
+        ];
+        foreach (var employer in employers)
+        {
+            var viaEmployerField = session.EvaluateCandidates("dana.wells@contoso.com",
+                [Candidate("dana-wells-field", employer, "Principal Engineer")]);
+            Assert.True(viaEmployerField.Outcome == "matched", $"CurrentEmployer '{employer}': {viaEmployerField.Outcome}");
+
+            var viaHeadline = session.EvaluateCandidates("dana.wells@contoso.com",
+                [Candidate("dana-wells-headline", null, $"Principal Engineer at {employer}")]);
+            Assert.True(viaHeadline.Outcome == "matched", $"Headline '{employer}': {viaHeadline.Outcome}");
+        }
+
+        // A suffix does not make a longer, different name acceptable, and past employment still never counts.
+        string[] notCorroborating =
+        [
+            "Contoso Inc High School", "Contoso Corporation Academy", "Contoso Co (former)", "Contoso Ltd (Jan 2018 – Dec 2020)"
+        ];
+        foreach (var employer in notCorroborating)
+        {
+            var outcome = session.EvaluateCandidates("dana.wells@contoso.com",
+                [Candidate("dana-wells-other", employer, "Principal Engineer")]);
+            Assert.True(outcome.Outcome == "ambiguous", $"CurrentEmployer '{employer}': {outcome.Outcome}");
+        }
+
+        using var overrideSession = OpenSessionForPeople(
+            "employer-suffix-override", dana, "dana.wells@contoso.com", company: "Northwind Inc.");
+        var bareName = overrideSession.EvaluateCandidates("dana.wells@contoso.com",
+            [Candidate("dana-wells-bare", "Northwind", "Principal Engineer")]);
+        Assert.Equal("matched", bareName.Outcome);
+        var lookAlike = overrideSession.EvaluateCandidates("dana.wells@contoso.com",
+            [Candidate("dana-wells-school", "Northwind High School", "Principal Engineer")]);
+        Assert.Equal("ambiguous", lookAlike.Outcome);
     }
 
     [Fact]
@@ -981,6 +1433,223 @@ public sealed class LinkedInLookupTests : IDisposable
         Assert.Equal("https://www.linkedin.com/in/priya-rao", published.Matches[0].LinkedInProfileUrl);
     }
 
+    private const string CaseyAccount = "https://www.linkedin.com/in/casey-rivera-1a2b/";
+    private const string DakotaAccount = "https://www.linkedin.com/in/dakota-lopez-3c4d/";
+
+    private readonly TimerObservingTimeProvider timers;
+
+    public LinkedInLookupTests() => timers = new TimerObservingTimeProvider(clock);
+
+    // Signals each time a wait arms a delay timer so a test never races the waiting task.
+    private sealed class TimerObservingTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        private readonly SemaphoreSlim armed = new(0);
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+        public override long GetTimestamp() => inner.GetTimestamp();
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = inner.CreateTimer(callback, state, dueTime, period);
+            armed.Release();
+            return timer;
+        }
+
+        public Task WaitForArmedTimerAsync(CancellationToken cancellationToken) => armed.WaitAsync(cancellationToken);
+    }
+
+    private LinkedInLookupSession OpenPacingRun(string syncFolder, string target)
+    {
+        var started = LinkedInLookupSession.StartPersonRun(
+            syncPath: syncFolder,
+            targets: [target],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: timers);
+        return LinkedInLookupSession.Open(started.RunPath, timers);
+    }
+
+    [Fact]
+    public void Runs_of_the_same_signed_in_account_share_one_next_allowed_time_after_either_records_a_navigation()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var first = OpenPacingRun(syncFolder, "priya@contoso.com");
+        using var second = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+
+        var firstRecorded = first.RecordNavigation(CaseyAccount);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.True(first.PrepareNextNavigation().Allowed);
+
+        // The identity may be written as a profile URL or a bare handle for the same account.
+        var secondRecorded = second.RecordNavigation("Casey-Rivera-1A2B");
+        Assert.True(secondRecorded > firstRecorded);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        var firstRecordedAgain = first.RecordNavigation();
+
+        var secondView = second.PrepareNextNavigation();
+        var firstView = first.PrepareNextNavigation();
+        Assert.False(secondView.Allowed);
+        Assert.False(firstView.Allowed);
+        Assert.Equal(firstRecordedAgain, secondView.NextAllowedAt);
+        Assert.Equal(firstRecordedAgain, firstView.NextAllowedAt);
+
+        clock.Advance(firstRecordedAgain - clock.GetUtcNow());
+        Assert.True(second.PrepareNextNavigation().Allowed);
+    }
+
+    [Fact]
+    public void Runs_of_different_signed_in_accounts_do_not_delay_each_other()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var caseyRun = OpenPacingRun(syncFolder, "priya@contoso.com");
+        using var dakotaRun = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+
+        dakotaRun.RecordNavigation(DakotaAccount);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        caseyRun.RecordNavigation(CaseyAccount);
+
+        var dakotaView = dakotaRun.PrepareNextNavigation();
+        Assert.True(dakotaView.Allowed);
+        Assert.Equal(0, dakotaView.WaitMilliseconds);
+        Assert.False(caseyRun.PrepareNextNavigation().Allowed);
+    }
+
+    [Theory]
+    [InlineData("corrupt")]
+    [InlineData("empty")]
+    [InlineData("stale")]
+    [InlineData("far-future")]
+    [InlineData("missing")]
+    public void An_unreadable_stale_or_far_future_shared_timestamp_file_does_not_block_lookup(string condition)
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var writer = OpenPacingRun(syncFolder, "priya@contoso.com");
+        using var reader = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+        writer.RecordNavigation(CaseyAccount);
+        reader.RecordNavigation(CaseyAccount);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        var sharedFile = Assert.Single(Directory.GetFiles(Path.Combine(StateRoot, "pacing")));
+        File.WriteAllText(sharedFile, condition switch
+        {
+            "corrupt" => "{ not json",
+            "empty" => "",
+            "stale" => $$"""{ "nextAllowedAt": "{{clock.GetUtcNow().AddDays(-3):O}}" }""",
+            "far-future" => $$"""{ "nextAllowedAt": "{{clock.GetUtcNow().AddYears(50):O}}" }""",
+            _ => "{}"
+        });
+        if (condition == "missing") File.Delete(sharedFile);
+
+        var view = reader.PrepareNextNavigation();
+        Assert.True(view.Allowed);
+        Assert.Equal(0, view.WaitMilliseconds);
+
+        // The next recorded navigation repairs the file and paces the other run again.
+        var repaired = reader.RecordNavigation();
+        Assert.Equal(repaired, writer.PrepareNextNavigation().NextAllowedAt);
+    }
+
+    [Theory]
+    [InlineData("https://www.linkedin.com/in/casey-rivera-1a2b/", "Casey-Rivera-1A2B")]
+    [InlineData("/in/casey-rivera-1a2b", "linkedin.com/in/casey-rivera-1a2b/?trk=nav")]
+    public void Account_identities_naming_the_same_profile_handle_share_pacing(string identityA, string identityB)
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var first = OpenPacingRun(syncFolder, "priya@contoso.com");
+        using var second = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+
+        first.RecordNavigation(identityA);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        var secondRecorded = second.RecordNavigation(identityB);
+
+        Assert.Equal(secondRecorded, first.PrepareNextNavigation().NextAllowedAt);
+    }
+
+    [Fact]
+    public void A_run_cannot_switch_to_a_different_signed_in_account()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var run = OpenPacingRun(syncFolder, "priya@contoso.com");
+
+        run.RecordNavigation(CaseyAccount);
+        clock.Advance(TimeSpan.FromSeconds(11));
+
+        Assert.Throws<InvalidOperationException>(() => run.RecordNavigation(DakotaAccount));
+    }
+
+    private async Task<NextNavigationResult> FireTimersUntilCompleted(Task<NextNavigationResult> waiting)
+    {
+        for (var step = 0; step < 20; step++)
+        {
+            using var stopListening = new CancellationTokenSource();
+            var armed = timers.WaitForArmedTimerAsync(stopListening.Token);
+            await Task.WhenAny(waiting, armed);
+            stopListening.Cancel();
+            if (waiting.IsCompleted) return await waiting;
+            clock.Advance(TimeSpan.FromSeconds(11));
+        }
+        Assert.Fail("The wait kept re-arming its timer and never finished.");
+        return await waiting;
+    }
+
+    [Fact]
+    public async Task Waiting_for_the_next_navigation_repeats_after_an_early_wake_until_navigation_is_allowed()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var waiter = OpenPacingRun(syncFolder, "priya@contoso.com");
+        using var other = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+        waiter.RecordNavigation(CaseyAccount);
+        var firstDeadline = other.RecordNavigation(CaseyAccount);
+        var started = clock.GetUtcNow();
+        Assert.Equal(firstDeadline, waiter.PrepareNextNavigation().NextAllowedAt);
+
+        var waiting = waiter.WaitForNextNavigationAsync();
+        await timers.WaitForArmedTimerAsync(CancellationToken.None);
+
+        // Another run of the same account navigates just before the wait would end.
+        clock.Advance(firstDeadline - started - TimeSpan.FromSeconds(1));
+        var laterDeadline = other.RecordNavigation();
+        Assert.True(laterDeadline > firstDeadline);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        var result = await FireTimersUntilCompleted(waiting);
+
+        Assert.True(result.Allowed);
+        Assert.True(clock.GetUtcNow() >= laterDeadline);
+        Assert.Equal("priya@contoso.com", result.Target!.Email);
+    }
+
+    [Fact]
+    public async Task Waiting_for_the_next_navigation_ends_when_the_run_stops()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var run = OpenPacingRun(syncFolder, "priya@contoso.com");
+        run.RecordNavigation(CaseyAccount);
+
+        var waiting = run.WaitForNextNavigationAsync();
+        run.RecordHardStop("Test security checkpoint");
+        var result = await FireTimersUntilCompleted(waiting);
+
+        Assert.True(result.Stopped);
+        Assert.False(result.Allowed);
+    }
+
+    [Fact]
+    public async Task Waiting_for_the_next_navigation_ends_when_no_target_remains()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var run = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+        run.RecordNavigation(CaseyAccount);
+
+        var waiting = run.WaitForNextNavigationAsync();
+        run.DeclinePerson("v-sam@contoso.com");
+        var result = await FireTimersUntilCompleted(waiting);
+
+        Assert.False(result.Allowed);
+        Assert.False(result.Stopped);
+        Assert.Null(result.Target);
+    }
+
     [Theory]
     [InlineData("https://www.linkedin.com/login?session_redirect=%2Fsearch", "Sign in to LinkedIn", null)]
     [InlineData("https://www.linkedin.com/authwall", "Sign in to view", null)]
@@ -1231,6 +1900,61 @@ public sealed class LinkedInLookupTests : IDisposable
         using var haltedDoc = JsonDocument.Parse(halted.Output);
         Assert.False(haltedDoc.RootElement.GetProperty("allowed").GetBoolean());
         Assert.True(haltedDoc.RootElement.GetProperty("stopped").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Cli_abandon_discards_the_run_without_recording_outcomes()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        var start = await RunCli("start-person", "--sync", syncFolder, "--target", "priya@contoso.com",
+            "--state-root", StateRoot, "--imports-root", ImportsRoot);
+        Assert.True(start.ExitCode == 0, start.Error);
+        var runPath = JsonDocument.Parse(start.Output).RootElement.GetProperty("runPath").GetString()!;
+        Assert.True((await RunCli("decline", runPath, "priya@contoso.com")).ExitCode == 0);
+
+        var abandon = await RunCli("abandon", runPath);
+        Assert.True(abandon.ExitCode == 0, abandon.Error);
+        Assert.True(JsonDocument.Parse(abandon.Output).RootElement.GetProperty("abandoned").GetBoolean());
+        Assert.False(Directory.Exists(runPath));
+        Assert.False(Directory.Exists(Path.Combine(StateRoot, "ledgers")) &&
+            Directory.EnumerateFiles(Path.Combine(StateRoot, "ledgers"), "*.json").Any());
+
+        var reopened = await RunCli("next", runPath);
+        Assert.Equal(1, reopened.ExitCode);
+    }
+
+    [Fact]
+    public async Task Cli_record_navigation_binds_the_signed_in_account_and_next_wait_honours_the_shared_time()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        async Task<string> StartRun(string target)
+        {
+            var start = await RunCli("start-person", "--sync", syncFolder, "--target", target,
+                "--state-root", StateRoot, "--imports-root", ImportsRoot);
+            Assert.True(start.ExitCode == 0, start.Error);
+            return JsonDocument.Parse(start.Output).RootElement.GetProperty("runPath").GetString()!;
+        }
+        var firstRun = await StartRun("priya@contoso.com");
+        var secondRun = await StartRun("v-sam@contoso.com");
+
+        var first = await RunCli("record-navigation", firstRun, "--account", CaseyAccount);
+        Assert.True(first.ExitCode == 0, first.Error);
+        var second = await RunCli("record-navigation", secondRun, "--account", CaseyAccount);
+        Assert.True(second.ExitCode == 0, second.Error);
+        var sharedUntil = JsonDocument.Parse(second.Output).RootElement.GetProperty("nextAllowedAt").GetDateTimeOffset();
+        Assert.True(sharedUntil >= JsonDocument.Parse(first.Output).RootElement.GetProperty("nextAllowedAt").GetDateTimeOffset());
+
+        var waited = await RunCli("next", firstRun, "--wait");
+        Assert.True(waited.ExitCode == 0, waited.Error);
+        using (var waitedDoc = JsonDocument.Parse(waited.Output))
+        {
+            Assert.True(waitedDoc.RootElement.GetProperty("allowed").GetBoolean());
+            Assert.True(TimeProvider.System.GetUtcNow() >= sharedUntil);
+        }
+
+        var switched = await RunCli("record-navigation", firstRun, "--account", DakotaAccount);
+        Assert.Equal(1, switched.ExitCode);
+        Assert.False(string.IsNullOrWhiteSpace(JsonDocument.Parse(switched.Error).RootElement.GetProperty("error").GetString()));
     }
 
     internal static async Task<(int ExitCode, string Output, string Error)> RunCli(params string[] arguments)

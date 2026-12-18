@@ -52,7 +52,8 @@ browser session is needed).
    - If zero eligible `targets` remain, report the full skip breakdown
      (`skippedExisting`, `skippedArchivedCount`, `skippedVendorCount`,
      `skippedCooldownCount`, `remainingInSubtree`) and exit cleanly without
-     opening LinkedIn or running `publish`.
+     opening LinkedIn or running `publish` (no run is persisted, so `runPath`
+     is absent).
 
 Completion: one active `$run`, zero unresolved targets, and at least one
 eligible Person queued in breadth-first top-down order.
@@ -69,7 +70,8 @@ Completion: authenticated `/feed/` confirmed under the expected LinkedIn user.
 Loop until `next` returns no remaining target or `stopped: true`:
 
 1. Execute the shared protocol's paced read-only search, `check-page`, and
-   `evaluate` flow (including fallback URLs on `no-match` and selective profile
+   `evaluate` flow (including the fallback searches while `evaluate` reports
+   `remainingSearches` for a provisional `no-match`, and selective profile
    opens when `needsProfileVerification` is `true`).
 2. Never pause to ask the user about `ambiguous` or `no-match` People during
    the sweep; leave them for `review.md` / `review.json`.
@@ -101,12 +103,16 @@ cleanly on a hard stop.
      `skipped-archived`, `skipped-vendor`, `skipped-cooldown`,
      `remaining-in-subtree`),
    - `completionReason` (`complete`, `limit-reached`, or
-     `stopped-on-challenge`, plus `stopReason` when halted).
+     `stopped-on-challenge`, plus `stopReason` when halted),
+   - Any `warnings` (for example that the ledger could not be saved, so those
+     People may be searched again).
 
-Completion: `publish` succeeded, the run is sealed, the shared ledger is
-updated, any non-empty `review.md` is open in the sidebar `editor` canvas
-(when available), and the user received exact export/review paths, all
-category counts, and completion status.
+Completion: `publish` succeeded, the run is sealed and its state deleted, the
+shared ledger is updated (or a ledger warning was reported), any non-empty
+`review.md` is open in the sidebar `editor` canvas (when available), and the
+user received exact export/review paths, all category counts, and completion
+status. If the user cancels before publishing, run `dotnet $tool abandon $run`
+instead.
 
 ## Resolve a prior review report
 
@@ -147,10 +153,11 @@ Resolve ambiguous or unmatched **People** from a prior `/find-linkedin-org`
      note it was omitted when `acceptedCount` is 0),
    - Exact full-run `fullImportPath` (`full-updates.json` combining the source
      run's matches plus all resolved picks — or the existing run `updates.json`
-     when `fullImportPath == importPath` or no new picks were accepted) with
-     `fullMatchCount` and `fullBatchId`,
-   - `batchId`, every newly confirmed `email` and canonical URL, and exact
-     counts (`accepted`, `declined`, `unresolved`).
+     when `fullImportPath == importPath` or no new picks were accepted, and only
+     while that existing file still validates as the same batch; otherwise a
+     regenerated batch) with `fullMatchCount` and `fullBatchId`,
+   - `batchId`, every newly confirmed `email` and canonical URL, exact counts
+     (`accepted`, `declined`, `unresolved`), and any `warnings`.
 
 Completion: `resolve` succeeded (or reported a fail-closed validation error
 without mutating exports or the ledger), earlier export folders remain

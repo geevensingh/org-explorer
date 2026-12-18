@@ -52,7 +52,11 @@ user-invoked skills, both skills point to:
    via `ApplicationWorkflow.PreviewImportFile`).
 3. **One thin public read-only snapshot-people reader** on
    `OrgExplorer.Workflow` so `.oesnapshot` integrity and logical `ancestry`
-   resolution stay single-sourced with the desktop application.
+   resolution stay single-sourced with the desktop application. It validates
+   one history row per Person with the existing profile-history validation,
+   rejects explicit files without the `.oesnapshot` extension before reading
+   them, and exposes the directory-name and heading cleanup so the helper never
+   keeps a copy of it.
 4. **One shared local outcome ledger** under
    `%LOCALAPPDATA%\OrgExplorer\LinkedInLookup\` (keyed by `workspaceId`), so
    outcomes confirmed or declined through `/find-linkedin-person` are respected
@@ -175,7 +179,11 @@ For `/find-linkedin-org`:
    an empty `updates.json`.
 4. **Serial human-like pacing**: execute LinkedIn navigations strictly serially
    with a **4–10 second** randomized delay between navigations (enforced by the
-   local helper between prepared steps).
+   local helper between prepared steps). The next-allowed-navigation time is a
+   single machine-wide timestamp shared by every run of the same signed-in
+   account (a small local file with no long-held lease), so concurrent
+   invocations cannot bypass each other's pacing. The helper repeats the wait
+   until navigation is allowed.
 5. **Immediate hard stop**: halt further LinkedIn requests immediately — with
    no automatic retry, workaround, or alternate provider — on any CAPTCHA,
    security checkpoint, login redirect/authwall, HTTP 429/999, or LinkedIn
@@ -208,7 +216,14 @@ Matching is **text-evidence-first** (no photo comparison in v1):
      `ambiguous` for manual review rather than auto-matched.
   2. **Employer corroboration**: candidate's current (or primary listed)
      employer matches the inferred email-domain employer or `--company`
-     override.
+     override as a normalized exact name or verified alias (a longer
+     unrelated name such as `Northwind High School` for `Northwind` does not
+     count). The `--company` override is the verified-alias mechanism, and
+     trailing legal-entity suffixes (`Inc`, `Corp`, `Corporation`, `LLC`,
+     `Ltd`, `Limited`, `GmbH`, `plc`, `Co`, `Company`) are ignored when
+     comparing employer names. Past employment never counts: closed
+     month/year ranges and a trailing former-employment qualifier such as
+     `(former)` reject that employer occurrence.
   3. **Best match and secondary corroboration**: a unique plausible
      name + employer candidate — or a strictly best match narrowed from
      multiple candidates via positive state/country conflict elimination
@@ -225,8 +240,17 @@ Matching is **text-evidence-first** (no photo comparison in v1):
      ties without unique Workspace mutuals, and rivals with unknown/broad
      locations remain `ambiguous`.
   4. **Duplicate-URL guard**: the canonical URL is not already assigned to a
-     different `email` in the `.oesnapshot`, the local outcome ledger, or the
-     current run. Any collision forces `ambiguous` and blocks auto-staging.
+     different `email` in the `.oesnapshot` or the current run. Any collision
+     forces `ambiguous`, blocks auto-staging, and is shown as a review warning.
+     There is deliberately no cross-run URL ownership record: a collision
+     between unapplied exports of different runs is caught at the user's
+     import preview.
+- **Place-name disambiguation**: ambiguous place names (for example Georgia the
+  US state versus the country, as in `Tbilisi, Georgia`) are resolved together
+  with country and require explicit country evidence before they can support an
+  auto-match.
+- **Preferred names**: a preferred-name match must not discard conflicting
+  directory middle names.
 - **Canonical LinkedIn URL**: normalize every discovered profile link to
   `https://www.linkedin.com/in/<handle>` — lowercase scheme and host, normalize
   regional subdomains (such as `uk.linkedin.com`) to `www.linkedin.com`, strip
@@ -262,6 +286,25 @@ checked or already-staged People before a batch is imported and synced:
 `.oesnapshot` already contains a non-null `linkedInProfileUrl`, and writes its
 confirmed or declined outcome back into the shared ledger.
 
+Ledger rules:
+
+- **Cooldown is the only cross-run link.** The ledger stores no URL ownership
+  or reservations.
+- **Provisional `no-match`**: a `no-match` is recorded only after every
+  fallback search for that Person finishes. A hard stop mid-fallback leaves the
+  Person unsearched.
+- **Decision precedence**: decisions are last-writer-wins by decision time, not
+  by run. An explicit `declined` is never overwritten by an automatic outcome
+  or older run history; only `--recheck` or a new user decision supersedes it.
+  A `/find-linkedin-person` run counts as a new explicit user decision and may
+  supersede a prior decline. Explicit user decisions (decline or
+  user-confirmed URL) outrank automatic outcomes regardless of the order in
+  which their runs publish; within the same class the later decision time
+  wins.
+- **Run staging lifecycle**: runs with zero eligible targets are not persisted.
+  Run state is deleted once the run is sealed or abandoned (after releasing the
+  lease), and orphaned run state older than 7 days is expired.
+
 ### Ambiguous candidate review
 
 - In **`/find-linkedin-person`**, ambiguous candidates are presented inline in
@@ -281,7 +324,9 @@ confirmed or declined outcome back into the shared ledger.
   `updates.json` Import batch (newly accepted picks) and a combined
   `full-updates.json` Import batch (all confirmed matches across the source run
   and resolved picks, with its own fresh UUID `batchId`) when at least one URL
-  is accepted.
+  is accepted. Every reused or returned import artifact is re-validated through
+  the real workflow preview (envelope, batch identity, allowed fields, matches)
+  and regenerated when it fails.
 
 ## Output contract and publication
 
@@ -298,6 +343,10 @@ publishes an immutable export folder containing `updates.json` conforming to
 - Validated through `OrgExplorer.Workflow`'s real
   `ApplicationWorkflow.PreviewImportFile` before finalizing publication; never
   opens or modifies the user's Workspace.
+- **Publish order**: move the validated staged folder into the immutable
+  exports location first, then record outcomes in the ledger. A failed move
+  records nothing; a failed ledger save after a successful move only warns that
+  those People may be searched again.
 
 When a run has **zero** confirmed matches, the helper omits `updates.json`
 (version-1 Import batches require a nonempty `people` array) and still outputs
@@ -312,6 +361,31 @@ Every completed, capped, or hard-stopped run reports:
   `remaining-in-subtree`.
 - Completion reason (`complete`, `limit-reached`, or `stopped-on-challenge`
   with the observed stop reason).
+
+## Review-feedback triage and documented limits
+
+This is a manual, user-supervised tool: every staged match is previewed and
+applied by the user, and nothing writes the live Workspace. Review feedback is
+therefore triaged on whether it applies to that use, not on theoretical rigor.
+Applicable findings are fixed even when raised late; findings that demand rigor
+beyond a supervised tool are answered as such and documented here.
+
+Documented limits (degrade to a manual review item or a harmless re-search, not
+a silent change):
+
+- Sibling nickname aliases (for example Liam/Bill) may be treated as equivalent.
+- Generic seniority words can count as role agreement.
+- Comma-separated titles can lose past-employment context.
+- Prospective "Incoming…" employment is not recognized as non-current.
+- Snapshot continuation graphs with disconnected cycles rely on the existing
+  fail-closed no-unique-head rejection (covered by a regression test) rather
+  than extra graph analysis.
+- Skipping photo bytes while loading snapshots is not done unless memory use is
+  measured to matter.
+- Shared pacing is best-effort without a lease: two runs waking on the same
+  deadline may navigate together (the protocol says to run one lookup at a
+  time).
+- The ambiguous-place-name list is currently limited to Georgia.
 
 ## Verification and release impact
 
@@ -332,7 +406,7 @@ Every completed, capped, or hard-stopped run reports:
     gains a URL, `--recheck`, and workspace-ID isolation.
   - Matching and publication: canonical `https://www.linkedin.com/in/<handle>`
     normalization, non-`/in/` rejection, duplicate-URL rejection across
-    snapshot/ledger/run, zero-match omission of `updates.json`, review report
+    snapshot/run, zero-match omission of `updates.json`, review report
     generation, `resolve` follow-up publication, and `PreviewImportFile`
     validation.
 - **Release versioning and contracts**: no tracked surface in

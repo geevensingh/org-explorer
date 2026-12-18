@@ -41,12 +41,18 @@ Restore locked dependencies only when restore assets are missing:
    confirm `/feed/` loaded. If redirected to `/signup`, `/checkpoint`, or any
    security challenge, do not resume: treat it as a hard stop, record it,
    publish any verified results, and end the invocation.
-3. Immediately call `dotnet $tool record-navigation $run` after confirming
-   `/feed/` so the 4–10 second pacing gap applies before the first search too.
-   Read the active signed-in LinkedIn identity from `/feed/` (`read_page` exposes
+3. Read the active signed-in LinkedIn identity from `/feed/` (`read_page` exposes
    the `<Name> Me` button and the sidebar profile card link
-   `href=https://www.linkedin.com/in/<handle>/`). Report that active identity to
-   the user before the first search.
+   `href=https://www.linkedin.com/in/<handle>/`) and report it to the user
+   before the first search. Then immediately call
+   `dotnet $tool record-navigation $run --account "<signed-in /in/<handle>>"`
+   (use the display name only when no handle is shown) so the 4–10 second pacing
+   gap applies before the first search too. `--account` binds the run to that
+   account: every run of the same account shares one machine-wide
+   next-allowed-navigation time, runs of other accounts do not delay each other,
+   and the run rejects a different account afterwards. Pass it once, on this
+   call. The `/feed/` navigation itself precedes identity discovery and is paced
+   only by this run.
 4. If `--as "<expected identity>"` was supplied, verify the signed-in name or
    `/in/<handle>` matches case-insensitively before making any search; stop if
    it differs.
@@ -68,8 +74,9 @@ Restore locked dependencies only when restore assets are missing:
 Before **every** LinkedIn search or candidate profile navigation:
 
 1. Run `dotnet $tool next $run --wait` (enforces strictly serial 4–10 second
-   randomized pacing between navigations). Stop immediately if `stopped: true`
-   or `allowed: false`.
+   randomized pacing between navigations, shared with other runs of the same
+   signed-in account, and repeats the wait until navigation is allowed). Stop
+   immediately if `stopped: true` or `allowed: false`.
 2. Call `invoke_canvas_action` (`navigate_page`) to the target URL, then
    immediately run `dotnet $tool record-navigation $run`.
 3. Call `read_page` and pass the observed URL and page text (and HTTP status if
@@ -89,15 +96,16 @@ Before **every** LinkedIn search or candidate profile navigation:
 ## Candidate extraction, matching, and selective profile opens
 
 - Start with `target.searchUrl` (which quotes the full name and any multi-word
-  employer so LinkedIn surfaces exact-name matches on page 1). If no candidates
-  appear on `target.searchUrl` (or `evaluate` returns `no-match`) and
-  `target.fallbackSearchUrls` remain, run `target.fallbackSearchUrls` in order
-  (preferred-name quoted search, then unquoted) using the same paced
+  employer so LinkedIn surfaces exact-name matches on page 1). Evaluate every
+  search, including one with no candidates (`[]`), with `evaluate`. While the
+  result is a `no-match` that carries `remainingSearches`, it is provisional: the
+  helper records a `no-match` only after the primary search and every one of
+  `target.fallbackSearchUrls` (preferred-name quoted search, then unquoted) have
+  been evaluated. Run the next fallback URL in order using the same paced
   `next $run --for $email --wait` → `navigate_page` → `record-navigation` →
-  `read_page` → `check-page` sequence before committing a final `no-match`
-  (avoid calling `evaluate` with an empty `[]` while fallback searches remain so
-  an interrupted fallback leaves the target unsearched rather than prematurely
-  recorded as `no-match`).
+  `read_page` → `check-page` sequence and evaluate it. A hard stop during the
+  fallbacks leaves the Person unsearched (no outcome, no cooldown), and `next`
+  keeps offering that Person to the next run.
 - Extract visible People search candidates into a temporary JSON file under
   `$run` as an array of:
   `{ "url", "name", "headline", "currentEmployer", "location", "snippet", "locationState", "locationCountry", "mutualConnections", "mutualConnectionCount", "currentJobLocation", "currentJobState", "currentJobCountry" }`.
@@ -132,8 +140,10 @@ Before **every** LinkedIn search or candidate profile navigation:
      conflict stays `ambiguous`).
   4. Canonical `https://www.linkedin.com/in/<handle>` (regional subdomains
      normalized, tracking/query/subpaths stripped, non-`/in/` paths rejected)
-     does not collide with any other `email` in the snapshot, shared outcome
-     ledger, or current run.
+     does not collide with another `email` in the snapshot or the current run.
+     A collision forces `ambiguous` and adds a `warnings` entry (shown in
+     `review.md`). The ledger keeps no cross-run URL ownership: a collision
+     between unapplied exports is caught at the user's Import preview.
 - Open candidate `/in/<handle>` profile page(s) **only** when `outcome` is
   `ambiguous` with `needsProfileVerification: true` (opening the exact URLs in
   `verificationUrls` — truncated sole cards, country conflicts, or 1–2 leading
@@ -151,12 +161,27 @@ Before **every** LinkedIn search or candidate profile navigation:
 
 Run `dotnet $tool publish $run` once lookups and any confirmations finish (or
 immediately after a hard stop). The helper validates non-empty batches through
-Org explorer's real `ApplicationWorkflow.PreviewImportFile`, records outcomes
-in the shared `workspaceId`-partitioned local ledger
-(`%LOCALAPPDATA%\OrgExplorer\LinkedInLookup\ledgers\`), and moves outputs to an
-immutable folder under `%LOCALAPPDATA%\OrgExplorer\Imports\`. For
-`/find-linkedin-org`, `publish` also writes `review.md` and `review.json`
+Org explorer's real `ApplicationWorkflow.PreviewImportFile`, moves the validated
+outputs to an immutable folder under `%LOCALAPPDATA%\OrgExplorer\Imports\`, and
+only then records outcomes in the shared `workspaceId`-partitioned local ledger
+(`%LOCALAPPDATA%\OrgExplorer\LinkedInLookup\ledgers\`). A failed move records
+nothing and leaves the run unsealed, so `publish` can be run again. A failed
+ledger save after a successful move leaves the export valid and adds a
+`warnings` entry saying the People may be searched again; report it to the user.
+For `/find-linkedin-org`, `publish` also writes `review.md` and `review.json`
 alongside outputs whenever any `ambiguous` or `no-match` items exist.
 When zero matches are confirmed, `importPath` is `null` and no `updates.json`
 is written. The helper never modifies the user's Workspace; the user previews
 and applies `updates.json` in Org explorer.
+
+## Run state lifecycle
+
+- `start-person` / `start-org` persist a run (and return `runPath`) only when at
+  least one target is eligible. With none, `runPath` is absent: report the skip
+  summary and exit; there is nothing to publish or abandon.
+- `publish` deletes the run state once the run is sealed (after releasing its
+  lease). To end a run without publishing, for example when the user cancels
+  before any lookup, run `dotnet $tool abandon $run`: it records no outcomes and
+  deletes the run state.
+- Run state that was never published or abandoned is removed at the next
+  `start-person` / `start-org` once it is more than 7 days old.

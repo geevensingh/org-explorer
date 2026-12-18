@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using OrgExplorer.Workflow;
 
 namespace OrgExplorer.LinkedInLookup;
 
@@ -34,7 +35,9 @@ public sealed record CandidateEvaluationResult(
     string Reason,
     bool NeedsProfileVerification,
     IReadOnlyList<EvaluatedCandidate> Candidates,
-    IReadOnlyList<string>? VerificationUrls = null);
+    IReadOnlyList<string>? VerificationUrls = null,
+    IReadOnlyList<string>? Warnings = null,
+    int? RemainingSearches = null);
 
 internal static class LinkedInMatcher
 {
@@ -139,6 +142,9 @@ internal static class LinkedInMatcher
     private static readonly HashSet<string> UsStateNames =
         new(UsStateByCode.Values, StringComparer.Ordinal);
 
+    // US state names that are also country names; they need explicit country evidence.
+    private static readonly HashSet<string> AmbiguousPlaceNames = new(StringComparer.Ordinal) { "georgia" };
+
     private static readonly Dictionary<string, string> CountryAliases = new(StringComparer.Ordinal)
     {
         ["us"] = "united states",
@@ -175,9 +181,38 @@ internal static class LinkedInMatcher
         if (deduplicated.Count == 0)
             return new(target.Email, "no-match", null, "No valid LinkedIn /in/<handle> candidates were found.", false, []);
 
-        var nameMatches = deduplicated.Where(item => MatchesTargetName(target, item.Candidate.Name)).ToList();
+        // Every candidate returned for review reports a URL that another Person owns in the snapshot or this run.
+        IReadOnlyList<string>? CollisionWarnings(IEnumerable<(string CanonicalUrl, LinkedInCandidate Candidate)> items)
+        {
+            var warnings = items
+                .Where(item => ownedUrls.TryGetValue(item.CanonicalUrl, out var owner) &&
+                               !string.Equals(owner, target.Email, StringComparison.OrdinalIgnoreCase))
+                .Select(item => $"Duplicate URL: {item.CanonicalUrl} is already assigned to {ownedUrls[item.CanonicalUrl]} in the Workspace snapshot or earlier in this run.")
+                .ToArray();
+            return warnings.Length == 0 ? null : Array.AsReadOnly(warnings);
+        }
+
+        var classified = deduplicated
+            .Select(item => (Item: item, Kind: ClassifyTargetName(target, item.Candidate.Name)))
+            .ToList();
+        var nameMatches = classified.Where(entry => entry.Kind == NameMatch.Match).Select(entry => entry.Item).ToList();
         if (nameMatches.Count == 0)
         {
+            // A preferred-name match whose middle name conflicts with the Directory name is kept for review, never staged.
+            var middleConflicts = classified
+                .Where(entry => entry.Kind == NameMatch.MiddleNameConflict &&
+                                MatchesEmployer(target.ExpectedEmployer, entry.Item.Candidate))
+                .Select(entry => entry.Item)
+                .ToList();
+            if (middleConflicts.Count > 0)
+            {
+                var options = ToEvaluated(middleConflicts,
+                    "Name and employer matched, but the middle name conflicts with the Directory name (verify this is the same Person).");
+                return new(target.Email, "ambiguous", null,
+                    "First and last name and employer matched, but the middle name conflicts with the Directory name; candidate(s) kept for manual review.",
+                    false, options, Warnings: CollisionWarnings(middleConflicts));
+            }
+
             var surnameFallbacks = FindSurnameFallbackCandidates(target, deduplicated);
             if (surnameFallbacks.Count > 0)
             {
@@ -185,7 +220,7 @@ internal static class LinkedInMatcher
                     "Last name, employer, and location matched, but first name differed (verify spelling or alternate given name).");
                 return new(target.Email, "ambiguous", null,
                     "No exact first-name match found, but candidate(s) matched last name, employer, and location for manual review.",
-                    false, options);
+                    false, options, Warnings: CollisionWarnings(surnameFallbacks));
             }
             return new(target.Email, "no-match", null, "No candidate matched the Person's Directory name or Preferred name.", false, []);
         }
@@ -197,7 +232,7 @@ internal static class LinkedInMatcher
             var verify = nameMatches.Count == 1 ? Array.AsReadOnly(new[] { nameMatches[0].CanonicalUrl }) : null;
             return new(target.Email, "ambiguous", null,
                 $"Name matched {nameMatches.Count} candidate(s), but employer '{target.ExpectedEmployer ?? "(unspecified)"}' was not corroborated.",
-                nameMatches.Count == 1, options, verify);
+                nameMatches.Count == 1, options, verify, CollisionWarnings(nameMatches));
         }
 
         string? narrowedNote = null;
@@ -210,20 +245,21 @@ internal static class LinkedInMatcher
                 var options = ToEvaluated(plausible, "Matched name and employer; multiple plausible candidates.");
                 return new(target.Email, "ambiguous", null,
                     $"Multiple plausible candidates ({plausible.Count}) matched name and employer '{target.ExpectedEmployer}'.",
-                    verifyUrls.Length > 0, options, verifyUrls.Length > 0 ? Array.AsReadOnly(verifyUrls) : null);
+                    verifyUrls.Length > 0, options, verifyUrls.Length > 0 ? Array.AsReadOnly(verifyUrls) : null,
+                    CollisionWarnings(plausible));
             }
             plausible = [narrowed.Value.Winner];
             narrowedNote = narrowed.Value.Note;
         }
 
         var sole = plausible[0];
-        if (ownedUrls.TryGetValue(sole.CanonicalUrl, out var ownerEmail) &&
-            !string.Equals(ownerEmail, target.Email, StringComparison.OrdinalIgnoreCase))
+        if (CollisionWarnings(plausible) is { } soleWarnings)
         {
-            var options = ToEvaluated(plausible, $"Duplicate URL collision with {ownerEmail}.");
+            var owner = ownedUrls[sole.CanonicalUrl];
+            var options = ToEvaluated(plausible, $"Duplicate URL collision with {owner}.");
             return new(target.Email, "ambiguous", null,
-                $"Canonical URL {sole.CanonicalUrl} is already assigned to {ownerEmail}.",
-                false, options);
+                $"Canonical URL {sole.CanonicalUrl} is already assigned to {owner}.",
+                false, options, Warnings: soleWarnings);
         }
 
         var geo = AssessGeography(target, sole.Candidate);
@@ -233,6 +269,15 @@ internal static class LinkedInMatcher
                 $"Location country conflict (candidate: {geo.CandidateCountry}, snapshot: {geo.TargetCountry}).");
             return new(target.Email, "ambiguous", null,
                 $"Location country conflict: candidate is in '{geo.CandidateCountry}', snapshot has '{geo.TargetCountry}'; open profile to verify or confirm inline.",
+                true, options, Array.AsReadOnly(new[] { sole.CanonicalUrl }));
+        }
+
+        if ((!string.IsNullOrWhiteSpace(target.OfficeState) || !string.IsNullOrWhiteSpace(target.OfficeCountry)) &&
+            HasAmbiguousPlace(sole.Candidate))
+        {
+            var options = ToEvaluated(plausible, "Location uses an ambiguous place name with no explicit country evidence.");
+            return new(target.Email, "ambiguous", null,
+                "Candidate location uses an ambiguous place name (for example Georgia the country versus the US state) without explicit country evidence; open profile to verify or confirm inline.",
                 true, options, Array.AsReadOnly(new[] { sole.CanonicalUrl }));
         }
 
@@ -283,26 +328,36 @@ internal static class LinkedInMatcher
             item.Candidate.Location,
             note)).ToArray());
 
-    private static bool MatchesTargetName(TargetPerson target, string candidateName)
+    private enum NameMatch { None, Match, MiddleNameConflict }
+
+    private static NameMatch ClassifyTargetName(TargetPerson target, string candidateName)
     {
         var variants = ExtractCandidateNameVariants(candidateName);
-        if (variants.Count == 0) return false;
+        if (variants.Count == 0) return NameMatch.None;
 
-        var cleanedDirectory = LinkedInLookupSession.CleanDirectoryName(target.DirectoryName);
+        var cleanedDirectory = PersonNames.CleanDirectoryName(target.DirectoryName);
         var dirTokens = TokenizeName(cleanedDirectory);
-        if (dirTokens.Length >= 2 && variants.Any(v => NameTokensMatch(dirTokens, v, allowNickname: true)))
-            return true;
+        if (dirTokens.Length >= 2 && variants.Any(v => CompareNames(dirTokens, v, allowNickname: true) == NameMatch.Match))
+            return NameMatch.Match;
 
         var prefTokens = TokenizeName(target.PreferredName);
         if (prefTokens.Length >= 2)
-            return variants.Any(v => NameTokensMatch(prefTokens, v, allowNickname: false));
+        {
+            // A preferred "First Last" must not discard the directory's middle names when comparing with a candidate.
+            var directoryMiddle = dirTokens.Length > 2 ? dirTokens[1..^1] : [];
+            var results = variants.Select(v => CompareNames(prefTokens, v, allowNickname: false, directoryMiddle)).ToList();
+            if (results.Contains(NameMatch.Match)) return NameMatch.Match;
+            return results.Contains(NameMatch.MiddleNameConflict) ? NameMatch.MiddleNameConflict : NameMatch.None;
+        }
         if (prefTokens.Length == 1 && dirTokens.Length >= 2)
         {
             string[] combined = [prefTokens[0], .. dirTokens[1..]];
-            return variants.Any(v => NameTokensMatch(combined, v, allowNickname: false));
+            return variants.Any(v => CompareNames(combined, v, allowNickname: false) == NameMatch.Match)
+                ? NameMatch.Match
+                : NameMatch.None;
         }
 
-        return false;
+        return NameMatch.None;
     }
 
     private static List<string[]> ExtractCandidateNameVariants(string candidateName)
@@ -323,7 +378,7 @@ internal static class LinkedInMatcher
         var rawTokens = TokenizeName(segment);
         if (rawTokens.Length >= 2) variants.Add(rawTokens);
 
-        var cleaned = LinkedInLookupSession.CleanDirectoryName(segment);
+        var cleaned = PersonNames.CleanDirectoryName(segment);
         var cleanedTokens = TokenizeName(cleaned);
         if (cleanedTokens.Length >= 2) variants.Add(cleanedTokens);
 
@@ -354,31 +409,41 @@ internal static class LinkedInMatcher
         }
     }
 
-    private static bool NameTokensMatch(string[] reference, string[] candidate, bool allowNickname)
+    private static NameMatch CompareNames(
+        string[] reference, string[] candidate, bool allowNickname, string[]? alsoMiddle = null)
     {
         var firstMatches = allowNickname
             ? FirstNamesMatch(reference[0], candidate[0])
             : string.Equals(reference[0], candidate[0], StringComparison.Ordinal);
         if (!firstMatches)
-            return false;
+            return NameMatch.None;
 
         // Support two-surname LinkedIn profiles (e.g. "Mateo Vargas Silva" for directory "Mateo Vargas").
         if (reference.Length == 2 && candidate.Length == 3 &&
             string.Equals(reference[1], candidate[1], StringComparison.Ordinal))
-            return true;
+            return NameMatch.Match;
 
         // Last name must match cleanly.
         if (!string.Equals(reference[^1], candidate[^1], StringComparison.Ordinal))
-            return false;
+            return NameMatch.None;
 
-        // All overlapping middle tokens must match identically, or via a single-character initial; omitted middle tokens are allowed.
-        var refMiddle = reference.Length > 2 ? reference[1..^1] : [];
+        // Overlapping candidate middle names must agree with the reference's own middle tokens and with any
+        // additional (directory) middle names, so a preferred initial cannot hide a conflicting full directory name.
         var candMiddle = candidate.Length > 2 ? candidate[1..^1] : [];
-        var overlap = Math.Min(refMiddle.Length, candMiddle.Length);
+        var refMiddle = reference.Length > 2 ? reference[1..^1] : [];
+        return MiddleNamesCompatible(refMiddle, candMiddle) && MiddleNamesCompatible(alsoMiddle ?? [], candMiddle)
+            ? NameMatch.Match
+            : NameMatch.MiddleNameConflict;
+    }
+
+    // All overlapping middle tokens must match identically, or via a single-character initial; omitted middle tokens are allowed.
+    private static bool MiddleNamesCompatible(string[] referenceMiddle, string[] candidateMiddle)
+    {
+        var overlap = Math.Min(referenceMiddle.Length, candidateMiddle.Length);
         for (var i = 0; i < overlap; i++)
         {
-            var refMid = refMiddle[i];
-            var candMid = candMiddle[i];
+            var refMid = referenceMiddle[i];
+            var candMid = candidateMiddle[i];
             var initialMatch = (refMid.Length == 1 || candMid.Length == 1) && refMid[0] == candMid[0];
             if (refMid != candMid && !initialMatch)
                 return false;
@@ -390,7 +455,7 @@ internal static class LinkedInMatcher
         TargetPerson target,
         List<(string CanonicalUrl, LinkedInCandidate Candidate)> candidates)
     {
-        var dirTokens = TokenizeName(LinkedInLookupSession.CleanDirectoryName(target.DirectoryName));
+        var dirTokens = TokenizeName(PersonNames.CleanDirectoryName(target.DirectoryName));
         var prefTokens = TokenizeName(target.PreferredName);
         var reference = dirTokens.Length >= 2 ? dirTokens : (prefTokens.Length >= 2 ? prefTokens : []);
         if (reference.Length < 2) return [];
@@ -404,7 +469,7 @@ internal static class LinkedInMatcher
         foreach (var item in candidates)
         {
             if (!MatchesEmployer(target.ExpectedEmployer, item.Candidate)) continue;
-            var candTokens = TokenizeName(LinkedInLookupSession.CleanDirectoryName(item.Candidate.Name));
+            var candTokens = TokenizeName(PersonNames.CleanDirectoryName(item.Candidate.Name));
             if (candTokens.Length < 2) continue;
 
             // Surface close alternate first-name spellings (e.g. transliterations <= 2 edits apart sharing first initial),
@@ -478,62 +543,88 @@ internal static class LinkedInMatcher
     private static readonly string[] NonCurrentContextMarkers = ["experience", "certified"];
     private static readonly string[] CurrentEmployerResetMarkers = ["current", "currently", "now"];
     private static readonly string[] EmploymentPrepositions = ["at", "en", "with", "for"];
+    private static readonly string[] StrongEmploymentPrepositions = ["at", "en"];
+    private static readonly string[] LegalEntitySuffixes =
+        ["inc", "incorporated", "corp", "corporation", "llc", "ltd", "limited", "gmbh", "plc", "co", "company"];
+    private static readonly string[] PastQualifierFillers = ["employee", "employer", "role", "position", "contractor", "staff", "member", "intern"];
+    private static readonly string[] OngoingMarkers = ["present", "current", "now", "today", "ongoing"];
+    private static readonly string[] MonthNames =
+    [
+        "jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun", "june",
+        "jul", "july", "aug", "august", "sep", "sept", "september", "oct", "october", "nov", "november",
+        "dec", "december"
+    ];
 
     private static bool ContainsCurrentEmployerPhrase(
         string? rawText, string normalizedExpected, bool requirePositiveEmployment, bool requireCurrentPrefix)
     {
         if (string.IsNullOrWhiteSpace(rawText)) return false;
+        var needleTokens = TrimLegalEntitySuffixes(normalizedExpected.Split(' ', StringSplitOptions.RemoveEmptyEntries));
         // Split on clause separators (preserving parenthetical date ranges in-clause) so past/alumni/historical mentions never corroborate current employment.
         var clauses = rawText.Split(['|', ';', ',', '/', '\r', '\n', '•', '·'], StringSplitOptions.RemoveEmptyEntries);
         foreach (var clause in clauses)
         {
             var expanded = clause.Replace("@", " at ", StringComparison.Ordinal);
-            var normalizedClause = NormalizeText(expanded);
-            if (!ContainsWholePhrase(normalizedClause, normalizedExpected)) continue;
-            var clauseTokens = normalizedClause.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (clauseTokens.Length == 0) continue;
-            if (requireCurrentPrefix && !string.Equals(clauseTokens[0], "current", StringComparison.Ordinal))
+            var tokens = TokenizeWithEnds(expanded);
+            if (tokens.Count == 0) continue;
+            if (requireCurrentPrefix && !string.Equals(tokens[0].Text, "current", StringComparison.Ordinal))
                 continue;
             if (HasHistoricalDateRange(clause))
                 continue;
-            if (clauseTokens.Any(t => NonCurrentContextMarkers.Contains(t, StringComparer.Ordinal)))
+            if (tokens.Any(t => NonCurrentContextMarkers.Contains(t.Text, StringComparer.Ordinal)))
                 continue;
-            var needleTokens = normalizedExpected.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (HasNonPastOccurrence(clauseTokens, needleTokens, requirePositiveEmployment))
+            if (HasNonPastOccurrence(expanded, tokens, needleTokens, requirePositiveEmployment))
                 return true;
         }
         return false;
     }
 
-    private static bool HasHistoricalDateRange(string rawClause)
+    private readonly record struct ClauseToken(string Text, int End);
+
+    private static string[] TrimLegalEntitySuffixes(string[] nameTokens)
     {
-        var lower = rawClause.ToLowerInvariant();
-        if (lower.Contains("present", StringComparison.Ordinal) || lower.Contains("current", StringComparison.Ordinal))
-            return false;
-        // Detect closed 4-digit year ranges such as "(2018-2020)" or "2018–2020".
-        for (var i = 0; i <= lower.Length - 9; i++)
+        var length = nameTokens.Length;
+        while (length > 1 && LegalEntitySuffixes.Contains(nameTokens[length - 1], StringComparer.Ordinal))
+            length--;
+        return nameTokens[..length];
+    }
+
+    // Same token boundaries as NormalizeText, keeping each token's end offset in the raw text.
+    private static List<ClauseToken> TokenizeWithEnds(string text)
+    {
+        var tokens = new List<ClauseToken>();
+        var builder = new StringBuilder();
+        var end = 0;
+        for (var i = 0; i < text.Length; i++)
         {
-            if (!IsFourDigitYear(lower, i)) continue;
-            var pos = i + 4;
-            while (pos < lower.Length && char.IsWhiteSpace(lower[pos])) pos++;
-            if (pos >= lower.Length || lower[pos] is not ('-' or '–' or '—')) continue;
-            pos++;
-            while (pos < lower.Length && char.IsWhiteSpace(lower[pos])) pos++;
-            if (pos <= lower.Length - 4 && IsFourDigitYear(lower, pos))
-                return true;
+            var ch = text[i];
+            if (CharUnicodeInfo.GetUnicodeCategory(ch) == UnicodeCategory.NonSpacingMark)
+            {
+                if (builder.Length > 0) end = i + 1;
+            }
+            else if (char.IsLetterOrDigit(ch))
+            {
+                foreach (var part in ch.ToString().Normalize(NormalizationForm.FormD))
+                {
+                    if (CharUnicodeInfo.GetUnicodeCategory(part) != UnicodeCategory.NonSpacingMark)
+                        builder.Append(char.ToLowerInvariant(part));
+                }
+                end = i + 1;
+            }
+            else if (builder.Length > 0)
+            {
+                tokens.Add(new(builder.ToString(), end));
+                builder.Clear();
+            }
         }
-        return false;
+        if (builder.Length > 0) tokens.Add(new(builder.ToString(), end));
+        return tokens;
     }
 
-    private static bool IsFourDigitYear(string text, int start) =>
-        start + 4 <= text.Length &&
-        (start == 0 || !char.IsDigit(text[start - 1])) &&
-        (start + 4 == text.Length || !char.IsDigit(text[start + 4])) &&
-        ((text[start] == '1' && text[start + 1] == '9') || (text[start] == '2' && text[start + 1] == '0')) &&
-        char.IsDigit(text[start + 2]) && char.IsDigit(text[start + 3]);
-
-    private static bool HasNonPastOccurrence(string[] haystack, string[] needle, bool requirePositiveEmployment)
+    private static bool HasNonPastOccurrence(
+        string rawClause, List<ClauseToken> tokens, string[] needle, bool requirePositiveEmployment)
     {
+        var haystack = tokens.Select(token => token.Text).ToArray();
         // Reject alumni/retired markers anywhere in the clause (including trailing "Contoso alumni").
         if (haystack.Any(t => t is "alumni" or "alumnus" or "alumna" or "alum" or "retired"))
             return false;
@@ -563,19 +654,191 @@ internal static class LinkedInMatcher
             }
             if (!match || inPastContext) continue;
 
+            // The employer must be the whole name: it starts the employer span (see StartsEmployerSpan)
+            // and nothing but qualifiers follows it.
+            var precededByPreposition = i > 0 && EmploymentPrepositions.Contains(haystack[i - 1], StringComparer.Ordinal);
+            if (!StartsEmployerSpan(haystack, i, wholeValue: !requirePositiveEmployment)) continue;
+            // A trailing legal-entity suffix ("Inc.", "Corporation") is part of the same employer name.
+            var nameEnd = i + needle.Length;
+            while (nameEnd < haystack.Length && LegalEntitySuffixes.Contains(haystack[nameEnd], StringComparer.Ordinal))
+                nameEnd++;
+            var tail = AnalyzeEmployerTail(rawClause[tokens[nameEnd - 1].End..]);
+            if (!tail.EndsName || tail.IsPast) continue;
+
             if (!requirePositiveEmployment)
                 return true;
 
             // When CurrentEmployer is absent, require positive employment framing: exact clause match,
             // a leading preposition ("at/@/en/with/for <employer>"), or an explicit "current" clause prefix.
-            var exactClause = i == 0 && needle.Length == haystack.Length;
-            var precededByPreposition = i > 0 && EmploymentPrepositions.Contains(haystack[i - 1], StringComparer.Ordinal);
+            var exactClause = i == 0 && nameEnd == haystack.Length;
             var currentPrefixed = string.Equals(haystack[0], "current", StringComparison.Ordinal);
             if (exactClause || precededByPreposition || currentPrefixed)
                 return true;
         }
         return false;
     }
+
+    // The employer span starts the clause or follows the preposition that introduces it: the first "at"/"en"
+    // before the occurrence, else the first "with"/"for". A preposition inside a longer employer name
+    // ("Foundation for Northwind") therefore never starts a suffix that passes as the employer, while a title
+    // with its own preposition ("Lead for Azure at Northwind") still ends at the employer. A CurrentEmployer
+    // value is the employer name itself, so only a leading "current"/"now" marker or preposition may precede it.
+    private static bool StartsEmployerSpan(string[] haystack, int index, bool wholeValue)
+    {
+        if (index == 0) return true;
+        var before = haystack.Take(index).ToArray();
+        if (wholeValue)
+        {
+            return before.All(token => CurrentEmployerResetMarkers.Contains(token, StringComparer.Ordinal) ||
+                                       EmploymentPrepositions.Contains(token, StringComparer.Ordinal));
+        }
+        if (CurrentEmployerResetMarkers.Contains(before[^1], StringComparer.Ordinal)) return true;
+
+        var introducer = Array.FindIndex(before, token => StrongEmploymentPrepositions.Contains(token, StringComparer.Ordinal));
+        if (introducer < 0)
+            introducer = Array.FindIndex(before, token => EmploymentPrepositions.Contains(token, StringComparer.Ordinal));
+        return introducer == index - 1;
+    }
+
+    // After the employer phrase only punctuation and qualifiers (parenthetical groups, date ranges) may
+    // remain, so "Northwind High School" is never mistaken for "Northwind". A closed date range or a
+    // former-employment qualifier such as "(former)" marks this occurrence as past employment.
+    private static (bool EndsName, bool IsPast) AnalyzeEmployerTail(string tail)
+    {
+        var lower = tail.ToLowerInvariant();
+        var isPast = false;
+        var position = 0;
+        while (position < tail.Length)
+        {
+            if (tail[position] == '(')
+            {
+                var close = FindClosingParenthesis(tail, position);
+                if (IsPastQualifier(tail[(position + 1)..close])) isPast = true;
+                position = close + 1;
+            }
+            else if (TryParseDateRange(lower, position, out var rangeEnd, out var closed))
+            {
+                if (closed) isPast = true;
+                position = rangeEnd;
+            }
+            else if (char.IsLetterOrDigit(tail[position]))
+            {
+                return (false, isPast);
+            }
+            else
+            {
+                position++;
+            }
+        }
+        return (true, isPast);
+    }
+
+    private static int FindClosingParenthesis(string text, int open)
+    {
+        var depth = 0;
+        for (var i = open; i < text.Length; i++)
+        {
+            if (text[i] == '(') depth++;
+            else if (text[i] == ')' && --depth == 0) return i;
+        }
+        return text.Length;
+    }
+
+    private static bool IsPastQualifier(string content)
+    {
+        var words = TokenizeWithEnds(content).Select(token => token.Text).ToArray();
+        // "(former)" or "(ex-employee)", but not "(formerly Fabrikam)", which describes a renamed employer.
+        if (words.Any(word => PastEmployerMarkers.Contains(word, StringComparer.Ordinal)) &&
+            words.All(word => PastEmployerMarkers.Contains(word, StringComparer.Ordinal) ||
+                              PastQualifierFillers.Contains(word, StringComparer.Ordinal)))
+            return true;
+        return ContainsClosedDateRange(content);
+    }
+
+    private static bool HasHistoricalDateRange(string rawClause)
+    {
+        var lower = rawClause.ToLowerInvariant();
+        if (lower.Contains("present", StringComparison.Ordinal) || lower.Contains("current", StringComparison.Ordinal))
+            return false;
+        return ContainsClosedDateRange(rawClause);
+    }
+
+    private static bool ContainsClosedDateRange(string text)
+    {
+        var lower = text.ToLowerInvariant();
+        for (var i = 0; i < lower.Length; i++)
+        {
+            if (TryParseDateRange(lower, i, out _, out var closed) && closed)
+                return true;
+        }
+        return false;
+    }
+
+    // Parses "[Mon ]YYYY - [Mon ]YYYY" or "... - Present" (separator "-", "–", "—" or "to") in lowercase text.
+    private static bool TryParseDateRange(string lower, int start, out int end, out bool closed)
+    {
+        end = start;
+        closed = false;
+        if (start > 0 && char.IsLetterOrDigit(lower[start - 1])) return false;
+        if (!TryParseMonthYear(lower, start, out var position)) return false;
+
+        position = SkipWhitespace(lower, position);
+        if (position < lower.Length && lower[position] is '-' or '–' or '—')
+            position++;
+        else if (string.CompareOrdinal(lower, position, "to ", 0, 3) == 0)
+            position += 2;
+        else
+            return false;
+        position = SkipWhitespace(lower, position);
+
+        if (TryParseMonthYear(lower, position, out var endPosition))
+        {
+            end = endPosition;
+            closed = true;
+            return true;
+        }
+
+        var wordEnd = position;
+        while (wordEnd < lower.Length && char.IsLetter(lower[wordEnd])) wordEnd++;
+        if (!OngoingMarkers.Contains(lower[position..wordEnd], StringComparer.Ordinal)) return false;
+        end = wordEnd;
+        return true;
+    }
+
+    private static bool TryParseMonthYear(string lower, int start, out int end)
+    {
+        end = start;
+        var position = start;
+        var wordEnd = position;
+        while (wordEnd < lower.Length && char.IsLetter(lower[wordEnd])) wordEnd++;
+        if (wordEnd > position && MonthNames.Contains(lower[position..wordEnd], StringComparer.Ordinal))
+        {
+            position = wordEnd;
+            if (position < lower.Length && lower[position] == '.') position++;
+            position = SkipWhitespace(lower, position);
+        }
+        else if (wordEnd > position)
+        {
+            return false;
+        }
+
+        if (!IsFourDigitYear(lower, position)) return false;
+        end = position + 4;
+        return true;
+    }
+
+    private static int SkipWhitespace(string text, int position)
+    {
+        while (position < text.Length && char.IsWhiteSpace(text[position])) position++;
+        return position;
+    }
+
+    private static bool IsFourDigitYear(string text, int start) =>
+        start >= 0 && start + 4 <= text.Length &&
+        (start == 0 || !char.IsDigit(text[start - 1])) &&
+        (start + 4 == text.Length || !char.IsDigit(text[start + 4])) &&
+        ((text[start] == '1' && text[start + 1] == '9') || (text[start] == '2' && text[start + 1] == '0')) &&
+        char.IsDigit(text[start + 2]) && char.IsDigit(text[start + 3]);
 
     private static bool HasSecondarySignals(TargetPerson target) =>
         !string.IsNullOrWhiteSpace(target.JobTitle) ||
@@ -618,7 +881,7 @@ internal static class LinkedInMatcher
                 if (string.IsNullOrWhiteSpace(rawName)) continue;
                 // Strip credential suffixes like ", MBA" or ", PMP" before comparing to Workspace names.
                 var beforeComma = rawName.Split(',', 2)[0];
-                var normalized = NormalizeText(LinkedInLookupSession.CleanDirectoryName(beforeComma));
+                var normalized = NormalizeText(PersonNames.CleanDirectoryName(beforeComma));
                 if (normalized.Length > 0 && workspaceColleagueNames.Contains(normalized) && seen.Add(normalized))
                     workspaceMatches.Add(beforeComma.Trim());
             }
@@ -810,52 +1073,90 @@ internal static class LinkedInMatcher
 
     private static (string? State, bool UsedCurrentJob) ResolveEffectiveState(LinkedInCandidate candidate)
     {
-        var jobState = ResolveStateFromFields(candidate.CurrentJobState, candidate.CurrentJobLocation);
+        var jobState = ResolveStateFromFields(candidate.CurrentJobState, candidate.CurrentJobCountry, candidate.CurrentJobLocation);
         if (jobState is not null) return (jobState, true);
-        return (ResolveStateFromFields(candidate.LocationState, candidate.Location), false);
+        return (ResolveStateFromFields(candidate.LocationState, candidate.LocationCountry, candidate.Location), false);
     }
 
     private static (string? Country, bool UsedCurrentJob) ResolveEffectiveCountry(LinkedInCandidate candidate, string? resolvedState)
     {
         var jobCountry = ResolveCountryFromFields(candidate.CurrentJobCountry, candidate.CurrentJobLocation,
-            ResolveStateFromFields(candidate.CurrentJobState, candidate.CurrentJobLocation));
+            ResolveStateFromFields(candidate.CurrentJobState, candidate.CurrentJobCountry, candidate.CurrentJobLocation));
         if (jobCountry is not null) return (jobCountry, true);
         return (ResolveCountryFromFields(candidate.LocationCountry, candidate.Location, resolvedState), false);
     }
 
-    private static string? ResolveStateFromFields(string? explicitState, string? rawLocation)
+    // True when the location that would be used names an ambiguous place (such as Georgia) with no
+    // explicit country evidence, so it can neither support nor conflict with the target's geography.
+    private static bool HasAmbiguousPlace(LinkedInCandidate candidate)
+    {
+        var job = ResolveState(candidate.CurrentJobState, candidate.CurrentJobCountry, candidate.CurrentJobLocation);
+        if (job.IsAmbiguous) return true;
+        if (job.State is not null ||
+            ResolveCountryFromFields(candidate.CurrentJobCountry, candidate.CurrentJobLocation, job.State) is not null)
+            return false;
+        return ResolveState(candidate.LocationState, candidate.LocationCountry, candidate.Location).IsAmbiguous;
+    }
+
+    private static string? ResolveStateFromFields(string? explicitState, string? explicitCountry, string? rawLocation) =>
+        ResolveState(explicitState, explicitCountry, rawLocation).State;
+
+    private static (string? State, bool IsAmbiguous) ResolveState(string? explicitState, string? explicitCountry, string? rawLocation)
     {
         if (!string.IsNullOrWhiteSpace(explicitState))
-            return CanonicalizeState(explicitState);
+        {
+            var canonical = CanonicalizeState(explicitState);
+            // A spelled-out ambiguous name (Georgia) in a structured state field still needs explicit country
+            // evidence; the postal code GA is unambiguous.
+            if (canonical is not null && AmbiguousPlaceNames.Contains(canonical) &&
+                !UsStateByCode.ContainsKey(NormalizeText(explicitState)))
+                return QualifyStateName(canonical, false, ResolveCountryFromFields(explicitCountry, rawLocation, null));
+            return (canonical, false);
+        }
         if (string.IsNullOrWhiteSpace(rawLocation))
-            return null;
+            return (null, false);
 
         // Strip LinkedIn workplace suffixes such as " · On-site", " · Hybrid", or " - On-site".
         var primaryLocation = rawLocation.Split(['·', '•'], 2)[0].Split(" - ", 2, StringSplitOptions.None)[0];
         var segments = primaryLocation
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (segments.Length == 0) return null;
+        if (segments.Length == 0) return (null, false);
 
         // Avoid mistaking "Washington DC..." or "Washington, New Jersey, United States" for Washington state.
         var lastNormalized = NormalizeText(segments[^1]);
         if (segments.Length >= 2)
         {
-            var stateIndex = LooksLikeCountry(lastNormalized) ? segments.Length - 2 : segments.Length - 1;
+            var hasTrailingCountry = LooksLikeCountry(lastNormalized);
+            var stateIndex = hasTrailingCountry ? segments.Length - 2 : segments.Length - 1;
             var candidateSegment = NormalizeText(segments[stateIndex]);
-            if (UsStateByCode.TryGetValue(candidateSegment, out var fromCode)) return fromCode;
-            if (UsStateNames.Contains(candidateSegment)) return candidateSegment;
-            if (segments.Length >= 3 && LooksLikeCountry(lastNormalized) && candidateSegment.Length > 0)
-                return candidateSegment;
+            if (UsStateByCode.TryGetValue(candidateSegment, out var fromCode)) return (fromCode, false);
+            if (UsStateNames.Contains(candidateSegment))
+                return QualifyStateName(candidateSegment, hasTrailingCountry, explicitCountry);
+            if (segments.Length >= 3 && hasTrailingCountry && candidateSegment.Length > 0)
+                return (candidateSegment, false);
         }
         else
         {
             if (lastNormalized.Contains("washington dc", StringComparison.Ordinal) ||
                 lastNormalized.Contains("washington d c", StringComparison.Ordinal))
-                return null;
-            if (UsStateNames.Contains(lastNormalized)) return lastNormalized;
+                return (null, false);
+            if (UsStateNames.Contains(lastNormalized))
+                return QualifyStateName(lastNormalized, false, explicitCountry);
         }
 
-        return null;
+        return (null, false);
+    }
+
+    // A US state name that is also a country (Georgia) is only a state when the location carries a
+    // trailing country or an explicit United States country; otherwise it stays unresolved.
+    private static (string? State, bool IsAmbiguous) QualifyStateName(
+        string stateName, bool hasTrailingCountry, string? explicitCountry)
+    {
+        if (hasTrailingCountry || !AmbiguousPlaceNames.Contains(stateName)) return (stateName, false);
+        if (string.IsNullOrWhiteSpace(explicitCountry)) return (null, true);
+        return string.Equals(CanonicalizeCountry(explicitCountry), "united states", StringComparison.Ordinal)
+            ? (stateName, false)
+            : (null, false);
     }
 
     private static string? ResolveCountryFromFields(string? explicitCountry, string? rawLocation, string? resolvedState)
@@ -911,14 +1212,6 @@ internal static class LinkedInMatcher
             "vietnam" or "philippines" or "colombia" or "argentina" or "peru" or "egypt" or
             "nigeria" or "south africa" or "united arab emirates" or "saudi arabia" or "turkey" or
             "greece" or "ukraine";
-
-    private static bool ContainsWholePhrase(string normalizedHaystack, string normalizedNeedle)
-    {
-        if (normalizedHaystack.Length == 0 || normalizedNeedle.Length == 0) return false;
-        var paddedHaystack = " " + normalizedHaystack + " ";
-        var paddedNeedle = " " + normalizedNeedle + " ";
-        return paddedHaystack.Contains(paddedNeedle, StringComparison.Ordinal);
-    }
 
     private static string[] TokenizeName(string? name) =>
         NormalizeText(name).Split(' ', StringSplitOptions.RemoveEmptyEntries);

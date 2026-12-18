@@ -225,7 +225,8 @@ public sealed class WorkspaceSnapshotReaderTests : IDisposable
             data["resolvedRevisions"] = new JsonArray(revA.ToString("D"));
         });
 
-        Assert.Throws<FormatException>(() => WorkspaceSnapshotReader.ReadPeople(syncFolder));
+        var error = Assert.Throws<FormatException>(() => WorkspaceSnapshotReader.ReadPeople(syncFolder));
+        Assert.Contains("no unique head", error.Message);
     }
 
     [Fact]
@@ -503,6 +504,59 @@ public sealed class WorkspaceSnapshotReaderTests : IDisposable
             hist.Add(hist[0]!.DeepClone());
         });
         Assert.Throws<FormatException>(() => WorkspaceSnapshotReader.ReadPeople(histFile));
+    }
+
+    [Fact]
+    public void ReadPeople_rejects_missing_or_inconsistent_profile_history_like_synchronization()
+    {
+        using var workflow = CreateWorkspace("history");
+        var import = workflow.PreviewImport("""
+            {
+              "schemaVersion": 1,
+              "batchId": "97000000-0000-4000-8000-000000000010",
+              "observedAt": "2026-12-01T17:00:00Z",
+              "people": [
+                { "email": "manager@example.com", "displayName": "Morgan Manager", "jobTitle": "Director", "managerEmail": null },
+                { "email": "report@example.com", "displayName": "Priya Report", "jobTitle": "Engineer", "managerEmail": "manager@example.com" }
+              ]
+            }
+            """);
+        Assert.True(workflow.ApplyImport(import.Id), workflow.Status);
+        var syncFolder = Local("history-sync");
+        Assert.True(workflow.ConfigureSynchronizationFolder(syncFolder), workflow.Status);
+        Assert.True(workflow.SyncNow(), workflow.Status);
+        var validFile = Assert.Single(Directory.GetFiles(syncFolder, "*.oesnapshot"));
+        Assert.Equal(2, WorkspaceSnapshotReader.ReadPeople(validFile).People.Count);
+
+        var missingFile = Local("missing-history.oesnapshot");
+        File.Copy(validFile, missingFile);
+        WorkspaceFixtures.RewriteSnapshot(missingFile, data =>
+        {
+            var history = data["history"]!.AsArray();
+            history.Remove(history.Single(row => row!["key"]!.GetValue<string>() == "report@example.com"));
+        });
+        var missing = Assert.Throws<FormatException>(() => WorkspaceSnapshotReader.ReadPeople(missingFile));
+        Assert.Contains("history", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+        var inconsistentFile = Local("inconsistent-history.oesnapshot");
+        File.Copy(validFile, inconsistentFile);
+        WorkspaceFixtures.RewriteSnapshot(inconsistentFile, data =>
+            WorkspaceFixtures.EditSnapshotRow(data, "people", "report@example.com",
+                profile => profile["jobTitle"] = "Tampered title"));
+        var inconsistent = Assert.Throws<FormatException>(() => WorkspaceSnapshotReader.ReadPeople(inconsistentFile));
+        Assert.Contains("does not match the current Profile", inconsistent.Message);
+    }
+
+    [Fact]
+    public void ReadPeople_rejects_non_oesnapshot_file_before_reading_its_contents()
+    {
+        Directory.CreateDirectory(root);
+        var livePath = Local("workspace.sqlite");
+        File.WriteAllText(livePath, "not a snapshot");
+        using var exclusive = new FileStream(livePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        var error = Assert.Throws<ArgumentException>(() => WorkspaceSnapshotReader.ReadPeople(livePath));
+        Assert.Contains(".oesnapshot", error.Message);
     }
 
     [Fact]

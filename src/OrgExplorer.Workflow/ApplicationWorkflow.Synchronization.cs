@@ -513,6 +513,7 @@ public sealed partial class ApplicationWorkflow
         if (delivered.Data.FavoriteOrder is { } order)
             ValidateFavoriteOrder(order, loaded);
         ValidateUniqueRowKeys(delivered.Data.History, loaded, "profile history");
+        ValidateSnapshotProfileHistory(delivered.Data.History, loaded);
         ValidateUniqueRowKeys(delivered.Data.AcceptedImports, null, "accepted imports");
         ValidateUniqueRowKeys(delivered.Data.TeamContexts, loaded, "team context");
         ValidateUniqueRowKeys(delivered.Data.HistoricalContexts, loaded, "historical team context");
@@ -527,6 +528,21 @@ public sealed partial class ApplicationWorkflow
                 throw new FormatException($"Snapshot contains duplicate note '{note.Scope}/{note.Id}'.");
         }
         return loaded;
+    }
+
+    private static void ValidateSnapshotProfileHistory(SnapshotRow[] rows, Dictionary<string, PersonProfile> people)
+    {
+        foreach (var row in rows)
+        {
+            var item = JsonSerializer.Deserialize<PersonHistory>(row.Value, SnapshotJson)
+                ?? throw new FormatException("Invalid snapshot Profile history.");
+            if (!row.Key.Equals(item.Email, StringComparison.OrdinalIgnoreCase) ||
+                !people.TryGetValue(item.Email, out var person))
+                throw new FormatException("Unknown snapshot Profile history owner.");
+            ValidateProfileHistory(item, person);
+        }
+        if (rows.Length != people.Count)
+            throw new FormatException("Every snapshot Person requires complete Profile history.");
     }
 
     private static void ValidateUniqueRowKeys(

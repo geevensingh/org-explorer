@@ -40,7 +40,7 @@ public sealed record UnresolvedTarget(
     IReadOnlyList<TargetMatchOption> Matches);
 
 public sealed record StartRunResult(
-    string RunPath,
+    string? RunPath,
     Guid BatchId,
     Guid WorkspaceId,
     Guid SnapshotRevision,
@@ -80,7 +80,8 @@ public sealed record PublishResult(
     int SkippedCooldownCount = 0,
     int RemainingInSubtree = 0,
     string? ReviewMarkdownPath = null,
-    string? ReviewJsonPath = null);
+    string? ReviewJsonPath = null,
+    IReadOnlyList<string>? Warnings = null);
 
 public sealed class LinkedInLookupSession : IDisposable
 {
@@ -123,9 +124,12 @@ public sealed class LinkedInLookupSession : IDisposable
         HashSet<string> AmbiguousEmails,
         HashSet<string> NoMatchEmails,
         HashSet<string> DeclinedEmails,
+        Dictionary<string, DateTimeOffset> DecidedAt,
+        bool Recheck,
         string? StopReason,
         DateTimeOffset? LastNavigationAt,
-        DateTimeOffset? NextAllowedNavigationAt);
+        DateTimeOffset? NextAllowedNavigationAt,
+        Dictionary<string, int>? NoMatchSearches = null);
 
     internal sealed record SnapshotBaselinePerson(
         string Email,
@@ -139,6 +143,7 @@ public sealed class LinkedInLookupSession : IDisposable
     private readonly TimeProvider clock;
     private readonly FileStream lease;
     private RunState state;
+    private bool finished;
 
     private LinkedInLookupSession(string path, RunState state, FileStream lease, TimeProvider clock) =>
         (this.path, this.state, this.lease, this.clock) = (path, state, lease, clock);
@@ -214,7 +219,9 @@ public sealed class LinkedInLookupSession : IDisposable
             skippedVendorCount: 0,
             skippedCooldownCount: 0,
             deferredByLimitCount: 0,
-            clock: clock);
+            clock: clock,
+            // An explicitly requested lookup supersedes an earlier decline, like --recheck.
+            recheck: true);
     }
 
     public static StartRunResult StartOrgRun(
@@ -248,7 +255,7 @@ public sealed class LinkedInLookupSession : IDisposable
         {
             return CreateStagedRun(
                 "org", "org-explorer-find-linkedin-org", snapshot, syncPath, resolvedStateRoot, resolvedImportsRoot,
-                [], [], [new(query, "not-found", [])], 0, 0, 0, 0, clock);
+                [], [], [new(query, "not-found", [])], 0, 0, 0, 0, clock, recheck);
         }
         if (rootMatches.Count > 1)
         {
@@ -256,7 +263,7 @@ public sealed class LinkedInLookupSession : IDisposable
                 person.Email, FormatLabel(person), person.JobTitle, person.OfficeState, person.Archived)).ToArray();
             return CreateStagedRun(
                 "org", "org-explorer-find-linkedin-org", snapshot, syncPath, resolvedStateRoot, resolvedImportsRoot,
-                [], [], [new(query, "ambiguous", options)], 0, 0, 0, 0, clock);
+                [], [], [new(query, "ambiguous", options)], 0, 0, 0, 0, clock, recheck);
         }
 
         var root = rootMatches[0];
@@ -343,7 +350,8 @@ public sealed class LinkedInLookupSession : IDisposable
             skippedVendorCount: skippedVendor,
             skippedCooldownCount: skippedCooldown,
             deferredByLimitCount: deferredByLimit,
-            clock: clock);
+            clock: clock,
+            recheck: recheck);
     }
 
     private static TargetPerson BuildTargetPerson(SnapshotPerson person, string? companyOverride)
@@ -383,8 +391,25 @@ public sealed class LinkedInLookupSession : IDisposable
         int skippedVendorCount,
         int skippedCooldownCount,
         int deferredByLimitCount,
-        TimeProvider clock)
+        TimeProvider clock,
+        bool recheck)
     {
+        ExpireOrphanedRuns(stateRoot, clock.GetUtcNow());
+        // A run with nothing to search is reported but never persisted.
+        if (targets.Length == 0)
+            return new StartRunResult(
+                null,
+                Guid.Empty,
+                snapshot.WorkspaceId,
+                snapshot.Revision,
+                [],
+                Array.AsReadOnly(skippedExisting),
+                Array.AsReadOnly(unresolvedTargets),
+                skippedArchivedCount,
+                skippedVendorCount,
+                skippedCooldownCount,
+                deferredByLimitCount);
+
         var (baseline, existingUrls) = BuildSnapshotBaseline(snapshot);
 
         var batchId = Guid.NewGuid();
@@ -414,9 +439,12 @@ public sealed class LinkedInLookupSession : IDisposable
             new(StringComparer.OrdinalIgnoreCase),
             new(StringComparer.OrdinalIgnoreCase),
             new(StringComparer.OrdinalIgnoreCase),
+            new(StringComparer.OrdinalIgnoreCase),
+            recheck,
             null,
             null,
-            null);
+            null,
+            new(StringComparer.OrdinalIgnoreCase));
         WriteJson(Path.Combine(runPath, "state.json"), initialState);
         using (new FileStream(Path.Combine(runPath, ".lease"), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
 
@@ -434,19 +462,20 @@ public sealed class LinkedInLookupSession : IDisposable
             deferredByLimitCount);
     }
 
-    public static LinkedInLookupSession Open(string runPath, TimeProvider? timeProvider = null)
+    public static LinkedInLookupSession Open(string? runPath, TimeProvider? timeProvider = null)
     {
         if (string.IsNullOrWhiteSpace(runPath))
             throw new ArgumentException("A staging run path is required.", nameof(runPath));
         var fullPath = Path.GetFullPath(runPath);
         var stateFile = Path.Combine(fullPath, "state.json");
         if (!File.Exists(stateFile))
-            throw new FileNotFoundException("LinkedIn lookup run state was not found.", stateFile);
+            throw new FileNotFoundException(
+                "LinkedIn lookup run state was not found; the run may have been published, abandoned, or expired.", stateFile);
         var lease = new FileStream(Path.Combine(fullPath, ".lease"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         try
         {
             if (File.Exists(Path.Combine(fullPath, ".sealed")))
-                throw new InvalidOperationException("This LinkedIn lookup run has already been published.");
+                throw new InvalidOperationException("This LinkedIn lookup run has already been published or abandoned.");
             var loaded = JsonSerializer.Deserialize<RunState>(File.ReadAllBytes(stateFile), Json)
                 ?? throw new FormatException("LinkedIn lookup run state is empty.");
             loaded = loaded with
@@ -456,7 +485,9 @@ public sealed class LinkedInLookupSession : IDisposable
                 Evaluations = new(loaded.Evaluations ?? [], StringComparer.OrdinalIgnoreCase),
                 AmbiguousEmails = new(loaded.AmbiguousEmails, StringComparer.OrdinalIgnoreCase),
                 NoMatchEmails = new(loaded.NoMatchEmails, StringComparer.OrdinalIgnoreCase),
-                DeclinedEmails = new(loaded.DeclinedEmails, StringComparer.OrdinalIgnoreCase)
+                DeclinedEmails = new(loaded.DeclinedEmails, StringComparer.OrdinalIgnoreCase),
+                DecidedAt = new(loaded.DecidedAt ?? [], StringComparer.OrdinalIgnoreCase),
+                NoMatchSearches = new(loaded.NoMatchSearches ?? [], StringComparer.OrdinalIgnoreCase)
             };
             return new LinkedInLookupSession(fullPath, loaded, lease, timeProvider ?? TimeProvider.System);
         }
@@ -477,7 +508,7 @@ public sealed class LinkedInLookupSession : IDisposable
         if (nextTarget is null)
             return new(false, false, null, 0, null, null);
         var now = clock.GetUtcNow();
-        if (state.NextAllowedNavigationAt is { } nextAllowed && now < nextAllowed)
+        if (EffectiveNextAllowedAt(now) is { } nextAllowed && now < nextAllowed)
         {
             var waitMs = (int)Math.Ceiling((nextAllowed - now).TotalMilliseconds);
             return new(false, false, null, waitMs, nextAllowed, nextTarget);
@@ -485,17 +516,59 @@ public sealed class LinkedInLookupSession : IDisposable
         return new(true, false, null, 0, now, nextTarget);
     }
 
-    public DateTimeOffset RecordNavigation()
+    // Repeats the wait until navigation is allowed, the run stops, or no target remains;
+    // another run of the same account can extend the shared deadline while this one waits.
+    public async Task<NextNavigationResult> WaitForNextNavigationAsync(
+        string? email = null, CancellationToken cancellationToken = default)
+    {
+        var next = PrepareNextNavigation(email);
+        while (!next.Allowed && !next.Stopped && next.Target is not null && next.WaitMilliseconds > 0)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(next.WaitMilliseconds), clock, cancellationToken).ConfigureAwait(false);
+            next = PrepareNextNavigation(email);
+        }
+        return next;
+    }
+
+    public DateTimeOffset RecordNavigation(string? account = null)
     {
         EnsureNotSealed();
         if (state.StopReason is not null)
             throw new InvalidOperationException("LinkedIn lookup run is halted: " + state.StopReason);
+        var accountKey = BindAccount(account);
         var now = clock.GetUtcNow();
         var delayMs = Random.Shared.Next(4_000, 10_001);
         var nextAllowed = now.AddMilliseconds(delayMs);
+        if (accountKey is not null)
+            nextAllowed = LinkedInNavigationPacing.Record(state.StateRoot, accountKey, nextAllowed, now);
         state = state with { LastNavigationAt = now, NextAllowedNavigationAt = nextAllowed };
         SaveState();
         return nextAllowed;
+    }
+
+    // The later of this run's own deadline and the one shared with other runs of its account.
+    private DateTimeOffset? EffectiveNextAllowedAt(DateTimeOffset now)
+    {
+        var own = state.NextAllowedNavigationAt;
+        var shared = PacingAccountKey() is { } accountKey
+            ? LinkedInNavigationPacing.ReadNextAllowed(state.StateRoot, accountKey, now)
+            : null;
+        return own is null || shared > own ? shared : own;
+    }
+
+    private string? PacingAccountKey() => LinkedInNavigationPacing.ReadBoundAccountKey(path);
+
+    private string? BindAccount(string? account)
+    {
+        var bound = PacingAccountKey();
+        if (account is null) return bound;
+        var accountKey = LinkedInNavigationPacing.AccountKey(account)
+            ?? throw new ArgumentException("A signed-in LinkedIn account identity cannot be blank.", nameof(account));
+        if (bound is not null && bound != accountKey)
+            throw new InvalidOperationException("This LinkedIn lookup run is bound to a different signed-in LinkedIn account.");
+        if (bound is null)
+            LinkedInNavigationPacing.BindAccount(path, accountKey);
+        return accountKey;
     }
 
     public HardStopResult CheckPageForHardStop(string? pageUrl, string? pageText, int? httpStatusCode = null)
@@ -507,8 +580,8 @@ public sealed class LinkedInLookupSession : IDisposable
 
     private void EnsureNotSealed()
     {
-        if (File.Exists(Path.Combine(path, ".sealed")))
-            throw new InvalidOperationException("This LinkedIn lookup run has already been published.");
+        if (finished || File.Exists(Path.Combine(path, ".sealed")))
+            throw new InvalidOperationException("This LinkedIn lookup run has already been published or abandoned.");
     }
 
     public HardStopResult RecordHardStop(string reason)
@@ -532,6 +605,7 @@ public sealed class LinkedInLookupSession : IDisposable
         var confirmed = new ConfirmedMatch(target.Email, canonical, "user-confirmed");
         ClearOutcome(target.Email);
         state.ConfirmedMatches[target.Email] = confirmed;
+        MarkDecided(target.Email);
         SaveState();
         return confirmed;
     }
@@ -542,6 +616,7 @@ public sealed class LinkedInLookupSession : IDisposable
         var target = FindTarget(email);
         ClearOutcome(target.Email);
         state.DeclinedEmails.Add(target.Email);
+        MarkDecided(target.Email);
         SaveState();
     }
 
@@ -552,7 +627,31 @@ public sealed class LinkedInLookupSession : IDisposable
         var ownedUrls = BuildOwnedUrlMap();
         var workspaceNames = BuildWorkspaceColleagueNames(target.Email);
         var evaluation = LinkedInMatcher.Evaluate(target, candidates ?? [], ownedUrls, workspaceNames);
+
+        // A first no-match is provisional until the primary search and every fallback search have been evaluated,
+        // so an interrupted fallback leaves the Person unsearched instead of recording a cooldown. A no-match that
+        // follows an ambiguous evaluation (for example after profile verification eliminated every candidate)
+        // replaces that outcome and stays provisional, because no fallback search has run for it.
+        if (evaluation.Outcome == "no-match" &&
+            (!IsEvaluated(target.Email) || state.AmbiguousEmails.Contains(target.Email)))
+        {
+            var searches = state.NoMatchSearches!.GetValueOrDefault(target.Email) + 1;
+            var remaining = 1 + target.FallbackSearchUrls.Count - searches;
+            if (remaining > 0)
+            {
+                ClearOutcome(target.Email);
+                state.NoMatchSearches![target.Email] = searches;
+                SaveState();
+                return evaluation with { RemainingSearches = remaining };
+            }
+        }
+
+        // An ambiguous result keeps the count of empty searches already seen, so a later verification no-match
+        // is judged against the full set of searches rather than restarting from the primary.
+        var priorSearches = state.NoMatchSearches!.GetValueOrDefault(target.Email);
         ClearOutcome(target.Email);
+        if (evaluation.Outcome == "ambiguous" && priorSearches > 0)
+            state.NoMatchSearches![target.Email] = priorSearches;
         state.Evaluations[target.Email] = evaluation;
 
         switch (evaluation.Outcome)
@@ -567,6 +666,7 @@ public sealed class LinkedInLookupSession : IDisposable
                 state.NoMatchEmails.Add(target.Email);
                 break;
         }
+        MarkDecided(target.Email);
         SaveState();
         return evaluation;
     }
@@ -584,14 +684,12 @@ public sealed class LinkedInLookupSession : IDisposable
             : state.DeferredByLimitCount > 0 ? "limit-reached" : "complete";
         var reviewItems = state.Mode == "org" ? BuildReviewItems() : [];
 
-        return LinkedInOutcomeLedger.WithWorkspaceLock(state.StateRoot, state.WorkspaceId, ledger =>
+        var published = LinkedInOutcomeLedger.WithWorkspaceLock(state.StateRoot, state.WorkspaceId, ledger =>
         {
             EnsureNotSealed();
-            // Revalidate every match against snapshot URLs and freshly loaded ledger ownership under the Workspace lease
-            // so concurrent runs can never publish the same LinkedIn profile URL for two distinct emails.
+            // Duplicates are checked against the snapshot and this run only; a collision with another run's
+            // unapplied export is caught at the user's Import preview.
             var ownedUrls = new Dictionary<string, string>(state.ExistingSnapshotUrls, StringComparer.OrdinalIgnoreCase);
-            foreach (var pair in ledger.CollectActiveStagedUrls())
-                ownedUrls.TryAdd(pair.Key, pair.Value);
             foreach (var match in matches)
             {
                 EnsureUrlAvailable(ownedUrls, match.LinkedInProfileUrl, match.Email);
@@ -603,20 +701,27 @@ public sealed class LinkedInLookupSession : IDisposable
             if (matches.Length > 0 || reviewItems.Length > 0)
                 stagingExport = StageOutputs(matches, reviewItems, completionReason, remainingInSubtree, now);
 
-            // Persist ledger reservations BEFORE exposing the export folder so an interruption can never leave
-            // an importable updates.json whose URLs are unreserved.
-            UpdateOutcomeLedger(ledger, matches, now);
-
             string? importPath = null;
             string? reviewMarkdownPath = null;
             string? reviewJsonPath = null;
             if (stagingExport is not null)
             {
+                // The export is moved first: a failed move throws before any outcome is recorded.
                 var exportFolder = MoveToImmutableExportFolder(
                     stagingExport, state.ImportsRoot, state.Mode, state.BatchId, now);
                 importPath = matches.Length > 0 ? Path.Combine(exportFolder, "updates.json") : null;
                 reviewMarkdownPath = reviewItems.Length > 0 ? Path.Combine(exportFolder, "review.md") : null;
                 reviewJsonPath = reviewItems.Length > 0 ? Path.Combine(exportFolder, "review.json") : null;
+            }
+
+            var warnings = new List<string>();
+            try
+            {
+                UpdateOutcomeLedger(ledger, matches, now);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                warnings.Add(LedgerSaveWarning(error));
             }
 
             File.WriteAllText(Path.Combine(path, ".sealed"), now.ToString("O", CultureInfo.InvariantCulture));
@@ -636,8 +741,83 @@ public sealed class LinkedInLookupSession : IDisposable
                 state.SkippedCooldownCount,
                 remainingInSubtree,
                 reviewMarkdownPath,
-                reviewJsonPath);
+                reviewJsonPath,
+                warnings.Count > 0 ? warnings.ToArray() : null);
         });
+        Finish();
+        return published;
+    }
+
+    // Discards the run without recording any outcome.
+    public void Abandon() => Finish();
+
+    // Releases the lease before deleting the run's state, which cannot be removed while the lease is held.
+    private void Finish()
+    {
+        finished = true;
+        lease.Dispose();
+        DeleteRunState(path);
+    }
+
+    private static void DeleteRunState(string runPath)
+    {
+        try { Directory.Delete(runPath, recursive: true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    internal static string LedgerSaveWarning(Exception error) =>
+        $"The local outcome ledger could not be saved ({error.Message}); these People may be searched again.";
+
+    internal static readonly TimeSpan OrphanedRunLifetime = TimeSpan.FromDays(7);
+
+    // Deletes abandoned run state (for example from a session that ended without publishing or abandoning).
+    private static void ExpireOrphanedRuns(string stateRoot, DateTimeOffset now)
+    {
+        var staging = Path.Combine(stateRoot, ".staging");
+        if (!Directory.Exists(staging)) return;
+        foreach (var runDirectory in Directory.EnumerateDirectories(staging))
+        {
+            if (now - ReadRunStartedAt(runDirectory) > OrphanedRunLifetime && !IsRunOpen(runDirectory))
+                DeleteRunState(runDirectory);
+        }
+    }
+
+    // A directory without a readable start time (a crashed resolve staging folder, a run whose state write failed)
+    // is aged by its last write instead.
+    private static DateTimeOffset ReadRunStartedAt(string runDirectory)
+    {
+        var stateFile = Path.Combine(runDirectory, "state.json");
+        if (File.Exists(stateFile))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllBytes(stateFile));
+                if (document.RootElement.TryGetProperty("startedAt", out var started) && started.TryGetDateTimeOffset(out var startedAt))
+                    return startedAt;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+            {
+            }
+        }
+        return new DateTimeOffset(Directory.GetLastWriteTimeUtc(runDirectory), TimeSpan.Zero);
+    }
+
+    private static bool IsRunOpen(string runDirectory)
+    {
+        try
+        {
+            using var held = new FileStream(
+                Path.Combine(runDirectory, ".lease"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return false;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     private ReviewItem[] BuildReviewItems()
@@ -664,7 +844,8 @@ public sealed class LinkedInLookupSession : IDisposable
                 eval?.Reason ?? (outcome == "ambiguous" ? "Ambiguous LinkedIn candidates." : "No LinkedIn match found."),
                 eval?.Candidates ?? [],
                 target.SearchUrl,
-                target.FallbackSearchUrls));
+                target.FallbackSearchUrls,
+                eval?.Warnings));
         }
         return items.ToArray();
     }
@@ -799,7 +980,7 @@ public sealed class LinkedInLookupSession : IDisposable
         ValidateThroughWorkflowPreview(candidateUpdatesPath, observedAt, baseline, clock);
     }
 
-    private static void ValidateThroughWorkflowPreview(
+    internal static void ValidateThroughWorkflowPreview(
         string candidateUpdatesPath,
         string observedAt,
         IReadOnlyList<SnapshotBaselinePerson> baseline,
@@ -846,12 +1027,12 @@ public sealed class LinkedInLookupSession : IDisposable
         foreach (var person in state.SnapshotBaseline)
         {
             if (string.Equals(person.Email, excludeEmail, StringComparison.OrdinalIgnoreCase)) continue;
-            var cleaned = CleanDirectoryName(person.DisplayName);
+            var cleaned = PersonNames.CleanDirectoryName(person.DisplayName);
             var normalizedDir = LinkedInMatcher.NormalizeText(cleaned);
             if (normalizedDir.Length > 0) names.Add(normalizedDir);
             if (!string.IsNullOrWhiteSpace(person.PreferredName))
             {
-                var pref = CollapseWhitespace(person.PreferredName);
+                var pref = PersonNames.CollapseWhitespace(person.PreferredName);
                 var normalizedPref = LinkedInMatcher.NormalizeText(pref);
                 if (normalizedPref.Contains(' '))
                     names.Add(normalizedPref);
@@ -869,9 +1050,6 @@ public sealed class LinkedInLookupSession : IDisposable
     private Dictionary<string, string> BuildOwnedUrlMap()
     {
         var map = new Dictionary<string, string>(state.ExistingSnapshotUrls, StringComparer.OrdinalIgnoreCase);
-        var ledger = LinkedInOutcomeLedger.WithWorkspaceLock(state.StateRoot, state.WorkspaceId, l => l);
-        foreach (var pair in ledger.CollectActiveStagedUrls())
-            map.TryAdd(pair.Key, pair.Value);
         foreach (var match in state.ConfirmedMatches.Values)
             map.TryAdd(match.LinkedInProfileUrl, match.Email);
         return map;
@@ -894,22 +1072,29 @@ public sealed class LinkedInLookupSession : IDisposable
     private void UpdateOutcomeLedger(LinkedInOutcomeLedger ledger, ConfirmedMatch[] matches, DateTimeOffset now)
     {
         var recordOrgOutcomes = state.Mode == "org";
-        if (matches.Length == 0 && state.DeclinedEmails.Count == 0 &&
-            (!recordOrgOutcomes || (state.AmbiguousEmails.Count == 0 && state.NoMatchEmails.Count == 0)))
-            return;
+        var changed = false;
         foreach (var match in matches)
-            ledger.Record(match.Email, "staged", now, match.LinkedInProfileUrl, state.BatchId);
+            changed |= ledger.Record(
+                match.Email, "staged", DecidedAt(match.Email, now),
+                automatic: match.Source != "user-confirmed", state.Recheck,
+                match.LinkedInProfileUrl, state.BatchId);
         if (recordOrgOutcomes)
         {
             foreach (var email in state.AmbiguousEmails)
-                ledger.Record(email, "ambiguous", now);
+                changed |= ledger.Record(email, "ambiguous", DecidedAt(email, now), automatic: true, state.Recheck);
             foreach (var email in state.NoMatchEmails)
-                ledger.Record(email, "no-match", now);
+                changed |= ledger.Record(email, "no-match", DecidedAt(email, now), automatic: true, state.Recheck);
         }
         foreach (var email in state.DeclinedEmails)
-            ledger.Record(email, "declined", now);
-        ledger.Save(state.StateRoot);
+            changed |= ledger.Record(email, "declined", DecidedAt(email, now), automatic: false, state.Recheck);
+        if (changed)
+            ledger.Save(state.StateRoot);
     }
+
+    private void MarkDecided(string email) => state.DecidedAt[email] = clock.GetUtcNow();
+
+    private DateTimeOffset DecidedAt(string email, DateTimeOffset fallback) =>
+        state.DecidedAt.TryGetValue(email, out var decidedAt) ? decidedAt : fallback;
 
     private void ClearOutcome(string email)
     {
@@ -918,6 +1103,7 @@ public sealed class LinkedInLookupSession : IDisposable
         state.AmbiguousEmails.Remove(email);
         state.NoMatchEmails.Remove(email);
         state.DeclinedEmails.Remove(email);
+        state.NoMatchSearches!.Remove(email);
     }
 
     private void SaveState() => WriteJson(Path.Combine(path, "state.json"), state);
@@ -927,7 +1113,7 @@ public sealed class LinkedInLookupSession : IDisposable
         var byEmail = people.Where(person => string.Equals(person.Email, query, StringComparison.OrdinalIgnoreCase)).ToList();
         if (byEmail.Count > 0) return byEmail;
 
-        var normalizedQuery = CollapseWhitespace(query);
+        var normalizedQuery = PersonNames.CollapseWhitespace(query);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var matches = new List<SnapshotPerson>();
         foreach (var person in people)
@@ -943,16 +1129,16 @@ public sealed class LinkedInLookupSession : IDisposable
     private static bool MatchesPersonName(SnapshotPerson person, string normalizedQuery)
     {
         if (person.PreferredName is not null &&
-            string.Equals(CollapseWhitespace(person.PreferredName), normalizedQuery, StringComparison.OrdinalIgnoreCase))
+            string.Equals(PersonNames.CollapseWhitespace(person.PreferredName), normalizedQuery, StringComparison.OrdinalIgnoreCase))
             return true;
         if (person.DirectoryName is not null &&
-            (string.Equals(CollapseWhitespace(person.DirectoryName), normalizedQuery, StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(CleanDirectoryName(person.DirectoryName), normalizedQuery, StringComparison.OrdinalIgnoreCase)))
+            (string.Equals(PersonNames.CollapseWhitespace(person.DirectoryName), normalizedQuery, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(PersonNames.CleanDirectoryName(person.DirectoryName), normalizedQuery, StringComparison.OrdinalIgnoreCase)))
             return true;
         if (person.PreferredName is not null && person.DirectoryName is not null)
         {
-            var cleaned = CleanDirectoryName(person.DirectoryName);
-            var preferred = CollapseWhitespace(person.PreferredName);
+            var cleaned = PersonNames.CleanDirectoryName(person.DirectoryName);
+            var preferred = PersonNames.CollapseWhitespace(person.PreferredName);
             var combined = $"{preferred} ({cleaned})";
             if (string.Equals(combined, normalizedQuery, StringComparison.OrdinalIgnoreCase))
                 return true;
@@ -970,65 +1156,11 @@ public sealed class LinkedInLookupSession : IDisposable
         return false;
     }
 
-    internal static string CleanDirectoryName(string? directoryName)
-    {
-        if (string.IsNullOrWhiteSpace(directoryName)) return "";
-        var stripped = new StringBuilder(directoryName.Length);
-        var openIndexes = new Stack<int>();
-        foreach (var ch in directoryName)
-        {
-            if (ch == '(')
-            {
-                openIndexes.Push(stripped.Length);
-                stripped.Append(ch);
-            }
-            else if (ch == ')' && openIndexes.TryPop(out var start))
-            {
-                stripped.Length = start;
-            }
-            else
-            {
-                stripped.Append(ch);
-            }
-        }
-        return CollapseWhitespace(stripped.ToString());
-    }
-
-    private static string CollapseWhitespace(string text)
-    {
-        var result = new StringBuilder(text.Length);
-        var pendingSpace = false;
-        foreach (var ch in text)
-        {
-            if (char.IsWhiteSpace(ch))
-            {
-                if (result.Length > 0) pendingSpace = true;
-                continue;
-            }
-            if (pendingSpace)
-            {
-                result.Append(' ');
-                pendingSpace = false;
-            }
-            result.Append(ch);
-        }
-        return result.ToString();
-    }
-
     private static string FormatLabel(SnapshotPerson person) =>
-        FormatNameLabel(person.Email, person.DirectoryName, person.PreferredName);
+        PersonNames.FormatHeading(person.Email, person.DirectoryName, person.PreferredName);
 
     private static string FormatTargetLabel(TargetPerson person) =>
-        FormatNameLabel(person.Email, person.DirectoryName, person.PreferredName);
-
-    private static string FormatNameLabel(string email, string? directoryName, string? preferredName)
-    {
-        if (preferredName is null) return directoryName ?? email;
-        var cleaned = CleanDirectoryName(directoryName);
-        if (cleaned.Length == 0 || string.Equals(cleaned, preferredName.Trim(), StringComparison.OrdinalIgnoreCase))
-            return preferredName;
-        return $"{preferredName} ({cleaned})";
-    }
+        PersonNames.FormatHeading(person.Email, person.DirectoryName, person.PreferredName);
 
     internal static string? InferEmployerFromEmail(string email)
     {
@@ -1051,7 +1183,7 @@ public sealed class LinkedInLookupSession : IDisposable
 
     private static (string Primary, string[] Fallbacks) BuildSearchUrls(SnapshotPerson person, string? employer)
     {
-        var cleanedDirectory = CleanDirectoryName(person.DirectoryName);
+        var cleanedDirectory = PersonNames.CleanDirectoryName(person.DirectoryName);
         var primaryName = cleanedDirectory.Length > 0 ? cleanedDirectory : (person.PreferredName ?? person.Email);
         var employerTerm = FormatQueryTerm(employer, alwaysQuote: false);
         var primary = ToSearchUrl(FormatQueryTerm(primaryName, alwaysQuote: true) ?? person.Email, employerTerm);
@@ -1061,7 +1193,7 @@ public sealed class LinkedInLookupSession : IDisposable
 
         if (!string.IsNullOrWhiteSpace(person.PreferredName))
         {
-            var preferred = CollapseWhitespace(person.PreferredName);
+            var preferred = PersonNames.CollapseWhitespace(person.PreferredName);
             string? preferredFullName = null;
             if (preferred.Contains(' '))
             {
@@ -1102,7 +1234,7 @@ public sealed class LinkedInLookupSession : IDisposable
     }
 
     private static string SanitizeQueryTerm(string? value) =>
-        string.IsNullOrWhiteSpace(value) ? "" : CollapseWhitespace(value.Replace("\"", ""));
+        string.IsNullOrWhiteSpace(value) ? "" : PersonNames.CollapseWhitespace(value.Replace("\"", ""));
 
     private static void WriteJson<T>(string filePath, T value) => WriteJsonAtomic(filePath, value);
 
