@@ -1110,7 +1110,7 @@ internal static class LinkedInMatcher
             // evidence; the postal code GA is unambiguous.
             if (canonical is not null && AmbiguousPlaceNames.Contains(canonical) &&
                 !UsStateByCode.ContainsKey(NormalizeText(explicitState)))
-                return QualifyStateName(canonical, false, explicitCountry);
+                return QualifyStateName(canonical, false, ResolveCountryFromFields(explicitCountry, rawLocation, null));
             return (canonical, false);
         }
         if (string.IsNullOrWhiteSpace(rawLocation))

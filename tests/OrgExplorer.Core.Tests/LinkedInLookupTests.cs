@@ -804,6 +804,20 @@ public sealed class LinkedInLookupTests : IDisposable
         ]);
         Assert.Equal("ambiguous", jobStateNoCountry.Outcome);
 
+        // Country evidence in the raw location counts even when only the state is structured.
+        Assert.Equal("matched", usSession.EvaluateCandidates("jules.hart@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/jules-hart-structured-raw", "Jules Hart",
+                "Principal Engineer at Contoso", "Contoso", "Atlanta, Georgia, United States", null,
+                LocationState: "Georgia")
+        ]).Outcome);
+        Assert.Equal("matched", usSession.EvaluateCandidates("jules.hart@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/jules-hart-job-raw", "Jules Hart",
+                "Principal Engineer at Contoso", "Contoso", "Atlanta", null,
+                CurrentJobLocation: "Atlanta, Georgia, United States", CurrentJobState: "Georgia")
+        ]).Outcome);
+
         using var georgiaSession = OpenSessionForPeople("place-georgia-country", """
             {
               "email": "nika.beridze@contoso.com",
