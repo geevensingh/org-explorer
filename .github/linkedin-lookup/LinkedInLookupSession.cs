@@ -846,12 +846,12 @@ public sealed class LinkedInLookupSession : IDisposable
         foreach (var person in state.SnapshotBaseline)
         {
             if (string.Equals(person.Email, excludeEmail, StringComparison.OrdinalIgnoreCase)) continue;
-            var cleaned = CleanDirectoryName(person.DisplayName);
+            var cleaned = PersonNames.CleanDirectoryName(person.DisplayName);
             var normalizedDir = LinkedInMatcher.NormalizeText(cleaned);
             if (normalizedDir.Length > 0) names.Add(normalizedDir);
             if (!string.IsNullOrWhiteSpace(person.PreferredName))
             {
-                var pref = CollapseWhitespace(person.PreferredName);
+                var pref = PersonNames.CollapseWhitespace(person.PreferredName);
                 var normalizedPref = LinkedInMatcher.NormalizeText(pref);
                 if (normalizedPref.Contains(' '))
                     names.Add(normalizedPref);
@@ -927,7 +927,7 @@ public sealed class LinkedInLookupSession : IDisposable
         var byEmail = people.Where(person => string.Equals(person.Email, query, StringComparison.OrdinalIgnoreCase)).ToList();
         if (byEmail.Count > 0) return byEmail;
 
-        var normalizedQuery = CollapseWhitespace(query);
+        var normalizedQuery = PersonNames.CollapseWhitespace(query);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var matches = new List<SnapshotPerson>();
         foreach (var person in people)
@@ -943,16 +943,16 @@ public sealed class LinkedInLookupSession : IDisposable
     private static bool MatchesPersonName(SnapshotPerson person, string normalizedQuery)
     {
         if (person.PreferredName is not null &&
-            string.Equals(CollapseWhitespace(person.PreferredName), normalizedQuery, StringComparison.OrdinalIgnoreCase))
+            string.Equals(PersonNames.CollapseWhitespace(person.PreferredName), normalizedQuery, StringComparison.OrdinalIgnoreCase))
             return true;
         if (person.DirectoryName is not null &&
-            (string.Equals(CollapseWhitespace(person.DirectoryName), normalizedQuery, StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(CleanDirectoryName(person.DirectoryName), normalizedQuery, StringComparison.OrdinalIgnoreCase)))
+            (string.Equals(PersonNames.CollapseWhitespace(person.DirectoryName), normalizedQuery, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(PersonNames.CleanDirectoryName(person.DirectoryName), normalizedQuery, StringComparison.OrdinalIgnoreCase)))
             return true;
         if (person.PreferredName is not null && person.DirectoryName is not null)
         {
-            var cleaned = CleanDirectoryName(person.DirectoryName);
-            var preferred = CollapseWhitespace(person.PreferredName);
+            var cleaned = PersonNames.CleanDirectoryName(person.DirectoryName);
+            var preferred = PersonNames.CollapseWhitespace(person.PreferredName);
             var combined = $"{preferred} ({cleaned})";
             if (string.Equals(combined, normalizedQuery, StringComparison.OrdinalIgnoreCase))
                 return true;
@@ -970,65 +970,11 @@ public sealed class LinkedInLookupSession : IDisposable
         return false;
     }
 
-    internal static string CleanDirectoryName(string? directoryName)
-    {
-        if (string.IsNullOrWhiteSpace(directoryName)) return "";
-        var stripped = new StringBuilder(directoryName.Length);
-        var openIndexes = new Stack<int>();
-        foreach (var ch in directoryName)
-        {
-            if (ch == '(')
-            {
-                openIndexes.Push(stripped.Length);
-                stripped.Append(ch);
-            }
-            else if (ch == ')' && openIndexes.TryPop(out var start))
-            {
-                stripped.Length = start;
-            }
-            else
-            {
-                stripped.Append(ch);
-            }
-        }
-        return CollapseWhitespace(stripped.ToString());
-    }
-
-    private static string CollapseWhitespace(string text)
-    {
-        var result = new StringBuilder(text.Length);
-        var pendingSpace = false;
-        foreach (var ch in text)
-        {
-            if (char.IsWhiteSpace(ch))
-            {
-                if (result.Length > 0) pendingSpace = true;
-                continue;
-            }
-            if (pendingSpace)
-            {
-                result.Append(' ');
-                pendingSpace = false;
-            }
-            result.Append(ch);
-        }
-        return result.ToString();
-    }
-
     private static string FormatLabel(SnapshotPerson person) =>
-        FormatNameLabel(person.Email, person.DirectoryName, person.PreferredName);
+        PersonNames.FormatHeading(person.Email, person.DirectoryName, person.PreferredName);
 
     private static string FormatTargetLabel(TargetPerson person) =>
-        FormatNameLabel(person.Email, person.DirectoryName, person.PreferredName);
-
-    private static string FormatNameLabel(string email, string? directoryName, string? preferredName)
-    {
-        if (preferredName is null) return directoryName ?? email;
-        var cleaned = CleanDirectoryName(directoryName);
-        if (cleaned.Length == 0 || string.Equals(cleaned, preferredName.Trim(), StringComparison.OrdinalIgnoreCase))
-            return preferredName;
-        return $"{preferredName} ({cleaned})";
-    }
+        PersonNames.FormatHeading(person.Email, person.DirectoryName, person.PreferredName);
 
     internal static string? InferEmployerFromEmail(string email)
     {
@@ -1051,7 +997,7 @@ public sealed class LinkedInLookupSession : IDisposable
 
     private static (string Primary, string[] Fallbacks) BuildSearchUrls(SnapshotPerson person, string? employer)
     {
-        var cleanedDirectory = CleanDirectoryName(person.DirectoryName);
+        var cleanedDirectory = PersonNames.CleanDirectoryName(person.DirectoryName);
         var primaryName = cleanedDirectory.Length > 0 ? cleanedDirectory : (person.PreferredName ?? person.Email);
         var employerTerm = FormatQueryTerm(employer, alwaysQuote: false);
         var primary = ToSearchUrl(FormatQueryTerm(primaryName, alwaysQuote: true) ?? person.Email, employerTerm);
@@ -1061,7 +1007,7 @@ public sealed class LinkedInLookupSession : IDisposable
 
         if (!string.IsNullOrWhiteSpace(person.PreferredName))
         {
-            var preferred = CollapseWhitespace(person.PreferredName);
+            var preferred = PersonNames.CollapseWhitespace(person.PreferredName);
             string? preferredFullName = null;
             if (preferred.Contains(' '))
             {
@@ -1102,7 +1048,7 @@ public sealed class LinkedInLookupSession : IDisposable
     }
 
     private static string SanitizeQueryTerm(string? value) =>
-        string.IsNullOrWhiteSpace(value) ? "" : CollapseWhitespace(value.Replace("\"", ""));
+        string.IsNullOrWhiteSpace(value) ? "" : PersonNames.CollapseWhitespace(value.Replace("\"", ""));
 
     private static void WriteJson<T>(string filePath, T value) => WriteJsonAtomic(filePath, value);
 
