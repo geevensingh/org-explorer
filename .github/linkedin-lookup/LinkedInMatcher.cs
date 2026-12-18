@@ -1104,7 +1104,15 @@ internal static class LinkedInMatcher
     private static (string? State, bool IsAmbiguous) ResolveState(string? explicitState, string? explicitCountry, string? rawLocation)
     {
         if (!string.IsNullOrWhiteSpace(explicitState))
-            return (CanonicalizeState(explicitState), false);
+        {
+            var canonical = CanonicalizeState(explicitState);
+            // A spelled-out ambiguous name (Georgia) in a structured state field still needs explicit country
+            // evidence; the postal code GA is unambiguous.
+            if (canonical is not null && AmbiguousPlaceNames.Contains(canonical) &&
+                !UsStateByCode.ContainsKey(NormalizeText(explicitState)))
+                return QualifyStateName(canonical, false, explicitCountry);
+            return (canonical, false);
+        }
         if (string.IsNullOrWhiteSpace(rawLocation))
             return (null, false);
 

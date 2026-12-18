@@ -785,6 +785,25 @@ public sealed class LinkedInLookupTests : IDisposable
             [Candidate("jules-hart-atlanta-code", "Atlanta, GA")]);
         Assert.Equal("matched", atlantaCode.Outcome);
 
+        // A structured state field cannot bypass the check: "Georgia" needs country evidence, "GA" does not.
+        LinkedInCandidate Structured(string handle, string state, string? country = null) =>
+            new($"https://www.linkedin.com/in/{handle}", "Jules Hart", "Principal Engineer at Contoso",
+                "Contoso", "Atlanta", null, LocationState: state, LocationCountry: country);
+        var structuredNoCountry = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Structured("jules-hart-structured", "Georgia")]);
+        Assert.Equal("ambiguous", structuredNoCountry.Outcome);
+        Assert.Null(structuredNoCountry.CanonicalUrl);
+        Assert.Equal("matched", usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Structured("jules-hart-structured-us", "Georgia", "United States")]).Outcome);
+        Assert.Equal("matched", usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Structured("jules-hart-structured-code", "GA")]).Outcome);
+        var jobStateNoCountry = usSession.EvaluateCandidates("jules.hart@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/jules-hart-job-state", "Jules Hart",
+                "Principal Engineer at Contoso", "Contoso", "Atlanta", null, CurrentJobState: "Georgia")
+        ]);
+        Assert.Equal("ambiguous", jobStateNoCountry.Outcome);
+
         using var georgiaSession = OpenSessionForPeople("place-georgia-country", """
             {
               "email": "nika.beridze@contoso.com",
