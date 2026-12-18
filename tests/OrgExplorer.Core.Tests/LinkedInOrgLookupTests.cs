@@ -1953,6 +1953,28 @@ public sealed class LinkedInOrgLookupTests : IDisposable
     }
 
     [Fact]
+    public void An_ambiguous_fallback_keeps_the_progress_of_earlier_empty_searches_so_verification_can_finish_the_no_match()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("ambiguous-fallback-progress");
+        var run = LinkedInLookupSession.StartOrgRun(
+            syncFolder, "vp@contoso.com", limit: 2, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        var fallbackSearches = run.Targets[0].FallbackSearchUrls.Count;
+        Assert.True(fallbackSearches > 0);
+
+        using var session = LinkedInLookupSession.Open(run.RunPath, clock);
+        Assert.Equal(fallbackSearches, session.EvaluateCandidates("vp@contoso.com", []).RemainingSearches);
+        for (var search = 1; search < fallbackSearches; search++)
+            Assert.NotNull(session.EvaluateCandidates("vp@contoso.com", []).RemainingSearches);
+
+        // The last fallback is ambiguous and profile verification then eliminates every candidate: all searches ran.
+        Assert.Equal("ambiguous", session.EvaluateCandidates("vp@contoso.com", AmbiguousMorganCandidates).Outcome);
+        var verified = session.EvaluateCandidates("vp@contoso.com", []);
+        Assert.Equal("no-match", verified.Outcome);
+        Assert.Null(verified.RemainingSearches);
+        Assert.Equal(1, session.Publish().NoMatchCount);
+    }
+
+    [Fact]
     public void Run_state_is_deleted_once_a_run_is_sealed_or_abandoned_and_a_run_with_no_targets_leaves_none()
     {
         var (_, syncFolder, workspaceId) = CreateOrgSnapshot("run-lifecycle");

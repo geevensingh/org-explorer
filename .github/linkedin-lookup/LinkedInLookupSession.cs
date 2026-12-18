@@ -646,7 +646,12 @@ public sealed class LinkedInLookupSession : IDisposable
             }
         }
 
+        // An ambiguous result keeps the count of empty searches already seen, so a later verification no-match
+        // is judged against the full set of searches rather than restarting from the primary.
+        var priorSearches = state.NoMatchSearches!.GetValueOrDefault(target.Email);
         ClearOutcome(target.Email);
+        if (evaluation.Outcome == "ambiguous" && priorSearches > 0)
+            state.NoMatchSearches![target.Email] = priorSearches;
         state.Evaluations[target.Email] = evaluation;
 
         switch (evaluation.Outcome)
