@@ -768,23 +768,27 @@ public sealed class LinkedInLookupSession : IDisposable
         if (!Directory.Exists(staging)) return;
         foreach (var runDirectory in Directory.EnumerateDirectories(staging))
         {
-            if (ReadRunStartedAt(runDirectory) is { } startedAt && now - startedAt > OrphanedRunLifetime && !IsRunOpen(runDirectory))
+            if (now - ReadRunStartedAt(runDirectory) > OrphanedRunLifetime && !IsRunOpen(runDirectory))
                 DeleteRunState(runDirectory);
         }
     }
 
-    private static DateTimeOffset? ReadRunStartedAt(string runDirectory)
+    // A directory without a readable start time (a crashed resolve staging folder, a run whose state write failed)
+    // is aged by its last write instead.
+    private static DateTimeOffset ReadRunStartedAt(string runDirectory)
     {
         var stateFile = Path.Combine(runDirectory, "state.json");
-        if (!File.Exists(stateFile)) return null;
-        try
+        if (File.Exists(stateFile))
         {
-            using var document = JsonDocument.Parse(File.ReadAllBytes(stateFile));
-            if (document.RootElement.TryGetProperty("startedAt", out var started) && started.TryGetDateTimeOffset(out var startedAt))
-                return startedAt;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
-        {
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllBytes(stateFile));
+                if (document.RootElement.TryGetProperty("startedAt", out var started) && started.TryGetDateTimeOffset(out var startedAt))
+                    return startedAt;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+            {
+            }
         }
         return new DateTimeOffset(Directory.GetLastWriteTimeUtc(runDirectory), TimeSpan.Zero);
     }

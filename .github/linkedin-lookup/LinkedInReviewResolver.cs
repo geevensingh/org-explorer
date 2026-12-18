@@ -482,24 +482,21 @@ public static class LinkedInReviewResolver
 
         foreach (var match in sourceMatches)
         {
-            if (CanIncludeInFullBatch(match.Email, match.LinkedInProfileUrl, peopleByEmail))
-                combined[match.Email] = match;
+            var url = ApplyLedgerDecision(ledger, match.Email, match.LinkedInProfileUrl);
+            if (url is not null && CanIncludeInFullBatch(match.Email, url, peopleByEmail))
+                combined[match.Email] = string.Equals(url, match.LinkedInProfileUrl, StringComparison.OrdinalIgnoreCase)
+                    ? match
+                    : new ConfirmedMatch(match.Email, url, "review-resolved");
         }
 
-        // Include prior resolution picks persisted for this run (survives ledger superseding after snapshot sync),
-        // unless the shared ledger holds a decline or a staged URL recorded since through the other skill.
+        // Include prior resolution picks persisted for this run (survives ledger superseding after snapshot sync).
         foreach (var prior in history.AcceptedMatches.Values)
         {
             if (seenDecisionEmails.Contains(prior.Email)) continue;
             if (!LinkedInUrl.TryCanonicalize(prior.LinkedInProfileUrl, out var canonicalPrior, out _)) continue;
-            var (status, stagedUrl) = ledger.ClassifyReviewStatus(prior.Email);
-            if (status == "already-declined") continue;
-            if (status == "already-staged" &&
-                !string.IsNullOrWhiteSpace(stagedUrl) &&
-                LinkedInUrl.TryCanonicalize(stagedUrl, out var canonicalStaged, out _))
-                canonicalPrior = canonicalStaged;
-            if (CanIncludeInFullBatch(prior.Email, canonicalPrior, peopleByEmail))
-                combined[prior.Email] = new ConfirmedMatch(prior.Email, canonicalPrior, "review-resolved");
+            var url = ApplyLedgerDecision(ledger, prior.Email, canonicalPrior);
+            if (url is not null && CanIncludeInFullBatch(prior.Email, url, peopleByEmail))
+                combined[prior.Email] = new ConfirmedMatch(prior.Email, url, "review-resolved");
         }
 
         foreach (var item in context.Review.Items)
@@ -530,6 +527,20 @@ public static class LinkedInReviewResolver
             combinedUrls[match.LinkedInProfileUrl] = match.Email;
         }
         return ordered;
+    }
+
+    // The source run's batch and the per-run resolution history never override the shared ledger: a decline or a
+    // staged URL recorded since (for example through /find-linkedin-person) is newer. Returns null when the Person
+    // was declined, otherwise the URL to use.
+    private static string? ApplyLedgerDecision(LinkedInOutcomeLedger ledger, string email, string canonicalUrl)
+    {
+        var (status, stagedUrl) = ledger.ClassifyReviewStatus(email);
+        if (status == "already-declined") return null;
+        if (status == "already-staged" &&
+            !string.IsNullOrWhiteSpace(stagedUrl) &&
+            LinkedInUrl.TryCanonicalize(stagedUrl, out var canonicalStaged, out _))
+            return canonicalStaged;
+        return canonicalUrl;
     }
 
     private static bool CanIncludeInFullBatch(
