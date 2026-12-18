@@ -28,7 +28,8 @@ public sealed record ReviewItem(
     string Reason,
     IReadOnlyList<EvaluatedCandidate> Candidates,
     string? SearchUrl = null,
-    IReadOnlyList<string>? FallbackSearchUrls = null);
+    IReadOnlyList<string>? FallbackSearchUrls = null,
+    IReadOnlyList<string>? Warnings = null);
 
 public sealed record ReviewDocument(
     int SchemaVersion,
@@ -80,6 +81,8 @@ internal static class LinkedInReviewReport
                 sb.AppendLine($"### {EscapeMarkdownText(item.DisplayLabel)} (`{EscapeCodeSpan(item.Email)}`)");
                 AppendPersonContext(sb, item);
                 sb.AppendLine($"- **Reason:** {EscapeMarkdownText(item.Reason)}");
+                foreach (var warning in item.Warnings ?? [])
+                    sb.AppendLine($"- **Warning:** {EscapeMarkdownText(warning)}");
                 AppendSearchLinks(sb, item);
                 foreach (var candidate in item.Candidates)
                 {

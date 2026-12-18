@@ -68,7 +68,8 @@ halted cleanly on a hard stop.
 
 For each `ambiguous` target (unless halted before lookup), present the numbered
 candidates in `ask_user` showing each candidate's canonical URL, name, headline,
-current employer, location, and match note, plus a **Skip / none** choice:
+current employer, location, and match note (plus any `warnings` from `evaluate`,
+such as a duplicate URL), and a **Skip / none** choice:
 
 - Confirmed pick: `dotnet $tool confirm $run $email $chosenUrl`.
 - Explicit skip/none: `dotnet $tool decline $run $email`.

@@ -123,6 +123,8 @@ public sealed class LinkedInLookupSession : IDisposable
         HashSet<string> AmbiguousEmails,
         HashSet<string> NoMatchEmails,
         HashSet<string> DeclinedEmails,
+        Dictionary<string, DateTimeOffset> DecidedAt,
+        bool Recheck,
         string? StopReason,
         DateTimeOffset? LastNavigationAt,
         DateTimeOffset? NextAllowedNavigationAt);
@@ -214,7 +216,9 @@ public sealed class LinkedInLookupSession : IDisposable
             skippedVendorCount: 0,
             skippedCooldownCount: 0,
             deferredByLimitCount: 0,
-            clock: clock);
+            clock: clock,
+            // An explicitly requested lookup supersedes an earlier decline, like --recheck.
+            recheck: true);
     }
 
     public static StartRunResult StartOrgRun(
@@ -248,7 +252,7 @@ public sealed class LinkedInLookupSession : IDisposable
         {
             return CreateStagedRun(
                 "org", "org-explorer-find-linkedin-org", snapshot, syncPath, resolvedStateRoot, resolvedImportsRoot,
-                [], [], [new(query, "not-found", [])], 0, 0, 0, 0, clock);
+                [], [], [new(query, "not-found", [])], 0, 0, 0, 0, clock, recheck);
         }
         if (rootMatches.Count > 1)
         {
@@ -256,7 +260,7 @@ public sealed class LinkedInLookupSession : IDisposable
                 person.Email, FormatLabel(person), person.JobTitle, person.OfficeState, person.Archived)).ToArray();
             return CreateStagedRun(
                 "org", "org-explorer-find-linkedin-org", snapshot, syncPath, resolvedStateRoot, resolvedImportsRoot,
-                [], [], [new(query, "ambiguous", options)], 0, 0, 0, 0, clock);
+                [], [], [new(query, "ambiguous", options)], 0, 0, 0, 0, clock, recheck);
         }
 
         var root = rootMatches[0];
@@ -343,7 +347,8 @@ public sealed class LinkedInLookupSession : IDisposable
             skippedVendorCount: skippedVendor,
             skippedCooldownCount: skippedCooldown,
             deferredByLimitCount: deferredByLimit,
-            clock: clock);
+            clock: clock,
+            recheck: recheck);
     }
 
     private static TargetPerson BuildTargetPerson(SnapshotPerson person, string? companyOverride)
@@ -383,7 +388,8 @@ public sealed class LinkedInLookupSession : IDisposable
         int skippedVendorCount,
         int skippedCooldownCount,
         int deferredByLimitCount,
-        TimeProvider clock)
+        TimeProvider clock,
+        bool recheck)
     {
         var (baseline, existingUrls) = BuildSnapshotBaseline(snapshot);
 
@@ -414,6 +420,8 @@ public sealed class LinkedInLookupSession : IDisposable
             new(StringComparer.OrdinalIgnoreCase),
             new(StringComparer.OrdinalIgnoreCase),
             new(StringComparer.OrdinalIgnoreCase),
+            new(StringComparer.OrdinalIgnoreCase),
+            recheck,
             null,
             null,
             null);
@@ -456,7 +464,8 @@ public sealed class LinkedInLookupSession : IDisposable
                 Evaluations = new(loaded.Evaluations ?? [], StringComparer.OrdinalIgnoreCase),
                 AmbiguousEmails = new(loaded.AmbiguousEmails, StringComparer.OrdinalIgnoreCase),
                 NoMatchEmails = new(loaded.NoMatchEmails, StringComparer.OrdinalIgnoreCase),
-                DeclinedEmails = new(loaded.DeclinedEmails, StringComparer.OrdinalIgnoreCase)
+                DeclinedEmails = new(loaded.DeclinedEmails, StringComparer.OrdinalIgnoreCase),
+                DecidedAt = new(loaded.DecidedAt ?? [], StringComparer.OrdinalIgnoreCase)
             };
             return new LinkedInLookupSession(fullPath, loaded, lease, timeProvider ?? TimeProvider.System);
         }
@@ -477,7 +486,7 @@ public sealed class LinkedInLookupSession : IDisposable
         if (nextTarget is null)
             return new(false, false, null, 0, null, null);
         var now = clock.GetUtcNow();
-        if (state.NextAllowedNavigationAt is { } nextAllowed && now < nextAllowed)
+        if (EffectiveNextAllowedAt(now) is { } nextAllowed && now < nextAllowed)
         {
             var waitMs = (int)Math.Ceiling((nextAllowed - now).TotalMilliseconds);
             return new(false, false, null, waitMs, nextAllowed, nextTarget);
@@ -485,17 +494,59 @@ public sealed class LinkedInLookupSession : IDisposable
         return new(true, false, null, 0, now, nextTarget);
     }
 
-    public DateTimeOffset RecordNavigation()
+    // Repeats the wait until navigation is allowed, the run stops, or no target remains;
+    // another run of the same account can extend the shared deadline while this one waits.
+    public async Task<NextNavigationResult> WaitForNextNavigationAsync(
+        string? email = null, CancellationToken cancellationToken = default)
+    {
+        var next = PrepareNextNavigation(email);
+        while (!next.Allowed && !next.Stopped && next.Target is not null && next.WaitMilliseconds > 0)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(next.WaitMilliseconds), clock, cancellationToken).ConfigureAwait(false);
+            next = PrepareNextNavigation(email);
+        }
+        return next;
+    }
+
+    public DateTimeOffset RecordNavigation(string? account = null)
     {
         EnsureNotSealed();
         if (state.StopReason is not null)
             throw new InvalidOperationException("LinkedIn lookup run is halted: " + state.StopReason);
+        var accountKey = BindAccount(account);
         var now = clock.GetUtcNow();
         var delayMs = Random.Shared.Next(4_000, 10_001);
         var nextAllowed = now.AddMilliseconds(delayMs);
+        if (accountKey is not null)
+            nextAllowed = LinkedInNavigationPacing.Record(state.StateRoot, accountKey, nextAllowed, now);
         state = state with { LastNavigationAt = now, NextAllowedNavigationAt = nextAllowed };
         SaveState();
         return nextAllowed;
+    }
+
+    // The later of this run's own deadline and the one shared with other runs of its account.
+    private DateTimeOffset? EffectiveNextAllowedAt(DateTimeOffset now)
+    {
+        var own = state.NextAllowedNavigationAt;
+        var shared = PacingAccountKey() is { } accountKey
+            ? LinkedInNavigationPacing.ReadNextAllowed(state.StateRoot, accountKey, now)
+            : null;
+        return own is null || shared > own ? shared : own;
+    }
+
+    private string? PacingAccountKey() => LinkedInNavigationPacing.ReadBoundAccountKey(path);
+
+    private string? BindAccount(string? account)
+    {
+        var bound = PacingAccountKey();
+        if (account is null) return bound;
+        var accountKey = LinkedInNavigationPacing.AccountKey(account)
+            ?? throw new ArgumentException("A signed-in LinkedIn account identity cannot be blank.", nameof(account));
+        if (bound is not null && bound != accountKey)
+            throw new InvalidOperationException("This LinkedIn lookup run is bound to a different signed-in LinkedIn account.");
+        if (bound is null)
+            LinkedInNavigationPacing.BindAccount(path, accountKey);
+        return accountKey;
     }
 
     public HardStopResult CheckPageForHardStop(string? pageUrl, string? pageText, int? httpStatusCode = null)
@@ -532,6 +583,7 @@ public sealed class LinkedInLookupSession : IDisposable
         var confirmed = new ConfirmedMatch(target.Email, canonical, "user-confirmed");
         ClearOutcome(target.Email);
         state.ConfirmedMatches[target.Email] = confirmed;
+        MarkDecided(target.Email);
         SaveState();
         return confirmed;
     }
@@ -542,6 +594,7 @@ public sealed class LinkedInLookupSession : IDisposable
         var target = FindTarget(email);
         ClearOutcome(target.Email);
         state.DeclinedEmails.Add(target.Email);
+        MarkDecided(target.Email);
         SaveState();
     }
 
@@ -567,6 +620,7 @@ public sealed class LinkedInLookupSession : IDisposable
                 state.NoMatchEmails.Add(target.Email);
                 break;
         }
+        MarkDecided(target.Email);
         SaveState();
         return evaluation;
     }
@@ -587,11 +641,9 @@ public sealed class LinkedInLookupSession : IDisposable
         return LinkedInOutcomeLedger.WithWorkspaceLock(state.StateRoot, state.WorkspaceId, ledger =>
         {
             EnsureNotSealed();
-            // Revalidate every match against snapshot URLs and freshly loaded ledger ownership under the Workspace lease
-            // so concurrent runs can never publish the same LinkedIn profile URL for two distinct emails.
+            // Duplicates are checked against the snapshot and this run only; a collision with another run's
+            // unapplied export is caught at the user's Import preview.
             var ownedUrls = new Dictionary<string, string>(state.ExistingSnapshotUrls, StringComparer.OrdinalIgnoreCase);
-            foreach (var pair in ledger.CollectActiveStagedUrls())
-                ownedUrls.TryAdd(pair.Key, pair.Value);
             foreach (var match in matches)
             {
                 EnsureUrlAvailable(ownedUrls, match.LinkedInProfileUrl, match.Email);
@@ -603,8 +655,6 @@ public sealed class LinkedInLookupSession : IDisposable
             if (matches.Length > 0 || reviewItems.Length > 0)
                 stagingExport = StageOutputs(matches, reviewItems, completionReason, remainingInSubtree, now);
 
-            // Persist ledger reservations BEFORE exposing the export folder so an interruption can never leave
-            // an importable updates.json whose URLs are unreserved.
             UpdateOutcomeLedger(ledger, matches, now);
 
             string? importPath = null;
@@ -664,7 +714,8 @@ public sealed class LinkedInLookupSession : IDisposable
                 eval?.Reason ?? (outcome == "ambiguous" ? "Ambiguous LinkedIn candidates." : "No LinkedIn match found."),
                 eval?.Candidates ?? [],
                 target.SearchUrl,
-                target.FallbackSearchUrls));
+                target.FallbackSearchUrls,
+                eval?.Warnings));
         }
         return items.ToArray();
     }
@@ -869,9 +920,6 @@ public sealed class LinkedInLookupSession : IDisposable
     private Dictionary<string, string> BuildOwnedUrlMap()
     {
         var map = new Dictionary<string, string>(state.ExistingSnapshotUrls, StringComparer.OrdinalIgnoreCase);
-        var ledger = LinkedInOutcomeLedger.WithWorkspaceLock(state.StateRoot, state.WorkspaceId, l => l);
-        foreach (var pair in ledger.CollectActiveStagedUrls())
-            map.TryAdd(pair.Key, pair.Value);
         foreach (var match in state.ConfirmedMatches.Values)
             map.TryAdd(match.LinkedInProfileUrl, match.Email);
         return map;
@@ -894,22 +942,29 @@ public sealed class LinkedInLookupSession : IDisposable
     private void UpdateOutcomeLedger(LinkedInOutcomeLedger ledger, ConfirmedMatch[] matches, DateTimeOffset now)
     {
         var recordOrgOutcomes = state.Mode == "org";
-        if (matches.Length == 0 && state.DeclinedEmails.Count == 0 &&
-            (!recordOrgOutcomes || (state.AmbiguousEmails.Count == 0 && state.NoMatchEmails.Count == 0)))
-            return;
+        var changed = false;
         foreach (var match in matches)
-            ledger.Record(match.Email, "staged", now, match.LinkedInProfileUrl, state.BatchId);
+            changed |= ledger.Record(
+                match.Email, "staged", DecidedAt(match.Email, now),
+                automatic: match.Source != "user-confirmed", state.Recheck,
+                match.LinkedInProfileUrl, state.BatchId);
         if (recordOrgOutcomes)
         {
             foreach (var email in state.AmbiguousEmails)
-                ledger.Record(email, "ambiguous", now);
+                changed |= ledger.Record(email, "ambiguous", DecidedAt(email, now), automatic: true, state.Recheck);
             foreach (var email in state.NoMatchEmails)
-                ledger.Record(email, "no-match", now);
+                changed |= ledger.Record(email, "no-match", DecidedAt(email, now), automatic: true, state.Recheck);
         }
         foreach (var email in state.DeclinedEmails)
-            ledger.Record(email, "declined", now);
-        ledger.Save(state.StateRoot);
+            changed |= ledger.Record(email, "declined", DecidedAt(email, now), automatic: false, state.Recheck);
+        if (changed)
+            ledger.Save(state.StateRoot);
     }
+
+    private void MarkDecided(string email) => state.DecidedAt[email] = clock.GetUtcNow();
+
+    private DateTimeOffset DecidedAt(string email, DateTimeOffset fallback) =>
+        state.DecidedAt.TryGetValue(email, out var decidedAt) ? decidedAt : fallback;
 
     private void ClearOutcome(string email)
     {

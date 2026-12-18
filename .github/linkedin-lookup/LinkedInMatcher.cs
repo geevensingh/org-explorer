@@ -35,7 +35,8 @@ public sealed record CandidateEvaluationResult(
     string Reason,
     bool NeedsProfileVerification,
     IReadOnlyList<EvaluatedCandidate> Candidates,
-    IReadOnlyList<string>? VerificationUrls = null);
+    IReadOnlyList<string>? VerificationUrls = null,
+    IReadOnlyList<string>? Warnings = null);
 
 internal static class LinkedInMatcher
 {
@@ -224,7 +225,8 @@ internal static class LinkedInMatcher
             var options = ToEvaluated(plausible, $"Duplicate URL collision with {ownerEmail}.");
             return new(target.Email, "ambiguous", null,
                 $"Canonical URL {sole.CanonicalUrl} is already assigned to {ownerEmail}.",
-                false, options);
+                false, options,
+                Warnings: [$"Duplicate URL: {sole.CanonicalUrl} is already assigned to {ownerEmail} in the Workspace snapshot or earlier in this run."]);
         }
 
         var geo = AssessGeography(target, sole.Candidate);

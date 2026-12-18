@@ -108,8 +108,6 @@ public static class LinkedInReviewResolver
             var reconciled = ledger.SupersedePopulated(context.Snapshot.People);
 
             var ownedUrls = new Dictionary<string, string>(existingSnapshotUrls, StringComparer.OrdinalIgnoreCase);
-            foreach (var pair in ledger.CollectActiveStagedUrls())
-                ownedUrls.TryAdd(pair.Key, pair.Value);
 
             var seenDecisionEmails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var accepted = new List<ConfirmedMatch>();
@@ -261,13 +259,13 @@ public static class LinkedInReviewResolver
                     }
                 }
 
-                // Persist ledger reservations BEFORE exposing the export folder so an interruption can never leave
-                // an importable batch whose URLs are unreserved.
+                var ledgerChanged = reconciled;
                 foreach (var match in orderedMatches)
-                    ledger.Record(match.Email, "staged", now, match.LinkedInProfileUrl, batchId);
+                    ledgerChanged |= ledger.Record(
+                        match.Email, "staged", now, automatic: false, recheck: false, match.LinkedInProfileUrl, batchId);
                 foreach (var email in orderedDeclined)
-                    ledger.Record(email, "declined", now);
-                if (reconciled || orderedMatches.Length > 0 || orderedDeclined.Length > 0)
+                    ledgerChanged |= ledger.Record(email, "declined", now, automatic: false, recheck: false);
+                if (ledgerChanged)
                     ledger.Save(context.StateRoot);
 
                 if (stagedDirToMove is not null)
@@ -428,15 +426,20 @@ public static class LinkedInReviewResolver
                 combined[match.Email] = match;
         }
 
-        // Include prior resolution picks persisted for this run (survives ledger superseding after snapshot sync).
+        // Include prior resolution picks persisted for this run (survives ledger superseding after snapshot sync),
+        // unless the shared ledger holds a decline or a staged URL recorded since through the other skill.
         foreach (var prior in history.AcceptedMatches.Values)
         {
             if (seenDecisionEmails.Contains(prior.Email)) continue;
-            if (LinkedInUrl.TryCanonicalize(prior.LinkedInProfileUrl, out var canonicalPrior, out _) &&
-                CanIncludeInFullBatch(prior.Email, canonicalPrior, peopleByEmail))
-            {
+            if (!LinkedInUrl.TryCanonicalize(prior.LinkedInProfileUrl, out var canonicalPrior, out _)) continue;
+            var (status, stagedUrl) = ledger.ClassifyReviewStatus(prior.Email);
+            if (status == "already-declined") continue;
+            if (status == "already-staged" &&
+                !string.IsNullOrWhiteSpace(stagedUrl) &&
+                LinkedInUrl.TryCanonicalize(stagedUrl, out var canonicalStaged, out _))
+                canonicalPrior = canonicalStaged;
+            if (CanIncludeInFullBatch(prior.Email, canonicalPrior, peopleByEmail))
                 combined[prior.Email] = new ConfirmedMatch(prior.Email, canonicalPrior, "review-resolved");
-            }
         }
 
         foreach (var item in context.Review.Items)
