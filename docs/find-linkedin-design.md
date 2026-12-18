@@ -218,9 +218,12 @@ Matching is **text-evidence-first** (no photo comparison in v1):
      employer matches the inferred email-domain employer or `--company`
      override as a normalized exact name or verified alias (a longer
      unrelated name such as `Northwind High School` for `Northwind` does not
-     count). Past employment never counts: closed month/year ranges and a
-     trailing former-employment qualifier such as `(former)` reject that
-     employer occurrence.
+     count). The `--company` override is the verified-alias mechanism, and
+     trailing legal-entity suffixes (`Inc`, `Corp`, `Corporation`, `LLC`,
+     `Ltd`, `Limited`, `GmbH`, `plc`, `Co`, `Company`) are ignored when
+     comparing employer names. Past employment never counts: closed
+     month/year ranges and a trailing former-employment qualifier such as
+     `(former)` reject that employer occurrence.
   3. **Best match and secondary corroboration**: a unique plausible
      name + employer candidate — or a strictly best match narrowed from
      multiple candidates via positive state/country conflict elimination
@@ -293,6 +296,11 @@ Ledger rules:
 - **Decision precedence**: decisions are last-writer-wins by decision time, not
   by run. An explicit `declined` is never overwritten by an automatic outcome
   or older run history; only `--recheck` or a new user decision supersedes it.
+  A `/find-linkedin-person` run counts as a new explicit user decision and may
+  supersede a prior decline. Explicit user decisions (decline or
+  user-confirmed URL) outrank automatic outcomes regardless of the order in
+  which their runs publish; within the same class the later decision time
+  wins.
 - **Run staging lifecycle**: runs with zero eligible targets are not persisted.
   Run state is deleted once the run is sealed or abandoned (after releasing the
   lease), and orphaned run state older than 7 days is expired.
@@ -374,6 +382,10 @@ a silent change):
   than extra graph analysis.
 - Skipping photo bytes while loading snapshots is not done unless memory use is
   measured to matter.
+- Shared pacing is best-effort without a lease: two runs waking on the same
+  deadline may navigate together (the protocol says to run one lookup at a
+  time).
+- The ambiguous-place-name list is currently limited to Georgia.
 
 ## Verification and release impact
 

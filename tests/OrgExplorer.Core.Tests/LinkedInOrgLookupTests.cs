@@ -684,6 +684,131 @@ public sealed class LinkedInOrgLookupTests : IDisposable
     }
 
     [Fact]
+    public void ResolveReview_source_run_matches_never_override_a_newer_decline_or_staged_decision_made_through_the_person_skill()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("source-precedence");
+        var bobCandidate = new LinkedInCandidate("https://www.linkedin.com/in/bob-source", "Bob Director",
+            "Product Director at Contoso", "Contoso", "Austin, Texas, United States", null,
+            LocationState: "Texas", LocationCountry: "United States");
+        var pub = PublishOrgReview(syncFolder, 3,
+            ("vp@contoso.com", "matched", [MorganCandidate]),
+            ("dir.b@contoso.com", "matched", [bobCandidate]),
+            ("ic.a1@contoso.com", "no-match", []));
+        Assert.Equal(2, pub.MatchedCount);
+
+        // Later, /find-linkedin-person declines vp and stages a different URL for dir.b.
+        clock.Advance(TimeSpan.FromHours(1));
+        var personRun = LinkedInLookupSession.StartPersonRun(
+            syncFolder, ["vp@contoso.com", "dir.b@contoso.com"],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using (var personSession = LinkedInLookupSession.Open(personRun.RunPath, clock))
+        {
+            personSession.DeclinePerson("vp@contoso.com");
+            personSession.ConfirmSelection("dir.b@contoso.com", "https://www.linkedin.com/in/bob-person-pick");
+            personSession.Publish();
+        }
+
+        clock.Advance(TimeSpan.FromHours(1));
+        var resolved = LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [new ReviewDecision("ic.a1@contoso.com", "accept", Url: "https://www.linkedin.com/in/avery-found")],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+
+        Assert.Equal(2, resolved.FullMatchCount);
+        using var full = JsonDocument.Parse(File.ReadAllText(resolved.FullImportPath!));
+        var people = full.RootElement.GetProperty("people").EnumerateArray()
+            .ToDictionary(p => p.GetProperty("email").GetString()!, p => p.GetProperty("linkedInProfileUrl").GetString()!);
+        Assert.Equal(
+            new Dictionary<string, string>
+            {
+                ["dir.b@contoso.com"] = "https://www.linkedin.com/in/bob-person-pick",
+                ["ic.a1@contoso.com"] = "https://www.linkedin.com/in/avery-found"
+            },
+            people);
+    }
+
+    [Theory]
+    [InlineData("decline", true)]
+    [InlineData("decline", false)]
+    [InlineData("confirm", true)]
+    [InlineData("confirm", false)]
+    public void OutcomeLedger_ranks_an_explicit_user_decision_over_an_automatic_outcome_whichever_is_published_first(
+        string decision, bool userDecisionPublishesFirst)
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot($"class-precedence-{decision}-{userDecisionPublishesFirst}");
+        var orgRun = LinkedInLookupSession.StartOrgRun(
+            syncFolder, "vp@contoso.com", limit: 25, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        var personRun = LinkedInLookupSession.StartPersonRun(
+            syncFolder, ["dir.b@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using var orgSession = LinkedInLookupSession.Open(orgRun.RunPath, clock);
+        using var personSession = LinkedInLookupSession.Open(personRun.RunPath, clock);
+
+        // The user decides first, but the automatic run decides, and may publish, afterwards.
+        if (decision == "decline")
+            personSession.DeclinePerson("dir.b@contoso.com");
+        else
+            personSession.ConfirmSelection("dir.b@contoso.com", "https://www.linkedin.com/in/bob-confirmed");
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal("no-match", EvaluateEverySearch(orgSession, "dir.b@contoso.com", []).Outcome);
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        PublishResult orgPublished;
+        if (userDecisionPublishesFirst)
+        {
+            personSession.Publish();
+            clock.Advance(TimeSpan.FromMinutes(1));
+            orgPublished = orgSession.Publish();
+        }
+        else
+        {
+            orgPublished = orgSession.Publish();
+            clock.Advance(TimeSpan.FromMinutes(1));
+            personSession.Publish();
+        }
+
+        var item = Assert.Single(
+            LinkedInReviewResolver.Load(orgPublished.ReviewJsonPath!, stateRoot: StateRoot, importsRoot: ImportsRoot).Items,
+            loaded => loaded.Item.Email == "dir.b@contoso.com");
+        if (decision == "decline")
+        {
+            Assert.Equal("already-declined", item.Status);
+        }
+        else
+        {
+            Assert.Equal("already-staged", item.Status);
+            Assert.Equal("https://www.linkedin.com/in/bob-confirmed", item.CurrentLinkedInUrl);
+        }
+    }
+
+    [Fact]
+    public void OutcomeLedger_lets_an_automatic_outcome_replace_a_user_confirmed_staged_decision_once_its_cooldown_has_lapsed()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("staged-cooldown-lapsed");
+        var personRun = LinkedInLookupSession.StartPersonRun(
+            syncFolder, ["dir.b@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using (var personSession = LinkedInLookupSession.Open(personRun.RunPath, clock))
+        {
+            personSession.ConfirmSelection("dir.b@contoso.com", "https://www.linkedin.com/in/bob-confirmed");
+            personSession.Publish();
+        }
+
+        clock.Advance(TimeSpan.FromDays(31));
+        var orgRun = LinkedInLookupSession.StartOrgRun(
+            syncFolder, "vp@contoso.com", limit: 25, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.Contains(orgRun.Targets, t => t.Email == "dir.b@contoso.com");
+        using (var orgSession = LinkedInLookupSession.Open(orgRun.RunPath, clock))
+        {
+            Assert.Equal("no-match", EvaluateEverySearch(orgSession, "dir.b@contoso.com", []).Outcome);
+            orgSession.Publish();
+        }
+
+        // The lapsed staged decision was replaced by the newer no-match, which now holds its own cooldown.
+        var next = LinkedInLookupSession.StartOrgRun(
+            syncFolder, "vp@contoso.com", limit: 25, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.DoesNotContain(next.Targets, t => t.Email == "dir.b@contoso.com");
+    }
+
+    [Fact]
     public void Publish_on_hard_stop_writes_partial_import_and_review_reports_and_leaves_unsearched_targets_for_next_run()
     {
         var (workspaceDir, syncFolder, workspaceId) = CreateOrgSnapshot("hardstop");
@@ -1839,6 +1964,45 @@ public sealed class LinkedInOrgLookupTests : IDisposable
             clock.Advance(wait);
             runPath = LinkedInLookupSession.StartPersonRun(
                 syncFolder, [target], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock).RunPath!;
+        }
+    }
+
+    [Fact]
+    public void Orphaned_run_directories_without_a_state_file_expire_by_age_unless_their_lease_is_held()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("run-expiry-no-state");
+        var staging = Path.Combine(StateRoot, ".staging");
+        var now = clock.GetUtcNow().UtcDateTime;
+        FileStream? leaseHolder = null;
+        try
+        {
+            // A resolve staging folder left by a crash and a run folder whose state write failed carry no start time.
+            var crashedResolve = OrphanDirectory("resolve-" + Guid.NewGuid().ToString("D"), TimeSpan.FromDays(8));
+            var failedStateWrite = OrphanDirectory(Guid.NewGuid().ToString("D"), TimeSpan.FromDays(8));
+            var recent = OrphanDirectory(Guid.NewGuid().ToString("D"), TimeSpan.FromDays(6));
+            var leased = OrphanDirectory(Guid.NewGuid().ToString("D"), TimeSpan.FromDays(8), holdLease: true);
+
+            LinkedInLookupSession.StartPersonRun(
+                syncFolder, ["dir.b@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+
+            Assert.False(Directory.Exists(crashedResolve));
+            Assert.False(Directory.Exists(failedStateWrite));
+            Assert.True(Directory.Exists(recent));
+            Assert.True(Directory.Exists(leased));
+        }
+        finally
+        {
+            leaseHolder?.Dispose();
+        }
+
+        string OrphanDirectory(string name, TimeSpan age, bool holdLease = false)
+        {
+            var directory = Path.Combine(staging, name);
+            Directory.CreateDirectory(directory);
+            if (holdLease)
+                leaseHolder = new FileStream(Path.Combine(directory, ".lease"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            Directory.SetLastWriteTimeUtc(directory, now - age);
+            return directory;
         }
     }
 

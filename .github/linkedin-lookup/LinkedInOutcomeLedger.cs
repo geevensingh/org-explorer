@@ -9,7 +9,8 @@ public sealed record LedgerEntry(
     string State,
     DateTimeOffset RecordedAt,
     string? LinkedInProfileUrl = null,
-    Guid? BatchId = null);
+    Guid? BatchId = null,
+    bool? UserDecision = null);
 
 internal sealed class LinkedInOutcomeLedger
 {
@@ -114,8 +115,10 @@ internal sealed class LinkedInOutcomeLedger
         return false;
     }
 
-    // Last writer wins by decision time. A decline is replaced only by an explicit user decision or by the
-    // automatic outcome of a recheck run, never by an older decision or an automatic outcome of any other run.
+    // An explicit user decision outranks an automatic outcome whichever was published first; within a class the
+    // later decision time wins. An automatic outcome replaces a decline only in a recheck run, and replaces a
+    // user-confirmed staged decision only in a recheck run or once its cooldown has lapsed (a run that began
+    // before the decision cannot have decided after the cooldown).
     public bool Record(
         string email,
         string state,
@@ -127,13 +130,22 @@ internal sealed class LinkedInOutcomeLedger
     {
         if (entries.TryGetValue(email, out var existing))
         {
-            if (decidedAt < existing.RecordedAt) return false;
-            if (automatic && !recheck && string.Equals(existing.State, "declined", StringComparison.OrdinalIgnoreCase))
+            var existingIsUserDecision = IsUserDecision(existing);
+            if ((automatic || existingIsUserDecision) && decidedAt < existing.RecordedAt) return false;
+            if (automatic && existingIsUserDecision && !recheck && !IsLapsedStagedDecision(existing, decidedAt))
                 return false;
         }
-        entries[email] = new LedgerEntry(email, state, decidedAt, linkedInProfileUrl, batchId);
+        entries[email] = new LedgerEntry(
+            email, state, decidedAt, linkedInProfileUrl, batchId, automatic ? null : true);
         return true;
     }
+
+    private static bool IsUserDecision(LedgerEntry entry) =>
+        entry.UserDecision == true || string.Equals(entry.State, "declined", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsLapsedStagedDecision(LedgerEntry entry, DateTimeOffset decidedAt) =>
+        string.Equals(entry.State, "staged", StringComparison.OrdinalIgnoreCase) &&
+        decidedAt - entry.RecordedAt >= DefaultCooldown;
 
     public void Save(string stateRoot)
     {
