@@ -39,7 +39,8 @@ matching, hard stops, and helper commands.
      user via `ask_user` before opening LinkedIn, then start a clean run with
      resolved targets.
    - If zero eligible `targets` remain, report the skip summary and exit without
-     opening LinkedIn or running `publish`.
+     opening LinkedIn or running `publish` (no run is persisted, so `runPath` is
+     absent).
 
 Completion: one active `$run`, zero unresolved targets, and at least one
 eligible Person without a `linkedInProfileUrl`.
@@ -56,8 +57,10 @@ Completion: authenticated `/feed/` confirmed under the expected LinkedIn user.
 Loop until `next` returns no remaining target or `stopped: true`:
 
 1. Execute the shared protocol's paced read-only search, `check-page`, and
-   `evaluate` flow for the returned target (including its selective profile-open
-   rule when `needsProfileVerification` is `true`).
+   `evaluate` flow for the returned target (including the fallback searches
+   while `evaluate` reports `remainingSearches` for a provisional `no-match`,
+   and its selective profile-open rule when `needsProfileVerification` is
+   `true`).
 2. On any hard stop (`stopped: true`), stop searching immediately and jump to
    Step 5.
 
@@ -82,8 +85,11 @@ Run `dotnet $tool publish $run` per the shared protocol's publication contract.
 Return each confirmed `email` and canonical `https://www.linkedin.com/in/<handle>`,
 the exact `importPath` (or note that no `updates.json` was written when
 `matchedCount` is 0), all counts (`matched`, `ambiguous`, `no-match`,
-`declined`, `skipped-existing`), and `completionReason` (plus `stopReason` on a
-hard stop).
+`declined`, `skipped-existing`), `completionReason` (plus `stopReason` on a
+hard stop), and any `warnings` (for example that the ledger could not be saved,
+so those People may be searched again).
 
-Completion: `publish` succeeded, the run is sealed, and the user received every
-confirmed URL, exact export path (when created), counts, and completion status.
+Completion: `publish` succeeded, the run is sealed and its state deleted, and
+the user received every confirmed URL, exact export path (when created), counts,
+and completion status. If the user cancels before publishing, run
+`dotnet $tool abandon $run` instead.

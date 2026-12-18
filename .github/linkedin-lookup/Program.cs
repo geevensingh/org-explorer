@@ -6,7 +6,7 @@ try
     if (!OperatingSystem.IsWindows())
         throw new PlatformNotSupportedException("Run this helper in a local Windows session.");
     if (args.Length == 0)
-        throw new ArgumentException("Expected start-person, start-org, next, record-navigation, check-page, hard-stop, evaluate, confirm, decline, publish, inspect-review, or resolve.");
+        throw new ArgumentException("Expected start-person, start-org, next, record-navigation, check-page, hard-stop, evaluate, confirm, decline, publish, abandon, inspect-review, or resolve.");
 
     object result = args[0] switch
     {
@@ -20,6 +20,7 @@ try
         "confirm" => RunConfirm(args[1..]),
         "decline" => RunDecline(args[1..]),
         "publish" => RunPublish(args[1..]),
+        "abandon" => RunAbandon(args[1..]),
         "inspect-review" => RunInspectReview(args[1..]),
         "resolve" => RunResolve(args[1..]),
         _ => throw new ArgumentException($"Unknown command '{args[0]}'.")
@@ -250,6 +251,15 @@ static PublishResult RunPublish(string[] commandArgs)
         throw new ArgumentException("Usage: publish <run-path>");
     using var session = LinkedInLookupSession.Open(commandArgs[0]);
     return session.Publish();
+}
+
+static object RunAbandon(string[] commandArgs)
+{
+    if (commandArgs.Length != 1)
+        throw new ArgumentException("Usage: abandon <run-path>");
+    using var session = LinkedInLookupSession.Open(commandArgs[0]);
+    session.Abandon();
+    return new { runPath = commandArgs[0], abandoned = true };
 }
 
 static LoadedReviewResult RunInspectReview(string[] commandArgs)
