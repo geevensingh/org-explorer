@@ -456,6 +456,248 @@ public sealed class LinkedInLookupTests : IDisposable
         Assert.Equal("matched", validMiddleInitial.Outcome);
     }
 
+    private LinkedInLookupSession OpenSessionForPeople(string name, string peopleJson, string target, string? company = null)
+    {
+        using var workflow = ApplicationWorkflow.CreateFileBacked();
+        Assert.True(workflow.OpenWorkspace(Local(name + "-ws")), workflow.Status);
+        var import = workflow.PreviewImport($$"""
+            {
+              "schemaVersion": 1,
+              "batchId": "98000000-0000-4000-8000-000000000318",
+              "observedAt": "2026-12-01T17:00:00Z",
+              "people": [{{peopleJson}}]
+            }
+            """);
+        Assert.True(import.CanApply, string.Join("; ", import.Errors));
+        Assert.True(workflow.ApplyImport(import.Id), workflow.Status);
+        var syncFolder = Local(name + "-sync");
+        Assert.True(workflow.ConfigureSynchronizationFolder(syncFolder), workflow.Status);
+        Assert.True(workflow.SyncNow(), workflow.Status);
+
+        var started = LinkedInLookupSession.StartPersonRun(
+            syncPath: syncFolder,
+            targets: [target],
+            companyOverride: company,
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: clock);
+        Assert.Empty(started.UnresolvedTargets);
+        return LinkedInLookupSession.Open(started.RunPath, clock);
+    }
+
+    [Fact]
+    public void EvaluateCandidates_keeps_directory_middle_names_when_a_two_part_preferred_name_matches()
+    {
+        using var session = OpenSessionForPeople("preferred-middle", """
+            {
+              "email": "samuel.reed@contoso.com",
+              "displayName": "Samuel Karen Reed",
+              "preferredName": "Sam Reed",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Washington",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """, "samuel.reed@contoso.com");
+
+        // Employer and location agree, but Kevin conflicts with the directory's Karen.
+        var conflictingMiddle = session.EvaluateCandidates("samuel.reed@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-kevin-reed", "Sam Kevin Reed",
+                "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+        ]);
+        Assert.NotEqual("matched", conflictingMiddle.Outcome);
+        Assert.Null(conflictingMiddle.CanonicalUrl);
+
+        var omittedMiddle = session.EvaluateCandidates("samuel.reed@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-reed-plain", "Sam Reed",
+                "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", omittedMiddle.Outcome);
+
+        var middleInitial = session.EvaluateCandidates("samuel.reed@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-k-reed-initial", "Sam K. Reed",
+                "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", middleInitial.Outcome);
+
+        var sameMiddle = session.EvaluateCandidates("samuel.reed@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/sam-karen-reed", "Sam Karen Reed",
+                "Principal Engineer at Contoso", "Contoso", "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", sameMiddle.Outcome);
+    }
+
+    [Fact]
+    public void EvaluateCandidates_requires_an_exact_employer_name_not_a_longer_look_alike()
+    {
+        using var session = OpenSessionForPeople("employer-exact", """
+            {
+              "email": "casey.park@contoso.com",
+              "displayName": "Casey Park",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Washington",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """, "casey.park@contoso.com", company: "Northwind");
+
+        var lookAlikeEmployer = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-school", "Casey Park",
+                "Principal Engineer at Northwind High School", "Northwind High School", "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", lookAlikeEmployer.Outcome);
+        Assert.Null(lookAlikeEmployer.CanonicalUrl);
+
+        var lookAlikeHeadline = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-headline", "Casey Park",
+                "Principal Engineer at Northwind High School", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", lookAlikeHeadline.Outcome);
+
+        var exactEmployer = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-exact", "Casey Park",
+                "Principal Engineer at NORTHWIND", "Northwind", "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", exactEmployer.Outcome);
+
+        var exactHeadline = session.EvaluateCandidates("casey.park@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/casey-park-exact-headline", "Casey Park",
+                "Principal Engineer at Northwind", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", exactHeadline.Outcome);
+    }
+
+    [Fact]
+    public void EvaluateCandidates_never_counts_past_employment_as_employer_corroboration()
+    {
+        using var session = OpenSessionForPeople("employer-past", """
+            {
+              "email": "robin.lee@contoso.com",
+              "displayName": "Robin Lee",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Washington",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """, "robin.lee@contoso.com");
+
+        string[] pastHeadlines =
+        [
+            "Principal Engineer at Contoso (Jan 2018 – Dec 2020)",
+            "Principal Engineer at Contoso (January 2018 to December 2020)",
+            "Principal Engineer at Contoso (2018–2020)",
+            "Principal Engineer at Contoso (former)",
+            "Former Principal Engineer at Contoso",
+            "Ex-Contoso Principal Engineer",
+            "Previously Principal Engineer at Contoso"
+        ];
+        foreach (var headline in pastHeadlines)
+        {
+            var past = session.EvaluateCandidates("robin.lee@contoso.com",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/robin-lee-past", "Robin Lee",
+                    headline, null, "Seattle, WA", null)
+            ]);
+            Assert.True(past.Outcome == "ambiguous", $"'{headline}' should not corroborate: {past.Outcome}");
+            Assert.Null(past.CanonicalUrl);
+        }
+
+        var pastEmployerField = session.EvaluateCandidates("robin.lee@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/robin-lee-past", "Robin Lee",
+                "Principal Engineer", "Contoso (former)", "Seattle, WA", null)
+        ]);
+        Assert.Equal("ambiguous", pastEmployerField.Outcome);
+
+        var stillCurrent = session.EvaluateCandidates("robin.lee@contoso.com",
+        [
+            new LinkedInCandidate("https://www.linkedin.com/in/robin-lee-now", "Robin Lee",
+                "Principal Engineer at Contoso (Jan 2018 – Present)", null, "Seattle, WA", null)
+        ]);
+        Assert.Equal("matched", stillCurrent.Outcome);
+    }
+
+    [Fact]
+    public void EvaluateCandidates_needs_explicit_country_evidence_for_ambiguous_place_names()
+    {
+        using var usSession = OpenSessionForPeople("place-georgia-us", """
+            {
+              "email": "jules.hart@contoso.com",
+              "displayName": "Jules Hart",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Georgia",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """, "jules.hart@contoso.com");
+
+        LinkedInCandidate Candidate(string handle, string location, string? locationCountry = null) =>
+            new($"https://www.linkedin.com/in/{handle}", "Jules Hart", "Principal Engineer at Contoso",
+                "Contoso", location, null, LocationCountry: locationCountry);
+
+        // "Tbilisi, Georgia" names the country or the US state; nothing says which, so no auto-match.
+        var tbilisiNoEvidence = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Candidate("jules-hart-tbilisi", "Tbilisi, Georgia")]);
+        Assert.Equal("ambiguous", tbilisiNoEvidence.Outcome);
+        Assert.Null(tbilisiNoEvidence.CanonicalUrl);
+        Assert.True(tbilisiNoEvidence.NeedsProfileVerification);
+        Assert.Contains("ambiguous place name", tbilisiNoEvidence.Reason, StringComparison.OrdinalIgnoreCase);
+
+        var tbilisiCountry = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Candidate("jules-hart-tbilisi-country", "Tbilisi, Georgia", "Georgia")]);
+        Assert.Equal("ambiguous", tbilisiCountry.Outcome);
+        Assert.Contains("country conflict", tbilisiCountry.Reason, StringComparison.OrdinalIgnoreCase);
+
+        var atlantaWithCountry = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Candidate("jules-hart-atlanta", "Atlanta, Georgia, United States")]);
+        Assert.Equal("matched", atlantaWithCountry.Outcome);
+
+        var atlantaCountryField = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Candidate("jules-hart-atlanta-field", "Atlanta, Georgia", "United States")]);
+        Assert.Equal("matched", atlantaCountryField.Outcome);
+
+        var atlantaCode = usSession.EvaluateCandidates("jules.hart@contoso.com",
+            [Candidate("jules-hart-atlanta-code", "Atlanta, GA")]);
+        Assert.Equal("matched", atlantaCode.Outcome);
+
+        using var georgiaSession = OpenSessionForPeople("place-georgia-country", """
+            {
+              "email": "nika.beridze@contoso.com",
+              "displayName": "Nika Beridze",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Tbilisi",
+              "officeCountry": "Georgia",
+              "managerEmail": null
+            }
+            """, "nika.beridze@contoso.com");
+
+        LinkedInCandidate Local(string handle, string location, string? locationCountry = null) =>
+            new($"https://www.linkedin.com/in/{handle}", "Nika Beridze", "Principal Engineer at Contoso",
+                "Contoso", location, null, LocationCountry: locationCountry);
+
+        // The reverse: a US "Atlanta, Georgia" must not support a Tbilisi-region target either.
+        var atlantaNoEvidence = georgiaSession.EvaluateCandidates("nika.beridze@contoso.com",
+            [Local("nika-beridze-atlanta", "Atlanta, Georgia")]);
+        Assert.Equal("ambiguous", atlantaNoEvidence.Outcome);
+        Assert.Null(atlantaNoEvidence.CanonicalUrl);
+
+        var tbilisiAmbiguous = georgiaSession.EvaluateCandidates("nika.beridze@contoso.com",
+            [Local("nika-beridze-tbilisi", "Tbilisi, Georgia")]);
+        Assert.Equal("ambiguous", tbilisiAmbiguous.Outcome);
+
+        var tbilisiResolved = georgiaSession.EvaluateCandidates("nika.beridze@contoso.com",
+            [Local("nika-beridze-tbilisi-country", "Tbilisi, Georgia", "Georgia")]);
+        Assert.Equal("matched", tbilisiResolved.Outcome);
+    }
+
     [Fact]
     public void StartPersonRun_resolves_preferred_name_plus_directory_last_name()
     {
