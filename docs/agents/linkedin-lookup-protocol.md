@@ -132,8 +132,10 @@ Before **every** LinkedIn search or candidate profile navigation:
      conflict stays `ambiguous`).
   4. Canonical `https://www.linkedin.com/in/<handle>` (regional subdomains
      normalized, tracking/query/subpaths stripped, non-`/in/` paths rejected)
-     does not collide with any other `email` in the snapshot, shared outcome
-     ledger, or current run.
+     does not collide with another `email` in the snapshot or the current run.
+     A collision forces `ambiguous` and adds a `warnings` entry (shown in
+     `review.md`). The ledger keeps no cross-run URL ownership: a collision
+     between unapplied exports is caught at the user's Import preview.
 - Open candidate `/in/<handle>` profile page(s) **only** when `outcome` is
   `ambiguous` with `needsProfileVerification: true` (opening the exact URLs in
   `verificationUrls` — truncated sole cards, country conflicts, or 1–2 leading

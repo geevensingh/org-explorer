@@ -208,6 +208,9 @@ public sealed class LinkedInLookupTests : IDisposable
         ]);
         Assert.Equal("ambiguous", snapshotCollision.Outcome);
         Assert.Contains("manager@contoso.com", snapshotCollision.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(snapshotCollision.Warnings!, warning =>
+            warning.Contains("Duplicate URL", StringComparison.Ordinal) &&
+            warning.Contains("manager@contoso.com", StringComparison.OrdinalIgnoreCase));
 
         // 4. Duplicate URL against same-run confirmed match -> forced ambiguous
         var runCollision = session.EvaluateCandidates("jordan@contoso.com",
