@@ -699,6 +699,63 @@ public sealed class LinkedInLookupTests : IDisposable
     }
 
     [Fact]
+    public void EvaluateCandidates_ignores_trailing_legal_entity_suffixes_but_not_longer_names()
+    {
+        const string dana = """
+            {
+              "email": "dana.wells@contoso.com",
+              "displayName": "Dana Wells",
+              "jobTitle": "Principal Engineer",
+              "officeState": "Washington",
+              "officeCountry": "United States",
+              "managerEmail": null
+            }
+            """;
+        using var session = OpenSessionForPeople("employer-suffix", dana, "dana.wells@contoso.com");
+
+        LinkedInCandidate Candidate(string handle, string? currentEmployer, string headline) =>
+            new($"https://www.linkedin.com/in/{handle}", "Dana Wells", headline, currentEmployer, "Seattle, WA", null);
+
+        string[] employers =
+        [
+            "Contoso Inc", "Contoso Inc.", "Contoso Incorporated", "Contoso Corp", "Contoso Corp.",
+            "Contoso Corporation", "Contoso LLC", "Contoso Ltd", "Contoso Ltd.", "Contoso Limited",
+            "Contoso GmbH", "Contoso plc", "Contoso Co.", "Contoso Company", "Contoso Co Ltd"
+        ];
+        foreach (var employer in employers)
+        {
+            var viaEmployerField = session.EvaluateCandidates("dana.wells@contoso.com",
+                [Candidate("dana-wells-field", employer, "Principal Engineer")]);
+            Assert.True(viaEmployerField.Outcome == "matched", $"CurrentEmployer '{employer}': {viaEmployerField.Outcome}");
+
+            var viaHeadline = session.EvaluateCandidates("dana.wells@contoso.com",
+                [Candidate("dana-wells-headline", null, $"Principal Engineer at {employer}")]);
+            Assert.True(viaHeadline.Outcome == "matched", $"Headline '{employer}': {viaHeadline.Outcome}");
+        }
+
+        // A suffix does not make a longer, different name acceptable, and past employment still never counts.
+        string[] notCorroborating =
+        [
+            "Contoso Inc High School", "Contoso Corporation Academy", "Contoso Co (former)", "Contoso Ltd (Jan 2018 – Dec 2020)"
+        ];
+        foreach (var employer in notCorroborating)
+        {
+            var outcome = session.EvaluateCandidates("dana.wells@contoso.com",
+                [Candidate("dana-wells-other", employer, "Principal Engineer")]);
+            Assert.True(outcome.Outcome == "ambiguous", $"CurrentEmployer '{employer}': {outcome.Outcome}");
+        }
+
+        using var overrideSession = OpenSessionForPeople(
+            "employer-suffix-override", dana, "dana.wells@contoso.com", company: "Northwind Inc.");
+        var bareName = overrideSession.EvaluateCandidates("dana.wells@contoso.com",
+            [Candidate("dana-wells-bare", "Northwind", "Principal Engineer")]);
+        Assert.Equal("matched", bareName.Outcome);
+        var lookAlike = overrideSession.EvaluateCandidates("dana.wells@contoso.com",
+            [Candidate("dana-wells-school", "Northwind High School", "Principal Engineer")]);
+        Assert.Equal("ambiguous", lookAlike.Outcome);
+    }
+
+    [Fact]
     public void StartPersonRun_resolves_preferred_name_plus_directory_last_name()
     {
         var (syncFolder, _, _) = CreateFictitiousSnapshot();

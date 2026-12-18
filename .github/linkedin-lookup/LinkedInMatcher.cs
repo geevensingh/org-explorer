@@ -499,6 +499,8 @@ internal static class LinkedInMatcher
     private static readonly string[] NonCurrentContextMarkers = ["experience", "certified"];
     private static readonly string[] CurrentEmployerResetMarkers = ["current", "currently", "now"];
     private static readonly string[] EmploymentPrepositions = ["at", "en", "with", "for"];
+    private static readonly string[] LegalEntitySuffixes =
+        ["inc", "incorporated", "corp", "corporation", "llc", "ltd", "limited", "gmbh", "plc", "co", "company"];
     private static readonly string[] PastQualifierFillers = ["employee", "employer", "role", "position", "contractor", "staff", "member", "intern"];
     private static readonly string[] OngoingMarkers = ["present", "current", "now", "today", "ongoing"];
     private static readonly string[] MonthNames =
@@ -512,7 +514,7 @@ internal static class LinkedInMatcher
         string? rawText, string normalizedExpected, bool requirePositiveEmployment, bool requireCurrentPrefix)
     {
         if (string.IsNullOrWhiteSpace(rawText)) return false;
-        var needleTokens = normalizedExpected.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var needleTokens = TrimLegalEntitySuffixes(normalizedExpected.Split(' ', StringSplitOptions.RemoveEmptyEntries));
         // Split on clause separators (preserving parenthetical date ranges in-clause) so past/alumni/historical mentions never corroborate current employment.
         var clauses = rawText.Split(['|', ';', ',', '/', '\r', '\n', '•', '·'], StringSplitOptions.RemoveEmptyEntries);
         foreach (var clause in clauses)
@@ -533,6 +535,14 @@ internal static class LinkedInMatcher
     }
 
     private readonly record struct ClauseToken(string Text, int End);
+
+    private static string[] TrimLegalEntitySuffixes(string[] nameTokens)
+    {
+        var length = nameTokens.Length;
+        while (length > 1 && LegalEntitySuffixes.Contains(nameTokens[length - 1], StringComparer.Ordinal))
+            length--;
+        return nameTokens[..length];
+    }
 
     // Same token boundaries as NormalizeText, keeping each token's end offset in the raw text.
     private static List<ClauseToken> TokenizeWithEnds(string text)
@@ -604,7 +614,11 @@ internal static class LinkedInMatcher
             var precededByPreposition = i > 0 && EmploymentPrepositions.Contains(haystack[i - 1], StringComparer.Ordinal);
             var precededByCurrentMarker = i > 0 && CurrentEmployerResetMarkers.Contains(haystack[i - 1], StringComparer.Ordinal);
             if (i > 0 && !precededByPreposition && !precededByCurrentMarker) continue;
-            var tail = AnalyzeEmployerTail(rawClause[tokens[i + needle.Length - 1].End..]);
+            // A trailing legal-entity suffix ("Inc.", "Corporation") is part of the same employer name.
+            var nameEnd = i + needle.Length;
+            while (nameEnd < haystack.Length && LegalEntitySuffixes.Contains(haystack[nameEnd], StringComparer.Ordinal))
+                nameEnd++;
+            var tail = AnalyzeEmployerTail(rawClause[tokens[nameEnd - 1].End..]);
             if (!tail.EndsName || tail.IsPast) continue;
 
             if (!requirePositiveEmployment)
@@ -612,7 +626,7 @@ internal static class LinkedInMatcher
 
             // When CurrentEmployer is absent, require positive employment framing: exact clause match,
             // a leading preposition ("at/@/en/with/for <employer>"), or an explicit "current" clause prefix.
-            var exactClause = i == 0 && needle.Length == haystack.Length;
+            var exactClause = i == 0 && nameEnd == haystack.Length;
             var currentPrefixed = string.Equals(haystack[0], "current", StringComparison.Ordinal);
             if (exactClause || precededByPreposition || currentPrefixed)
                 return true;
