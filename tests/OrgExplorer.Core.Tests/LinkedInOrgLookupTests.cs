@@ -339,7 +339,7 @@ public sealed class LinkedInOrgLookupTests : IDisposable
     }
 
     [Fact]
-    public void OutcomeLedger_shares_state_with_person_skill_blocks_cross_run_duplicate_urls_and_honors_declined_and_recheck()
+    public void OutcomeLedger_shares_state_with_person_skill_keeps_no_cross_run_url_ownership_and_honors_declined_and_recheck()
     {
         var (_, syncFolder, _) = CreateOrgSnapshot("shared");
 
@@ -362,7 +362,8 @@ public sealed class LinkedInOrgLookupTests : IDisposable
             ps.Publish();
         }
 
-        // Cross-run duplicate-URL guard blocks assigning vp's staged URL to ic.a1 before Import/sync.
+        // vp's staged URL is not reserved across runs: only the snapshot and the current run are checked, and a
+        // collision between unapplied exports is caught at the user's Import preview.
         var personRun2 = LinkedInLookupSession.StartPersonRun(
             syncPath: syncFolder,
             targets: ["ic.a1@contoso.com", "dir.b@contoso.com"],
@@ -375,15 +376,14 @@ public sealed class LinkedInOrgLookupTests : IDisposable
 
         using (var ps2 = LinkedInLookupSession.Open(personRun2.RunPath, clock))
         {
-            var collision = ps2.EvaluateCandidates("ic.a1@contoso.com",
+            var crossRun = ps2.EvaluateCandidates("ic.a1@contoso.com",
             [
                 new LinkedInCandidate("https://www.linkedin.com/in/MORGAN-VP/?trk=1", "Avery Engineer",
                     "Senior Software Engineer at Contoso", "Contoso", "Seattle, WA", null)
             ]);
-            Assert.Equal("ambiguous", collision.Outcome);
-            Assert.Contains("vp@contoso.com", collision.Reason, StringComparison.OrdinalIgnoreCase);
-            Assert.Throws<InvalidOperationException>(() =>
-                ps2.ConfirmSelection("ic.a1@contoso.com", "https://www.linkedin.com/in/morgan-vp"));
+            Assert.Equal("matched", crossRun.Outcome);
+            Assert.Equal("https://www.linkedin.com/in/morgan-vp",
+                ps2.ConfirmSelection("ic.a1@contoso.com", "https://www.linkedin.com/in/morgan-vp").LinkedInProfileUrl);
         }
 
         // /find-linkedin-person with unresolved ambiguous or no-match writes NO review files and does NOT suppress /find-linkedin-org.
@@ -451,6 +451,238 @@ public sealed class LinkedInOrgLookupTests : IDisposable
         Assert.Contains(orgWithRecheck.Targets, t => t.Email == "dir.b@contoso.com");
         Assert.Single(orgWithRecheck.SkippedExisting);
         Assert.Equal("dir.a@contoso.com", orgWithRecheck.SkippedExisting[0].Email);
+    }
+
+    [Fact]
+    public void OutcomeLedger_loads_legacy_url_reservations_ignores_them_and_never_writes_url_ownership()
+    {
+        var (_, syncFolder, workspaceId) = CreateOrgSnapshot("legacy-ledger");
+        var ledgerFile = Path.Combine(StateRoot, "ledgers", $"{workspaceId:D}.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(ledgerFile)!);
+        File.WriteAllText(ledgerFile, $$"""
+            {
+              "schemaVersion": 1,
+              "workspaceId": "{{workspaceId:D}}",
+              "entries": {
+                "dir.b@contoso.com": { "email": "dir.b@contoso.com", "state": "no-match", "recordedAt": "2026-12-16T17:00:00+00:00" },
+                "vp@contoso.com": { "email": "vp@contoso.com", "state": "staged", "recordedAt": "2026-12-16T17:00:00+00:00", "linkedInProfileUrl": "https://www.linkedin.com/in/legacy-vp", "batchId": "99000000-0000-4000-8000-0000000000aa" }
+              },
+              "publishedUrlReservations": { "https://www.linkedin.com/in/legacy-vp": "vp@contoso.com" }
+            }
+            """);
+
+        // Cooldown entries from the legacy file still apply.
+        var org = LinkedInLookupSession.StartOrgRun(
+            syncPath: syncFolder, rootTarget: "vp@contoso.com", limit: 25,
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.Equal(2, org.SkippedCooldownCount);
+
+        // The legacy reservation no longer reserves the URL for vp: another Person's evaluation matches it.
+        var person = LinkedInLookupSession.StartPersonRun(
+            syncFolder, ["ic.a1@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        PublishResult published;
+        using (var session = LinkedInLookupSession.Open(person.RunPath, clock))
+        {
+            Assert.Equal("matched", session.EvaluateCandidates("ic.a1@contoso.com",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/legacy-vp", "Avery Engineer",
+                    "Senior Software Engineer at Contoso", "Contoso", "Redmond, Washington, United States", null,
+                    LocationState: "Washington", LocationCountry: "United States")
+            ]).Outcome);
+            published = session.Publish();
+        }
+        Assert.NotNull(published.ImportPath);
+
+        // Saving the ledger drops the reservation data and stores only per-email outcomes.
+        using var saved = JsonDocument.Parse(File.ReadAllText(ledgerFile));
+        Assert.Equal(["schemaVersion", "workspaceId", "entries"],
+            saved.RootElement.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal(["dir.b@contoso.com", "ic.a1@contoso.com", "vp@contoso.com"],
+            saved.RootElement.GetProperty("entries").EnumerateObject().Select(property => property.Name).ToArray());
+    }
+
+    [Fact]
+    public void Publish_review_report_warns_when_a_candidate_url_is_already_used_in_the_snapshot_or_earlier_in_the_run()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("duplicate-warning");
+        var pub = PublishOrgReview(syncFolder, 3,
+            ("vp@contoso.com", "matched",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/morgan-vp", "Morgan VP",
+                    "VP Engineering at Contoso", "Contoso", "Redmond, Washington, United States", null,
+                    LocationState: "Washington", LocationCountry: "United States")
+            ]),
+            ("dir.b@contoso.com", "ambiguous",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/ALICE-DIRECTOR/?trk=1", "Bob Director",
+                    "Product Director at Contoso", "Contoso", "Austin, Texas, United States", null)
+            ]),
+            ("ic.a1@contoso.com", "ambiguous",
+            [
+                new LinkedInCandidate("https://www.linkedin.com/in/morgan-vp", "Avery Engineer",
+                    "Senior Software Engineer at Contoso", "Contoso", "Redmond, Washington, United States", null)
+            ]));
+
+        var markdown = File.ReadAllText(pub.ReviewMarkdownPath!);
+        Assert.Contains("**Warning:** Duplicate URL", markdown, StringComparison.Ordinal);
+        Assert.Contains("dir.a@contoso.com", markdown, StringComparison.Ordinal);
+        Assert.Contains("vp@contoso.com", markdown, StringComparison.Ordinal);
+        Assert.Equal(2, markdown.Split("**Warning:**").Length - 1);
+
+        var loaded = LinkedInReviewResolver.Load(pub.BatchId.ToString("D"), stateRoot: StateRoot, importsRoot: ImportsRoot);
+        Assert.All(loaded.Items, item => Assert.Single(item.Item.Warnings!));
+    }
+
+    [Fact]
+    public void OutcomeLedger_keeps_an_explicit_decline_over_stale_runs_and_automatic_outcomes_until_recheck_or_a_new_decision()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("decline-precedence");
+        var avery = new[]
+        {
+            new LinkedInCandidate("https://www.linkedin.com/in/avery-1", "Avery Engineer",
+                "Senior Software Engineer at Contoso", "Contoso", "Redmond, Washington, United States", null),
+            new LinkedInCandidate("https://www.linkedin.com/in/avery-2", "Avery Engineer",
+                "Senior Software Engineer at Contoso", "Contoso", "Bellevue, Washington, United States", null)
+        };
+
+        // Org run A starts before any decline and records an automatic outcome for dir.b.
+        var runA = LinkedInLookupSession.StartOrgRun(
+            syncFolder, "vp@contoso.com", limit: 25, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using (var sessionA = LinkedInLookupSession.Open(runA.RunPath, clock))
+        {
+            Assert.Equal("no-match", sessionA.EvaluateCandidates("dir.b@contoso.com", []).Outcome);
+
+            // The user then declines dir.b and ic.a1 through /find-linkedin-person.
+            clock.Advance(TimeSpan.FromMinutes(1));
+            var declineRun = LinkedInLookupSession.StartPersonRun(
+                syncFolder, ["dir.b@contoso.com", "ic.a1@contoso.com"],
+                stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+            using (var declineSession = LinkedInLookupSession.Open(declineRun.RunPath, clock))
+            {
+                declineSession.DeclinePerson("dir.b@contoso.com");
+                declineSession.DeclinePerson("ic.a1@contoso.com");
+                declineSession.Publish();
+            }
+
+            // Stale run A evaluates ic.a1 afterwards and then completes: neither its older dir.b outcome nor its
+            // newer automatic ic.a1 outcome may overwrite the decline.
+            clock.Advance(TimeSpan.FromMinutes(1));
+            Assert.Equal("ambiguous", sessionA.EvaluateCandidates("ic.a1@contoso.com", avery).Outcome);
+            sessionA.Publish();
+        }
+
+        clock.Advance(TimeSpan.FromDays(40));
+        var afterStaleRun = LinkedInLookupSession.StartOrgRun(
+            syncFolder, "vp@contoso.com", limit: 25, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.Equal(2, afterStaleRun.SkippedCooldownCount);
+        Assert.DoesNotContain(afterStaleRun.Targets, t => t.Email is "dir.b@contoso.com" or "ic.a1@contoso.com");
+
+        // --recheck supersedes the decline for dir.b.
+        var recheckRun = LinkedInLookupSession.StartOrgRun(
+            syncFolder, "vp@contoso.com", limit: 25, recheck: true,
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using (var recheckSession = LinkedInLookupSession.Open(recheckRun.RunPath, clock))
+        {
+            Assert.Equal("no-match", recheckSession.EvaluateCandidates("dir.b@contoso.com", []).Outcome);
+            recheckSession.Publish();
+        }
+
+        // A new explicit user decision supersedes the decline for ic.a1.
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var confirmRun = LinkedInLookupSession.StartPersonRun(
+            syncFolder, ["ic.a1@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using (var confirmSession = LinkedInLookupSession.Open(confirmRun.RunPath, clock))
+        {
+            confirmSession.ConfirmSelection("ic.a1@contoso.com", "https://www.linkedin.com/in/avery-confirmed");
+            confirmSession.Publish();
+        }
+
+        // Once their 30-day cooldowns lapse both are searchable again; a surviving decline would keep them skipped.
+        clock.Advance(TimeSpan.FromDays(31));
+        var afterSupersede = LinkedInLookupSession.StartOrgRun(
+            syncFolder, "vp@contoso.com", limit: 25, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.Equal(0, afterSupersede.SkippedCooldownCount);
+        Assert.Contains(afterSupersede.Targets, t => t.Email == "dir.b@contoso.com");
+        Assert.Contains(afterSupersede.Targets, t => t.Email == "ic.a1@contoso.com");
+    }
+
+    [Fact]
+    public void OutcomeLedger_orders_decisions_by_decision_time_so_a_stale_decline_never_overwrites_a_newer_staged_decision()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("decision-order");
+
+        var staleRun = LinkedInLookupSession.StartPersonRun(
+            syncFolder, ["dir.b@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using var staleSession = LinkedInLookupSession.Open(staleRun.RunPath, clock);
+        staleSession.DeclinePerson("dir.b@contoso.com");
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var newerRun = LinkedInLookupSession.StartPersonRun(
+            syncFolder, ["dir.b@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using (var newerSession = LinkedInLookupSession.Open(newerRun.RunPath, clock))
+        {
+            newerSession.ConfirmSelection("dir.b@contoso.com", "https://www.linkedin.com/in/bob-newer-pick");
+            newerSession.Publish();
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        staleSession.Publish();
+
+        // The staged decision is the latest: its 30-day cooldown lapses, whereas a decline would persist.
+        clock.Advance(TimeSpan.FromDays(31));
+        var later = LinkedInLookupSession.StartOrgRun(
+            syncFolder, "vp@contoso.com", limit: 25, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.Contains(later.Targets, t => t.Email == "dir.b@contoso.com");
+    }
+
+    [Fact]
+    public void ResolveReview_history_never_overrides_a_newer_decline_or_staged_decision_made_through_the_person_skill()
+    {
+        var (_, syncFolder, _) = CreateOrgSnapshot("history-precedence");
+        var pub = PublishOrgReview(syncFolder, 3,
+            ("vp@contoso.com", "ambiguous", AmbiguousMorganCandidates),
+            ("dir.b@contoso.com", "ambiguous", AmbiguousBobCandidates),
+            ("ic.a1@contoso.com", "no-match", []));
+
+        clock.Advance(TimeSpan.FromHours(1));
+        var pass1 = LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [
+                new ReviewDecision("vp@contoso.com", "accept", CandidateIndex: 1),
+                new ReviewDecision("dir.b@contoso.com", "accept", CandidateIndex: 1)
+            ],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        Assert.Equal(2, pass1.FullMatchCount);
+
+        // Later, /find-linkedin-person declines vp and stages a different URL for dir.b.
+        clock.Advance(TimeSpan.FromHours(1));
+        var personRun = LinkedInLookupSession.StartPersonRun(
+            syncFolder, ["vp@contoso.com", "dir.b@contoso.com"],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+        using (var personSession = LinkedInLookupSession.Open(personRun.RunPath, clock))
+        {
+            personSession.DeclinePerson("vp@contoso.com");
+            personSession.ConfirmSelection("dir.b@contoso.com", "https://www.linkedin.com/in/bob-person-pick");
+            personSession.Publish();
+        }
+
+        clock.Advance(TimeSpan.FromHours(1));
+        var pass2 = LinkedInReviewResolver.Resolve(
+            pub.BatchId.ToString("D"),
+            [new ReviewDecision("ic.a1@contoso.com", "accept", Url: "https://www.linkedin.com/in/avery-found")],
+            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
+
+        Assert.Equal(2, pass2.FullMatchCount);
+        using var full = JsonDocument.Parse(File.ReadAllText(pass2.FullImportPath!));
+        var people = full.RootElement.GetProperty("people").EnumerateArray()
+            .ToDictionary(p => p.GetProperty("email").GetString()!, p => p.GetProperty("linkedInProfileUrl").GetString()!);
+        Assert.Equal(
+            new Dictionary<string, string>
+            {
+                ["dir.b@contoso.com"] = "https://www.linkedin.com/in/bob-person-pick",
+                ["ic.a1@contoso.com"] = "https://www.linkedin.com/in/avery-found"
+            },
+            people);
     }
 
     [Fact]
@@ -984,12 +1216,12 @@ public sealed class LinkedInOrgLookupTests : IDisposable
             stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
         Assert.Contains("dir.a@contoso.com", snapshotCollision.Message, StringComparison.OrdinalIgnoreCase);
 
-        // 4. Collision with active staged URL in shared ledger (vp@contoso.com owns morgan-vp).
-        var ledgerCollision = Assert.Throws<InvalidOperationException>(() => LinkedInReviewResolver.Resolve(
+        // 4. Collision with a match from the same source run (vp's morgan-vp URL in the run's own updates.json).
+        var sourceRunCollision = Assert.Throws<InvalidOperationException>(() => LinkedInReviewResolver.Resolve(
             pub.BatchId.ToString("D"),
             [new ReviewDecision("ic.a1@contoso.com", "accept", Url: "https://www.linkedin.com/in/morgan-vp/")],
             stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
-        Assert.Contains("vp@contoso.com", ledgerCollision.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("already assigned", sourceRunCollision.Message, StringComparison.OrdinalIgnoreCase);
 
         // 5. Collision between two picks in the SAME resolve batch.
         var batchCollision = Assert.Throws<InvalidOperationException>(() => LinkedInReviewResolver.Resolve(
@@ -1256,9 +1488,10 @@ public sealed class LinkedInOrgLookupTests : IDisposable
     }
 
     [Fact]
-    public async Task Publish_and_resolve_enforce_workspace_lease_revalidate_url_ownership_and_preserve_multi_pass_history()
+    public async Task Publish_and_resolve_enforce_workspace_lease_keep_no_cross_run_url_ownership_and_preserve_multi_pass_history()
     {
-        // 1. Concurrent runs confirming the same URL before either publishes: second Publish fails closed under the Workspace lease.
+        // 1. Runs confirming the same URL for different People before either publishes: the helper keeps no cross-run
+        // URL ownership, so both publish and the collision is caught at the user's Import preview.
         var (_, syncFolder, _) = CreateOrgSnapshot("concurrent-guards");
         var runA = LinkedInLookupSession.StartPersonRun(syncFolder, ["vp@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
         var runB = LinkedInLookupSession.StartPersonRun(syncFolder, ["dir.b@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
@@ -1268,13 +1501,9 @@ public sealed class LinkedInOrgLookupTests : IDisposable
         {
             sA.ConfirmSelection("vp@contoso.com", "https://www.linkedin.com/in/shared-handle");
             sB.ConfirmSelection("dir.b@contoso.com", "https://www.linkedin.com/in/shared-handle");
-            var pubA = sA.Publish();
-            Assert.NotNull(pubA.ImportPath);
-
-            var foldersAfterA = Directory.GetDirectories(ImportsRoot);
-            var dupError = Assert.Throws<InvalidOperationException>(() => sB.Publish());
-            Assert.Contains("vp@contoso.com", dupError.Message, StringComparison.OrdinalIgnoreCase);
-            Assert.Equal(foldersAfterA, Directory.GetDirectories(ImportsRoot));
+            Assert.NotNull(sA.Publish().ImportPath);
+            Assert.NotNull(sB.Publish().ImportPath);
+            Assert.Equal(2, Directory.GetDirectories(ImportsRoot).Length);
         }
 
         // 2. Parallel publishes on distinct emails serialize under the Workspace lease with zero lost ledger updates.
@@ -1373,42 +1602,7 @@ public sealed class LinkedInOrgLookupTests : IDisposable
         Assert.NotNull(mp4.FullBatchId);
         Assert.Equal(2, mp4.FullMatchCount);
 
-        // 5. Published URL reservations survive later --recheck no-match/declined outcomes and still block other emails in both Publish and Resolve.
-        var (_, reserveSync, _) = CreateOrgSnapshot("url-reservation");
-        var r1 = LinkedInLookupSession.StartOrgRun(reserveSync, "vp@contoso.com", limit: 2, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
-        PublishResult r1Pub;
-        using (var s1 = LinkedInLookupSession.Open(r1.RunPath, clock))
-        {
-            s1.ConfirmSelection("vp@contoso.com", "https://www.linkedin.com/in/reserved-vp-url");
-            Assert.Equal("no-match", s1.EvaluateCandidates("dir.b@contoso.com", []).Outcome);
-            r1Pub = s1.Publish();
-        }
-        Assert.NotNull(r1Pub.ImportPath);
-
-        // A --recheck run records vp as no-match, replacing vp's latest search outcome in the ledger,
-        // yet vp's published URL reservation MUST remain active while the immutable Import batch exists.
-        var r2 = LinkedInLookupSession.StartOrgRun(reserveSync, "vp@contoso.com", limit: 1, recheck: true, stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
-        using (var s2 = LinkedInLookupSession.Open(r2.RunPath, clock))
-        {
-            Assert.Equal("no-match", s2.EvaluateCandidates("vp@contoso.com", []).Outcome);
-            s2.Publish();
-        }
-
-        // Neither a new run nor Resolve may assign vp's reserved URL to dir.b.
-        var r3 = LinkedInLookupSession.StartPersonRun(reserveSync, ["dir.b@contoso.com"], stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock);
-        using (var s3 = LinkedInLookupSession.Open(r3.RunPath, clock))
-        {
-            var err = Assert.Throws<InvalidOperationException>(() =>
-                s3.ConfirmSelection("dir.b@contoso.com", "https://www.linkedin.com/in/reserved-vp-url"));
-            Assert.Contains("vp@contoso.com", err.Message, StringComparison.OrdinalIgnoreCase);
-        }
-        var resolveErr = Assert.Throws<InvalidOperationException>(() => LinkedInReviewResolver.Resolve(
-            r1Pub.BatchId.ToString("D"),
-            [new ReviewDecision("dir.b@contoso.com", "accept", Url: "https://www.linkedin.com/in/reserved-vp-url")],
-            stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
-        Assert.Contains("vp@contoso.com", resolveErr.Message, StringComparison.OrdinalIgnoreCase);
-
-        // 6. Empty people array or count mismatch in sibling updates.json fails closed.
+        // 5. Empty people array or count mismatch in sibling updates.json fails closed.
         var (_, emptyBatchSync, _) = CreateOrgSnapshot("empty-sibling-batch");
         var emptyBatchPub = PublishOrgReview(emptyBatchSync, 2,
             ("vp@contoso.com", "matched",
@@ -1432,7 +1626,7 @@ public sealed class LinkedInOrgLookupTests : IDisposable
             [new ReviewDecision("dir.b@contoso.com", "decline")],
             stateRoot: StateRoot, importsRoot: ImportsRoot, timeProvider: clock));
 
-        // 7. LinkedIn-controlled profile text in review.md escapes Markdown links/HTML and collapses control characters.
+        // 6. LinkedIn-controlled profile text in review.md escapes Markdown links/HTML and collapses control characters.
         var (_, escapeSync, _) = CreateOrgSnapshot("escape-md");
         var escapePub = PublishOrgReview(escapeSync, 1,
             ("vp@contoso.com", "ambiguous",

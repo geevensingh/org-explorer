@@ -16,6 +16,7 @@ internal sealed class LinkedInOutcomeLedger
     public static readonly TimeSpan DefaultCooldown = TimeSpan.FromDays(30);
     private static readonly TimeSpan LeaseAcquireTimeout = TimeSpan.FromSeconds(10);
 
+    // PublishedUrlReservations is read only so ledger files written by earlier versions still load; it is never used or written.
     private sealed record LedgerDocument(
         int SchemaVersion,
         Guid WorkspaceId,
@@ -24,17 +25,11 @@ internal sealed class LinkedInOutcomeLedger
 
     public Guid WorkspaceId { get; }
     private readonly Dictionary<string, LedgerEntry> entries;
-    private readonly Dictionary<string, string> publishedUrlReservations;
 
-    private LinkedInOutcomeLedger(
-        Guid workspaceId,
-        Dictionary<string, LedgerEntry> entries,
-        Dictionary<string, string>? publishedUrlReservations = null)
+    private LinkedInOutcomeLedger(Guid workspaceId, Dictionary<string, LedgerEntry> entries)
     {
         WorkspaceId = workspaceId;
         this.entries = new Dictionary<string, LedgerEntry>(entries, StringComparer.OrdinalIgnoreCase);
-        this.publishedUrlReservations = new Dictionary<string, string>(
-            publishedUrlReservations ?? [], StringComparer.OrdinalIgnoreCase);
     }
 
     public static string LedgerPath(string stateRoot, Guid workspaceId) =>
@@ -79,7 +74,7 @@ internal sealed class LinkedInOutcomeLedger
             ?? throw new FormatException("LinkedIn outcome ledger is empty.");
         if (doc.SchemaVersion != 1 || doc.WorkspaceId != workspaceId || doc.Entries is null)
             throw new FormatException("LinkedIn outcome ledger has an invalid schema version or Workspace identity.");
-        return new LinkedInOutcomeLedger(workspaceId, doc.Entries, doc.PublishedUrlReservations);
+        return new LinkedInOutcomeLedger(workspaceId, doc.Entries);
     }
 
     public bool SupersedePopulated(IReadOnlyList<SnapshotPerson> people)
@@ -92,15 +87,6 @@ internal sealed class LinkedInOutcomeLedger
                 string.Equals(existing.State, "staged", StringComparison.OrdinalIgnoreCase))
             {
                 entries.Remove(person.Email);
-                changed = true;
-            }
-            var canonicalSnapshotUrl = LinkedInUrl.TryCanonicalize(person.LinkedInProfileUrl, out var canonical, out _)
-                ? canonical
-                : person.LinkedInProfileUrl;
-            if (publishedUrlReservations.TryGetValue(canonicalSnapshotUrl, out var reservedOwner) &&
-                string.Equals(reservedOwner, person.Email, StringComparison.OrdinalIgnoreCase))
-            {
-                publishedUrlReservations.Remove(canonicalSnapshotUrl);
                 changed = true;
             }
         }
@@ -128,40 +114,25 @@ internal sealed class LinkedInOutcomeLedger
         return false;
     }
 
-    public Dictionary<string, string> CollectActiveStagedUrls()
-    {
-        var urls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var pair in publishedUrlReservations)
-            urls[pair.Key] = pair.Value;
-        foreach (var entry in entries.Values)
-        {
-            if (!string.Equals(entry.State, "staged", StringComparison.OrdinalIgnoreCase) ||
-                string.IsNullOrWhiteSpace(entry.LinkedInProfileUrl))
-                continue;
-            var key = LinkedInUrl.TryCanonicalize(entry.LinkedInProfileUrl, out var canonical, out _)
-                ? canonical
-                : entry.LinkedInProfileUrl;
-            urls.TryAdd(key, entry.Email);
-        }
-        return urls;
-    }
-
-    public void Record(
+    // Last writer wins by decision time. A decline is replaced only by an explicit user decision or by the
+    // automatic outcome of a recheck run, never by an older decision or an automatic outcome of any other run.
+    public bool Record(
         string email,
         string state,
-        DateTimeOffset recordedAt,
+        DateTimeOffset decidedAt,
+        bool automatic,
+        bool recheck,
         string? linkedInProfileUrl = null,
         Guid? batchId = null)
     {
-        entries[email] = new LedgerEntry(email, state, recordedAt, linkedInProfileUrl, batchId);
-        if (string.Equals(state, "staged", StringComparison.OrdinalIgnoreCase) &&
-            !string.IsNullOrWhiteSpace(linkedInProfileUrl))
+        if (entries.TryGetValue(email, out var existing))
         {
-            var key = LinkedInUrl.TryCanonicalize(linkedInProfileUrl, out var canonical, out _)
-                ? canonical
-                : linkedInProfileUrl;
-            publishedUrlReservations[key] = email;
+            if (decidedAt < existing.RecordedAt) return false;
+            if (automatic && !recheck && string.Equals(existing.State, "declined", StringComparison.OrdinalIgnoreCase))
+                return false;
         }
+        entries[email] = new LedgerEntry(email, state, decidedAt, linkedInProfileUrl, batchId);
+        return true;
     }
 
     public void Save(string stateRoot)
@@ -171,11 +142,6 @@ internal sealed class LinkedInOutcomeLedger
         var orderedEntries = entries.Values
             .OrderBy(entry => entry.Email, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(entry => entry.Email, entry => entry, StringComparer.OrdinalIgnoreCase);
-        var orderedReservations = publishedUrlReservations.Count > 0
-            ? publishedUrlReservations
-                .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase)
-            : null;
-        LinkedInLookupSession.WriteJsonAtomic(file, new LedgerDocument(1, WorkspaceId, orderedEntries, orderedReservations));
+        LinkedInLookupSession.WriteJsonAtomic(file, new LedgerDocument(1, WorkspaceId, orderedEntries));
     }
 }
