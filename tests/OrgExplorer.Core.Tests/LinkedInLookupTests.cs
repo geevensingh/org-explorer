@@ -984,6 +984,223 @@ public sealed class LinkedInLookupTests : IDisposable
         Assert.Equal("https://www.linkedin.com/in/priya-rao", published.Matches[0].LinkedInProfileUrl);
     }
 
+    private const string CaseyAccount = "https://www.linkedin.com/in/casey-rivera-1a2b/";
+    private const string DakotaAccount = "https://www.linkedin.com/in/dakota-lopez-3c4d/";
+
+    private readonly TimerObservingTimeProvider timers;
+
+    public LinkedInLookupTests() => timers = new TimerObservingTimeProvider(clock);
+
+    // Signals each time a wait arms a delay timer so a test never races the waiting task.
+    private sealed class TimerObservingTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        private readonly SemaphoreSlim armed = new(0);
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+        public override long GetTimestamp() => inner.GetTimestamp();
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = inner.CreateTimer(callback, state, dueTime, period);
+            armed.Release();
+            return timer;
+        }
+
+        public Task WaitForArmedTimerAsync(CancellationToken cancellationToken) => armed.WaitAsync(cancellationToken);
+    }
+
+    private LinkedInLookupSession OpenPacingRun(string syncFolder, string target)
+    {
+        var started = LinkedInLookupSession.StartPersonRun(
+            syncPath: syncFolder,
+            targets: [target],
+            stateRoot: StateRoot,
+            importsRoot: ImportsRoot,
+            timeProvider: timers);
+        return LinkedInLookupSession.Open(started.RunPath, timers);
+    }
+
+    [Fact]
+    public void Runs_of_the_same_signed_in_account_share_one_next_allowed_time_after_either_records_a_navigation()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var first = OpenPacingRun(syncFolder, "priya@contoso.com");
+        using var second = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+
+        var firstRecorded = first.RecordNavigation(CaseyAccount);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.True(first.PrepareNextNavigation().Allowed);
+
+        // The identity may be written as a profile URL or a bare handle for the same account.
+        var secondRecorded = second.RecordNavigation("Casey-Rivera-1A2B");
+        Assert.True(secondRecorded > firstRecorded);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        var firstRecordedAgain = first.RecordNavigation();
+
+        var secondView = second.PrepareNextNavigation();
+        var firstView = first.PrepareNextNavigation();
+        Assert.False(secondView.Allowed);
+        Assert.False(firstView.Allowed);
+        Assert.Equal(firstRecordedAgain, secondView.NextAllowedAt);
+        Assert.Equal(firstRecordedAgain, firstView.NextAllowedAt);
+
+        clock.Advance(firstRecordedAgain - clock.GetUtcNow());
+        Assert.True(second.PrepareNextNavigation().Allowed);
+    }
+
+    [Fact]
+    public void Runs_of_different_signed_in_accounts_do_not_delay_each_other()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var caseyRun = OpenPacingRun(syncFolder, "priya@contoso.com");
+        using var dakotaRun = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+
+        dakotaRun.RecordNavigation(DakotaAccount);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        caseyRun.RecordNavigation(CaseyAccount);
+
+        var dakotaView = dakotaRun.PrepareNextNavigation();
+        Assert.True(dakotaView.Allowed);
+        Assert.Equal(0, dakotaView.WaitMilliseconds);
+        Assert.False(caseyRun.PrepareNextNavigation().Allowed);
+    }
+
+    [Theory]
+    [InlineData("corrupt")]
+    [InlineData("empty")]
+    [InlineData("stale")]
+    [InlineData("far-future")]
+    [InlineData("missing")]
+    public void An_unreadable_stale_or_far_future_shared_timestamp_file_does_not_block_lookup(string condition)
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var writer = OpenPacingRun(syncFolder, "priya@contoso.com");
+        using var reader = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+        writer.RecordNavigation(CaseyAccount);
+        reader.RecordNavigation(CaseyAccount);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        var sharedFile = Assert.Single(Directory.GetFiles(Path.Combine(StateRoot, "pacing")));
+        File.WriteAllText(sharedFile, condition switch
+        {
+            "corrupt" => "{ not json",
+            "empty" => "",
+            "stale" => $$"""{ "nextAllowedAt": "{{clock.GetUtcNow().AddDays(-3):O}}" }""",
+            "far-future" => $$"""{ "nextAllowedAt": "{{clock.GetUtcNow().AddYears(50):O}}" }""",
+            _ => "{}"
+        });
+        if (condition == "missing") File.Delete(sharedFile);
+
+        var view = reader.PrepareNextNavigation();
+        Assert.True(view.Allowed);
+        Assert.Equal(0, view.WaitMilliseconds);
+
+        // The next recorded navigation repairs the file and paces the other run again.
+        var repaired = reader.RecordNavigation();
+        Assert.Equal(repaired, writer.PrepareNextNavigation().NextAllowedAt);
+    }
+
+    [Theory]
+    [InlineData("https://www.linkedin.com/in/casey-rivera-1a2b/", "Casey-Rivera-1A2B")]
+    [InlineData("/in/casey-rivera-1a2b", "linkedin.com/in/casey-rivera-1a2b/?trk=nav")]
+    public void Account_identities_naming_the_same_profile_handle_share_pacing(string identityA, string identityB)
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var first = OpenPacingRun(syncFolder, "priya@contoso.com");
+        using var second = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+
+        first.RecordNavigation(identityA);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        var secondRecorded = second.RecordNavigation(identityB);
+
+        Assert.Equal(secondRecorded, first.PrepareNextNavigation().NextAllowedAt);
+    }
+
+    [Fact]
+    public void A_run_cannot_switch_to_a_different_signed_in_account()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var run = OpenPacingRun(syncFolder, "priya@contoso.com");
+
+        run.RecordNavigation(CaseyAccount);
+        clock.Advance(TimeSpan.FromSeconds(11));
+
+        Assert.Throws<InvalidOperationException>(() => run.RecordNavigation(DakotaAccount));
+    }
+
+    private async Task<NextNavigationResult> FireTimersUntilCompleted(Task<NextNavigationResult> waiting)
+    {
+        for (var step = 0; step < 20; step++)
+        {
+            using var stopListening = new CancellationTokenSource();
+            var armed = timers.WaitForArmedTimerAsync(stopListening.Token);
+            await Task.WhenAny(waiting, armed);
+            stopListening.Cancel();
+            if (waiting.IsCompleted) return await waiting;
+            clock.Advance(TimeSpan.FromSeconds(11));
+        }
+        Assert.Fail("The wait kept re-arming its timer and never finished.");
+        return await waiting;
+    }
+
+    [Fact]
+    public async Task Waiting_for_the_next_navigation_repeats_after_an_early_wake_until_navigation_is_allowed()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var waiter = OpenPacingRun(syncFolder, "priya@contoso.com");
+        using var other = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+        waiter.RecordNavigation(CaseyAccount);
+        var firstDeadline = other.RecordNavigation(CaseyAccount);
+        var started = clock.GetUtcNow();
+        Assert.Equal(firstDeadline, waiter.PrepareNextNavigation().NextAllowedAt);
+
+        var waiting = waiter.WaitForNextNavigationAsync();
+        await timers.WaitForArmedTimerAsync(CancellationToken.None);
+
+        // Another run of the same account navigates just before the wait would end.
+        clock.Advance(firstDeadline - started - TimeSpan.FromSeconds(1));
+        var laterDeadline = other.RecordNavigation();
+        Assert.True(laterDeadline > firstDeadline);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        var result = await FireTimersUntilCompleted(waiting);
+
+        Assert.True(result.Allowed);
+        Assert.True(clock.GetUtcNow() >= laterDeadline);
+        Assert.Equal("priya@contoso.com", result.Target!.Email);
+    }
+
+    [Fact]
+    public async Task Waiting_for_the_next_navigation_ends_when_the_run_stops()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var run = OpenPacingRun(syncFolder, "priya@contoso.com");
+        run.RecordNavigation(CaseyAccount);
+
+        var waiting = run.WaitForNextNavigationAsync();
+        run.RecordHardStop("Test security checkpoint");
+        var result = await FireTimersUntilCompleted(waiting);
+
+        Assert.True(result.Stopped);
+        Assert.False(result.Allowed);
+    }
+
+    [Fact]
+    public async Task Waiting_for_the_next_navigation_ends_when_no_target_remains()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        using var run = OpenPacingRun(syncFolder, "v-sam@contoso.com");
+        run.RecordNavigation(CaseyAccount);
+
+        var waiting = run.WaitForNextNavigationAsync();
+        run.DeclinePerson("v-sam@contoso.com");
+        var result = await FireTimersUntilCompleted(waiting);
+
+        Assert.False(result.Allowed);
+        Assert.False(result.Stopped);
+        Assert.Null(result.Target);
+    }
+
     [Theory]
     [InlineData("https://www.linkedin.com/login?session_redirect=%2Fsearch", "Sign in to LinkedIn", null)]
     [InlineData("https://www.linkedin.com/authwall", "Sign in to view", null)]
@@ -1234,6 +1451,40 @@ public sealed class LinkedInLookupTests : IDisposable
         using var haltedDoc = JsonDocument.Parse(halted.Output);
         Assert.False(haltedDoc.RootElement.GetProperty("allowed").GetBoolean());
         Assert.True(haltedDoc.RootElement.GetProperty("stopped").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Cli_record_navigation_binds_the_signed_in_account_and_next_wait_honours_the_shared_time()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        async Task<string> StartRun(string target)
+        {
+            var start = await RunCli("start-person", "--sync", syncFolder, "--target", target,
+                "--state-root", StateRoot, "--imports-root", ImportsRoot);
+            Assert.True(start.ExitCode == 0, start.Error);
+            return JsonDocument.Parse(start.Output).RootElement.GetProperty("runPath").GetString()!;
+        }
+        var firstRun = await StartRun("priya@contoso.com");
+        var secondRun = await StartRun("v-sam@contoso.com");
+
+        var first = await RunCli("record-navigation", firstRun, "--account", CaseyAccount);
+        Assert.True(first.ExitCode == 0, first.Error);
+        var second = await RunCli("record-navigation", secondRun, "--account", CaseyAccount);
+        Assert.True(second.ExitCode == 0, second.Error);
+        var sharedUntil = JsonDocument.Parse(second.Output).RootElement.GetProperty("nextAllowedAt").GetDateTimeOffset();
+        Assert.True(sharedUntil >= JsonDocument.Parse(first.Output).RootElement.GetProperty("nextAllowedAt").GetDateTimeOffset());
+
+        var waited = await RunCli("next", firstRun, "--wait");
+        Assert.True(waited.ExitCode == 0, waited.Error);
+        using (var waitedDoc = JsonDocument.Parse(waited.Output))
+        {
+            Assert.True(waitedDoc.RootElement.GetProperty("allowed").GetBoolean());
+            Assert.True(TimeProvider.System.GetUtcNow() >= sharedUntil);
+        }
+
+        var switched = await RunCli("record-navigation", firstRun, "--account", DakotaAccount);
+        Assert.Equal(1, switched.ExitCode);
+        Assert.False(string.IsNullOrWhiteSpace(JsonDocument.Parse(switched.Error).RootElement.GetProperty("error").GetString()));
     }
 
     internal static async Task<(int ExitCode, string Output, string Error)> RunCli(params string[] arguments)
