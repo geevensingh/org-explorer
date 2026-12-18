@@ -36,7 +36,8 @@ public sealed record CandidateEvaluationResult(
     bool NeedsProfileVerification,
     IReadOnlyList<EvaluatedCandidate> Candidates,
     IReadOnlyList<string>? VerificationUrls = null,
-    IReadOnlyList<string>? Warnings = null);
+    IReadOnlyList<string>? Warnings = null,
+    int? RemainingSearches = null);
 
 internal static class LinkedInMatcher
 {

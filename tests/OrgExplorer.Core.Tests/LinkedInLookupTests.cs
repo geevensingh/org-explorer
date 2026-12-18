@@ -1696,6 +1696,27 @@ public sealed class LinkedInLookupTests : IDisposable
     }
 
     [Fact]
+    public async Task Cli_abandon_discards_the_run_without_recording_outcomes()
+    {
+        var (syncFolder, _, _) = CreateFictitiousSnapshot();
+        var start = await RunCli("start-person", "--sync", syncFolder, "--target", "priya@contoso.com",
+            "--state-root", StateRoot, "--imports-root", ImportsRoot);
+        Assert.True(start.ExitCode == 0, start.Error);
+        var runPath = JsonDocument.Parse(start.Output).RootElement.GetProperty("runPath").GetString()!;
+        Assert.True((await RunCli("decline", runPath, "priya@contoso.com")).ExitCode == 0);
+
+        var abandon = await RunCli("abandon", runPath);
+        Assert.True(abandon.ExitCode == 0, abandon.Error);
+        Assert.True(JsonDocument.Parse(abandon.Output).RootElement.GetProperty("abandoned").GetBoolean());
+        Assert.False(Directory.Exists(runPath));
+        Assert.False(Directory.Exists(Path.Combine(StateRoot, "ledgers")) &&
+            Directory.EnumerateFiles(Path.Combine(StateRoot, "ledgers"), "*.json").Any());
+
+        var reopened = await RunCli("next", runPath);
+        Assert.Equal(1, reopened.ExitCode);
+    }
+
+    [Fact]
     public async Task Cli_record_navigation_binds_the_signed_in_account_and_next_wait_honours_the_shared_time()
     {
         var (syncFolder, _, _) = CreateFictitiousSnapshot();
