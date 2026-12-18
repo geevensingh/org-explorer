@@ -477,7 +477,7 @@ public sealed class LinkedInLookupSession : IDisposable
         if (nextTarget is null)
             return new(false, false, null, 0, null, null);
         var now = clock.GetUtcNow();
-        if (state.NextAllowedNavigationAt is { } nextAllowed && now < nextAllowed)
+        if (EffectiveNextAllowedAt(now) is { } nextAllowed && now < nextAllowed)
         {
             var waitMs = (int)Math.Ceiling((nextAllowed - now).TotalMilliseconds);
             return new(false, false, null, waitMs, nextAllowed, nextTarget);
@@ -485,17 +485,59 @@ public sealed class LinkedInLookupSession : IDisposable
         return new(true, false, null, 0, now, nextTarget);
     }
 
-    public DateTimeOffset RecordNavigation()
+    // Repeats the wait until navigation is allowed, the run stops, or no target remains;
+    // another run of the same account can extend the shared deadline while this one waits.
+    public async Task<NextNavigationResult> WaitForNextNavigationAsync(
+        string? email = null, CancellationToken cancellationToken = default)
+    {
+        var next = PrepareNextNavigation(email);
+        while (!next.Allowed && !next.Stopped && next.Target is not null && next.WaitMilliseconds > 0)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(next.WaitMilliseconds), clock, cancellationToken).ConfigureAwait(false);
+            next = PrepareNextNavigation(email);
+        }
+        return next;
+    }
+
+    public DateTimeOffset RecordNavigation(string? account = null)
     {
         EnsureNotSealed();
         if (state.StopReason is not null)
             throw new InvalidOperationException("LinkedIn lookup run is halted: " + state.StopReason);
+        var accountKey = BindAccount(account);
         var now = clock.GetUtcNow();
         var delayMs = Random.Shared.Next(4_000, 10_001);
         var nextAllowed = now.AddMilliseconds(delayMs);
+        if (accountKey is not null)
+            nextAllowed = LinkedInNavigationPacing.Record(state.StateRoot, accountKey, nextAllowed, now);
         state = state with { LastNavigationAt = now, NextAllowedNavigationAt = nextAllowed };
         SaveState();
         return nextAllowed;
+    }
+
+    // The later of this run's own deadline and the one shared with other runs of its account.
+    private DateTimeOffset? EffectiveNextAllowedAt(DateTimeOffset now)
+    {
+        var own = state.NextAllowedNavigationAt;
+        var shared = PacingAccountKey() is { } accountKey
+            ? LinkedInNavigationPacing.ReadNextAllowed(state.StateRoot, accountKey, now)
+            : null;
+        return own is null || shared > own ? shared : own;
+    }
+
+    private string? PacingAccountKey() => LinkedInNavigationPacing.ReadBoundAccountKey(path);
+
+    private string? BindAccount(string? account)
+    {
+        var bound = PacingAccountKey();
+        if (account is null) return bound;
+        var accountKey = LinkedInNavigationPacing.AccountKey(account)
+            ?? throw new ArgumentException("A signed-in LinkedIn account identity cannot be blank.", nameof(account));
+        if (bound is not null && bound != accountKey)
+            throw new InvalidOperationException("This LinkedIn lookup run is bound to a different signed-in LinkedIn account.");
+        if (bound is null)
+            LinkedInNavigationPacing.BindAccount(path, accountKey);
+        return accountKey;
     }
 
     public HardStopResult CheckPageForHardStop(string? pageUrl, string? pageText, int? httpStatusCode = null)
